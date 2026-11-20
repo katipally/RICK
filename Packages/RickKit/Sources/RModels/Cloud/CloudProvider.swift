@@ -1,7 +1,9 @@
+import CryptoKit
 import RHome
 import Foundation
 import FoundationModels
 import RChat
+import RTools
 
 /// How a provider's HTTP API is spoken. MiniMax answers the Anthropic one and most others answer OpenAI's Chat Completions.
 public enum CloudWire: Sendable { case anthropic, google, openAIChat, openAIResponses }
@@ -35,6 +37,8 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
         .custom: ProviderProfile(company: "Custom server", wire: .openAIChat, baseURL: nil, keyRequired: false, stall: .none),
     ]
     public var company: String { profile.company }
+    /// Whether the provider searches deferred tools itself, so the tool list can stay the same bytes while the model finds more tools.
+    public var searchesToolsItself: Bool { profile.wire == .anthropic && profile.dialect == .anthropic }
     public var wire: CloudWire { profile.wire }
     /// The API root requests go under, or nil when the person enters it (`custom`).
     public var defaultBaseURL: URL? { profile.baseURL }
@@ -79,8 +83,6 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
     public var host: String { host(entered: nil) }
 
     public var models: [String] { ModelCatalog.builtIn[self] ?? [] }
-    /// Empty for `custom`, which has no model until the person picks one from their server.
-    public var defaultModel: String { ModelCatalog.defaults[self] ?? "" }
     /// The window assumed until a listing says otherwise.
     var defaultContextTokens: Int { self == .custom ? ModelCatalog.customContextTokens : ModelRouter.cloudContextTokens }
     /// What the person agrees to before the first request, named for what it sends and to whom.
@@ -150,12 +152,39 @@ enum Wire {
         }
     }
 
-    static func object(_ content: GeneratedContent) -> Any {
-        (try? JSONSerialization.jsonObject(with: Data(content.jsonString.utf8), options: .fragmentsAllowed)) ?? [String: Any]()
+    /// A replayed call's arguments. Throws instead of sending `{}`, which would re-send a real call with its arguments gone.
+    static func object(_ content: GeneratedContent) throws -> Any {
+        do { return try JSONSerialization.jsonObject(with: Data(content.jsonString.utf8), options: .fragmentsAllowed) }
+        catch { throw ChatError.invalidRequest("A tool call's arguments could not be read back as JSON, so the request was not sent: \(error.localizedDescription)") }
     }
 
-    static func schema(_ definition: Transcript.ToolDefinition) -> Any {
-        (try? JSONEncoder().encode(definition.parameters)).flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? ["type": "object"]
+    /// A call's arguments as one JSON string with sorted keys, so a call is the same bytes on every turn, whatever order the model streamed its keys in and whether the copy was read back from the store.
+    static func arguments(_ content: GeneratedContent) -> String {
+        guard let value = try? JSONSerialization.jsonObject(with: Data(content.jsonString.utf8), options: .fragmentsAllowed),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]) else { return content.jsonString }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The same key for the same system prompt, across launches, so OpenAI routes a conversation's rounds to the machine that holds its prefix. Source: developers.openai.com prompt-caching, 2026-11-15.
+    static func cacheKey(_ system: [String]) -> String {
+        "rick-" + SHA256.hash(data: Data(system.joined(separator: "\n\n").utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// A tool's schema, with every `required` list sorted: the framework's encoding of a schema does not promise an order for it, and the tools are the first bytes of the cached prefix. Throws instead of offering the tool with no parameters.
+    static func schema(_ definition: Transcript.ToolDefinition) throws -> Any {
+        do { return sortingRequired(try JSONSerialization.jsonObject(with: JSONEncoder().encode(definition.parameters))) }
+        catch { throw ChatError.invalidRequest("The schema of the \(definition.name) tool could not be encoded, so the request was not sent: \(error.localizedDescription)") }
+    }
+
+    private static func sortingRequired(_ node: Any) -> Any {
+        switch node {
+        case let object as [String: Any]:
+            var sorted = object.mapValues(sortingRequired)
+            if let required = object["required"] as? [String] { sorted["required"] = required.sorted() }
+            return sorted
+        case let list as [Any]: return list.map(sortingRequired)
+        default: return node
+        }
     }
 
     /// Tokens a request will probably cost, from characters. The provider counts exactly; this only decides when to compact.
@@ -167,8 +196,13 @@ enum Wire {
 /// Text is `utf8.count`, which is O(1), so a round costs O(new entries) once the earlier ones are remembered, not O(transcript).
 /// Entries are append-only and a later entry means an earlier one is final, so only the last entry is measured fresh. One per backend, so a turn's rounds share it.
 final class TranscriptTokens: Sendable {
+    private static let core = Set(ToolDeferral.cloud)
     private struct Key: Hashable, Sendable { let id: String, isCall: Bool }
     private let jsonBytes = Memo<Key, Int>(limit: 2_048)
+    /// True when the provider searches deferred tools itself: a tool outside the core list is in its context only once a search found it. Source: platform.claude.com tool-search-tool, 2026-11-18.
+    private let defers: Bool
+
+    init(deferring: Bool = false) { defers = deferring }
 
     /// Lookups that serialized arguments or content. Tests assert it to prove a repeated estimate serialized nothing.
     var serializations: Int { jsonBytes.misses }
@@ -180,7 +214,8 @@ final class TranscriptTokens: Sendable {
         func bytes(_ id: String, isCall: Bool, final: Bool, _ content: GeneratedContent) -> Int {
             final ? jsonBytes.value(for: Key(id: id, isCall: isCall)) { content.jsonString.utf8.count } : content.jsonString.utf8.count
         }
-        var total = tools.reduce(0.0) { $0 + tokens(ToolSchema.bytes(of: $1) + $1.description.utf8.count + $1.name.utf8.count) }
+        let found = defers ? ServerBlock.discovered(in: entries) : []
+        var total = tools.reduce(0.0) { $0 + (defers && !Self.core.contains($1.name) && !found.contains($1.name) ? 0 : tokens(ToolSchema.bytes(of: $1) + $1.description.utf8.count + $1.name.utf8.count)) }
         for (position, entry) in entries.enumerated() {
             let final = position < entries.count - 1
             func size(_ segments: [Transcript.Segment]) -> Double {

@@ -48,13 +48,12 @@ struct AppInvocation: Equatable {
 
     /// The arguments of the engine's `app` tool.
     var toolJSON: String {
-        var object: [String: String]
+        var object: [String: Any]
         switch kind {
         case .list: object = ["action": "list"]
         case .help(let app, let command): object = ["action": "help", "app": app].merging(command.map { ["command": $0] } ?? [:]) { $1 }
         case .run(let app, let command, let options):
-            let encoded = (try? JSONSerialization.data(withJSONObject: options, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-            object = ["action": "run", "app": app, "command": command, "argsJSON": encoded]
+            object = ["action": "run", "app": app, "command": command, "args": options.sorted { $0.key < $1.key }.map { ["name": $0.key, "value": $0.value] }]
         }
         return String(decoding: (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8), as: UTF8.self)
     }

@@ -38,8 +38,8 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 }
 
 @Test func aKeyOfTheWrongTypeOrOutOfRangeOnlyAffectsItself() throws {
-    let s = try RickSettings.decode(Data(#"{"session_gap_minutes":"soon","voice_enabled":false,"approval_mode":7,"model_chain":"x","proactive":{"enabled":"no","quiet_hours":true},"fan_out_limit":0,"long_job_minutes":999999}"#.utf8))
-    #expect(s.sessionGapMinutes == 0 && !s.voiceEnabled && s.approvalMode == .auto && s.modelChain == ["local"])
+    let s = try RickSettings.decode(Data(#"{"session_gap_minutes":"soon","voice_enabled":false,"approval_mode":7,"model":7,"proactive":{"enabled":"no","quiet_hours":true},"fan_out_limit":0,"long_job_minutes":999999}"#.utf8))
+    #expect(s.sessionGapMinutes == 0 && !s.voiceEnabled && s.approvalMode == .askOnce && s.model == nil)
     #expect(s.proactive.enabled && s.proactive.quietHours)
     #expect(s.fanOutLimit == 1 && s.longJobMinutes == 1440)
 }
@@ -63,45 +63,15 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try !RickSettings.decode(data).cancelWindow)
 }
 
-@Test(arguments: [
-    (#"{"route":"local"}"#, ["local"]),
-    (#"{"route":"local","fallback_to_local":false}"#, ["local"]),
-    (#"{"route":"pcc"}"#, ["pcc", "local"]),
-    (#"{"route":"pcc","fallback_to_local":true}"#, ["pcc", "local"]),
-    (#"{"route":"pcc","fallback_to_local":false}"#, ["pcc"]),
-    (#"{"route":"anthropic"}"#, ["anthropic", "local"]),
-    (#"{"route":"anthropic","fallback_to_local":false}"#, ["anthropic"]),
-    (#"{"route":"auto"}"#, ["auto", "local"]),
-    (#"{"route":"auto","fallback_to_local":false}"#, ["auto"]),
-    (#"{"fallback_to_local":false}"#, ["local"]),
-    ("{}", ["local"]),
-])
-func anOldRouteBecomesAModelChain(json: String, chain: [String]) throws {
-    #expect(try RickSettings.decode(Data(json.utf8)).modelChain == chain)
-}
-
-@Test(arguments: [
-    (#"{"helper_model":"same"}"#, [String: String]()),
-    (#"{"helper_model":"local"}"#, ["fast": "local"]),
-    (#"{"helper_model":"anthropic:claude-haiku-5-5"}"#, ["fast": "anthropic:claude-haiku-5-5"]),
-    (#"{"image_route":"same"}"#, [:]),
-    (#"{"image_route":"apple"}"#, ["vision": "local"]),
-    (#"{"image_route":"google"}"#, ["vision": "google"]),
-    (#"{"helper_model":"pcc","image_route":"openrouter"}"#, ["fast": "pcc", "vision": "openrouter"]),
-])
-func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]) throws {
-    #expect(try RickSettings.decode(Data(json.utf8)).auxModels == aux)
-}
-
-@Test func theRoutingMigrationRunsOnlyWithoutAChainAndNeverWritesTheOldKeysBack() throws {
-    let current = try RickSettings.decode(Data(#"{"model_chain":["google:gemini-3.8-flash"],"route":"anthropic","fallback_to_local":true,"image_route":"apple","my_note":1}"#.utf8))
-    #expect(current.modelChain == ["google:gemini-3.8-flash"] && current.auxModels.isEmpty)
-    let migrated = try RickSettings.decode(Data(#"{"route":"anthropic","helper_model":"local","image_route":"apple","fallback_to_local":true,"my_note":1}"#.utf8))
-    let text = String(decoding: try migrated.encoded(), as: UTF8.self)
-    for key in ["\"route\"", "fallback_to_local", "helper_model", "image_route"] { #expect(!text.contains(key), "\(key)") }
-    #expect(text.contains("model_chain") && text.contains("aux_models") && text.contains("my_note"), "unknown keys are kept")
-    #expect(try RickSettings.decode(migrated.encoded()) == migrated)
-    #expect(try RickSettings.decode(Data(#"{"route":"anthropic"}"#.utf8)).modelChain == ["anthropic", "local"] && RickSettings().modelChain == ["local"])
+@Test func theModelIsNilUntilPickedAndAnOldRoutingFileSelectsNothing() throws {
+    #expect(try RickSettings().model == nil && RickSettings.decode(Data("{}".utf8)).model == nil)
+    for json in [#"{"model_chain":["google:gemini-3.8-flash"]}"#, #"{"route":"anthropic","fallback_to_local":true}"#, #"{"aux_models":{"fast":"local"},"helper_model":"local","image_route":"apple"}"#] {
+        let old = try RickSettings.decode(Data(json.utf8))
+        #expect(old.model == nil, "nothing is carried over: an older file is cleared at launch, not converted")
+    }
+    var chosen = RickSettings()
+    chosen.model = "google:gemini-3.8-flash"
+    #expect(try RickSettings.decode(chosen.encoded()).model == "google:gemini-3.8-flash")
 }
 
 @Test func appControlDefaultsOnIgnoresTheOldRealPointerValueAndRoundTripsAsSnakeCase() throws {
@@ -130,37 +100,14 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
     #expect(try RickSettings.decode(data) == chosen)
 }
 
-@Test func handsFreeVoiceSettingsDefaultClampAndRoundTripFromAnOldFile() throws {
+@Test func spokenProgressDefaultsOnAndSurvivesAnOldFileWithUnknownKeys() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true, "future_key": 1}"#.utf8))
-    #expect(!old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850)
-    #expect(old.conversationWindowSeconds == 8 && old.spokenProgress && old.speakTaskResults)
+    #expect(old.spokenProgress && old.speakTaskResults && !old.dictation.enabled && old.dictation.key.isEmpty)
     #expect(String(decoding: try old.encoded(), as: UTF8.self).contains("\"future_key\" : 1"))
-    let extremes = try RickSettings.decode(Data(#"{"endpoint_ms": 5, "conversation_window_seconds": 99}"#.utf8))
-    #expect(extremes.endpointMs == 500 && extremes.conversationWindowSeconds == 15)
-    let low = try RickSettings.decode(Data(#"{"endpoint_ms": 9000, "conversation_window_seconds": 0}"#.utf8))
-    #expect(low.endpointMs == 2000 && low.conversationWindowSeconds == 3)
     var chosen = RickSettings()
-    chosen.handsFreeEnabled = true
-    chosen.handsFreeTrigger = "ctrl+opt+space"
-    chosen.endpointMs = 1200
-    chosen.conversationWindowSeconds = 10
     chosen.spokenProgress = false
     chosen.speakTaskResults = false
-    let data = try chosen.encoded()
-    #expect(String(decoding: data, as: UTF8.self).contains("\"hands_free_trigger\" : \"ctrl+opt+space\""))
-    #expect(try RickSettings.decode(data) == chosen)
-}
-
-@Test func bargeInDefaultsOffAndRoundTripsAsSnakeCase() throws {
-    let old = try RickSettings.decode(Data(#"{"voice_enabled": true}"#.utf8))
-    #expect(!old.bargeInEnabled)
-    #expect(!old.dictation.enabled && old.dictation.key.isEmpty)
-    var chosen = RickSettings()
-    chosen.bargeInEnabled = true
-    let data = try chosen.encoded()
-    let text = String(decoding: data, as: UTF8.self)
-    #expect(text.contains("\"barge_in_enabled\" : true"))
-    #expect(try RickSettings.decode(data) == chosen)
+    #expect(try RickSettings.decode(chosen.encoded()) == chosen)
 }
 
 @Test func presenceTogglesDefaultOnAndRoundTripAsSnakeCase() throws {
@@ -191,26 +138,6 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
     let text = String(decoding: try chosen.encoded(), as: UTF8.self)
     #expect(text.contains("\"search_inside_files\" : false"))
     #expect(try RickSettings.decode(Data(text.utf8)) == chosen)
-}
-
-@Test func anOldSettingsFileWithSandboxAndSpotlightKeysStillLoadsAndDropsThemOnRewrite() throws {
-    let old = #"{"shell_sandbox": true, "spotlight_index": true, "sandbox_enabled": true, "sandbox_image": "x", "sandbox_max_vms": 2, "sandbox_keep_vms": true, "sandbox_lume_url": "http://localhost:7777", "sandbox_shared_folder": "/tmp", "voice_key": "fn"}"#
-    let loaded = try RickSettings.decode(Data(old.utf8))
-    let rewritten = String(decoding: try loaded.encoded(), as: UTF8.self)
-    #expect(rewritten.contains("\"voice_key\" : \"fn\""))
-    for gone in ["shell_sandbox", "spotlight_index", "sandbox"] { #expect(!rewritten.contains(gone), "\(gone) is dropped") }
-}
-
-@Test func anOldSettingsFileWithRetiredFileSearchKeysStillLoadsKeepsTheRestAndDropsThemOnRewrite() throws {
-    let old = #"{"semantic_search": false, "index_on_battery": true, "content_folders": ["/Volumes/Work"], "search_inside_files": false, "voice_key": "fn", "custom_instructions": "be brief", "handwritten": 7, "model": "gone"}"#
-    let loaded = try RickSettings.decode(Data(old.utf8))
-    #expect(!loaded.searchInsideFiles && loaded.voiceKey == "fn" && loaded.customInstructions == "be brief")
-    let rewritten = String(decoding: try loaded.encoded(), as: UTF8.self)
-    #expect(rewritten.contains("handwritten") && rewritten.contains("\"voice_key\" : \"fn\""))
-    for gone in ["semantic_search", "index_on_battery", "content_folders", "gone"] { #expect(!rewritten.contains(gone), "\(gone) is dropped") }
-    let camel = try RickSettings.decode(Data(#"{"semanticSearch": true, "indexOnBattery": true, "contentFolders": []}"#.utf8)).encoded()
-    #expect(!String(decoding: camel, as: UTF8.self).contains("emantic"))
-    #expect(try RickSettings.decode(Data(rewritten.utf8)) == loaded)
 }
 
 @Test func browserConsentIsUnsetByDefaultAndRoundTripsByName() throws {
@@ -362,16 +289,17 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
 }
 
 @Test func retiredModelAndVoiceKeysAreDroppedOnRewrite() throws {
-    let custom = try RickSettings.decode(Data(#"{"model": "old-model", "context_tokens": 8192, "model_idle_minutes": 3, "local_reply_tokens": 256, "wake_word_enabled": true, "natural_voice": true, "session_gap_minutes": 5}"#.utf8))
+    let custom = try RickSettings.decode(Data(#"{"model": "anthropic:claude-haiku-5-5", "context_tokens": 8192, "model_idle_minutes": 3, "local_reply_tokens": 256, "natural_voice": true, "session_gap_minutes": 5}"#.utf8))
     let text = String(decoding: try custom.encoded(), as: UTF8.self)
-    for key in ["model", "context_tokens", "model_idle_minutes", "local_reply_tokens", "wake_word_enabled", "natural_voice"] { #expect(!text.contains("\"\(key)\"")) }
+    for key in ["context_tokens", "model_idle_minutes", "local_reply_tokens", "natural_voice"] { #expect(!text.contains("\"\(key)\"")) }
+    #expect(text.contains("\"model\" : \"anthropic:claude-haiku-5-5\""))
     #expect(text.contains("\"session_gap_minutes\" : 5"))
     #expect(try RickSettings.decode(Data(text.utf8)) == custom)
 }
 
-@Test func approvalModeDefaultsToAutoAndSurvivesARoundTrip() throws {
-    #expect(try RickSettings.decode(Data("{}".utf8)).approvalMode == .auto)
-    #expect(try RickSettings.decode(Data(#"{"approval_mode":"bogus"}"#.utf8)).approvalMode == .auto)
+@Test func approvalModeDefaultsToAskOnceAndSurvivesARoundTrip() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).approvalMode == .askOnce)
+    #expect(try RickSettings.decode(Data(#"{"approval_mode":"bogus"}"#.utf8)).approvalMode == .askOnce)
     let auto = try RickSettings.decode(Data(#"{"approval_mode":"auto"}"#.utf8))
     #expect(auto.approvalMode == .auto)
     let text = String(decoding: try auto.encoded(), as: UTF8.self)

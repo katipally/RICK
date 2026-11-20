@@ -483,12 +483,18 @@ struct NotchComposer: View {
         focus()
     }
 
-    /// A command takes the typed word with it and opens what it names under the field. Another command is another case here.
+    /// A command takes the typed word with it and opens what it names under the field, or, for the two that write in the app the person was using, closes the notch and gets on with it.
+    /// Another command is another case here.
     private func open(_ command: SlashCommand) {
         chat.draft = []
         highlighted = nil
         inputFocused = false
-        if command == .routine { slashForm = RoutineSlashForm() }
+        switch command {
+        case .routine: slashForm = RoutineSlashForm()
+        case .reply: host?.close(); chat.core.writing?.reply()
+        case .proofread: host?.close(); chat.core.writing?.proofread()
+        default: break
+        }
     }
 
     /// SwiftUI still reads the form once after it closes, while the sheet animates out; that read gets a blank form instead of unwrapping nil.

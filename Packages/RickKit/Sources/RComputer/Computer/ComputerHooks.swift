@@ -20,9 +20,11 @@ struct ComputerInputRequest: Sendable {
     let session: String
     /// Nil for calls with no window, such as `move_cursor`.
     let target: ComputerInputTarget?
+    /// The element a drag ends on, when the call carried an `end_element_token`.
+    var end: ResolvedElement?
 }
 
-/// The routes that need synthetic events: pixel clicks, keys, scrolling, dragging and the pointer. Each returns the reply the driver's
+/// The routes that need real input: clicks, keys, scrolling, dragging and the pointer. Each returns the reply the driver's
 /// tool of the same name returns (`ComputerReply.action` on success, `ComputerReply.refusal` when nothing was sent). A route a type does not
 /// implement keeps its default, which refuses with `background_unavailable`; so an implementation supplies only the routes it has.
 ///
@@ -37,10 +39,8 @@ protocol RickComputerInput: Sendable {
     func scroll(_ request: ComputerInputRequest) async throws -> JSONValue
     func drag(_ request: ComputerInputRequest) async throws -> JSONValue
     func moveCursor(_ request: ComputerInputRequest) async throws -> JSONValue
-    /// An act finished on the background route, so Rick no longer holds the real pointer and keyboard: the takeover watch, which guards only those, is let go.
-    func backgroundActDone() async
-    /// Rick's cursor travels to an element an accessibility act is about to press, so an act that posts no pointer event is still shown.
-    func showAction(at point: CGPoint, width: CGFloat, window: Int?) async
+    /// Rick's cursor marks `action` at `point`, the element an accessibility act is about to touch; nil keeps the place it was last shown.
+    func show(_ action: CursorAction, at point: CGPoint?) async
     /// The session ended: anything held for its length, such as the takeover watch, is let go.
     func finish() async
 }
@@ -65,12 +65,11 @@ extension RickComputerInput {
     func scroll(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
     func drag(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
     func moveCursor(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
-    func backgroundActDone() async {}
-    func showAction(at point: CGPoint, width: CGFloat, window: Int?) async {}
+    func show(_ action: CursorAction, at point: CGPoint?) async {}
     func finish() async {}
 
     private static func unavailable(_ request: ComputerInputRequest) -> JSONValue {
-        ComputerReply.refusal("background_unavailable", "Rick's computer driver has no background route for \(request.tool) yet, so nothing was sent.")
+        ComputerReply.refusal("background_unavailable", "Rick's computer driver does not support \(request.tool) here, so nothing was sent.")
     }
 }
 

@@ -68,20 +68,26 @@ public struct Replay: Sendable, Codable, Equatable {
         public var id: String
         public var name: String
         public var arguments: String
-        public init(id: String, name: String, arguments: String) { (self.id, self.name, self.arguments) = (id, name, arguments) }
+        /// Gemini's `thoughtSignature` for this call, which its tool turns need sent back on the same part.
+        public var thoughtSignature: String?
+        public init(id: String, name: String, arguments: String, thoughtSignature: String? = nil) { (self.id, self.name, self.arguments, self.thoughtSignature) = (id, name, arguments, thoughtSignature) }
     }
 
     public enum Entry: Sendable, Codable, Equatable {
         case prompt(String)
         /// A provider reads only its own thinking blocks, so `producer` names who wrote it.
         case reasoning(String, signature: String?, producer: String?)
-        case response(String)
+        /// `signature` is the `thoughtSignature` Gemini put on the reply's text.
+        case response(String, signature: String? = nil)
         case calls([Call])
-        /// A tool's result as it was sent, with secret lines already redacted.
-        case output(id: String, tool: String, text: String)
+        /// A tool's result as it was sent, with secret lines already redacted. `failed` is nil for a success, and the pictures are nil for none.
+        case output(id: String, tool: String, text: String, failed: Bool? = nil, pictures: [ImageSource]? = nil)
     }
 
     public var entries: [Entry]
+
+    /// The metadata key a Gemini `thoughtSignature` travels under in a transcript, on a call or on the reply's text.
+    public static let thoughtSignatureKey = "thoughtSignature"
 
     /// Nil when there is nothing to replay, or a call has no result or a result has no call, which a provider rejects.
     public init?(entries: [Entry]) {
@@ -89,12 +95,35 @@ public struct Replay: Sendable, Codable, Equatable {
         for entry in entries {
             switch entry {
             case .calls(let calls): open.formUnion(calls.map(\.id))
-            case .output(let id, _, _): guard open.remove(id) != nil else { return nil }
+            case .output(let id, _, _, _, _): guard open.remove(id) != nil else { return nil }
             default: break
             }
         }
         guard open.isEmpty, !entries.isEmpty else { return nil }
         self.entries = entries
+    }
+
+    /// Every picture of the tool results, in order.
+    public var pictures: [ImageSource] {
+        entries.flatMap { entry -> [ImageSource] in
+            guard case .output(_, _, _, _, let pictures?) = entry else { return [] }
+            return pictures
+        }
+    }
+
+    /// The replay with each picture changed by `change`, or nil when `change` gives none back for one, since a result without its picture is not what was sent.
+    public func mappingPictures(_ change: (ImageSource) throws -> ImageSource?) rethrows -> Replay? {
+        var mapped = self
+        for index in entries.indices {
+            guard case .output(let id, let tool, let text, let failed, let pictures?) = entries[index] else { continue }
+            var changed: [ImageSource] = []
+            for picture in pictures {
+                guard let next = try change(picture) else { return nil }
+                changed.append(next)
+            }
+            mapped.entries[index] = .output(id: id, tool: tool, text: text, failed: failed, pictures: changed)
+        }
+        return mapped
     }
 }
 

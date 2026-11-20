@@ -61,7 +61,7 @@ struct LearnedMemory: View {
                 RickSectionHeader(title: "Lessons (\(model.lessons.count))")
                 if model.lessons.isEmpty {
                     Text(!core.learnAutomatically ? "Learn automatically is off, so Rick keeps no rules from your corrections. Turn it on in Settings, General."
-                         : core.auxChoice(.fast) == .same ? "Lessons need a Side jobs model. Pick one in Settings, Brain, and Rick will keep rules from times you correct it."
+                         : core.selectedModel == nil ? "Lessons need a model. Pick one in Settings, Brain, and Rick will keep rules from times you correct it."
                          : "Nothing yet. When you correct Rick, such as “next time ask first”, the rule it keeps shows here.")
                         .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
                 } else {

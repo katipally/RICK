@@ -162,6 +162,8 @@ enum BrowserScript {
       const clean = (s, n = 200) => { s = (s || '').replace(/\\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '...' : s; };
       const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
       const safeURL = u => { try { const x = new URL(u); return x.origin + x.pathname + (x.search ? '?...' : ''); } catch (e) { return clean(u, 100); } };
+      const OPAQUE = /tok|key|secret|auth|sig|sess|pass|code|sid|jwt|bearer|otp|nonce|csrf|state|hash/i;
+      const linkURL = u => { try { const x = new URL(u); const q = [...x.searchParams].map(([k, v]) => k + '=' + (OPAQUE.test(k) || !/^[\\w.~-]{1,24}$/.test(v) ? '...' : v)).join('&'); return x.origin + x.pathname + (q ? '?' + q : ''); } catch (e) { return clean(u, 100); } };
       const kind = el => {
         const t = el.tagName, role = el.getAttribute('role'), ce = el.getAttribute('contenteditable');
         if (t === 'A' && el.hasAttribute('href')) return 'link';
@@ -199,7 +201,7 @@ enum BrowserScript {
       };
       const line = (el, k, i) => {
         const head = '[e' + i + '] ', n = nameOf(el);
-        if (k === 'link') return head + 'link "' + n + '"' + (el.href ? ' -> ' + safeURL(el.href) : '');
+        if (k === 'link') return head + 'link "' + n + '"' + (el.href ? ' -> ' + linkURL(el.href) : '');
         if (k === 'select') {
           const opts = [...el.options].slice(0, 12).map(o => clean(o.text, 30));
           const now = el.selectedOptions[0];

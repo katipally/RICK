@@ -123,8 +123,8 @@ private struct FailedReadTool: Tool {
     func call(arguments: ComputerAction) async throws -> String { "No accessible window; read failed." }
 }
 
-private struct UnavailableScreenTool: Tool {
-    let name = "screen_context"
+private struct UnavailableReadTool: Tool {
+    let name = "computer"
     let description = "Fixture"
     var denied = false
     func call(arguments: ComputerAction) async throws -> String {
@@ -136,12 +136,12 @@ private struct UnavailableScreenTool: Tool {
 @Test @MainActor func unavailableReadCanRecoverWithoutEvidenceOrUnlockingInputButDenialCannot() async throws {
     let budget = WorkerToolBudget(limit: 12)
     budget.record(receipt()); budget.requiresObservation = true
-    let tool = WorkerTool(base: UnavailableScreenTool(), budget: budget)
-    let result = try await tool.call(arguments: ComputerAction(operation: .look))
+    let tool = WorkerTool(base: UnavailableReadTool(), budget: budget)
+    let result = try await tool.call(arguments: ComputerAction(action: .get_window_state))
     #expect(result.contains("Read unavailable") && result.contains("no completion evidence"))
     #expect(budget.requiresObservation && budget.freshEvidence().isEmpty)
-    let denied = WorkerTool(base: UnavailableScreenTool(denied: true), budget: budget)
-    do { _ = try await denied.call(arguments: ComputerAction(operation: .look)); Issue.record("Denial cannot become a retry hint") }
+    let denied = WorkerTool(base: UnavailableReadTool(denied: true), budget: budget)
+    do { _ = try await denied.call(arguments: ComputerAction(action: .get_window_state)); Issue.record("Denial cannot become a retry hint") }
     catch { #expect(error is ChatError) }
 }
 
@@ -149,7 +149,7 @@ private struct UnavailableScreenTool: Tool {
     let budget = WorkerToolBudget(limit: 12)
     budget.requiresObservation = true
     let read = WorkerTool(base: FailedReadTool(), budget: budget)
-    _ = try await read.call(arguments: ComputerAction(operation: .look, app: "fixture.app"))
+    _ = try await read.call(arguments: ComputerAction(action: .get_window_state, app: "fixture.app"))
     #expect(budget.requiresObservation)
     do { try await budget.before("computer_use", observation: false); Issue.record("Compound visual tool must not bypass recovery") }
     catch { #expect(error.localizedDescription.contains("Read current")) }

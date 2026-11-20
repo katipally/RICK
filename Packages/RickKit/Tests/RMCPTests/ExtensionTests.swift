@@ -162,13 +162,13 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
     let registry = MCPRegistry()
     let initial = stdioConfig()
     await registry.configure([initial])
-    let tool = MCPCallTool(registry: registry, budget: .init(), approve: { _ in
+    let approve: ApprovalPrompt = { _ in
         var changed = initial; changed.enabled = false
         await registry.configure([changed])
         return true
-    })
+    }
     do {
-        _ = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"must not run"}"#))
+        _ = try await callMCP(registry: registry, approve: approve, server: "fixture", tool: "echo", arguments: .object(["value": .string("must not run")]), display: "")
         Issue.record("Revoked server must not execute after approval")
     } catch { #expect(error.localizedDescription.contains("disabled") || error.localizedDescription.contains("changed")) }
     await registry.closeAll()
@@ -176,24 +176,17 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
 
 @Test @MainActor func mcpToolDenialAndValidCall() async throws {
     let registry = MCPRegistry(); await registry.configure([stdioConfig()])
-    let denied = MCPCallTool(registry: registry, budget: .init(), approve: { _ in false })
     do {
-        _ = try await denied.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"decline"}"#))
+        _ = try await callMCP(registry: registry, approve: { _ in false }, server: "fixture", tool: "echo", arguments: .object(["value": .string("decline")]), display: "")
         Issue.record("Expected denial")
     } catch { #expect(error.localizedDescription.contains("declined")) }
-    let allowed = MCPCallTool(registry: registry, budget: .init(), approve: { _ in true })
-    #expect(try await allowed.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"approved"}"#)) == "approved")
+    #expect(try await callMCP(registry: registry, approve: { _ in true }, server: "fixture", tool: "echo", arguments: .object(["value": .string("approved")]), display: "") == "approved")
     await registry.closeAll()
 }
 
-@Test @MainActor func aBudgetThatReachesNoServerRefusesFindAndCallEvenWhenApproved() async throws {
-    let registry = MCPRegistry(); await registry.configure([stdioConfig()])
-    let none = MCPCallBudget(servers: [])
-    do { _ = try await MCPCallTool(registry: registry, budget: none, approve: { _ in true }).call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"must not run"}"#)); Issue.record("Expected a refusal") }
+@Test func aBudgetThatReachesNoServerRefusesEvenWhenApproved() async throws {
+    do { try await MCPCallBudget(servers: []).authorize("fixture"); Issue.record("Expected a refusal") }
     catch { #expect(error.localizedDescription.contains("disabled or unavailable")) }
-    do { _ = try await MCPFindTool(registry: registry, budget: none).call(arguments: .init(server: "fixture", query: nil, offset: nil)); Issue.record("Expected a refusal") }
-    catch { #expect(error.localizedDescription.contains("disabled or unavailable")) }
-    await registry.closeAll()
 }
 
 @Test @MainActor func mcpResultIsCappedToTheActiveModelsContext() async throws {
@@ -202,8 +195,7 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
     let big = String(repeating: "r", count: 6_000)
     let json = #"{"value":"\#(big)"}"#
     for (context, expected) in [(2_048, ResultBudget(contextTokens: 2_048).characters), (16_384, 6_000)] {
-        let tool = MCPCallTool(registry: registry, budget: .init(), approve: { _ in true }, results: ResultBudget(contextTokens: context))
-        let text = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: json))
+        let text = try await callMCP(registry: registry, approve: { _ in true }, server: "fixture", tool: "echo", arguments: .object(["value": .string(big)]), display: json, results: ResultBudget(contextTokens: context))
         #expect(text.hasPrefix(String(repeating: "r", count: expected)))
         #expect(text.contains("Result cut") == (expected < 6_000))
     }
@@ -231,47 +223,6 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
     }
     #expect(!answer.isEmpty)
     #expect(await probe.calls == 0)
-}
-
-@Test @MainActor func malformedMCPArgumentsAreRecoverableBeforeApprovalOrDispatch() async throws {
-    let registry = MCPRegistry()
-    await registry.configure([stdioConfig()])
-    var approvals = 0
-    for invalid in ["not JSON", "[]", "null", #""{\"value\":\"text\"}""#, "```json\n{}\n```", String(repeating: " ", count: 8193)] {
-        let budget = MCPCallBudget()
-        for _ in 0..<15 { try await budget.consume() }
-        let tool = MCPCallTool(registry: registry, budget: budget, approve: { _ in approvals += 1; return true })
-        let result = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: invalid))
-        #expect(result.contains("validation_error") && result.contains("No approval or server request was sent"))
-        #expect(await registry.status(of: "fixture") == .configured)
-        do { _ = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: invalid)); Issue.record("Invalid attempts must consume the call budget") }
-        catch { #expect(error.localizedDescription.contains("limit")) }
-    }
-    #expect(approvals == 0)
-    await registry.closeAll()
-}
-
-@MainActor func checkLocalModelUsesMCPBridge() async throws {
-    let root = try tempFolder()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let state = root.appendingPathComponent("mcp-call.json")
-    var config = stdioConfig(); config.env["RICK_MCP_STATE_FILE"] = state.path
-    let registry = MCPRegistry(); await registry.configure([config])
-    let budget = MCPCallBudget()
-    let tools: [any Tool] = [MCPFindTool(registry: registry, budget: budget),
-        MCPCallTool(registry: registry, budget: budget, approve: { _ in true })]
-    do {
-        var answer = ""
-        for try await event in FoundationChatModel(tools: tools).stream(ModelRequest(
-            system: "Use find_mcp_tools to discover fixture server tools. Then call its echo tool with value RICK-MCP-1982 using call_mcp_tool. Report the returned value.",
-            messages: [.user("Use the fixture MCP echo tool with value RICK-MCP-1982 and tell me its result.")], maxTokens: 768)) {
-            if case .textSnapshot(let text) = event { answer = text }
-        }
-        let data = try Data(contentsOf: state)
-        #expect(try JSONDecoder().decode(JSONValue.self, from: data)["value"]?.string == "RICK-MCP-1982", "Arguments actually sent: \(String(decoding: data, as: UTF8.self))")
-        #expect(answer.contains("RICK-MCP-1982"))
-        await registry.closeAll()
-    } catch { await registry.closeAll(); throw error }
 }
 
 @Test func mcpFileRoundTripsServersAndAcceptsAnEmptyDocument() throws {

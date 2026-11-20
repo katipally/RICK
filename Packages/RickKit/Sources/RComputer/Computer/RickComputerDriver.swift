@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import RChat
@@ -17,8 +18,14 @@ struct ComputerHost: Sendable {
     /// A screenshot of a window, given its id and the longest side wanted (nil for the default, 0 for native).
     var capture: @Sendable (Int, Int?) async throws -> WindowShot = { try await WindowCapture.capture(windowID: $0, maxEdge: $1) }
 
+    /// The bundle id of an app.
+    var bundleID: @Sendable (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+
     /// Rick's own Accessibility and Screen Recording grants.
     var permissions: @Sendable () -> ComputerPermissions = { .current }
+
+    /// Opens a URL in the app that handles its scheme, for a launch that names no installed app.
+    var openURL: @Sendable (URL) async throws -> LaunchedApp = { try await AppLauncher.openWithHandler($0) }
 
     static let live = ComputerHost()
 }
@@ -30,25 +37,32 @@ struct ComputerHost: Sendable {
 /// threads through `bounded` and never hold the actor, the main actor or the cooperative pool.
 actor RickComputerDriver: DesktopDriverCalling {
     static let allowed: Set<String> = ["health_report", "check_permissions", "list_windows", "get_window_state", "launch_app",
-        "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "verify_state", "end_session", "page",
-        "get_browser_state", "browser_prepare", "browser_click", "browser_navigate"]
+        "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "set_window", "verify_state", "end_session", "page",
+        "get_browser_state", "browser_prepare", "browser_click", "browser_navigate", "prepare_target"]
 
     /// The calls that act on an app, as opposed to reading it.
-    private static let acts: Set<String> = ["click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag"]
+    private static let acts: Set<String> = ["click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag", "move_cursor"]
+
+    /// An act that names window pixels and no element: the gestures that need a screenshot to aim from.
+    private static func isPixelGesture(_ name: String, _ args: ComputerArguments) -> Bool {
+        acts.contains(name) && args.string("element_token") == nil && (args.double("x") != nil || args.double("from_x") != nil)
+    }
 
     let ax: any ComputerAX
     nonisolated let input: any RickComputerInput
     nonisolated let dom: any RickWindowDOM
     let host: ComputerHost
     nonisolated let keyFocus: any KeyFocusGuarding
+    /// Set for a model that cannot read screenshots: a gesture aimed at window pixels is refused, since it could only be aimed blind.
+    nonisolated let noVision: Bool
     var store = ComputerSessionStore()
     private var closed = false
     /// Whether this session paused the chat turn, which the end of the session lets go: unlike a delegated task, no later run would lift it.
     private var heldChat = false
 
     init(ax: any ComputerAX = SystemComputerAX(), input: any RickComputerInput = UnavailableComputerInput(), dom: any RickWindowDOM = UnavailableWindowDOM(),
-         host: ComputerHost = .live, keyFocus: any KeyFocusGuarding = NoKeyFocusGuard()) {
-        self.ax = ax; self.input = input; self.dom = dom; self.host = host; self.keyFocus = keyFocus
+         host: ComputerHost = .live, keyFocus: any KeyFocusGuarding = NoKeyFocusGuard(), noVision: Bool = false) {
+        self.ax = ax; self.input = input; self.dom = dom; self.host = host; self.keyFocus = keyFocus; self.noVision = noVision
     }
 
     func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
@@ -60,7 +74,6 @@ actor RickComputerDriver: DesktopDriverCalling {
         let reply: JSONValue
         do { reply = try await dispatch(name, args) }
         catch let refusal as ComputerRefusal { reply = refusal.reply }
-        if Self.acts.contains(name), reply["structuredContent"]?["delivery"]?["mode"]?.string == "background" { await input.backgroundActDone() }
         // The person's own hands are on the controls: a delegated task or the chat turn holds still instead of fighting them, and its next call waits for the hand-back.
         guard ComputerRefusal(reply: reply).tookOver, case let task = TaskControl.shared.holdKey(TaskControl.task), TaskControl.shared.pause(task, .hand) else { return reply }
         heldChat = heldChat || task == TaskControl.chat
@@ -88,6 +101,9 @@ actor RickComputerDriver: DesktopDriverCalling {
     }
 
     private func dispatch(_ name: String, _ args: ComputerArguments) async throws -> JSONValue {
+        if noVision, Self.isPixelGesture(name, args) {
+            throw ComputerRefusal("no_vision", "This model cannot read screenshots, so it cannot aim at window pixels.", next: "get_window_state, then act on an element_token")
+        }
         switch name {
         case "end_session":
             store.end(args.session)
@@ -102,11 +118,17 @@ actor RickComputerDriver: DesktopDriverCalling {
         case "set_value": return try await setValue(args)
         case "type_text": return try await typeText(args)
         case "invoke_menu": return try await invokeMenu(args)
-        case "press_key": return try await input.pressKey(try request(name, args))
+        case "press_key":
+            let call = try request(name, args)
+            return try await sendingChord((args.strings("modifiers") ?? []) + [args.string("key") ?? ""], args, call) { try await input.pressKey(call) }
         case "hotkey":
             if let reply = try await selectAllText(args) { return reply }
-            return try await input.hotkey(try request(name, args))
+            let call = try request(name, args)
+            return try await sendingChord(args.strings("keys") ?? [], args, call) { try await input.hotkey(call) }
+        case "set_window": return try await setWindow(args)
+        case "prepare_target": return try await prepareTarget(args)
         case "scroll":
+            if let reply = try await stepElement(args) { return reply }
             if let reply = try await revealElement(args) { return reply }
             return try await input.scroll(try request(name, args))
         case "drag": return try await input.drag(try request(name, args))
@@ -123,13 +145,16 @@ actor RickComputerDriver: DesktopDriverCalling {
     /// Resolves the call's `element_token` and `capture_id` against this session, so a hook only ever sees a live target.
     /// Throws a refusal for a stale token or an unknown capture.
     func request(_ tool: String, _ args: ComputerArguments) throws -> ComputerInputRequest {
-        var resolved: ResolvedElement?
-        if let token = args.string("element_token") {
-            switch store.resolve(token: token, session: args.session, pid: args.pid, window: args.int("window_id")) {
-            case .element(let hit): resolved = hit
+        // A drag may end on an element of another window or app, so only the element acted on is held to this call's window.
+        func resolve(_ key: String) throws -> ResolvedElement? {
+            guard let token = args.string(key) else { return nil }
+            let scoped = key == "element_token"
+            switch store.resolve(token: token, session: args.session, pid: scoped ? args.pid : nil, window: scoped ? args.int("window_id") : nil) {
+            case .element(let hit): return hit
             case .refused(let reply): throw ComputerRefusal(reply: reply)
             }
         }
+        let resolved = try resolve("element_token"), end = try resolve("end_element_token")
         var capture: ComputerCapture?
         if let id = args.string("capture_id") {
             guard let known = store.capture(id, session: args.session) else {
@@ -141,7 +166,7 @@ actor RickComputerDriver: DesktopDriverCalling {
         if let pid = args.pid ?? resolved?.snapshot.pid ?? capture?.pid {
             target = ComputerInputTarget(pid: pid, windowID: args.int("window_id") ?? resolved?.snapshot.windowID ?? capture?.windowID, resolved: resolved, capture: capture)
         }
-        return ComputerInputRequest(tool: tool, arguments: args, session: args.session, target: target)
+        return ComputerInputRequest(tool: tool, arguments: args, session: args.session, target: target, end: end)
     }
 }
 
@@ -152,9 +177,10 @@ extension RickComputerDriver {
         return hit.frame
     }
 
-    /// The in-process driver with every route filled: pid-addressed input, DevTools for Rick's own browser, and key-focus protection.
-    /// `cursor` is Rick's overlay cursor (`OverlayComputerCursor`, which is also its `motion`); without one nothing is drawn but every action still lands.
-    static func native(cursor: any ComputerCursor = NoComputerCursor(), motion: (any ComputerMotion)? = nil, realPointer: @escaping @Sendable () async -> Bool = { ComputerPointerSetting.enabled() }) -> RickComputerDriver {
-        RickComputerDriver(input: NativeComputerInput(cursor: cursor, realPointer: realPointer, motion: motion), dom: NativeWindowDOM(), keyFocus: KeyFocusGuard.shared)
+    /// The in-process driver with every route filled: real input, DevTools for Rick's own browser, and key-focus protection.
+    /// `cursor` is Rick's overlay cursor (`OverlayComputerCursor`); without one nothing is drawn but every action still lands.
+    static func native(cursor: any ComputerCursor = NoComputerCursor(), realPointer: @escaping @Sendable () async -> Bool = { ComputerPointerSetting.enabled() },
+                       noVision: Bool = false) -> RickComputerDriver {
+        RickComputerDriver(input: NativeComputerInput(cursor: cursor, realPointer: realPointer), dom: NativeWindowDOM(), keyFocus: KeyFocusGuard.shared, noVision: noVision)
     }
 }

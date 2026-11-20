@@ -63,6 +63,15 @@ public struct RememberedPermission: Identifiable, Equatable, Sendable {
     }
 }
 
+extension RememberedPermission {
+    /// Whether this saved key names `request`. A shorter key covers more: `files` every files action, `files.trash` any risk and scope, `files.trash#destructive` any scope.
+    /// A key with a scope but no risk is a reversible write's own full key, so it names only that.
+    func names(_ request: ApprovalRequest) -> Bool {
+        guard tool == request.tool, action.isEmpty || action == request.action, scope == nil || scope == request.scope else { return false }
+        return risk.map { $0 == request.badge } ?? (scope == nil || request.badge == .reversibleWrite)
+    }
+}
+
 /// Limits what "Always allow" covers for an approval asked through a closure that carries only a message, such as one app or one MCP server.
 /// The asker sets it around the call, and `Approver.approval` reads it.
 /// The one-time question that every caller of one `Approver` shares, so parallel calls, chats and tasks raise a single card. `id` tells a question from the one that replaced it.
@@ -338,7 +347,7 @@ public final class Approver {
     /// The session pass covers every card but an `alwaysAsk` one and an ask-every-time one that edits Rick itself.
     private func passCovers(_ request: ApprovalRequest) -> Bool { sessionPass == .granted && !request.alwaysAsk && !(request.askEveryTime && Self.selfConfigTools.contains(request.tool)) }
 
-    private func isNeverAllowed(_ request: ApprovalRequest) -> Bool { !request.askEveryTime && settings.value.neverAllow.contains(request.key) }
+    private func isNeverAllowed(_ request: ApprovalRequest) -> Bool { !request.askEveryTime && settings.value.neverAllow.contains { RememberedPermission(key: $0).names(request) } }
 
     private func allowsWithoutCard(_ request: ApprovalRequest, unattended: Bool) -> Bool {
         !isNeverAllowed(request) && !request.alwaysAsk && ((request.risk == .reversibleWrite && request.inWorkspace) || isAuto(request) || (!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) || grantAllows(request))
@@ -411,6 +420,7 @@ public final class Approver {
             }
             throw ChatError.declined("No one is here to answer, because this run is unattended, so it was declined. Nothing was changed. Do not retry unless asked.")
         }
+        RickLog.info("Approval \(id) is waiting for \(request.key) from \(request.caller) and expires in \(timeout.components.seconds) s")
         let clock = TurnClock.current
         clock?.pause()
         var announced: Task<Void, Never>?
@@ -474,12 +484,12 @@ public final class Approver {
 
     private func noted(_ request: ApprovalRequest) -> Surface { sessionPass == .granted ? .sessionPass : tagged("policy", request) }
 
-    /// Closes the audit trail of an allowed action. A failure here is logged: the action already happened, and the `decided` row stands.
-    public func finish(_ authorization: Authorization, error: String?, undo: String?) async {
+    /// Closes the audit trail of an allowed action. `result` says what happened in place of `ok` or the error, for an action whose outcome is a verdict. A failure here is logged: the action already happened, and the `decided` row stands.
+    public func finish(_ authorization: Authorization, error: String?, undo: String?, result: String? = nil) async {
         guard let audit, authorization.ref != nil else { return }
         var row = Self.row(authorization.request, .allowed, by: noted(authorization.request))
         row.phase = .finished; row.ref = authorization.ref; row.undo = undo
-        row.result = error.map { "error: " + String($0.prefix(200)) } ?? "ok"
+        row.result = result.map { String($0.prefix(200)) } ?? error.map { "error: " + String($0.prefix(200)) } ?? "ok"
         do { try await audit.append(row) } catch { RickLog.fault("Audit could not record the result of \(authorization.request.key): \(error.localizedDescription)") }
     }
 
@@ -510,9 +520,10 @@ public final class Approver {
         }
     }
 
-    /// For decisions that stop the action anyway, so a failed write changes nothing.
+    /// For decisions that stop the action anyway, so a failed write changes nothing for the action. The missing row is logged.
     func log(_ request: ApprovalRequest, _ decision: AuditEntry.Decision, by surface: Surface) async {
-        do { _ = try await record(request, decision, by: surface) } catch {}
+        do { _ = try await record(request, decision, by: surface) }
+        catch { RickLog.fault("The \(decision) of \(request.key) is missing from the audit log. The action was stopped anyway: \(error.localizedDescription)") }
     }
 
     /// Written before the action runs, so a crash inside it is never rerun. Fails closed like the audit log.
@@ -531,7 +542,10 @@ public final class Approver {
 
     /// `status` moves a task that is working to `needsApproval` while an approval is open, and back to `running` when none is left.
     private func emit(_ request: ApprovalRequest, _ event: RickEvent, status: TaskStatus? = nil) async {
-        guard let id = request.taskID, let tasks else { return }
+        guard let id = request.taskID, let tasks else {
+            RickLog.info("An approval event for \(request.key) has no task to go to (\(request.taskID == nil ? "no task id" : "no task store")). The card is still listed by `rick approvals`.")
+            return
+        }
         do {
             _ = try await tasks.update(id) { record in
                 guard let status, record.status.isWorking, record.status != status else { return [event] }
@@ -540,6 +554,6 @@ public final class Approver {
             }
             // A helper's card is also shown on the task the person follows, since the CLI and the eval runner subscribe to that one only.
             if let parent = request.parentTaskID, parent != id { _ = try await tasks.update(parent) { _ in [event] } }
-        } catch { RickLog.error("Could not publish an approval event: \(error.localizedDescription)") }
+        } catch { RickLog.error("Could not publish an approval event for \(request.key): \(error.localizedDescription). The card is still listed by `rick approvals`.") }
     }
 }

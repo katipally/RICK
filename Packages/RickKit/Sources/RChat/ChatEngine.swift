@@ -74,8 +74,8 @@ public struct ChatEngine: Sendable {
                                 mapped = .toolFinished(name: names.removeValue(forKey: id) ?? "", id: id, status: status, result: result, ms: Int((duration * 1000).rounded()))
                             }
                             coalescer.flush { continuation.yield(mapped) }
-                        case .toolDetail(let id, let name, let arguments, let result):
-                            coalescer.flush { continuation.yield(.toolDetail(id: id, name: name, arguments: arguments, result: result)) }
+                        case .toolDetail(let id, let name, let arguments, let result, let status):
+                            coalescer.flush { continuation.yield(.toolDetail(id: id, name: name, arguments: arguments, result: result, status: status)) }
                         case .recorded(let entry):
                             recording.withLock { $0[$0.count - 1]?.append(entry) }
                         case .unrecorded:
@@ -97,10 +97,13 @@ public struct ChatEngine: Sendable {
                         case .retrying(let attempt, let delay, let reason):
                             coalescer.flush()
                             continuation.yield(.retrying(attempt: attempt, delaySeconds: Int(delay.components.seconds), reason: reason))
-                        case .turnStats(let rounds, let reached):
+                        case .outcome(let outcome):
+                            coalescer.flush()
+                            continuation.yield(outcome.event)
+                        case .turnStats(let rounds, let reached, let usage):
                             limit = reached
                             coalescer.flush()
-                            continuation.yield(.turnStats(rounds: rounds, limit: reached))
+                            continuation.yield(.turnStats(rounds: rounds, limit: reached, usage: usage))
                         case .stop(let reason):
                             completed = true
                             thinking.flush()
@@ -178,6 +181,30 @@ final class SnapshotCoalescer: Sendable {
                 deliver(text)
             }
             emit()
+        }
+    }
+}
+
+extension TurnOutcome {
+    public init(_ kind: OutcomeKind, _ detail: String?) {
+        self = switch kind {
+        case .done: .done
+        case .couldNot: .couldNot(detail ?? "")
+        case .needsUser: .needsUser(detail ?? "")
+        case .unknown: .unknown
+        case .empty: .empty
+        case .truncated: .truncated
+        }
+    }
+
+    var event: RickEvent {
+        switch self {
+        case .done: .outcome(kind: .done)
+        case .couldNot(let reason): .outcome(kind: .couldNot, detail: reason)
+        case .needsUser(let question): .outcome(kind: .needsUser, detail: question)
+        case .unknown: .outcome(kind: .unknown)
+        case .empty: .outcome(kind: .empty)
+        case .truncated: .outcome(kind: .truncated)
         }
     }
 }

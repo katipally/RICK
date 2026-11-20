@@ -51,25 +51,13 @@ private final class AnthropicStub: URLProtocol, @unchecked Sendable {
     }
 }
 
-/// Anthropic's prompt cache reads a request only as far as it matches the bytes of an earlier one, so a past turn must be sent as it was sent live, less the lines that name its moment: the time and the front app go from the message they rode once a later turn exists.
+/// Anthropic's prompt cache reads a request only as far as it matches the bytes of an earlier one, so a past turn must be sent exactly as it was sent live, context included.
 @MainActor
 final class PromptCacheTests: XCTestCase {
     private func stripped(_ value: Any) -> Any {
         switch value {
         case let object as [String: Any]: object.filter { $0.key != "cache_control" }.mapValues(stripped)
         case let list as [Any]: list.map(stripped)
-        default: value
-        }
-    }
-
-    /// What a later turn replays of a message: its context without the lines that describe one moment, which only the turn that held them sends.
-    private func replayed(_ value: Any) -> Any {
-        switch value {
-        case let object as [String: Any]: object.mapValues(replayed)
-        case let list as [Any]: list.map(replayed)
-        case let text as String where text.contains("<rick_context>"):
-            text.split(separator: "\n", omittingEmptySubsequences: false).filter { line in !["Now: ", "Front app now:", "App used before Rick", RickCore.glanceNote].contains { line.hasPrefix($0) } }
-                .joined(separator: "\n").replacingOccurrences(of: "<rick_context>\n</rick_context>", with: "")
         default: value
         }
     }
@@ -95,12 +83,12 @@ final class PromptCacheTests: XCTestCase {
     func testAGreetingAttachesNoPictureOrFrontLineButAWindowQuestionDoes() async throws {
         let (core, root) = try TurnKitTests.makeCore()
         defer { try? FileManager.default.removeItem(at: root); AnthropicStub.reset() }
-        try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
         defer { try? core.disconnect(.anthropic) }
         URLProtocol.registerClass(AnthropicStub.self)
         defer { URLProtocol.unregisterClass(AnthropicStub.self) }
         try core.connect(.anthropic, key: "sk-ant-test-\(UUID().uuidString)")
-        try core.setModelChain([ChainEntry(route: .cloud(.anthropic))])
+        try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
+        try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
         for source in [TurnSource.voice, .notch] {
             for (words, reads) in [("hi", false), ("what is in this window", true)] {
                 var job = TurnJob(taskID: nil, source: source, prompt: words, userWords: words)
@@ -111,6 +99,8 @@ final class PromptCacheTests: XCTestCase {
                 XCTAssertEqual(pictured, reads, "\(source) \(words): picture")
                 XCTAssertEqual(prepared.context.contains("Front app now"), reads, "\(source) \(words): front line")
                 XCTAssertEqual(prepared.request.turnContext.contains(RickCore.glanceNote), reads, "\(source) \(words): picture note")
+                XCTAssertEqual(prepared.request.turnContext.contains(RickCore.dictatedNote), source == .voice, "\(source) \(words): dictation note")
+                XCTAssertFalse(prepared.request.system.contains(RickCore.dictatedNote), "the system text never carries it")
             }
         }
     }
@@ -118,13 +108,13 @@ final class PromptCacheTests: XCTestCase {
     private func run(reload: Bool = false, odd: Bool = false, voice: Bool = false) async throws {
         let (core, root) = try TurnKitTests.makeCore()
         defer { try? FileManager.default.removeItem(at: root); AnthropicStub.reset() }
-        try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
         defer { try? core.disconnect(.anthropic) }
         URLProtocol.registerClass(AnthropicStub.self)
         defer { URLProtocol.unregisterClass(AnthropicStub.self) }
         AnthropicStub.reset()
         try core.connect(.anthropic, key: "sk-ant-test-\(UUID().uuidString)")
-        try core.setModelChain([ChainEntry(route: .cloud(.anthropic))])
+        try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
+        try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
         core.runner.attach(SessionManager(database: core.database))
         for fact in ["The user drinks green tea.", "The user cat is named Pixel.", "The user lives in Lisbon."] { _ = try await core.toolSystem.memory?.remember(fact, source: "remember " + fact) }
 
@@ -152,7 +142,7 @@ final class PromptCacheTests: XCTestCase {
             let live = try XCTUnwrap(sent[turn - 1]["messages"] as? [[String: Any]]), next = try XCTUnwrap(sent[turn]["messages"] as? [[String: Any]])
             // A reloaded chat has lost the glance picture, which is only ever held in memory, so the message that carried it may differ.
             let lost = reload && voice && turn >= 2
-            if !lost { XCTAssertEqual(try bytes(Array(next.prefix(live.count))), try bytes(replayed(live)), "turn \(turn + 1) sends the previous turn differently from how it was sent") }
+            if !lost { XCTAssertEqual(try bytes(Array(next.prefix(live.count))), try bytes(live), "turn \(turn + 1) sends the previous turn differently from how it was sent") }
             let hour = next.indices.filter { index in (next[index]["content"] as? [[String: Any]])?.contains { ($0["cache_control"] as? [String: String])?["ttl"] == "1h" } == true }
             if !lost { XCTAssertEqual(hour, [live.count - 1], "the 1h mark belongs on the block the previous request ended on, which the cache already holds") }
             XCTAssertEqual(try bytes(sent[turn]["system"] as Any), try bytes(sent[turn - 1]["system"] as Any))
@@ -165,12 +155,11 @@ final class PromptCacheTests: XCTestCase {
             let last = try XCTUnwrap((request["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
             return last.compactMap { $0["text"] as? String }.joined(separator: "\n")
         }
-        let rules = RickCore.ruleText([.board, .computer], window: 200_000)
         let (first, second) = (try added(sent[0]), try added(sent[1]))
-        XCTAssertTrue(try bytes(sent[0]["system"] as Any).contains("Computer use method."), "the large window's prompt holds the computer method")
+        XCTAssertTrue(try bytes(sent[0]["system"] as Any).contains("Routing:"), "the prompt holds the routing rules")
         XCTAssertTrue(first.contains("Front app now: Mail.") && !second.contains("Front app now"), "the front app is sent when it first appears and not again while it stays")
-        XCTAssertFalse(second.contains("Computer use method") || second.contains("A board panel"), "rules the prompt holds are not in the message")
+        XCTAssertFalse(second.contains("Routing:") || second.contains("A board panel"), "rules the prompt holds are not in the message")
         XCTAssertLessThanOrEqual(second.count, first.count + "what tea do I drink".count, "a message's context does not grow after the first")
-        XCTAssertLessThan(second.count, rules.count / 4, "a trivial turn adds far less than the rules it used to carry")
+        XCTAssertLessThan(second.count, SystemPrompt.stable.count / 4, "a trivial turn adds far less than the rules the prompt holds")
     }
 }

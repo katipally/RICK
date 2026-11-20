@@ -61,3 +61,30 @@ import Testing
     try await sessions.scrubMemory(factID: "any")
     #expect(await sessions.memoryBlock(for: segment) == nil, "a forgotten fact must not come back from a stored block")
 }
+
+@Test func aReplysScreenshotsAreStoredAsFilesAndLoadBackAsTheSameBytesOrTheReplayIsDropped() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("replay-pictures-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sessions = SessionManager(database: try RickDatabase.inMemory(), attachments: AttachmentStore(directory: directory))
+    let segment = try await sessions.beginUserTurn().segmentID
+    _ = try await sessions.append(role: .user, content: [.text("look")], status: .complete, to: segment)
+    let picture = ImageSource(mediaType: "image/png", base64Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+    let kept = try #require(Replay(entries: [.calls([Replay.Call(id: "c", name: "computer", arguments: "{}")]), .output(id: "c", tool: "computer", text: "shot", failed: true, pictures: [picture]), .response("Done.")]))
+    var reply = Reply(text: "Done.")
+    reply.attach(kept)
+    let id = try await sessions.append(role: .assistant, content: [], status: .streaming, to: segment)
+    try await sessions.updateStatus(messageID: id, status: .complete, content: reply.blocks)
+
+    let stored = await sessions.messages(inSegment: segment)
+    let row = try #require(stored.last?.content.compactMap { if case .replay(let replay) = $0 { replay } else { nil } }.first)
+    #expect(row.pictures.count == 1 && row.pictures[0].file != nil && row.pictures[0].base64Data.isEmpty, "The row names a file instead of holding the base64")
+
+    let loaded = try #require(await sessions.modelTranscript(from: stored).last?.content.compactMap { if case .replay(let replay) = $0 { replay } else { nil } }.first)
+    #expect(loaded.pictures.map(\.base64Data) == [picture.base64Data] && loaded.pictures.map(\.mediaType) == ["image/png"])
+    guard case .output(_, _, _, let failed, _) = loaded.entries[1] else { Issue.record("Expected the result"); return }
+    #expect(failed == true, "The failure flag is kept")
+
+    try FileManager.default.removeItem(at: directory)
+    let degraded = try #require(await sessions.modelTranscript(from: stored).last)
+    #expect(!degraded.content.contains { if case .replay = $0 { true } else { false } } && degraded.plainText == "Done.", "A reply whose picture is gone replays from its text")
+}

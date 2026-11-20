@@ -24,14 +24,15 @@ private final class QuietProbe: Tool, @unchecked Sendable {
     func call(arguments: CloudQuery) async throws -> String { "done" }
 }
 
-private func route(key: String, session: URLSession, local: DeferredBackend, tools: [any Tool] = []) async throws -> (RoutedChatModel, Keychain) {
+private let selectedClaude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
+
+private func route(key: String, session: URLSession, local: DeferredBackend, tools: [any Tool] = [], selection: SelectedModel? = selectedClaude, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 }) async throws -> (RoutedChatModel, Keychain) {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "anthropic")
-    var router = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
+    var router = ModelRouter(selection: selection, consent: ConsentLedger([.anthropic]), keychain: keychain, session: session)
     router.online = { true }; router.pccReady = { false }
-    let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
-    let made = await RoutedChatModel.make(plan: plan, router: router, local: local) { FoundationChatModel(backend: $0, tools: tools, trace: ToolTrace()) }
-    return (made.model, keychain)
+    let made = await RoutedChatModel.make(router: router, local: local, adapt: adapt) { FoundationChatModel(backend: $0, tools: tools, trace: ToolTrace()) }
+    return (made, keychain)
 }
 
 private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent], error: Error?) {
@@ -41,7 +42,7 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     return (events, nil)
 }
 
-@Test func aCloudAnswerNeverLoadsTheLocalModelAndIsRecordedAsTheCloudOne() async throws {
+@Test func aCloudAnswerNeverLoadsTheLocalModelAndIsRecordedAsTheSelectedOne() async throws {
     let key = freshKey(), activations = Activations(), local = EchoModel()
     let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: claudeText("Cloud says hi.")) }
     let (model, keychain) = try await route(key: key, session: session, local: activations.deferred(local))
@@ -50,22 +51,20 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     await model.finished()
     #expect(result.error == nil && result.events.contains { $0 == .textSnapshot("Cloud says hi.") })
     #expect(activations.value == 0 && local.log.count == 0)
-    #expect(model.answeredBy == .cloud(.anthropic) && model.recordedAnswer?.provider == "anthropic" && model.recordedAnswer?.model == CloudProvider.anthropic.defaultModel)
+    #expect(result.events.contains { $0 == .answered(model: "claude-sonnet-5-5", provider: "anthropic") })
 }
 
-@Test func aFallbackLoadsTheLocalModelOnceAndIsRecordedAsTheLocalOne() async throws {
+@Test func aRejectedKeyFailsTheTurnAndNothingElseAnswers() async throws {
     let key = freshKey(), activations = Activations(), local = EchoModel()
     let session = StubCloud.session(key: key) { _, _ in claudeError(401, "authentication_error", "invalid x-api-key") }
     let (model, keychain) = try await route(key: key, session: session, local: activations.deferred(local))
     defer { try? keychain.delete("anthropic") }
-    #expect(model.answeredBy == nil)
     let result = await drain(model)
     await model.finished()
-    #expect(result.error == nil && activations.value == 1 && local.log.count == 1)
-    #expect(model.answeredBy == .local && model.recordedAnswer == nil)
+    #expect(result.error != nil && activations.value == 0 && local.log.count == 0)
 }
 
-@Test func aToolThatLeavesNoTraceStillStopsAFallbackReplay() async throws {
+@Test func aFailureAfterAToolWithNoTraceIsNotReplayed() async throws {
     let key = freshKey(), seen = Seen(), activations = Activations(), local = EchoModel()
     let session = StubCloud.session(key: key) { request, body in
         seen.add(request, body)
@@ -75,63 +74,23 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     defer { try? keychain.delete("anthropic") }
     let result = await drain(model)
     #expect(seen.count == 2 && result.error != nil && activations.value == 0 && local.log.count == 0)
-    #expect(model.answeredBy == .cloud(.anthropic))
 }
 
-@Test func aFirstRoundFailureWithToolsOnOfferStillFallsBack() async throws {
-    let key = freshKey(), activations = Activations(), local = EchoModel()
-    let session = StubCloud.session(key: key) { _, _ in claudeError(401, "authentication_error", "invalid x-api-key") }
-    let (model, keychain) = try await route(key: key, session: session, local: activations.deferred(local), tools: [QuietProbe()])
+@Test func noModelSelectedFailsEveryTurnWithTheTypedFailure() async throws {
+    let activations = Activations()
+    let (model, keychain) = try await route(key: freshKey(), session: StubCloud.session(key: "") { _, _ in claudeError(500, "api_error", "never sent") }, local: activations.deferred(EchoModel()), selection: nil)
     defer { try? keychain.delete("anthropic") }
     let result = await drain(model)
-    #expect(result.error == nil && local.log.count == 1)
+    #expect(result.error?.localizedDescription == ModelFailure.noModelSelected.message && ModelFailure.reported(matching: ModelFailure.noModelSelected.message)?.kind == .noModelSelected && activations.value == 0)
 }
 
-private final class Landings: Sendable {
-    private let adapted = OSAllocatedUnfairLock(initialState: [Int]())
-    private let built = OSAllocatedUnfairLock(initialState: [Int]())
-    private let families = OSAllocatedUnfairLock(initialState: [Bool]())
-    func adapt(_ window: Int, enforces: Bool) { adapted.withLock { $0.append(window) }; families.withLock { $0.append(enforces) } }
-    var adaptedFamilies: [Bool] { families.withLock { $0 } }
-    func build(_ window: Int) { built.withLock { $0.append(window) } }
-    var adaptedWindows: [Int] { adapted.withLock { $0 } }
-    var builtWindows: [Int] { built.withLock { $0 } }
-}
-
-private func routeRecording(_ landings: Landings, key: String, session: URLSession, local: DeferredBackend) async throws -> (RoutedChatModel, Keychain) {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
-    try keychain.save(key, for: "anthropic")
-    var router = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
-    router.online = { true }; router.pccReady = { false }
-    let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
-    let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: { window, enforces, request in
-        landings.adapt(window, enforces: enforces)
-        var shaped = request
-        shaped.system = "sized for \(window)"
-        return shaped
-    }, build: { backend in landings.build(backend.contextSize); return FoundationChatModel(backend: backend, tools: [], trace: ToolTrace()) })
-    return (made.model, keychain)
-}
-
-@Test func aFallbackIsShapedForTheWindowItLandsOnNotTheOneThatFailed() async throws {
-    let key = freshKey(), landings = Landings(), activations = Activations()
-    let session = StubCloud.session(key: key) { _, _ in claudeError(401, "authentication_error", "invalid x-api-key") }
-    let (model, keychain) = try await routeRecording(landings, key: key, session: session, local: activations.deferred(EchoModel()))
-    defer { try? keychain.delete("anthropic") }
-    let result = await drain(model)
-    #expect(result.error == nil)
-    #expect(landings.adaptedWindows == [ModelRouter.cloudContextTokens, 8_192])
-    #expect(landings.adaptedFamilies == [false, true], "Claude is told nothing extra about acting, the on-device fallback is")
-    #expect(landings.builtWindows == [ModelRouter.cloudContextTokens, 8_192])
-}
-
-@Test func aCloudAnswerIsShapedOnlyForTheCloudWindow() async throws {
-    let key = freshKey(), landings = Landings(), activations = Activations()
+@Test func theRequestIsShapedForTheWindowOfTheSelectedModelOnly() async throws {
+    let key = freshKey(), activations = Activations(), windows = OSAllocatedUnfairLock(initialState: [Int]())
     let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: claudeText("Cloud says hi.")) }
-    let (model, keychain) = try await routeRecording(landings, key: key, session: session, local: activations.deferred(EchoModel()))
+    let (model, keychain) = try await route(key: key, session: session, local: activations.deferred(EchoModel()), adapt: { window, request in windows.withLock { $0.append(window) }; return request })
     defer { try? keychain.delete("anthropic") }
     _ = await drain(model)
-    #expect(landings.adaptedWindows == [ModelRouter.cloudContextTokens] && landings.builtWindows == [ModelRouter.cloudContextTokens] && activations.value == 0)
+    #expect(windows.withLock { $0 } == [ModelRouter.cloudContextTokens] && activations.value == 0)
 }
 
 // MARK: Thinking blocks bound to another conversation
@@ -252,26 +211,18 @@ private func size(of image: WireImage) throws -> (width: Int, height: Int, bytes
     #expect(ImageLimits.google(images: 0).bytes == 14_000_000 && ImageLimits.google(images: 1_000_000).bytes == 14)
 }
 
-@Test func theRecordedModelNamesWhatARemoteTargetIsAndNothingForTheLocalOne() {
-    let router = ModelRouter(preference: .auto, consent: ConsentLedger(), health: RouteHealth(), models: ["anthropic": "claude-haiku-5-5"], hasKey: { _ in false })
-    #expect(router.recorded(.cloud(.anthropic))?.model == "claude-haiku-5-5" && router.recorded(.cloud(.anthropic))?.provider == "anthropic")
-    #expect(router.recorded(.cloud(.google))?.model == CloudProvider.google.defaultModel)
-    #expect(router.recorded(.pcc)?.provider == "apple-pcc" && router.recorded(.local) == nil)
-}
-
-@Test func theToolListIsSizedForTheWindowOfTheFirstTarget() async {
-    let router = ModelRouter(preference: .local, consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
-    #expect(await router.window(of: .local, local: 4_096) == 4_096)
-    #expect(await router.window(of: .cloud(.anthropic), local: 4_096) == ModelRouter.cloudContextTokens)
+@Test func theRecordedModelNamesWhatTheSelectionIs() {
+    func router(_ selection: SelectedModel?) -> ModelRouter { ModelRouter(selection: selection, consent: ConsentLedger(), hasKey: { _ in false }) }
+    #expect(router(.cloud(.anthropic, id: "claude-haiku-5-5")).recorded?.model == "claude-haiku-5-5" && router(.cloud(.anthropic, id: "claude-haiku-5-5")).recorded?.provider == "anthropic")
+    #expect(router(.pcc).recorded?.provider == "apple-pcc" && router(.apple).recorded?.provider == "apple-local" && router(nil).recorded == nil)
 }
 
 @Test func privateCloudComputeIsUnavailableWithoutItsEntitlement() async {
     guard !ModelRouter.pccEntitled else { return }
-    var router = ModelRouter(chain: [ChainEntry(route: .pcc), ChainEntry(route: .local)], consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
+    var router = ModelRouter(selection: .pcc, consent: ConsentLedger(), hasKey: { _ in false })
     router.online = { true }
     #expect(!router.pccReady())
     #expect(ModelRouter.pccNote.contains("entitlement"))
-    #expect(await router.window(of: .pcc, local: 4_096) == 4_096)
-    let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
-    #expect(plan.targets == [.local] && plan.notice.contains("not available on this Mac"))
+    #expect(await router.capabilities(local: 4_096, localSeesImages: false)?.window == 4_096)
+    #expect(router.blocker()?.kind == .notReady)
 }

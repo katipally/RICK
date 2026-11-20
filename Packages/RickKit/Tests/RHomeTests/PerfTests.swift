@@ -40,7 +40,7 @@ import Testing
 }
 
 @Test func theCatalogHasUniqueNames() {
-    let names = [Perf.Span.launchTotal, .launchHomePrepare, .launchMigrate, .launchCoreLoad, .launchPrefetchModels, .launchSources, .launchMeetings, .turnPrep, .turnFront, .turnKit, .turnRoute, .turnPrompt, .turnDefer, .turnCatalog, .turnEstimate, .modelPlan, .toolCall, .computerAX, .computerCapture, .computerOCR, .dbStatement, .configLock, .mcpStart, .uiMarkdown, .uiFlush, .memorySearch, .memoryWarm, .dictationStop, .dictationCleanup, .dictationCaret, .dictationInsert].map { "\($0.name)" }
+    let names = [Perf.Span.launchTotal, .launchHomePrepare, .launchMigrate, .launchCoreLoad, .launchPrefetchModels, .launchSources, .launchMeetings, .turnPrep, .turnFront, .turnKit, .turnRoute, .turnCatalog, .turnEstimate, .modelPlan, .toolCall, .computerAX, .computerCapture, .computerOCR, .dbStatement, .configLock, .mcpStart, .uiMarkdown, .uiFlush, .memorySearch, .memoryWarm, .dictationStop, .dictationCleanup, .dictationCaret, .dictationInsert].map { "\($0.name)" }
     #expect(Set(names).count == names.count)
 }
 

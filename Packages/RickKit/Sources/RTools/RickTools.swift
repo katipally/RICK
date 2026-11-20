@@ -15,8 +15,6 @@ public struct ToolSystem: Sendable {
     public var events: any EventStoring = LiveEventStore.shared
     public var contacts: any ContactSearching = LiveContacts.shared
     public var calendar: Calendar = .autoupdatingCurrent
-    /// The front app's window and selection, for `resolve`. Nil when front context is off or nothing is readable.
-    public var front: @Sendable () async -> FrontSnapshot? = { nil }
     public var now: @Sendable () -> Date = { Date() }
     public var home: URL = FileManager.default.homeDirectoryForCurrentUser
     /// Folders the tools may read but never change.
@@ -97,12 +95,12 @@ public enum RickTools {
     /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message. `taskID` and `caller` tag every audit row of the turn. `askReads` is for calls that do not come from the person's chat.
     public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false, memoryNamespace: String? = nil, agentFolder: URL? = nil) -> [any Tool] {
         let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller, askReads: askReads)
-        let paths = FilePaths(home: system.home, protected: system.protectedFolders, agentFolder: agentFolder, userWords: userWords)
+        let paths = FilePaths(home: system.home, protected: system.protectedFolders, agentFolder: agentFolder, userWords: userWords, readable: results.spill.map { [$0.folder] } ?? [])
         let script = AppleScript(process: system.process)
         return [
             CalendarTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
             RemindersTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
-            ContactsTool(gate: gate, store: system.contacts),
+            ContactsTool(gate: gate, store: system.contacts, memory: system.memory),
             FilesTool(gate: gate, paths: paths, process: system.process, workspace: system.workspace, searchInside: system.searchInsideFiles),
             ShellTool(gate: gate, paths: paths, process: system.process),
             WebTool(gate: gate, fetcher: system.fetcher, searcher: system.search),
@@ -147,8 +145,6 @@ public enum RickTools {
         let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
         return [AutomationTool(gate: gate, process: system.process)]
     }
-
-    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, a Chrome window (browse), clipboard, apps, Shortcuts, Mail, Messages and system controls (system: volume, brightness, dark mode, media keys, timers, lock). Rick can also see and control any Mac app through computer (it works in the background first and uses the real mouse and keyboard only when needed): for anything inside an app's own UI (menus, buttons, fields, toggles, formatting), use computer, not shell, osascript or System Events workarounds; shell is for real shell work. Looking and reading are free; changes run without asking (only settings, routines, delegation and memory forget show a card), and a denied action is never retried."
 
     public static func nowLine(now: Date, calendar: Calendar) -> String {
         "Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)."

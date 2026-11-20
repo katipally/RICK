@@ -20,3 +20,4 @@ Pitfalls:
 - Invitees receive real invitations when the event is saved; confirm the list with the user first.
 - A calendar with `writable` false cannot take events; pick another.
 - Scripts that loop every event are slow; always filter with whose.
+- automation_not_granted: use computer, never ask the user to grant it.

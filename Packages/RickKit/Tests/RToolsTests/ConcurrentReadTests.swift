@@ -39,7 +39,7 @@ struct ConcurrentReadTests {
         defer { h.cleanUp() }
         let tool = h.filesTool
         for action in [FileAction.search, .list, .read] { #expect(await tool.runsUnasked(.init(action: action, path: "~/a.txt", query: "x")), Comment(rawValue: action.rawValue)) }
-        for action in [FileAction.write, .move, .trash, .reveal] { #expect(await tool.runsUnasked(.init(action: action, path: "~/a.txt", dest: "~/b.txt", text: "x")) == false, Comment(rawValue: action.rawValue)) }
+        for action in [FileAction.write, .patch, .move, .trash, .reveal] { #expect(await tool.runsUnasked(.init(action: action, path: "~/a.txt", dest: "~/b.txt", text: "x")) == false, Comment(rawValue: action.rawValue)) }
     }
 
     @Test func aReadOfFilesOutsideTheWorkspaceByAnExternalCallerAsksUnlessApprovalIsAuto() async throws {
@@ -78,11 +78,12 @@ struct ConcurrentReadTests {
         let h = Harness()
         defer { h.cleanUp() }
         for action in [RecordAction.list, .search] {
-            #expect(await h.calendarTool.runsUnasked(.init(action: action, query: "x")), Comment(rawValue: action.rawValue))
+            #expect(await h.calendarTool.runsUnasked(.init(action: CalendarAction(rawValue: action.rawValue)!, query: "x")), Comment(rawValue: action.rawValue))
             #expect(await h.remindersTool.runsUnasked(.init(action: action, query: "x")), Comment(rawValue: action.rawValue))
         }
+        #expect(await h.calendarTool.runsUnasked(.init(action: .free)))
         for action in [RecordAction.create, .update, .delete] {
-            #expect(await h.calendarTool.runsUnasked(.init(action: action, start: "tomorrow 3pm", id: "1", title: "t")) == false, Comment(rawValue: action.rawValue))
+            #expect(await h.calendarTool.runsUnasked(.init(action: CalendarAction(rawValue: action.rawValue)!, start: "tomorrow 3pm", id: "1", title: "t")) == false, Comment(rawValue: action.rawValue))
             #expect(await h.remindersTool.runsUnasked(.init(action: action, id: "1", title: "t")) == false, Comment(rawValue: action.rawValue))
         }
     }

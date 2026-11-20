@@ -50,6 +50,44 @@ private func say(_ sessions: SessionManager, _ text: String, to segment: String?
     #expect(later.segmentID == branch.segmentID && !later.startedNewSegment)
 }
 
+@Test func newChatWithNoLiveSegmentStillBranchesFromTodaysDayChat() async throws {
+    let (sessions, database) = try await byDay()
+    let now = Date()
+    let day = try await sessions.beginUserTurn(now: now)
+    try await say(sessions, "old talk", now: now)
+    // A relaunch leaves no live segment; New chat on the welcome screen must still break from the day chat.
+    let relaunched = SessionManager(database: database)
+    await relaunched.setIdleGap(0)
+    try await relaunched.closeCurrentSegment(now: now + 10)
+    let fresh = try await relaunched.beginUserTurn(now: now + 15)
+    #expect(fresh.startedNewSegment && fresh.segmentID != day.segmentID)
+    #expect(await relaunched.segment(fresh.segmentID)?.side == true)
+}
+
+@Test func aGreetingCloseWithNoLiveSegmentStillJoinsTheDayChat() async throws {
+    let (sessions, database) = try await byDay()
+    let now = Date()
+    let day = try await sessions.beginUserTurn(now: now)
+    try await say(sessions, "old talk", now: now)
+    let relaunched = SessionManager(database: database)
+    await relaunched.setIdleGap(0)
+    try await relaunched.closeCurrentSegment(startsFresh: false, now: now + 10)
+    let next = try await relaunched.beginUserTurn(now: now + 15)
+    #expect(next.segmentID == day.segmentID && !next.startedNewSegment)
+}
+
+@Test func newChatAfterRelaunchOpensAFreshChatByIdleGapToo() async throws {
+    let database = try RickDatabase.inMemory()
+    let first = SessionManager(database: database)
+    let now = Date()
+    let old = try await first.beginUserTurn(now: now)
+    try await say(first, "old talk", now: now)
+    let relaunched = SessionManager(database: database)
+    try await relaunched.closeCurrentSegment(now: now + 5)
+    let fresh = try await relaunched.beginUserTurn(now: now + 10)
+    #expect(fresh.startedNewSegment && fresh.segmentID != old.segmentID)
+}
+
 @Test func closingAnEmptyGreetingKeepsTheNextMessageInTheDayChat() async throws {
     let (sessions, _) = try await byDay()
     let now = Date()

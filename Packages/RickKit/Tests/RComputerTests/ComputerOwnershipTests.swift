@@ -61,7 +61,7 @@ private struct SuspendedComputerTool: Tool {
     let gate = ComputerOwnership()
     var entered = false
     let tool = TurnComputerTool(base: SuspendedComputerTool(started: { entered = true }), validate: {}, ownership: gate)
-    let task = Task { try await tool.call(arguments: ComputerAction(operation: .look)) }
+    let task = Task { try await tool.call(arguments: ComputerAction(action: .get_window_state)) }
     for _ in 0..<100 { if entered { break }; await Task.yield() }
     #expect(entered)
     #expect(throws: SoftFailure.self) { try gate.acquire(.worker) }
@@ -110,14 +110,15 @@ private struct SuspendedComputerTool: Tool {
     let budget = WorkerToolBudget(limit: 12)
     var entered = false
     let tool = WorkerTool(base: SuspendedComputerTool(started: { entered = true }), budget: budget)
-    let first = Task { try await tool.call(arguments: ComputerAction(operation: .look)) }
+    let first = Task { try await tool.call(arguments: ComputerAction(action: .get_window_state)) }
     for _ in 0..<100 { if entered { break }; await Task.yield() }
     #expect(entered)
-    do { _ = try await tool.call(arguments: ComputerAction(operation: .apps)); Issue.record("Parallel worker tools must refuse before execution") }
+    do { _ = try await tool.call(arguments: ComputerAction(action: .apps)); Issue.record("Parallel worker tools must refuse before execution") }
     catch { #expect(error.localizedDescription.contains("still running")) }
-    #expect(budget.calls == 1)
+    #expect(budget.calls == 0, "reads are free")
     first.cancel(); _ = await first.result
-    try budget.beginCall(); budget.endCall()
+    try budget.beginCall(observation: false); budget.endCall()
+    #expect(budget.calls == 1)
 }
 
 private struct FailedOwnershipWorker: ChatModel {

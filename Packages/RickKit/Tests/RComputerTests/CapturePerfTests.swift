@@ -59,8 +59,6 @@ private func png(_ image: CGImage) -> Data {
         let encode = ms { encoded = png(image) }
         let b64 = ms { base = encoded.base64EncodedString(); back = Data(base64Encoded: base) ?? Data() }
         let decode = ms { decoded = CGImageSourceCreateWithData(back as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) } }
-        var signature: PixelSignature?
-        let sign = ms { signature = PixelSignature(decoded!) }
         var resized: CGImage?
         let resize = ms { resized = ImageBudget.resize(decoded!, width: model.width, height: model.height) }
         var thumb: CGImage?
@@ -70,9 +68,9 @@ private func png(_ image: CGImage) -> Data {
         }
         var data: Data?
         let jpeg = ms { data = ImageBudget.jpeg(resized!) }
-        #expect(decode + sign + resize + jpeg < 2_000)
-        print("PERF \(width)x\(height) noisy=\(noisy) png=\(encoded.count / 1000)KB encode=\(Int(encode))ms b64=\(Int(b64))ms decode=\(Int(decode))ms signature=\(Int(sign))ms resize=\(Int(resize))ms thumb=\(Int(thumbnail))ms jpeg=\((data?.count ?? 0) / 1000)KB \(Int(jpeg))ms")
-        _ = (signature, thumb)
+        #expect(decode + resize + jpeg < 2_000)
+        print("PERF \(width)x\(height) noisy=\(noisy) png=\(encoded.count / 1000)KB encode=\(Int(encode))ms b64=\(Int(b64))ms decode=\(Int(decode))ms resize=\(Int(resize))ms thumb=\(Int(thumbnail))ms jpeg=\((data?.count ?? 0) / 1000)KB \(Int(jpeg))ms")
+        _ = thumb
     }
 }
 

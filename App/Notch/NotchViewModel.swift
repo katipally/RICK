@@ -129,13 +129,16 @@ final class NotchViewModel {
     }
     /// The Chats tab's top bar and the gap under it, which the live chat's height adds to what its transcript wants.
     static var chatsBarReserve: CGFloat { RickSize.iconAction + RickSpacing.sm }
+    /// The bar (Chats, New chat) is for the panel grown to browse history; a compact reply is just the reply.
+    var showsChatsBar: Bool { homeHistoryExtra > 0 }
+    var chatsBarHeight: CGFloat { showsChatsBar ? Self.chatsBarReserve : 0 }
     /// `chats` overrides the Chats tab's current mode, for a closed notch whose drop is sized from the live chat.
     func openContentSize(for tab: Tab, chats: ChatsMode? = nil) -> CGSize {
         if isOnboarding { return onboardingSize }
         let w = screenFrame.width, h = screenFrame.height
         switch tab {
         case .chats where (chats ?? chatsMode) == .live:
-            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? NotchMetrics.greetingHeight) + homeHistoryExtra + Self.chatsBarReserve + closedNotchSize.height + 24,
+            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? NotchMetrics.greetingHeight) + homeHistoryExtra + chatsBarHeight + closedNotchSize.height + 24,
                                              floor: closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom, maximum: panelMaxHeight)
             let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Self.homeMinWidth, homeMaxWidth)
             return CGSize(width: width, height: height)

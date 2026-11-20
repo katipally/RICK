@@ -64,9 +64,10 @@ public struct FrontSnapshot: Sendable, Equatable {
 
     /// The front app's window as a JPEG of at most `maxPixels` pixels. Nil when it has none, Screen Recording is off, the app or its focused field is sensitive, or the caller was cancelled.
     /// Capture and encode run off the main actor, and a cancelled caller skips the encode.
-    @concurrent public static func screenshot(maxPixels: Int) async -> Data? {
+    /// `provider` and `model` name the model that will see it, as `LocalBackend` does, so the capture is already within what that provider keeps.
+    @concurrent public static func screenshot(maxPixels: Int, provider: String?, model: String?) async -> Data? {
         guard let pid = ScreenContextMonitor.frontPID, let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-              let capture = try? await MacScreenContextReader().capture(bundleID: id, maxPixels: maxPixels), !Task.isCancelled else { return nil }
+              let capture = try? await MacScreenContextReader().capture(bundleID: id, maxPixels: maxPixels, limit: .of(provider: provider, model: model)), !Task.isCancelled else { return nil }
         return ImageBudget.jpeg(capture.image)
     }
 }

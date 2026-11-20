@@ -10,7 +10,7 @@ public struct WorkerRole: Sendable, Equatable, Identifiable {
 
     public let id: String
     public let title: String
-    /// The tools the helper is built with. Tools not here are absent from its list and from `find_tools`, so it cannot reach them.
+    /// The tools the helper is built with. Tools not here are absent from its list and from `find`, so it cannot reach them.
     public let tools: Set<String>
     /// Added to the helper's own instructions.
     public let prompt: String
@@ -32,6 +32,7 @@ public struct WorkerRole: Sendable, Equatable, Identifiable {
     /// A turn that has these limits, for a helper that runs as one.
     public var turnBudget: TurnBudget {
         var limits = TurnBudget()
+        if claimsComputer { limits.lengthen() }
         limits.toolCalls = budget.toolCalls
         limits.wallClock = budget.wallClock
         return limits
@@ -45,9 +46,9 @@ public struct WorkerRole: Sendable, Equatable, Identifiable {
         prompt: "You are Rick's mail helper, one of several working on parts of one goal. You can read mail, messages, the calendar and contacts. Write any message as a draft in your report instead of sending it, unless your brief tells you to send it; every send asks the user and may be declined. Report briefly what you found and drafted, and what is missing. You cannot ask the user anything.",
         budget: Budget(toolCalls: 40, wallClock: .seconds(8 * 60)), readOnly: false, claimsComputer: false, handsOff: false)
 
-    /// The desktop worker's tools and limits, which `desktop_worker` and a crew's Mac helper both use.
-    public static let mac = WorkerRole(id: "mac", title: "Mac", tools: ["computer", "screen_context", "verify_task", "read_skill", "window_dom", "verify_window_dom"], prompt: "",
-        budget: Budget(toolCalls: 40, wallClock: .seconds(10 * 60)), readOnly: false, claimsComputer: true, handsOff: false)
+    /// The desktop worker's tools and limits, which `desktop_worker` and a crew's Mac helper both use. A side job's calls and time stay under the turn's `ComputerBudget.callLimit` and `timeLimit`, which it shares.
+    public static let mac = WorkerRole(id: "mac", title: "Mac", tools: ["computer", "verify_task", "read_skill", "window_dom", "verify_window_dom"], prompt: "",
+        budget: Budget(toolCalls: 100, wallClock: .seconds(25 * 60)), readOnly: false, claimsComputer: true, handsOff: false)
 
     public static let coder = WorkerRole(id: "coder", title: "Coder", tools: [], prompt: "", budget: Budget(toolCalls: 0, wallClock: .seconds(60 * 60)), readOnly: false, claimsComputer: false, handsOff: true)
 

@@ -64,7 +64,6 @@ actor NativeWindowDOM: RickWindowDOM {
             if let strategy = args.values["strategy"], strategy != .null {
                 throw ComputerRefusal("browser_route_unavailable", "Rick drives only an isolated browser it starts itself. Attaching to the user's own browser profile is not supported.")
             }
-            try rejectForeground(args)
             guard args.bool("allow_launch") == true else {
                 throw ComputerRefusal("browser_requires_setup", "No browser Rick owns is available. Pass allow_launch=true and profile {\"mode\":\"isolated_new\"} to start a separate browser with an empty profile.")
             }
@@ -176,7 +175,6 @@ actor NativeWindowDOM: RickWindowDOM {
             guard let targetID = args.string("target_id"), let tabID = args.string("tab_id") else {
                 throw ComputerRefusal("browser_tab_required", "browser_click needs target_id and tab_id from the bind reply.")
             }
-            try rejectForeground(args)
             let route = args.string("input_route") ?? Self.trustedRoute
             guard route == Self.trustedRoute || route == Self.domEventRoute else {
                 throw ComputerRefusal("invalid_argument", "input_route must be \"trusted\" or \"dom_event\", got \"\(route)\".")
@@ -378,11 +376,6 @@ actor NativeWindowDOM: RickWindowDOM {
         let numbers = (box["model"]?["content"]?.array ?? []).compactMap(\.double)
         guard numbers.count >= 8 else { return nil }
         return CGPoint(x: (numbers[0] + numbers[2] + numbers[4] + numbers[6]) / 4, y: (numbers[1] + numbers[3] + numbers[5] + numbers[7]) / 4)
-    }
-
-    private func rejectForeground(_ args: ComputerArguments) throws {
-        guard args.string("delivery_mode") == "foreground" else { return }
-        throw ComputerRefusal("foreground_unavailable", "Rick's browser control never brings the browser forward. DevTools input reaches the page in the background, so a foreground delivery is not needed or available.")
     }
 
     private func attempt(_ body: () async throws -> JSONValue) async throws -> JSONValue {

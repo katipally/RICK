@@ -11,6 +11,8 @@ private let pid: pid_t = 77
 private struct Recorder: RickComputerInput {
     let seen: LockedBox<[String]>
     let requests: LockedBox<[[String: JSONValue]]>
+    let shows: LockedBox<[String]>
+    func show(_ action: CursorAction, at point: CGPoint?) async { shows.set(shows.value + [String("\(action)".prefix { $0 != "(" })]) }
     func click(_ request: ComputerInputRequest) async throws -> JSONValue { record(request) }
     func typeText(_ request: ComputerInputRequest) async throws -> JSONValue { record(request) }
     func hotkey(_ request: ComputerInputRequest) async throws -> JSONValue { record(request) }
@@ -26,6 +28,7 @@ private struct Rig {
     let driver: RickComputerDriver
     let seen = LockedBox<[String]>([])
     let requests = LockedBox<[[String: JSONValue]]>([])
+    let shows = LockedBox<[String]>([])
     let app: FakeComputerElement
 
     init(_ children: [FakeComputerElement], menuBar: FakeComputerElement? = nil) {
@@ -33,7 +36,7 @@ private struct Rig {
         if let menuBar { app.setRelated(kAXMenuBarAttribute, menuBar) }
         var host = ComputerHost()
         host.windows = { [WindowRecord(windowID: 3, pid: pid, appName: "Fake", title: "Main", bounds: CGRect(x: 0, y: 0, width: 200, height: 100), layer: 0, zIndex: 1, isOnScreen: true)] }
-        driver = RickComputerDriver(ax: FakeComputerAX(apps: [pid: app]), input: Recorder(seen: seen, requests: requests), host: host)
+        driver = RickComputerDriver(ax: FakeComputerAX(apps: [pid: app]), input: Recorder(seen: seen, requests: requests, shows: shows), host: host)
     }
 
     func read() async throws -> String {
@@ -53,73 +56,25 @@ private struct Rig {
 
 // MARK: click
 
-@Test func clickPressesTheElementThroughAccessibilityAndNeverSendsEvents() async throws {
-    let save = FakeComputerElement("AXButton", "Save", actions: ["AXPress"])
-    let rig = Rig([save])
-    let reply = try await rig.call("click", row: 0)
-    let report = ActionReport(reply)
-    #expect(report.outcome == .sent && report.route == "accessibility" && report.delivery == "background")
-    #expect(save.performed == ["AXPress"] && rig.seen.value.isEmpty)
-}
-
-@Test func aCheckboxThatFlipsConfirmsItsOwnClick() async throws {
-    let box = FakeComputerElement("AXCheckBox", "Agree", actions: ["AXPress"])
-    box.onPerform { _ in box.setControl(ControlState(value: "1")) }
-    let reply = try await Rig([box]).call("click", row: 0)
-    #expect(ActionReport(reply).effect == "confirmed")
-}
-
-@Test func aRowWithNoPressActionIsChosenByItsSelectedAttribute() async throws {
-    let row = FakeComputerElement("AXRow", "Item", actions: ["AXShowMenu"])
-    row.setSettable([kAXSelectedAttribute])
-    row.setAttribute(kAXSelectedAttribute, "0")
-    let rig = Rig([row])
-    _ = try await rig.call("click", row: 0)
-    #expect(row.writes[kAXSelectedAttribute] == "1" && row.performed.isEmpty)
-}
-
-@Test func anElementNothingCanPressGoesToThePointerRoute() async throws {
-    let rig = Rig([FakeComputerElement("AXImage", "Logo", actions: ["AXShowMenu"])])
-    _ = try await rig.call("click", row: 0)
-    #expect(rig.seen.value == ["click"])
-}
-
 @Test func aClickWithoutATokenGoesToThePointerRoute() async throws {
     let rig = Rig([])
     _ = try await rig.driver.call("click", ["pid": .number(Double(pid)), "x": .number(5), "y": .number(5), "session": .string("a")])
     #expect(rig.seen.value == ["click"])
 }
 
-@Test func aDisabledElementIsRefusedBeforeAnythingIsSent() async throws {
-    let off = FakeComputerElement("AXButton", "Off", actions: ["AXPress"])
-    let rig = Rig([off])
-    let token = "\(try await rig.read()):0"
-    off.edit { $0.enabled = false }
-    let reply = try await rig.driver.call("click", ["element_token": .string(token), "session": .string("a")])
-    #expect(ActionReport(reply).outcome == .refused && ActionReport(reply).code == "element_disabled")
-    #expect(off.performed.isEmpty)
-}
-
-@Test func anAppThatStopsAnsweringIsARefusalNotAGuess() async throws {
-    let save = FakeComputerElement("AXButton", "Save", actions: ["AXPress"])
-    save.setPerformResult(.unreachable)
-    let report = ActionReport(try await Rig([save]).call("click", row: 0))
-    #expect(report.outcome == .refused && report.code == "ax_unreachable")
-}
-
-@Test func aClickThatAsksForTheForegroundGoesToThePointerRouteAndNeverPressesTheElement() async throws {
+@Test func aLeftClickOnAnElementGoesOutAsEventsAndNeverPressesIt() async throws {
     let save = FakeComputerElement("AXButton", "Save", actions: ["AXPress"])
     let rig = Rig([save])
-    _ = try await rig.call("click", row: 0, ["delivery_mode": .string("foreground")])
+    _ = try await rig.call("click", row: 0)
     #expect(save.performed.isEmpty && rig.seen.value == ["click"])
 }
 
-@Test func typingThatAsksForTheForegroundSkipsTheAccessibilityWrite() async throws {
+@Test func typingGoesOutAsKeysAndSkipsTheAccessibilityWrite() async throws {
     let field = FakeComputerElement("AXTextField", "Name", value: "a", actions: ["AXConfirm"])
     field.setSettable([kAXSelectedTextAttribute])
     field.setInsertsText(true)
     let rig = Rig([field])
-    let reply = try await rig.call("type_text", row: 0, ["text": .string("Rick"), "delivery_mode": .string("foreground")])
+    let reply = try await rig.call("type_text", row: 0, ["text": .string("Rick")])
     #expect(field.writes.isEmpty && rig.seen.value == ["type_text"], "\(reply)")
 }
 
@@ -131,6 +86,15 @@ private struct Rig {
     let reply = try await Rig([field]).call("set_value", row: 0, ["value": .string("Rick")])
     #expect(field.writes[kAXValueAttribute] == "Rick")
     #expect(ActionReport(reply).effect == "confirmed")
+}
+
+@Test func aValueWrittenToWebContentIsNeverConfirmed() async throws {
+    let page = FakeComputerElement("AXWebArea", "Page")
+    let field = FakeComputerElement("AXTextField", "Search", actions: ["AXConfirm"])
+    field.setSettable([kAXValueAttribute])
+    field.setRelated(kAXParentAttribute, page)
+    let report = ActionReport(try await Rig([field]).call("set_value", row: 0, ["value": .string("Rick")]))
+    #expect(field.writes[kAXValueAttribute] == "Rick" && report.effect == "unverifiable", "an echoed AXValue is not what the page shows")
 }
 
 @Test func setValueTakesNumbersForSlidersAndFlagsForCheckboxes() async throws {
@@ -151,6 +115,21 @@ private struct Rig {
     #expect(report.outcome == .refused && report.code == "set_value_unavailable" && label.writes.isEmpty)
 }
 
+@Test func setValueNeverReplacesTheTextOfAFilledTextAreaButFillsAnEmptyOneAndAnySingleLineField() async throws {
+    let notes = FakeComputerElement("AXTextArea", "Body", value: "old notes")
+    notes.setSettable([kAXValueAttribute])
+    let refused = ActionReport(try await Rig([notes]).call("set_value", row: 0, ["value": .string("hello world")]))
+    #expect(refused.outcome == .refused && refused.code == "set_value_would_replace" && refused.message.contains("9 characters") && refused.message.contains("Cmd-N") && notes.writes.isEmpty)
+
+    let blank = FakeComputerElement("AXTextArea", "Body", value: " \n")
+    blank.setSettable([kAXValueAttribute])
+    #expect(ActionReport(try await Rig([blank]).call("set_value", row: 0, ["value": .string("hello world")])).outcome == .sent && blank.writes[kAXValueAttribute] == "hello world")
+
+    let field = FakeComputerElement("AXTextField", "Search", value: "previous query")
+    field.setSettable([kAXValueAttribute])
+    #expect(ActionReport(try await Rig([field]).call("set_value", row: 0, ["value": .string("new query")])).effect == "confirmed" && field.writes[kAXValueAttribute] == "new query")
+}
+
 @Test func aPopUpIsOpenedAndItsItemPressed() async throws {
     let blue = FakeComputerElement("AXMenuItem", "Blue", actions: ["AXPress"])
     let popup = FakeComputerElement("AXPopUpButton", "Color", actions: ["AXPress"], [FakeComputerElement("AXMenu", "", [FakeComputerElement("AXMenuItem", "Red", actions: ["AXPress"]), blue])])
@@ -165,25 +144,6 @@ private struct Rig {
 
 // MARK: type_text
 
-@Test func textGoesInAsOneSelectedTextWriteAndIsReadBack() async throws {
-    let field = FakeComputerElement("AXTextField", "Name", value: "a", actions: ["AXConfirm"])
-    field.setSettable([kAXSelectedTextAttribute])
-    field.setInsertsText(true)
-    let rig = Rig([field])
-    let report = ActionReport(try await rig.call("type_text", row: 0, ["text": .string("bc")]))
-    #expect(field.writes[kAXSelectedTextAttribute] == "bc" && report.effect == "confirmed" && rig.seen.value.isEmpty)
-}
-
-@Test func theFocusedElementTakesTheTextWhenNoTokenIsGiven() async throws {
-    let field = FakeComputerElement("AXTextField", "Name", value: "", actions: ["AXConfirm"])
-    field.setSettable([kAXSelectedTextAttribute])
-    field.setInsertsText(true)
-    let rig = Rig([field])
-    rig.app.setRelated(kAXFocusedUIElementAttribute, field)
-    _ = try await rig.call("type_text", row: nil, ["text": .string("hi")])
-    #expect(field.writes[kAXSelectedTextAttribute] == "hi")
-}
-
 @Test func aFieldThatDropsTheWriteAndAnElementThatTakesNoneFallToPerCharacterTyping() async throws {
     let dropped = FakeComputerElement("AXTextField", "A", value: "x", actions: ["AXConfirm"])
     dropped.setSettable([kAXSelectedTextAttribute])
@@ -192,6 +152,18 @@ private struct Rig {
     _ = try await rig.call("type_text", row: 0, ["text": .string("t")])
     _ = try await rig.call("type_text", row: 1, ["text": .string("t")])
     #expect(rig.seen.value == ["type_text", "type_text"])
+}
+
+@Test func textForWebContentIsTypedAsKeysAfterAFocusClickAndNeverWrittenThroughAccessibility() async throws {
+    let page = FakeComputerElement("AXWebArea", "Page")
+    let composer = FakeComputerElement("AXTextField", "Message", actions: ["AXConfirm"])
+    composer.setSettable([kAXSelectedTextAttribute])
+    composer.setInsertsText(true)
+    composer.setRelated(kAXParentAttribute, page)
+    let rig = Rig([composer])
+    _ = try await rig.call("type_text", row: 0, ["text": .string("hello")])
+    #expect(composer.writes.isEmpty && rig.seen.value == ["type_text"])
+    #expect(rig.requests.value.first?["element_token"] != nil, "the input route takes the element, clicks it for focus, then sends keys")
 }
 
 @Test func aPixelTargetGoesStraightToThePerCharacterRoute() async throws {
@@ -217,13 +189,46 @@ private func menuBar() -> (bar: FakeComputerElement, saveAs: FakeComputerElement
     #expect(menu.file.performed == ["AXPress"] && menu.saveAs.performed == ["AXPress"])
 }
 
+@Test func aMenuPathWithoutTheEllipsisPressesTheItemThatHasIt() async throws {
+    let menu = menuBar()
+    let rig = Rig([], menuBar: menu.bar)
+    let reply = try await rig.driver.call("invoke_menu", ["pid": .number(Double(pid)), "path": .array([.string("File"), .string("Save As")]), "session": .string("a")])
+    #expect(ActionReport(reply).outcome == .sent && menu.saveAs.performed == ["AXPress"])
+}
+
 @Test func aMissedSegmentListsTheItemsThatAreThereAndClosesWhatWasOpened() async throws {
     let menu = menuBar()
     let rig = Rig([], menuBar: menu.bar)
-    let reply = try await rig.driver.call("invoke_menu", ["pid": .number(Double(pid)), "path": .array([.string("File"), .string("Save")]), "session": .string("a")])
+    let reply = try await rig.driver.call("invoke_menu", ["pid": .number(Double(pid)), "path": .array([.string("File"), .string("Print")]), "session": .string("a")])
     let report = ActionReport(reply)
     #expect(report.outcome == .failed && report.message.contains("Open") && report.message.contains("were closed"))
     #expect(menu.saveAs.performed.isEmpty)
+}
+
+@Test func aMissedItemSuggestsTheFullPathsOfItemsWithThatTitleAndMarksSubmenus() {
+    func item(_ title: String, _ kids: [FakeComputerElement] = []) -> FakeComputerElement {
+        FakeComputerElement("AXMenuItem", title, actions: ["AXPress"], kids.isEmpty ? [] : [FakeComputerElement("AXMenu", "", kids)])
+    }
+    let format = FakeComputerElement("AXMenuBarItem", "Format", actions: ["AXPress"], [FakeComputerElement("AXMenu", "", [item("Title"), item("Font", [item("Bold"), item("Italic")]), item("Heading")])])
+    let view = FakeComputerElement("AXMenuBarItem", "View", actions: ["AXPress"], [FakeComputerElement("AXMenu", "", [item("Zoom", [item("Reset")])])])
+    let app = FakeComputerElement("AXApplication")
+    app.setRelated(kAXMenuBarAttribute, FakeComputerElement("AXMenuBar", "", [format, view]))
+    guard case .failed(let said, _) = MenuPath.invoke(app: app, path: ["Format", "bold"]) else { Issue.record("expected a miss"); return }
+    #expect(said.contains("\"Font >\"") && said.contains("\"Title\"") && !said.contains("\"Title >\""), "\(said)")
+    #expect(said.contains("Did you mean Format > Font > Bold?"), "\(said)")
+    guard case .failed(let none, _) = MenuPath.invoke(app: app, path: ["Format", "Strikethrough"]) else { Issue.record("expected a miss"); return }
+    #expect(!none.contains("Did you mean"), "\(none)")
+    #expect(MenuPath.paths(to: "reset", in: app.element(kAXMenuBarAttribute)!) == ["View > Zoom > Reset"])
+}
+
+@Test func theSearchForAMissedMenuItemReadsABoundedNumberOfItems() {
+    let many = (0..<MenuPath.searchItems * 2).map { FakeComputerElement("AXMenuItem", "Item \($0)", actions: ["AXPress"]) }
+    let last = FakeComputerElement("AXMenuItem", "Target", actions: ["AXPress"])
+    let bar = FakeComputerElement("AXMenuBar", "", [FakeComputerElement("AXMenuBarItem", "Big", [FakeComputerElement("AXMenu", "", many + [last])])])
+    #expect(MenuPath.paths(to: "Target", in: bar).isEmpty, "past the item cap nothing more is read")
+    let deep = FakeComputerElement("AXMenuItem", "Deep", actions: ["AXPress"])
+    let nest = FakeComputerElement("AXMenuBar", "", [FakeComputerElement("AXMenuBarItem", "A", [FakeComputerElement("AXMenu", "", [FakeComputerElement("AXMenuItem", "B", [FakeComputerElement("AXMenu", "", [FakeComputerElement("AXMenuItem", "C", [FakeComputerElement("AXMenu", "", [deep])])])])])])])
+    #expect(MenuPath.paths(to: "Deep", in: nest).isEmpty, "deeper than \(MenuPath.searchDepth) levels is not searched")
 }
 
 @Test func aMissedMenuBarTitleIsRefusedBecauseNothingWasPressed() async throws {
@@ -243,12 +248,16 @@ private func menuBar() -> (bar: FakeComputerElement, saveAs: FakeComputerElement
     #expect(ActionReport(reply).outcome == .failed && reply["content"]?.array?.first?["text"]?.string?.contains("were closed") == true)
 }
 
-@Test func menuPathsAreMatchedExactlyThenIgnoringCaseNeverLoosely() {
+@Test func menuPathsAreMatchedExactlyThenByStemThenByUniquePrefix() {
     #expect(MenuPath.pick(["Open", "open"], "open") == .one(1))
     #expect(MenuPath.pick(["Open", "Open Recent"], "open") == .one(0))
     #expect(MenuPath.pick(["Open", "OPEN"], "oPeN") == .ambiguous)
-    #expect(MenuPath.pick(["Open Recent"], "Open") == .absent)
     #expect(MenuPath.pick(["Save As\u{2026}"], "Save As...") == .one(0))
+    #expect(MenuPath.pick(["Open Recent", "New\u{2026}"], "New") == .one(1) && MenuPath.pick(["New\u{2026}"], "new...") == .one(0) && MenuPath.pick(["New"], "New\u{2026}") == .one(0))
+    #expect(MenuPath.pick(["New Window", "New\u{2026}", "New"], "New") == .one(2), "an exact title beats a stem, and a stem beats a prefix")
+    #expect(MenuPath.pick(["New Window", "New Tab"], "New") == .ambiguous)
+    #expect(MenuPath.pick(["Open Recent"], "Open") == .one(0) && MenuPath.pick(["Open Recent"], "Close") == .absent && MenuPath.pick(["Open"], "Open Recent") == .absent)
+    #expect(MenuPath.pick(["", "Open"], "\u{2026}") == .absent)
     #expect(MenuPath.normalized([]) != nil && MenuPath.normalized(["File", " "]) != nil && MenuPath.normalized(["File"]) == nil)
 }
 
@@ -292,10 +301,6 @@ private func hotkey(_ rig: Rig, _ keys: [String], _ extra: [String: JSONValue] =
     let stuck = textView(rig, keepsSelection: false)
     _ = try await hotkey(rig, ["cmd", "a"])
     #expect(rig.seen.value == ["hotkey"] && stuck.selected.count == 1, "a write the view drops is not claimed")
-    let real = Rig([])
-    let area = textView(real)
-    _ = try await hotkey(real, ["cmd", "a"], ["delivery_mode": .string("foreground")])
-    #expect(real.seen.value == ["hotkey"] && area.selected.isEmpty, "the real keyboard was asked for")
     let other = Rig([])
     _ = textView(other)
     _ = try await hotkey(other, ["cmd", "b"])
@@ -341,53 +346,6 @@ private func hotkey(_ rig: Rig, _ keys: [String], _ extra: [String: JSONValue] =
     #expect(check["data"]?["parent_process_id"]?.integer == Int(ProcessInfo.processInfo.processIdentifier))
 }
 
-// MARK: invoke_menu with the app in front
-
-private func framedMenu() -> (bar: FakeComputerElement, saveAs: FakeComputerElement, file: FakeComputerElement) {
-    let menu = menuBar()
-    menu.file.edit { $0.frame = CGRect(x: 10, y: 0, width: 40, height: 20) }
-    menu.saveAs.edit { $0.frame = CGRect(x: 10, y: 40, width: 120, height: 20) }
-    return menu
-}
-
-@Test func aMenuChosenInFrontIsRealClicksOnTheTitleThenTheItemAtTheirAccessibilityFrames() async throws {
-    let menu = framedMenu()
-    let rig = Rig([], menuBar: menu.bar)
-    let reply = try await rig.driver.call("invoke_menu", ["pid": .number(Double(pid)), "window_id": .number(3), "path": .array([.string("File"), .string("Save As...")]), "session": .string("a"), "delivery_mode": .string("foreground")])
-    let report = ActionReport(reply)
-    #expect(report.outcome == .sent && report.delivery == "foreground" && report.route == "cgevent")
-    #expect(rig.seen.value == ["click", "click"] && menu.file.performed.isEmpty && menu.saveAs.performed.isEmpty, "clicks, not accessibility presses")
-    let points = rig.requests.value.map { ($0["screen_x"]?.double ?? -1, $0["screen_y"]?.double ?? -1) }
-    #expect(points.count == 2 && points[0] == (30, 10) && points[1] == (70, 50))
-}
-
-@Test func aMenuItemThatIsDisabledOrMissingInFrontIsRefusedAndTheOpenMenuIsClosed() async throws {
-    let menu = framedMenu()
-    menu.saveAs.edit { $0.enabled = false }
-    let rig = Rig([], menuBar: menu.bar)
-    let reply = try await rig.driver.call("invoke_menu", ["pid": .number(Double(pid)), "window_id": .number(3), "path": .array([.string("File"), .string("Save As...")]), "session": .string("a"), "delivery_mode": .string("foreground")])
-    let report = ActionReport(reply)
-    #expect(report.outcome == .refused && report.code == "menu_path_unavailable")
-    #expect(rig.seen.value == ["click"] && menu.saveAs.performed.isEmpty, "the title was clicked, and the disabled item never was")
-}
-
-@Test func aClickThatThrowsWhileChoosingAMenuByClicksClosesTheOpenMenu() async throws {
-    struct Failing: RickComputerInput {
-        func click(_ request: ComputerInputRequest) async throws -> JSONValue { throw CancellationError() }
-    }
-    let menu = framedMenu()
-    let app = FakeComputerElement("AXApplication", "", [FakeComputerElement("AXWindow", "Main", window: 3, [])])
-    app.setRelated(kAXMenuBarAttribute, menu.bar)
-    var host = ComputerHost()
-    host.windows = { [WindowRecord(windowID: 3, pid: pid, appName: "Fake", title: "Main", bounds: CGRect(x: 0, y: 0, width: 200, height: 100), layer: 0, zIndex: 1, isOnScreen: true)] }
-    let driver = RickComputerDriver(ax: FakeComputerAX(apps: [pid: app]), input: Failing(), host: host)
-    await #expect(throws: CancellationError.self) {
-        try await driver.call("invoke_menu", ["pid": .number(Double(pid)), "window_id": .number(3), "path": .array([.string("File"), .string("Save As...")]), "session": .string("a"), "delivery_mode": .string("foreground")])
-    }
-    let closed = menu.file.children().flatMap { ($0 as? FakeComputerElement)?.performed ?? [] }
-    #expect(closed.contains("AXCancel") || menu.file.performed.contains("AXCancel"), "the menu the click may have opened is dismissed")
-}
-
 @Test func aTakeoverTheInputReportsPausesTheChatTurnAndTheEndOfTheSessionLiftsIt() async throws {
     struct Taken: RickComputerInput {
         func click(_ request: ComputerInputRequest) async throws -> JSONValue { ComputerRefusal.userTookOver(["delivered_chars": .int(3)]).reply }
@@ -411,17 +369,76 @@ private func framedMenu() -> (bar: FakeComputerElement, saveAs: FakeComputerElem
     await recorded.close()
 }
 
-@Test func onlyAnActThatWentOutInTheBackgroundLetsTheTakeoverWatchGo() async throws {
-    final class Counting: RickComputerInput, @unchecked Sendable {
-        let delivery: String
-        let done = OSAllocatedUnfairLock(initialState: 0)
-        init(delivery: String) { self.delivery = delivery }
-        func click(_ request: ComputerInputRequest) async throws -> JSONValue { ComputerReply.action("Clicked.", effect: "unverifiable", route: "cgevent", delivery: delivery) }
-        func backgroundActDone() async { done.withLock { $0 += 1 } }
+// MARK: click variants and sliders
+
+@Test func aRightClickOnAnElementAsksForItsContextMenuAndOtherwiseGoesOutAsEvents() async throws {
+    let row = FakeComputerElement("AXRow", "Item", actions: ["AXShowMenu"])
+    let rig = Rig([row])
+    let report = ActionReport(try await rig.call("click", row: 0, ["button": .string("right")]))
+    #expect(row.performed == ["AXShowMenu"] && rig.seen.value.isEmpty && report.routeName == "ax" && report.verdictEffect == "unverifiable")
+
+    let plain = FakeComputerElement("AXButton", "Save", actions: ["AXPress"])
+    let other = Rig([plain])
+    _ = try await other.call("click", row: 0, ["button": .string("right")])
+    #expect(plain.performed.isEmpty && other.seen.value == ["click"] && other.requests.value.last?["button"] == .string("right"), "no menu to ask for, so the right button is posted")
+}
+
+@Test func aDoubleOrModifiedClickOnAnElementIsPostedBecauseAPressCannotMeanIt() async throws {
+    let save = FakeComputerElement("AXButton", "Save", actions: ["AXPress"])
+    let rig = Rig([save])
+    _ = try await rig.call("click", row: 0, ["count": .number(2)])
+    _ = try await rig.call("click", row: 0, ["modifier": .array([.string("cmd")])])
+    #expect(save.performed.isEmpty && rig.seen.value == ["click", "click"])
+    #expect(rig.requests.value.first?["count"] == .number(2) && rig.requests.value.last?["modifier"] == .array([.string("cmd")]))
+}
+
+@Test func aScrollOnASliderStepsItThroughIncrementAndDecrementAndReadsTheValueBack() async throws {
+    let slider = FakeComputerElement("AXSlider", "Volume", actions: ["AXIncrement", "AXDecrement"])
+    let level = LockedBox(4)
+    slider.setControl(ControlState(value: "4"))
+    slider.onPerform { action in
+        level.set(level.value + (action == "AXIncrement" ? 1 : -1))
+        slider.setControl(ControlState(value: String(level.value)))
     }
-    let args: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(3), "x": .number(1), "y": .number(1)]
-    let background = Counting(delivery: "background"), foreground = Counting(delivery: "foreground")
-    _ = try await RickComputerDriver(input: background).call("click", args)
-    _ = try await RickComputerDriver(input: foreground).call("click", args)
-    #expect(background.done.withLock { $0 } == 1 && foreground.done.withLock { $0 } == 0)
+    let rig = Rig([slider])
+    let up = ActionReport(try await rig.call("scroll", row: 0, ["direction": .string("up"), "amount": .number(3)]))
+    #expect(slider.performed == ["AXIncrement", "AXIncrement", "AXIncrement"] && up.effect == "confirmed" && rig.seen.value.isEmpty)
+    let down = ActionReport(try await rig.call("scroll", row: 0, ["direction": .string("left")]))
+    #expect(slider.performed.suffix(1) == ["AXDecrement"] && down.effect == "confirmed" && slider.controlState().value == "6")
+
+    let stuck = FakeComputerElement("AXSlider", "Max", actions: ["AXIncrement"])
+    stuck.setControl(ControlState(value: "10"))
+    #expect(ActionReport(try await Rig([stuck]).call("scroll", row: 0, ["direction": .string("up")])).verdictEffect == "suspected_noop")
+
+    let area = FakeComputerElement("AXButton", "List", actions: ["AXPress"])
+    let wheel = Rig([area])
+    let reply = try await wheel.call("scroll", row: 0, ["direction": .string("down")])
+    #expect(wheel.seen.value == ["scroll"], "an element with no step action gets the wheel: \(reply)")
+}
+
+// MARK: One cursor, drawn for every action
+
+@Test func theAgentCursorIsDrawnForEveryKindOfAccessibilityAction() async throws {
+    let frame = CGRect(x: 20, y: 20, width: 60, height: 20)
+    let field = FakeComputerElement("AXTextField", "Name", frame: frame)
+    field.setSettable([kAXValueAttribute])
+    let slider = FakeComputerElement("AXSlider", "Volume", actions: ["AXIncrement", "AXDecrement"], frame: frame)
+    slider.setControl(ControlState(value: "4"))
+    let row = FakeComputerElement("AXRow", "Item", actions: ["AXShowMenu"], frame: frame)
+    let menu = menuBar()
+    menu.file.edit { $0.frame = CGRect(x: 10, y: 0, width: 40, height: 20) }
+    menu.saveAs.edit { $0.frame = CGRect(x: 10, y: 40, width: 120, height: 20) }
+    let rig = Rig([field, slider, row], menuBar: menu.bar)
+    _ = textView(rig)
+    _ = try await rig.call("set_value", row: 0, ["value": .string("Rick")])
+    #expect(rig.shows.value.suffix(1) == ["value"])
+    _ = try await rig.call("scroll", row: 1, ["direction": .string("up")])
+    #expect(rig.shows.value.suffix(1) == ["scroll"])
+    _ = try await rig.call("click", row: 2, ["button": .string("right")])
+    #expect(rig.shows.value.suffix(1) == ["menu"])
+    _ = try await rig.driver.call("invoke_menu", ["pid": .number(Double(pid)), "window_id": .number(3), "path": .array([.string("File"), .string("Save As...")]), "session": .string("a")])
+    #expect(rig.shows.value.suffix(1) == ["menu"])
+    _ = try await hotkey(rig, ["cmd", "a"])
+    #expect(rig.shows.value.suffix(1) == ["keys"])
+    #expect(rig.seen.value.isEmpty, "none of these sent a gesture, and each still drew the cursor")
 }

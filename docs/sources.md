@@ -75,6 +75,14 @@ Calendar reads off the Mac ask each time. Meetings never leave this Mac.
 - **Make routine** drafts a daily routine on the weekdays at the habit's time, and leaves it switched off until you turn it on.
 - **Not now** brings the offer back after 21 days. **Never** stops it.
 
+## Writing style
+
+**Learn my writing style from sent messages** (`sources.writingStyle`, off by default, and needs Messages or Mail on) has the selected model read your newest sent texts and the subject lines of your sent mail, from the local index, once a day at most.
+
+- It keeps one memory fact that starts with `Writing style:` (tone, length, greetings and sign-offs, punctuation, texts against email). Edit or delete it in Memory; undo works as for any fact. A note that exists is never replaced, so delete it to learn again.
+- With no model selected, nothing is read. A model off this Mac reads only the origins that Cloud access allows.
+- Draft a reply (`/reply`, or the menu bar item) and the drafting skill use the note when it is there.
+
 ## Keeping and deleting
 
 - **Keep source data for** (`sources.retentionDays`, 90 by default; the choices are 30, 90, 180 and 365, and any value from 7 to 730 is accepted). A daily pass removes rows older than that, and people and places not seen since.
@@ -91,6 +99,7 @@ Everything is in the `sources` object of `~/.rick/settings.json`:
 | `sources.enabled` | `[]` | The sources that are on: `browser`, `messages`, `mail`, `location`, `health` |
 | `sources.graph` | false | People and places |
 | `sources.habits` | false | Habit routine suggestions |
+| `sources.writingStyle` | false | Keep a note on how you write, from sent texts and mail |
 | `sources.retentionDays` | 90 | Clamped to 7 to 730 |
 | `sources.cloud` | `{}` | Per origin: `ask`, `allowed` or `never`. A missing entry is `ask` |
 

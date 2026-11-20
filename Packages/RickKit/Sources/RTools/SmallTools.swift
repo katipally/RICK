@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RComputer
+import RHome
 import UniformTypeIdentifiers
 
 @Generable public enum ClipboardAction: String, Sendable { case read, write }
@@ -64,27 +65,61 @@ public struct NotifyTool: Tool {
     }
 }
 
+@Generable public enum ContactsAction: String, Sendable { case search, me }
+
 @Generable public struct ContactsArguments: Sendable {
-    @Guide(description: "Name, email or phone number") public var query: String
+    @Guide(description: "search (default): find people. me: the user's own card, for 'me', 'my email' or 'my number'") public var action: ContactsAction?
+    @Guide(description: "search: name, email or phone number") public var query: String?
     @Guide(description: "Page offset from a more-available hint") public var offset: Int?
 }
 
 public struct ContactsTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "contacts"
-    public let description = "Look up people in Contacts. Read only."
+    public let description = "Look up people in Contacts, or the user's own card, profile and account emails with action me (the only source of their own address). Read only."
     let gate: ToolGate
     let store: any ContactSearching
+    var memory: MemoryStore?
 
-    public func runsUnasked(_ a: ContactsArguments) async -> Bool { await gate.runsUnasked(name, "search", ask: { nil }) }
+    private static func line(_ person: ContactItem) -> String {
+        [person.name, person.organization.nonEmpty, person.phones.isEmpty ? nil : person.phones.joined(separator: ", "),
+         person.emails.isEmpty ? nil : person.emails.joined(separator: ", ")].compactMap { $0 }.joined(separator: " | ")
+    }
+
+    /// Own addresses with where each came from: the Me card first, then the profile the user told Rick, then system accounts. Only these sources, so the result is safe to trust as the user's own.
+    private func mine() async throws -> String {
+        var card = try await store.me()
+        let cardEmails = card?.emails ?? []
+        card?.emails = []
+        var listed = Set(cardEmails.map { $0.lowercased() })
+        func fresh(_ address: String) -> Bool { listed.insert(address.lowercased()).inserted }
+        let profile = await profileEmails().filter(fresh)
+        let system = await store.accountAddresses().filter { fresh($0.address) }
+        let sources = cardEmails.map { "\($0) (Me card)" } + profile.map { "\($0) (your profile)" } + system.map { "\($0.address) (\($0.source))" }
+        guard card != nil || !sources.isEmpty else { return "No \"Me\" card is set in Contacts and no profile email, Apple ID or mail account was readable. Ask the user for their address and save it with memory profile as \"Email: address\", or have them pick a card in Contacts > Card > Make This My Card." }
+        let head = card.map { "Me (the user's own card): " + Self.line($0) } ?? "No \"Me\" card is set in Contacts."
+        return head + (sources.isEmpty ? "\nNo email on file: ask the user for one and save it with memory profile as \"Email: address\"." : "\nOwn emails: " + sources.joined(separator: ", "))
+    }
+
+    /// The addresses on the profile's email lines, which the user gave in their own words.
+    private func profileEmails() async -> [String] {
+        guard let memory else { return [] }
+        var found: [String] = []
+        for line in await memory.profileLines() {
+            guard let colon = line.firstIndex(of: ":"), line[..<colon].localizedCaseInsensitiveContains("email") else { continue }
+            found += line[line.index(after: colon)...].split { $0.isWhitespace || ",;<>()".contains($0) }.map(String.init).filter { $0.contains("@") }
+        }
+        return found
+    }
+
+    public func runsUnasked(_ a: ContactsArguments) async -> Bool { await gate.runsUnasked(name, (a.action ?? .search).rawValue, ask: { nil }) }
 
     public func call(arguments a: ContactsArguments) async throws -> String {
-        try await gate.run(name, "search", a.query, ask: { nil }) {
+        let action = a.action ?? .search
+        return try await gate.run(name, action.rawValue, a.query ?? "", ask: { nil }) {
+            if action == .me { return try await mine() }
             guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query.") }
             let people = try await store.search(query, limit: 200)
-            return Page.lines(people.map { person in
-                [person.name, person.organization.nonEmpty, person.phones.isEmpty ? nil : person.phones.joined(separator: ", "),
-                 person.emails.isEmpty ? nil : person.emails.joined(separator: ", ")].compactMap { $0 }.joined(separator: " | ")
-            }, offset: a.offset, size: 10, empty: "No matching contacts.", limit: gate.window)
+            return Page.lines(people.map(Self.line), offset: a.offset, size: 10, empty: "No matching contacts.", limit: gate.window)
         }
     }
 }

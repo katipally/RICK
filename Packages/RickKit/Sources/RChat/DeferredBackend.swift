@@ -3,7 +3,7 @@ import os
 
 /// A local backend that is loaded the first time something needs it, so a turn that a cloud model answers never loads one.
 /// `contextSize` is what the loaded backend will report, known before it loads so prompts can be sized.
-/// One that follows a route can differ from call to call; its `contextSize` is then the on-device window, which what it returns is sized for.
+/// One that follows a route can differ from call to call; its `contextSize` is then the window of the model the route selects when the caller knows it, else the on-device one.
 public struct DeferredBackend: Sendable {
     public let contextSize: Int
     private let load: @Sendable () async -> LocalBackend

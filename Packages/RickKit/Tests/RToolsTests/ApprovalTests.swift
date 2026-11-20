@@ -110,9 +110,9 @@ struct ApprovalTests {
         h.process.reply { _ in ProcessResult(output: "ok") }
         _ = try await h.shellTool.call(arguments: .init(command: "touch notes.txt"))
         _ = try await h.shellTool.call(arguments: .init(command: "touch notes.txt"))
-        let messages = MessagesTool(gate: h.gate, script: AppleScript(process: h.process))
+        let messages = MessagesTool(gate: h.gate, script: AppleScript(process: h.process, granted: { _ in true }))
         _ = try await messages.call(arguments: .init(to: "+15551234567", text: "hi"))
-        let mail = MailTool(gate: h.gate, script: AppleScript(process: h.process))
+        let mail = MailTool(gate: h.gate, script: AppleScript(process: h.process, granted: { _ in true }))
         _ = try await mail.call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b"))
         #expect(h.presenter.asked.map(\.key) == ["shell.run#system", "messages.send#externalEffect", "mail.send#externalEffect"])
         #expect(h.presenter.asked.allSatisfy { $0.risk.isHighStakes })

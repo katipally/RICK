@@ -62,3 +62,14 @@ private func text(_ entry: Transcript.Entry) -> String {
     #expect(result.changed && result.entries.count < entries.count, "older turns were folded")
     #expect(text(result.entries[0]).contains(goal), "the instructions, and the goal in them, are untouched")
 }
+
+@Test func onlyARoleThatClaimsTheComputerTakesTheLongTurnLimitsAndEveryRoleKeepsItsOwnCallsAndTime() {
+    var long = TurnBudget()
+    long.lengthen()
+    for role in WorkerRole.all {
+        let turn = role.turnBudget
+        #expect(turn.toolCalls == role.budget.toolCalls && turn.wallClock == role.budget.wallClock, "\(role.id)")
+        #expect(role.claimsComputer ? turn.rounds == long.rounds && turn.outputTokens == long.outputTokens : turn.rounds == TurnBudget().rounds && turn.outputTokens == TurnBudget().outputTokens, "\(role.id)")
+    }
+    #expect(WorkerRole.mac.turnBudget.toolCalls == 100 && WorkerRole.mac.turnBudget.rounds >= WorkerRole.mac.budget.toolCalls)
+}

@@ -72,3 +72,27 @@ private func cpuSeconds() -> Double {
     let uncached = cpu(20) { TranscriptTokens() }, cached = cpu(20) { warm }
     #expect(cached / uncached < 0.2, "cached \(cached)s over uncached \(uncached)s")
 }
+
+
+@Generable private struct HeavyQuery { var query: String }
+
+private struct Heavy: Tool {
+    typealias Arguments = HeavyQuery
+    let name: String
+    let description = String(repeating: "word ", count: 2_000)
+    func call(arguments: HeavyQuery) async throws -> String { "" }
+}
+
+private func found(_ tool: String) -> [Transcript.Entry] {
+    let json = #"{"content":{"tool_references":[{"tool_name":"\#(tool)","type":"tool_reference"}],"type":"tool_search_tool_search_result"},"tool_use_id":"srvtoolu_1","type":"tool_search_tool_result"}"#
+    return [.reasoning(.init(segments: [], signature: Data((ServerBlock.mark + json).utf8)))]
+}
+
+@Test func aProviderThatSearchesItselfCountsOnlyTheCoreToolsAndTheOnesASearchFound() {
+    let (files, mail, notify) = (Heavy(name: "files"), Heavy(name: "mail"), Heavy(name: "notify"))
+    let all: [any Tool] = [files, mail, notify]
+    let own = TranscriptTokens(deferring: true)
+    #expect(own.estimate([], all) == TranscriptTokens().estimate([], [files]), "deferred tools are outside the context until a search finds them")
+    #expect(own.estimate(found("mail"), all) == TranscriptTokens().estimate([], [files, mail]), "a found one counts, the other still does not")
+    #expect(TranscriptTokens().estimate([], all) > 2 * own.estimate([], all), "any other provider is sent every tool")
+}

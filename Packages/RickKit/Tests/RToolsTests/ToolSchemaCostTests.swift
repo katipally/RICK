@@ -25,26 +25,25 @@ private func cpuSeconds() -> Double {
 
 @Test func aToolSchemaIsEncodedOnceHoweverManyTurnsAskItsCost() {
     let reads = OSAllocatedUnfairLock(initialState: 0), name = "probe-\(UUID().uuidString)"
-    let costs = (0..<100).map { _ in ToolDeferral.cost(SchemaReads(name: name, description: "Finds things.", reads: reads)) }
+    let costs = (0..<100).map { _ in ToolSchema.bytes(of: SchemaReads(name: name, description: "Finds things.", reads: reads)) }
     #expect(Set(costs).count == 1 && costs[0] > 1)
     #expect(reads.withLock { $0 } == 1, "100 freshly built copies of one tool encoded its schema once")
 }
 
-@Test func aSplitOverTheSameToolsEncodesNothingTheSecondTime() {
+@Test func costingTheSameToolsAgainEncodesNothingTheSecondTime() {
     let reads = OSAllocatedUnfairLock(initialState: 0), prefix = UUID().uuidString
     let tools: [any Tool] = (0..<20).map { SchemaReads(name: "\(prefix)-\($0)", description: "Finds things.", reads: reads) }
-    let first = ToolDeferral.split(tools, budgetTokens: 600)
+    let first = tools.map { ToolSchema.bytes(of: $0) }
     #expect(reads.withLock { $0 } == 20)
-    let second = ToolDeferral.split(tools, budgetTokens: 600)
-    #expect(reads.withLock { $0 } == 20)
-    #expect(first.direct.map(\.name) == second.direct.map(\.name) && first.deferred.map(\.name) == second.deferred.map(\.name))
+    let second = tools.map { ToolSchema.bytes(of: $0) }
+    #expect(reads.withLock { $0 } == 20 && first == second)
 }
 
 @Test func twoToolsThatDifferOnlyInTheirSchemaVariantAreCostedSeparately() {
     let reads = OSAllocatedUnfairLock(initialState: 0), name = "variant-\(UUID().uuidString)"
     var a = SchemaReads(name: name, description: "Same.", reads: reads), b = a
     a.schemaVariant = 1; b.schemaVariant = 2
-    _ = (ToolDeferral.cost(a), ToolDeferral.cost(b), ToolDeferral.cost(a), ToolDeferral.cost(b))
+    _ = (ToolSchema.bytes(of: a), ToolSchema.bytes(of: b), ToolSchema.bytes(of: a), ToolSchema.bytes(of: b))
     #expect(reads.withLock { $0 } == 2)
 }
 
@@ -56,13 +55,13 @@ private func cpuSeconds() -> Double {
 @Test func lookingACostUpIsMuchCheaperThanEncodingItAgain() {
     let reads = OSAllocatedUnfairLock(initialState: 0), prefix = UUID().uuidString
     let tools: [any Tool] = (0..<20).map { SchemaReads(name: "\(prefix)-\($0)", description: String(repeating: "Finds things. ", count: 20), reads: reads) }
-    for tool in tools { _ = ToolDeferral.cost(tool) }
+    for tool in tools { _ = ToolSchema.bytes(of: tool) }
     func cpu(_ rounds: Int, _ body: () -> Void) -> Double {
         let start = cpuSeconds()
         for _ in 0..<rounds { body() }
         return cpuSeconds() - start
     }
     let uncached = cpu(500) { for tool in tools { _ = (try? JSONEncoder().encode(tool.parameters).count) ?? 0 } }
-    let cached = cpu(500) { for tool in tools { _ = ToolDeferral.cost(tool) } }
+    let cached = cpu(500) { for tool in tools { _ = ToolSchema.bytes(of: tool) } }
     #expect(cached / uncached < 0.2, "cached \(cached)s over uncached \(uncached)s")
 }

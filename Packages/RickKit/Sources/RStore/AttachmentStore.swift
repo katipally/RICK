@@ -24,6 +24,15 @@ public struct AttachmentStore: Sendable {
         return ImageSource(mediaType: source.mediaType, file: name, name: source.name)
     }
 
+    /// `block` with its pictures moved into files: an image, or the pictures of a replay's tool results, which keeps a saved reply small and stores a screenshot once.
+    public func stored(_ block: ContentBlock) throws -> ContentBlock {
+        switch block {
+        case .image(let image): .image(try store(image))
+        case .replay(let replay): try replay.mappingPictures { try store($0) }.map(ContentBlock.replay) ?? block
+        default: block
+        }
+    }
+
     /// Nil for inline images and for names that are not ones this store wrote.
     public func url(for source: ImageSource) -> URL? {
         guard let name = source.file, Self.isStoredName(name) else { return nil }

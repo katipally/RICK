@@ -8,16 +8,18 @@ import RHome
 private func makeRouter(_ provider: CloudProvider, session: URLSession = .shared, key: String? = nil, consent: Bool = true, online: Bool = true, entered: String? = nil, model: String? = nil, catalog: CloudModelList = CloudModelList()) throws -> (ModelRouter, Keychain) {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     if let key { try keychain.save(key, for: provider.rawValue) }
-    var router = ModelRouter(chain: [ChainEntry(route: .cloud(provider)), ChainEntry(route: .local)], consent: ConsentLedger(consent ? [provider] : []), health: RouteHealth(),
-                             models: model.map { [provider.rawValue: $0] } ?? [:], baseURLs: entered.map { [provider.rawValue: $0] } ?? [:], keychain: keychain, session: session)
+    var router = ModelRouter(selection: .cloud(provider, id: model ?? testModels[provider] ?? "m"), consent: ConsentLedger(consent ? [provider] : []),
+                             baseURLs: entered.map { [provider.rawValue: $0] } ?? [:], keychain: keychain, session: session)
     router.online = { online }; router.pccReady = { false }; router.catalog = catalog
     return (router, keychain)
 }
 
-private func plan(_ router: ModelRouter) -> ModelRouter.Plan { router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false) }
+private let testModels: [CloudProvider: String] = [.anthropic: "claude-sonnet-5-5", .google: "gemini-3.8-flash", .openai: "gpt-5.6-terra", .minimax: "MiniMax-M3.1-Flash", .openrouter: "anthropic/claude-sonnet-5.5"]
+
+private func blocker(_ router: ModelRouter) -> FailureKind? { router.blocker()?.kind }
 
 private func send(through router: ModelRouter, _ provider: CloudProvider) async throws {
-    let backend = try await router.backend(.cloud(provider), local: localBackend(), box: FailureBox())
+    let backend = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox())
     var budget = TurnBudget(); budget.rounds = 1
     _ = try await runCloud(TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in })
 }
@@ -32,20 +34,15 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
     #expect(CloudProvider.allCases.map(\.rawValue) == ["anthropic", "google", "openai", "minimax", "openrouter", "custom"])
     #expect(CloudProvider.allCases.filter { $0.wire == .openAIChat } == [.openai, .openrouter, .custom] && CloudProvider.minimax.wire == .anthropic)
     #expect(CloudProvider.allCases.filter { $0.defaultBaseURL == nil } == [.custom] && CloudProvider.allCases.filter { !$0.keyRequired } == [.custom])
-    for provider in CloudProvider.allCases where provider != .custom { #expect(!provider.models.isEmpty && provider.models.contains(provider.defaultModel) && provider.host == provider.defaultBaseURL?.host()) }
-    #expect(CloudProvider.custom.models.isEmpty && CloudProvider.custom.defaultModel == "")
+    for provider in CloudProvider.allCases where provider != .custom { #expect(!provider.models.isEmpty && provider.host == provider.defaultBaseURL?.host()) }
+    #expect(CloudProvider.custom.models.isEmpty)
 }
 
-@Test func eachProviderStartsOnItsMidTierModelAndKeepsTheTopOnesSelectable() {
-    #expect(CloudProvider.allCases.filter { $0 != .custom }.map(\.defaultModel) == ["claude-sonnet-5-5", "gemini-3.8-flash", "gpt-5.6-terra", "MiniMax-M3.1-Flash", "anthropic/claude-sonnet-5.5"])
-    for provider in CloudProvider.allCases where provider != .custom { #expect(provider.defaultModel != provider.models.first || provider == .openrouter, "\(provider) does not open on its flagship") }
+@Test func aProviderHasNoModelUntilThePersonPicksOne() {
+    let router = ModelRouter(selection: .cloud(.anthropic, id: "claude-fable-5-1"), consent: ConsentLedger([.anthropic]), hasKey: { _ in true })
+    #expect(router.modelID(.anthropic) == "claude-fable-5-1" && router.modelID(.openai).isEmpty)
+    #expect(ModelRouter(selection: nil, consent: ConsentLedger(), hasKey: { _ in true }).modelID(.anthropic).isEmpty)
     #expect(["claude-fable-5-1", "gemini-4-argon", "gpt-5.6-sol", "MiniMax-M3"].allSatisfy { top in CloudProvider.allCases.contains { $0.models.contains(top) } })
-}
-
-@Test func aModelThePersonPickedIsKeptAndOnlyAnUnsetProviderTakesTheNewDefault() {
-    let router = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: RouteHealth(), models: ["anthropic": "claude-fable-5-1"], hasKey: { _ in true })
-    #expect(router.modelID(.anthropic) == "claude-fable-5-1" && router.modelID(.openai) == "gpt-5.6-terra")
-    #expect(try! RickSettings.decode(Data(#"{"cloud_models":{"openai":"gpt-5.6-sol"}}"#.utf8)).cloudModels["openai"] == "gpt-5.6-sol")
 }
 
 @Test func aCustomAddressMustBeHTTPOrHTTPSWithAHostAndNoLogin() {
@@ -84,7 +81,7 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
 
 @Test func serverAddressesSurviveTheSettingsFileAndAnOldFileHasNone() throws {
     var settings = RickSettings()
-    settings.modelChain = ["custom", "local"]; settings.cloudBaseURLs = ["custom": "http://localhost:11434/v1"]
+    settings.model = "custom:llama3"; settings.cloudBaseURLs = ["custom": "http://localhost:11434/v1"]
     let data = try settings.encoded()
     #expect(try RickSettings.decode(data).cloudBaseURLs == ["custom": "http://localhost:11434/v1"])
     #expect(String(decoding: data, as: UTF8.self).contains("cloud_base_urls"))
@@ -97,36 +94,31 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
 @Test func everyProviderIsARouteTheModelFlagKnows() {
     #expect(ModelArgument.providers == CloudProvider.allCases.map(\.rawValue))
     for provider in CloudProvider.allCases {
-        #expect(RoutePreference(setting: provider.rawValue) == .cloud(provider))
         #expect(ModelArgument(provider.rawValue)?.route == provider.rawValue)
     }
-    #expect(RoutePreference(setting: "mistral") == .local)
-    #expect(ModelArgument.usage == "--model takes auto, local, pcc, anthropic[:ID], google[:ID], openai[:ID], minimax[:ID], openrouter[:ID] or custom[:ID].")
+    #expect(ModelArgument("mistral") == nil)
+    #expect(ModelArgument.usage == "--model takes apple, pcc, anthropic[:ID], google[:ID], openai[:ID], minimax[:ID], openrouter[:ID] or custom[:ID].")
 }
 
-// MARK: Plans
+// MARK: Readiness
 
-@Test func aCustomServerNeedsAnAddressAndAModelAndConsentButNoKey() throws {
+@Test func aCustomServerNeedsAnAddressAndConsentButNoKey() throws {
     let address = "http://localhost:1234/v1"
-    #expect(plan(try makeRouter(.custom, entered: address, model: "llama3").0).targets == [.cloud(.custom), .local])
-    let noAddress = plan(try makeRouter(.custom, model: "llama3").0)
-    #expect(noAddress.targets == [.local] && noAddress.notice.contains("no server address"))
-    let badAddress = plan(try makeRouter(.custom, entered: "localhost", model: "llama3").0)
-    #expect(badAddress.targets == [.local])
-    let noModel = plan(try makeRouter(.custom, entered: address).0)
-    #expect(noModel.targets == [.local] && noModel.notice.contains("no model chosen"))
-    let noConsent = plan(try makeRouter(.custom, consent: false, entered: address, model: "llama3").0)
-    #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK"))
-    #expect(plan(try makeRouter(.custom, online: false, entered: address, model: "llama3").0).targets == [.cloud(.custom), .local], "a server on this Mac needs no internet")
-    #expect(plan(try makeRouter(.custom, online: false, entered: "https://llm.example.com/v1", model: "llama3").0).targets == [.local])
+    #expect(blocker(try makeRouter(.custom, entered: address, model: "llama3").0) == nil)
+    #expect(try blocker(makeRouter(.custom, model: "llama3").0) == .notReady && makeRouter(.custom, model: "llama3").0.blocker()?.message.contains("server address") == true)
+    #expect(blocker(try makeRouter(.custom, entered: "localhost", model: "llama3").0) == .notReady)
+    #expect(blocker(try makeRouter(.custom, consent: false, entered: address, model: "llama3").0) == .notReady)
+    #expect(blocker(try makeRouter(.custom, online: false, entered: address, model: "llama3").0) == nil, "a server on this Mac needs no internet")
+    #expect(blocker(try makeRouter(.custom, online: false, entered: "https://llm.example.com/v1", model: "llama3").0) == .offline)
 }
 
-@Test func theKeyedProvidersStillNeedAKeyAndTheirDefaultModelIsEnough() throws {
+@Test func theKeyedProvidersStillNeedAKey() throws {
     for provider in CloudProvider.allCases where provider != .custom {
         let (router, keychain) = try makeRouter(provider)
-        #expect(plan(router).targets == [.local] && plan(router).notice.contains("no API key"))
+        defer { try? keychain.delete(provider.rawValue) }
+        #expect(blocker(router) == .notReady && router.blocker()?.message.contains("API key") == true)
         try keychain.save("k", for: provider.rawValue)
-        #expect(plan(router).targets == [.cloud(provider), .local], "\(provider)")
+        #expect(blocker(router) == nil, "\(provider)")
     }
 }
 
@@ -186,7 +178,7 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
             seen.add(request, body)
             return StubCloud.Reply(chunks: seen.count == 1 ? openAIToolCall(id: "c1", name: "probe", json: [#"{"query":"x"}"#], reasoning: "plan") : openAIText("Done"))
         }
-        let backend = try await makeRouter(.custom, session: session, entered: address, model: "m").0.remote(.cloud(.custom), box: FailureBox())
+        let backend = try await makeRouter(.custom, session: session, entered: address, model: "m").0.backend(local: DeferredBackend(localBackend()), box: FailureBox())
         _ = try await runCloud(cloudLoop(backend.model, tools: [CloudProbe()]))
         return seen.requests.last?.body ?? [:]
     }
@@ -259,7 +251,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: chunks) }
     let (router, keychain) = try makeRouter(.minimax, session: session, key: key)
     defer { try? keychain.delete("minimax") }
-    let backend = try await router.remote(.cloud(.minimax), box: FailureBox())
+    let backend = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox())
     var budget = TurnBudget(); budget.rounds = 1
     let outcome = try await runCloud(TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in })
     #expect(!outcome.added.isEmpty)
@@ -273,7 +265,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     }
     let (router, keychain) = try makeRouter(.minimax, session: session, key: key)
     defer { try? keychain.delete("minimax") }
-    let backend = try await router.remote(.cloud(.minimax), box: FailureBox())
+    let backend = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox())
     _ = try await runCloud(cloudLoop(backend.model, tools: [CloudProbe()]))
     let second = try #require(seen.requests.dropFirst().first)
     let blocks = (second.body["messages"] as? [[String: Any]])?.flatMap { $0["content"] as? [[String: Any]] ?? [] } ?? []
@@ -390,14 +382,15 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     defer { try? keychain.delete("openrouter") }
     await router.prefetchModels()
     #expect(seen.count == 1)
-    #expect(await router.window(of: .cloud(.openrouter), local: 1_000) == 4_096 && seen.count == 1, "the first turn finds it ready")
-    router.chain = [ChainEntry(route: .local)]
-    router.catalog = CloudModelList()
+    #expect(await router.contextTokens(.openrouter) == 4_096 && seen.count == 1, "the first turn finds it ready")
+    for selection in [SelectedModel.apple, .pcc] {
+        router.selection = selection
+        router.catalog = CloudModelList()
+        await router.prefetchModels()
+    }
+    router.selection = nil
     await router.prefetchModels()
-    #expect(seen.count == 1, "nothing is read when no cloud model can be chosen")
-    router.chain = [ChainEntry(route: .auto)]
-    await router.prefetchModels()
-    #expect(seen.count == 2, "auto reads only the providers that have consent and a key")
+    #expect(seen.count == 1, "nothing is read when no cloud model is selected")
 }
 
 @Test func readersOfOneListAtTheSameTimeShareASingleRequestAndARefreshAfterwardsAsksAgain() async throws {
@@ -424,7 +417,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
         var (router, keychain) = try makeRouter(provider, session: session, key: key, entered: entered, model: model)
         defer { try? keychain.delete(provider.rawValue) }
         router.efforts = effort.map { [provider.rawValue: $0] } ?? [:]
-        let made = try await router.remote(.cloud(provider), box: FailureBox()).model
+        let made = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox()).model
         let transport = (made as? RecordedModel<AnthropicModel>)?.base.transport ?? (made as? RecordedModel<GoogleModel>)?.base.transport ?? (made as? RecordedModel<OpenAIChatModel>)?.base.transport
         return try #require(transport).firstLineTimeout
     }
@@ -469,7 +462,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "openrouter")
     defer { try? keychain.delete("openrouter") }
-    var router = ModelRouter(preference: .cloud(.openrouter), consent: consent, health: RouteHealth(), keychain: keychain, session: session)
+    var router = ModelRouter(selection: .cloud(.openrouter, id: "live"), consent: consent, keychain: keychain, session: session)
     router.online = { true }; router.catalog = CloudModelList()
     #expect(await router.listedModels(.openrouter).map(\.id) == ["live"])
     consent.replace(with: [])
@@ -494,7 +487,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let address = "http://localhost:8000/v1", shared = CloudModelList()
     func window(_ model: String, listed: Bool) async throws -> Int {
         let (router, _) = try makeRouter(.custom, session: session, entered: address, model: model, catalog: listed ? shared : CloudModelList())
-        return try await router.remote(.cloud(.custom), box: FailureBox()).contextSize
+        return try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox()).contextSize
     }
     #expect(try await window("tiny", listed: false) == 8_192)
     #expect(try await window("huge", listed: true) == ModelRouter.cloudContextTokens)
@@ -507,8 +500,8 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let shared = CloudModelList()
     let (first, keychain) = try makeRouter(.openrouter, session: session, key: key, model: "tiny", catalog: shared)
     defer { try? keychain.delete("openrouter") }
-    #expect(try await first.remote(.cloud(.openrouter), box: FailureBox()).contextSize == 4_096 && seen.count == 1)
-    #expect(await first.window(of: .cloud(.openrouter), local: 1_000) == 4_096 && seen.count == 1)
+    #expect(try await first.backend(local: DeferredBackend(localBackend()), box: FailureBox()).contextSize == 4_096 && seen.count == 1)
+    #expect(await first.contextTokens(.openrouter) == 4_096 && seen.count == 1)
 }
 
 @Test func sizingNeverWaitsOnTheNetworkOfferingOnlyTheDefaultWhenOfflineOrWithoutConsent() async throws {
@@ -516,15 +509,15 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return json(["data": [["id": "m", "context_length": 4_096]]]) }
     let offline = try makeRouter(.openrouter, session: session, key: key, online: false, model: "m"), unconsented = try makeRouter(.openrouter, session: session, key: key, consent: false, model: "m")
     defer { try? offline.1.delete("openrouter"); try? unconsented.1.delete("openrouter") }
-    #expect(await offline.0.window(of: .cloud(.openrouter), local: 1_000) == ModelRouter.cloudContextTokens)
-    #expect(await unconsented.0.window(of: .cloud(.openrouter), local: 1_000) == ModelRouter.cloudContextTokens)
+    #expect(await offline.0.contextTokens(.openrouter) == ModelRouter.cloudContextTokens)
+    #expect(await unconsented.0.contextTokens(.openrouter) == ModelRouter.cloudContextTokens)
     #expect(seen.count == 0)
 }
 
 @Test func aCloudReplyIsNeverAskedToExceedAQuarterOfTheWindow() async throws {
     let (small, keychain) = try makeRouter(.custom, entered: "http://localhost:8000/v1", model: "m")
     defer { try? keychain.delete("custom") }
-    let backend = try await small.remote(.cloud(.custom), box: FailureBox())
+    let backend = try await small.backend(local: DeferredBackend(localBackend()), box: FailureBox())
     #expect(backend.options(maximumResponseTokens: ModelRouter.cloudReplyTokens).maximumResponseTokens == 2_048)
     #expect(backend.options(maximumResponseTokens: 512).maximumResponseTokens == 512)
     #expect(localBackend().options(maximumResponseTokens: ModelRouter.cloudReplyTokens).maximumResponseTokens == ModelRouter.cloudReplyTokens)
@@ -534,10 +527,10 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let key = stubKey()
     let (hosted, keychain) = try makeRouter(.openai, key: key)
     defer { try? keychain.delete("openai") }
-    #expect(try await hosted.remote(.cloud(.openai), box: FailureBox()).contextSize == 200_000)
-    #expect(await hosted.window(of: .cloud(.openai), local: 4_096) == 200_000)
+    #expect(try await hosted.backend(local: DeferredBackend(localBackend()), box: FailureBox()).contextSize == 200_000)
+    #expect(await hosted.contextTokens(.openai) == 200_000)
     let (custom, _) = try makeRouter(.custom, entered: "http://localhost:8000/v1", model: "m")
-    #expect(await custom.window(of: .cloud(.custom), local: 4_096) == 8_192)
+    #expect(await custom.contextTokens(.custom) == 8_192)
 }
 
 @Test func aListingSaysWhetherTheProviderGaveTheListAndAFailedRefreshDoesNotClaimIt() async throws {

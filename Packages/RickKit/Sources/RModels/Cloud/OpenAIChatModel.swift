@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import FoundationModels
 import RChat
@@ -97,7 +96,8 @@ struct OpenAIChatModel: LanguageModel {
             if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
             struct Call { var id: String; var name: String; var sent = 0 }
-            var calls: [Call] = [], slots: [Int: Int] = [:], wrote = false, completed = false
+            var calls: [Call] = [], slots: [Int: Int] = [:], wrote = false, completed = false, spent: TurnUsage?
+            defer { if let spent { configuration.clock.clock?.record(spent) } }
             let textID = UUID().uuidString, reasoningID = UUID().uuidString, callsID = UUID().uuidString
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let error = event["error"] { throw Self.failure(inStream: error, key: key) }
@@ -105,6 +105,7 @@ struct OpenAIChatModel: LanguageModel {
                 if let used = event["usage"] as? [String: Any] {
                     let cached = (used["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
                     let thought = (used["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
+                    spent = TurnUsage(input: max((used["prompt_tokens"] as? Int ?? 0) - cached, 0), cacheRead: cached, output: used["completion_tokens"] as? Int ?? 0)
                     await channel.send(.response(action: .updateUsage(
                         input: .init(totalTokenCount: used["prompt_tokens"] as? Int ?? 0, cachedTokenCount: cached),
                         output: .init(totalTokenCount: used["completion_tokens"] as? Int ?? 0, reasoningTokenCount: thought))))
@@ -167,7 +168,7 @@ struct OpenAIChatModel: LanguageModel {
 
         /// The Chat Completions request for one model round. Reasoning is replayed only when `quirks.echoesReasoning` asks, and then only for the
         /// latest tool-using turn. A `tool` message holds text only, so a picture in a tool result follows the round's results as a user message, and is left out without `vision`.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default, vision: Bool = true, ttl: CacheTTL = .fiveMinutes) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default, vision: Bool = true, ttl: CacheTTL = .fiveMinutes) throws -> [String: Any] {
             var system: [String] = [], messages: [[String: Any]] = [], pictures: [[String: Any]] = []
             var assistant = (text: "", reasoning: "", calls: [[String: Any]]())
             func flush() {
@@ -178,6 +179,8 @@ struct OpenAIChatModel: LanguageModel {
                 if !assistant.reasoning.isEmpty { message["reasoning_content"] = assistant.reasoning }
                 messages.append(message)
             }
+            // The app's progress ledger changes every round, so it is held back and sent as the request's last message, after the cache marks.
+            let (transcript, ledger) = PlanState.splittingLedger(request.transcript)
             func content(_ segments: [Transcript.Segment]) -> Any? {
                 let blocks = Wire.blocks(segments, limits: .openAI)
                 if case .text(let text)? = blocks.first, blocks.count == 1 { return text }
@@ -193,8 +196,8 @@ struct OpenAIChatModel: LanguageModel {
                 if !pictures.isEmpty { messages.append(["role": "user", "content": [["type": "text", "text": "Picture from the tool result above."]] + pictures]) }
                 pictures = []
             }
-            let lastPrompt = request.transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
-            for (position, entry) in request.transcript.enumerated() {
+            let lastPrompt = transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
+            for (position, entry) in transcript.enumerated() {
                 if case .toolOutput = entry {} else { addPictures() }
                 switch entry {
                 case .response, .reasoning, .toolCalls, .data: break
@@ -206,9 +209,10 @@ struct OpenAIChatModel: LanguageModel {
                 case .response(let item): assistant.text += (assistant.text.isEmpty ? "" : "\n") + Wire.text(item.segments)
                 case .reasoning(let item): if quirks.echoesReasoning && position > lastPrompt { assistant.reasoning += Wire.text(item.segments) }
                 case .toolCalls(let calls):
-                    assistant.calls += calls.map { ["id": id($0.id), "type": "function", "function": ["name": $0.toolName, "arguments": $0.arguments.jsonString]] }
+                    assistant.calls += calls.map { ["id": id($0.id), "type": "function", "function": ["name": $0.toolName, "arguments": Wire.arguments($0.arguments)]] }
                 case .toolOutput(let item):
-                    let text = Wire.text(item.segments)
+                    let segments = item.segments
+                    let text = Wire.text(segments)
                     messages.append(["role": "tool", "tool_call_id": id(item.id), "content": text.isEmpty ? "(no output)" : text])
                     if vision, let blocks = content(item.segments.filter { if case .attachment = $0 { true } else { false } }) as? [[String: Any]] { pictures += blocks }
                 case .data: break
@@ -231,17 +235,18 @@ struct OpenAIChatModel: LanguageModel {
                 if caches { _ = mark(&message, ttl) }
                 messages.insert(message, at: 0)
             }
+            if let ledger { messages.append(["role": "user", "content": ledger]) }
             var body: [String: Any] = ["model": model, "stream": true, "messages": messages]
             body[quirks.usesMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens
             if quirks.sendsStreamUsage { body["stream_options"] = ["include_usage": true] }
-            if quirks.usesMaxCompletionTokens, !system.isEmpty { body["prompt_cache_key"] = Self.cacheKey(system) }
+            if quirks.usesMaxCompletionTokens, !system.isEmpty { body["prompt_cache_key"] = Wire.cacheKey(system) }
             if effort != .default, !quirks.refusedEfforts.contains(effort) {
                 if quirks.effortObject { body["reasoning"] = effort == .off ? ["enabled": false] : ["effort": effort.rawValue] }
                 else { body["reasoning_effort"] = effort.chatValue(model: model) }
             }
             if !request.enabledToolDefinitions.isEmpty {
                 if quirks.usesMaxCompletionTokens, let forced = ModelCatalog.traits(.openai, model).toolsEffort { body["reasoning_effort"] = forced }
-                body["tools"] = request.enabledToolDefinitions.map { ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": Wire.schema($0)]] }
+                body["tools"] = try request.enabledToolDefinitions.map { ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": try Wire.schema($0)]] }
                 if quirks.sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = "none" }
             }
             return body
@@ -257,11 +262,6 @@ struct OpenAIChatModel: LanguageModel {
             parts[last]["cache_control"] = ttl.marker
             message["content"] = parts
             return true
-        }
-
-        /// The same key for the same system prompt, across launches, so OpenAI routes a conversation's rounds to the machine that holds its prefix. Source: developers.openai.com prompt-caching, 2026-11-15.
-        private static func cacheKey(_ system: [String]) -> String {
-            "rick-" + SHA256.hash(data: Data(system.joined(separator: "\n\n").utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         }
 
         /// Tool ids may hold only letters, digits, `_` and `-`; another model's ids are mapped the same way on the call and on its result.

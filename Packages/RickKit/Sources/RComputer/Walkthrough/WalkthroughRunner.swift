@@ -29,12 +29,15 @@ public struct WalkthroughStep: Sendable, Equatable {
 
 public enum WalkthroughEvent: Sendable, Equatable { case change, next, stop, targetGone }
 
-public enum WalkthroughOutcome: Sendable, Equatable { case finished, stopped, targetGone, cancelled }
+/// `anchorNotFound`: a step's control is not in its app at all, so the run stopped before pointing at nothing.
+public enum WalkthroughOutcome: Sendable, Equatable { case finished, stopped, targetGone, cancelled, anchorNotFound }
 
 /// Everything a walkthrough touches outside itself, so the state machine runs against fakes. None of it can click or type.
 @MainActor
 public protocol WalkthroughStage: AnyObject {
     func locate(app: String, role: String, title: String) async -> ElementSighting?
+    /// Whether the control is in the app's windows or menus, drawn or not, as a closed menu's items are. False only when it can be told that it is not there.
+    func exists(app: String, role: String, title: String) async -> Bool
     /// Shows `spoken` and points at `sighting`, or only says it when the control is not on screen.
     func present(_ spoken: String, at sighting: ElementSighting?) async
     /// Starts reporting changes in `app`, replacing the watch of the step before.
@@ -43,10 +46,31 @@ public protocol WalkthroughStage: AnyObject {
     func finish()
 }
 
+extension WalkthroughStage {
+    public func exists(app: String, role: String, title: String) async -> Bool { await locate(app: app, role: role, title: title) != nil }
+}
+
 /// Walks the person through steps they do themselves. A step ends only when its `expect` reads true after a change, or when they say next. O(steps x checks), one anchor read per check.
 @MainActor
 public final class WalkthroughRunner {
     public static private(set) var active: WalkthroughRunner?
+    /// The step that ended the last run with `anchorNotFound`, until the next run starts.
+    public static private(set) var lastMiss: (position: Int, step: WalkthroughStep)?
+    /// The tool result for a step whose control is not in its app: a code, why nothing was pointed at, and the read that finds a real control.
+    public static func anchorNotFound(_ step: WalkthroughStep) -> String {
+        let role = step.anchor.role.isEmpty ? "control" : step.anchor.role
+        return "anchor_not_found: no \(role) \"\(step.anchor.title.brief(60))\" is in \(step.anchor.app) or its menus, so Rick did not point at anything. Next: read the app's menus and window with computer get_window_state (the menu bar is in it, and menu lists a menu's items), then plan the step from a control that is listed there."
+    }
+    /// `anchorNotFound` for the first step when its control is not in its app now, else nil: what a tool says before it starts a run. Later steps are left to the run, since the step before may open them.
+    public static func preflight(_ steps: [WalkthroughStep], stage: any WalkthroughStage = ScreenWalkthrough()) async -> String? {
+        guard let first = steps.first else { return nil }
+        let anchor = first.anchor
+        if await stage.locate(app: anchor.app, role: anchor.role, title: anchor.title) != nil { return nil }
+        return await stage.exists(app: anchor.app, role: anchor.role, title: anchor.title) ? nil : anchorNotFound(first)
+    }
+    /// Longest a step after the first waits for its control to show, for the window the step before opened, and the gap between looks.
+    static let anchorChecks = 4
+    static let anchorPause = Duration.milliseconds(250)
     public static func stopActive() { active?.send(.stop) }
 
     public let steps: [WalkthroughStep]
@@ -77,6 +101,7 @@ public final class WalkthroughRunner {
     public func run() async -> WalkthroughOutcome {
         Self.active?.cancel()
         Self.active = self
+        Self.lastMiss = nil
         let result = await withTaskCancellationHandler { await walk() } onCancel: { Task { @MainActor in self.cancel() } }
         stage.finish()
         feed.finish()
@@ -89,7 +114,12 @@ public final class WalkthroughRunner {
         for (position, step) in steps.enumerated() {
             index = position
             stage.watch(app: step.anchor.app) { [weak self] in self?.send($0) }
-            let sighting = await stage.locate(app: step.anchor.app, role: step.anchor.role, title: step.anchor.title)
+            let (sighting, exists) = await resolve(step.anchor, waiting: position > 0)
+            guard sighting != nil || exists else {
+                Self.lastMiss = (position, step)
+                await stage.present(Self.missing(step), at: nil)
+                return .anchorNotFound
+            }
             await stage.present(sighting == nil ? Self.fallback(step) : step.instruction, at: sighting)
             var done = false
             wait: for await event in events {
@@ -106,6 +136,19 @@ public final class WalkthroughRunner {
         return .finished
     }
 
+    /// The control as it shows now, and whether it is in the app at all. With `waiting` it is looked for a few times, since the step before may be opening it.
+    /// A control that is in the app but not drawn, such as a closed menu's item, is `exists` with no sighting.
+    func resolve(_ anchor: WalkthroughAnchor, waiting: Bool) async -> (sighting: ElementSighting?, exists: Bool) {
+        var looks = waiting ? Self.anchorChecks : 1
+        while true {
+            if let sighting = await stage.locate(app: anchor.app, role: anchor.role, title: anchor.title) { return (sighting, true) }
+            let exists = await stage.exists(app: anchor.app, role: anchor.role, title: anchor.title)
+            looks -= 1
+            if exists || looks <= 0 { return (nil, exists) }
+            try? await Task.sleep(for: Self.anchorPause)
+        }
+    }
+
     private func holds(_ expect: WalkthroughExpect, _ anchor: WalkthroughAnchor) async -> Bool {
         let seen = await stage.locate(app: anchor.app, role: expect.role ?? anchor.role, title: expect.title ?? anchor.title)
         switch expect.condition {
@@ -114,6 +157,10 @@ public final class WalkthroughRunner {
         case .focused: return seen?.focused == true
         case .valueContains: return seen?.value.folded.contains(expect.text.folded) == true
         }
+    }
+
+    static func missing(_ step: WalkthroughStep) -> String {
+        String(localized: "I can't find \(step.anchor.title) in \(step.anchor.app), so I'm stopping here.", bundle: .module, comment: "Spoken when a walkthrough step's control is not in its app at all and the walkthrough ends")
     }
 
     static func fallback(_ step: WalkthroughStep) -> String {
@@ -135,6 +182,8 @@ public final class ScreenWalkthrough: WalkthroughStage {
     public init(say: (@MainActor @Sendable (String) async -> Void)? = nil, stopSpeech: (@MainActor @Sendable () -> Void)? = nil) { self.say = say; self.stopSpeech = stopSpeech }
 
     public func locate(app: String, role: String, title: String) async -> ElementSighting? { await ScreenLocator.locate(app: app, role: role, title: title) }
+
+    public func exists(app: String, role: String, title: String) async -> Bool { await ScreenLocator.exists(app: app, role: role, title: title) }
 
     public func present(_ spoken: String, at sighting: ElementSighting?) async {
         let ink = sighting.map { BoardItem(id: inkID, kind: .arrow, anchor: .rect($0.frame), text: spoken) } ?? BoardItem(id: inkID, kind: .label, anchor: .screen, text: spoken)

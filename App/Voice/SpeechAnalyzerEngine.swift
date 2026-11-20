@@ -76,7 +76,9 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     private let formats = OSAllocatedUnfairLock(initialState: 0)
     private var finalized = ""
     private var volatile = ""
-    private static let stopGrace = Duration.seconds(1)
+    /// How long a release waits for the last words to finalize before the volatile guess is used, and how long when the analyzer is still loading its model. Not measured.
+    private static let stopGrace = Duration.milliseconds(250)
+    private static let coldStopGrace = Duration.seconds(1)
     /// Locales whose model this run has seen installed, so a hold does not ask the system again. Cleared for a locale when the analyzer fails to start.
     private static let installed = OSAllocatedUnfairLock(initialState: Set<String>())
 
@@ -115,8 +117,8 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         teardownCapture()
         input?.finish()
         // An analyzer still starting finalizes itself once it is up, so a release during a cold start still transcribes what was heard.
-        // Finishing before any audio arrived leaves the results stream open forever, so the wait for it is bounded.
-        await bounded(by: Self.stopGrace, fallback: ()) {
+        // Finishing before any audio arrived leaves the results stream open forever, so the wait for it is bounded, and what was only a volatile guess is returned.
+        await bounded(by: started ? Self.stopGrace : Self.coldStopGrace, fallback: ()) {
             if started { do { try await analyzer?.finalizeAndFinishThroughEndOfInput(); self.lock.withLock { self.analyzerEnded = true } } catch {} }
             await task?.value
         }

@@ -30,7 +30,7 @@ protocol UserInputMonitor: Sendable {
 
 extension ComputerRefusal {
     static func userTookOver(_ extra: [String: JSONValue] = [:]) -> ComputerRefusal {
-        ComputerRefusal("user_took_over", "The user used the keyboard or mouse, so Rick stopped at once and released every key and button it held. The action was not completed. Ask the user to say when to continue instead of retrying.",
+        ComputerRefusal("user_took_over", "The user used the keyboard or mouse, so Rick stopped at once and released every key and button it held. The action was not completed. Read the window with get_window_state before repeating anything, and never resend the interrupted input.",
                         extra.merging(["reason": .string("user_took_over")]) { $1 })
     }
 

@@ -1,6 +1,6 @@
 import AppKit
 import RHome
-import RModels
+import RTools
 import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
@@ -20,7 +20,7 @@ enum OnboardingStep: Int, CaseIterable {
     var summary: String {
         switch self {
         case .welcome: String(localized: "Rick is an assistant that lives at the top of your screen and does things on your Mac when you ask.")
-        case .brain: String(localized: "Rick works best with a cloud model you choose. Add a provider and key, or stay on this Mac. You can change this any time in Settings.")
+        case .brain: String(localized: "Pick the one model Rick uses, then test that it answers. Rick never picks one for you or switches on its own. You can change it any time in Settings.")
         case .access: String(localized: "Rick works without these. Each one unlocks something, and you can change them later in Settings.")
         case .meetings: String(localized: "When a call starts, Rick can offer to record it and write a transcript, a summary and action items.")
         case .voice: String(localized: "Hold a key and speak. Rick listens on this Mac and answers out loud.")
@@ -84,7 +84,7 @@ struct OnboardingView: View {
             switch step {
             case .welcome: WelcomeStep(core: core)
             case .brain: BrainStep(core: core)
-            case .access: SystemAccessSection()
+            case .access: SystemAccessSection(includesSpeedUp: true)
             case .meetings: MeetingsStep(core: core, next: { move(by: 1) })
             case .voice: VoiceStep(core: core)
             case .tryIt: TryStep(core: core, chat: chat)
@@ -103,6 +103,7 @@ struct OnboardingView: View {
             }
             Button(step == .tryIt ? "Done" : "Continue") { step == .tryIt ? finish() : move(by: 1) }
                 .buttonStyle(.rick(.primary)).keyboardShortcut(.defaultAction)
+                .disabled(step == .brain && core.modelCheck != .passed)
         }
         .padding(RickSpacing.lg)
     }
@@ -148,10 +149,10 @@ private struct VoiceStep: View {
     var body: some View {
         SettingsSection("Hold to talk") {
             OnboardingFact(symbol: "mic", title: "Hold \(core.voiceKey.label) and ask something",
-                           detail: "Let go to send. A quick tap starts and stops listening without holding, and Rick keeps listening for your answer.")
+                           detail: "Let go to send. Esc cancels. Holding is the only way to talk.")
         }
-        SystemAccessSection(items: [.microphone, .accessibility])
-        Text("Without Accessibility the key works only while Rick is in front.").settingsFootnote()
+        SystemAccessSection(items: [.microphone, .computerUse])
+        Text("Without Accessibility, part of Computer use, the key works only while Rick is in front.").settingsFootnote()
     }
 }
 
@@ -182,47 +183,19 @@ private struct MeetingsStep: View {
 
 private struct BrainStep: View {
     let core: RickCore
-    @Environment(\.settingsReport) private var report
-    @State private var source: ModelsPane.Source
-    @State private var provider: CloudProvider
-
-    init(core: RickCore) {
-        self.core = core
-        _source = State(initialValue: .yourKey)
-        _provider = State(initialValue: ModelsPane.keyProvider(route: core.modelChain.first?.route ?? .local, remembered: nil, connected: CloudProvider.allCases.filter { core.isConnected($0) }))
-    }
 
     var body: some View {
-        SettingsSection("Where Rick thinks") {
-            RickSegmented(label: "Model source", options: [ModelsPane.Source.yourKey, .thisMac], selection: Binding(get: { source }, set: choose),
-                          title: { $0 == .yourKey ? String(localized: "Cloud model (recommended)") : String(localized: "This Mac only") })
-            if source == .thisMac {
-                StatusLabel(text: "Limited", tone: .warning)
-                OnDeviceModelStatus(core: core)
-                Text("A smaller model that is less capable on hard tasks. Private, and it works offline. Nothing leaves this Mac.").settingsFootnote()
-            } else {
-                SettingsRow("Provider") {
-                    SettingsMenu(selection: Binding(get: { provider }, set: { provider = $0; choose(.yourKey) }), options: CloudProvider.allCases, title: { ModelsPane.title($0) })
-                }
-                KeySetupView(core: core, provider: provider).id(provider)
-            }
-            Text("This Mac still handles private side jobs, like memory suggestions. If you skip, Rick answers on this Mac until you add a provider.").settingsFootnote()
-        }
-        if source == .yourKey, core.isConnected(provider) { ModelChoiceView(core: core, provider: provider).id(provider) }
-    }
-
-    private func choose(_ next: ModelsPane.Source) {
-        source = next
-        guard let route = ModelsPane.usableRoute(next, provider: provider, connected: core.isConnected(provider), privateCloud: core.allowsPrivateCloud) else { return }
-        report.attempt { try core.setModelChain([ChainEntry(route: route)]) }
+        ModelSelectionView(core: core)
     }
 }
 
-/// Every permission with its live status and the buttons to allow it, in setup and in Settings → Privacy.
+/// Every permission with its live status and the buttons to allow it, in setup and in Settings → Privacy. Polling only reads grants; asking happens only from a button.
 struct SystemAccessSection: View {
     var title: LocalizedStringKey?
     var items = SystemAccess.allCases
+    var includesSpeedUp = false
     @State private var statuses: [SystemAccess: SystemAccess.Status] = [:]
+    @State private var speedUpApps: [SpeedUpApp]?
     @Environment(\.rickContentHidden) private var hidden
 
     var body: some View {
@@ -230,6 +203,7 @@ struct SystemAccessSection: View {
             ForEach(items) { item in
                 AccessRow(item: item, status: statuses[item], refresh: refresh)
             }
+            if includesSpeedUp { SpeedUpRow(apps: speedUpApps, refresh: refresh) }
         }
         .task(id: hidden) {
             while !hidden, !Task.isCancelled {
@@ -240,7 +214,90 @@ struct SystemAccessSection: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await refresh() } }
     }
 
-    private func refresh() async { statuses = await SystemAccess.current() }
+    private func refresh() async {
+        statuses = await SystemAccess.current()
+        if includesSpeedUp { speedUpApps = await SpeedUpApp.installed() }
+    }
+}
+
+/// Setup floats above System Settings and cannot close itself, so it steps aside; opening it again resumes the same step.
+@MainActor private func openPane(_ url: URL, host: NotchViewModel?) {
+    if host?.isOnboarding == true { host?.close() }
+    NSWorkspace.shared.open(url)
+}
+
+/// Optional. Rick already works with every app through computer use; these grants only unlock faster built-in shortcuts.
+private struct SpeedUpRow: View {
+    let apps: [SpeedUpApp]?
+    let refresh: @MainActor () async -> Void
+    @State private var turningOn = false
+    @State private var someRefused = false
+    @Environment(\.notchHost) private var host
+
+    private var missing: [SpeedUpApp] { apps?.filter { !$0.granted } ?? [] }
+    private var statusText: String {
+        guard apps != nil else { return String(localized: "Checking") }
+        return missing.isEmpty ? String(localized: "Allowed") : String(localized: "Not allowed yet")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                Image(systemName: "bolt").foregroundStyle(Color.rickTextSecondary).accessibilityHidden(true)
+                Text("Speed up apps").font(.rickRow)
+                Spacer(minLength: RickSpacing.sm)
+                if let apps, !apps.isEmpty {
+                    StatusLabel(text: "\(statusText)", tone: missing.isEmpty ? .success : .neutral)
+                        .accessibilityElement(children: .combine).accessibilityLabel("Speed up apps: \(statusText)")
+                }
+            }
+            Text("Optional. Rick already works with every app through computer use. This lets it use faster built-in shortcuts for apps like Mail, Safari and Music.").settingsFootnote()
+            if let apps {
+                if apps.isEmpty {
+                    Text("None of the apps Rick has shortcuts for are installed on this Mac.").settingsFootnote()
+                } else {
+                    ForEach(apps) { app in
+                        HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                            Text(app.name).font(.rickFootnote)
+                            Spacer(minLength: RickSpacing.sm)
+                            StatusLabel(text: app.granted ? "Allowed" : "Not allowed yet", tone: app.granted ? .success : .neutral)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    if !missing.isEmpty { buttons }
+                }
+            }
+        }
+        .contentTransition(.opacity).rickAnimation(RickMotion.micro, value: apps?.map(\.granted))
+    }
+
+    private var buttons: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            Text("macOS shows one prompt per app. Rick cannot combine them.").settingsFootnote()
+            HStack(spacing: RickSpacing.xs) {
+                Button("Turn on for all") { turnOn() }.disabled(turningOn)
+                if someRefused {
+                    Button("Open Settings") { openPane(SystemAccess.automationSettings, host: host) }
+                        .accessibilityLabel("Open Automation in System Settings")
+                }
+            }
+            .buttonStyle(.rick(.secondary, size: .compact))
+            if someRefused { Text("macOS did not allow every app. You can change them in System Settings under Privacy & Security > Automation.").settingsFootnote() }
+        }
+    }
+
+    private func turnOn() {
+        turningOn = true
+        Task {
+            var refused = false
+            for app in missing {
+                if !(await AutomationConsent.grant(app.bundleID)) { refused = true }
+            }
+            someRefused = refused
+            await refresh()
+            turningOn = false
+        }
+    }
 }
 
 private struct AccessRow: View {
@@ -266,19 +323,13 @@ private struct AccessRow: View {
         .contentTransition(.opacity).rickAnimation(RickMotion.micro, value: status)
     }
 
-    /// Setup floats above System Settings and cannot close itself, so it steps aside; opening it again resumes the same step.
-    private func openSettings() {
-        if host?.isOnboarding == true { host?.close() }
-        NSWorkspace.shared.open(item.settings)
-    }
-
     private func buttons(for status: SystemAccess.Status) -> some View {
         HStack(spacing: RickSpacing.xs) {
             if item.canPrompt, status == .notAsked {
                 Button("Allow…") { Task { await item.request(); await refresh() } }.accessibilityLabel("Allow \(item.title)")
             }
             if !item.canPrompt || status == .denied || item.promptShowsOnce {
-                Button("Open Settings") { openSettings() }.accessibilityLabel("Open \(item.title) in System Settings")
+                Button("Open Settings") { openPane(item.settings, host: host) }.accessibilityLabel("Open \(item.title) in System Settings")
             }
         }
         .buttonStyle(.rick(.secondary, size: .compact))
@@ -366,7 +417,7 @@ private struct TryStep: View {
     private func send() {
         refusal = nil
         guard chat.sendWidgetPress(Self.prompt) else {
-            refusal = core.canChat ? String(localized: "Rick is busy with another message. Try again in a moment.") : core.modelStatus.detail
+            refusal = core.modelBlocker?.message ?? String(localized: "Rick is busy with another message. Try again in a moment.")
             return
         }
         sentRun = chat.runID

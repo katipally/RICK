@@ -27,10 +27,12 @@ public struct PeerPolicy: Sendable {
         }
     }
 
+    public static let unsignedBuild = "unsigned or ad-hoc build: every client is refused. Sign Rick with your team, or use a signed build."
+
     /// Peers signed by this process's own team with one of `identifiers`. An unsigned or ad-hoc build has no team, so it refuses everyone.
     /// `@concurrent`: reading the team verifies the signature chain, which Security refuses to do on the main thread.
     @concurrent public static func sameTeam(identifiers: [String]) async -> PeerPolicy {
-        guard let team = ownTeam() else { return PeerPolicy(description: "unsigned build: every client is refused") { _ in false } }
+        guard let team = ownTeam() else { return PeerPolicy(description: unsignedBuild) { _ in false } }
         let ids = identifiers.map { "identifier \"\($0)\"" }.joined(separator: " or ")
         return requirement("anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and (\(ids))", description: "team \(team)")
     }

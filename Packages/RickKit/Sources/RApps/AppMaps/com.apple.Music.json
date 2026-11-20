@@ -1,0 +1,116 @@
+{
+  "appName": "Music",
+  "appVersion": "",
+  "bundleID": "com.apple.Music",
+  "generatedAt": "2026-11-17T00:00:00Z",
+  "groups": [
+    {
+      "commands": [
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.Music\"\n        if player state is stopped then return \"Nothing is playing.\"\n        return (name of current track) & tab & (artist of current track) & tab & (album of current track) & tab & (player state as text)\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "now-playing",
+          "risk": "read",
+          "summary": "Title, artist, album and player state of the current track."
+        },
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.Music\"\n        play\n    end tell\n    return \"Done.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "play",
+          "risk": "write",
+          "summary": "Start or resume playback."
+        },
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.Music\"\n        pause\n    end tell\n    return \"Done.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "pause",
+          "risk": "write",
+          "summary": "Pause playback."
+        },
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.Music\"\n        next track\n    end tell\n    return \"Done.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "next",
+          "risk": "write",
+          "summary": "Skip to the next track."
+        },
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.Music\"\n        previous track\n    end tell\n    return \"Done.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "previous",
+          "risk": "write",
+          "summary": "Go back to the previous track."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "name",
+              "required": true,
+              "summary": "Exact playlist name",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.Music\"\n        play (first playlist whose name is (item 1 of argv))\n    end tell\n    return \"Playing.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "play-playlist",
+          "risk": "write",
+          "summary": "Play a playlist by its exact name."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "volume",
+              "required": true,
+              "summary": "Percent, 0 to 100",
+              "type": "integer"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set v_1 to (item 1 of argv) as integer\n    if v_1 < 0 then set v_1 to 0\n    if v_1 > 100 then set v_1 to 100\n    tell application id \"com.apple.Music\"\n        set sound volume to v_1\n    end tell\n    return \"Volume \" & v_1 & \".\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "set-volume",
+          "risk": "write",
+          "summary": "Set Music's own volume, 0 to 100. This is not the Mac's output volume."
+        }
+      ],
+      "name": "playback",
+      "summary": "Playback and playlists."
+    }
+  ],
+  "schemaVersion": 1,
+  "summary": "See what is playing and control playback.",
+  "useWhen": [
+    "what song is this",
+    "play music",
+    "pause the music",
+    "skip this song",
+    "play a playlist"
+  ]
+}

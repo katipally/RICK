@@ -37,47 +37,35 @@ final class TurnKitTests: XCTestCase {
     }
 
     /// What the model reads about the tools it has to find: the bridge's description, which names the deferred ones.
-    private func bridge(_ kit: TurnKit) -> String { kit.tools.first { $0.name == "find_tools" }?.description ?? "" }
+    private func bridge(_ kit: TurnKit) -> String { kit.tools.first { $0.name == "find" }?.description ?? "" }
 
     private func kit(_ core: RickCore, window: Int) async -> TurnKit {
         let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-        return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi",
+        return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi",
                                   taskID: nil)
     }
 
-    func testRoutePlansReadTheKeysRickHoldsAndAKeyAddedOutsideIsPickedUpWhenATurnIsNear() async throws {
+    func testTheSelectedModelsWindowIsReadFromTheKeysRickHoldsAndAKeyAddedOutsideIsPickedUpWhenATurnIsNear() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
-        try core.setModelChain([ChainEntry(route: .cloud(.openai)), ChainEntry(route: .local)])
+        try core.setModel(.cloud(.openai, id: "gpt-5.6-terra"))
         try core.setConsent(.openai, granted: true)
         let local = DeferredBackend(contextSize: 4_096) { LocalBackend.apple }
         func first() async -> Int { await core.primaryWindow(local: local, localSeesImages: false) }
-        var window = await first()
-        XCTAssertEqual(window, 4_096, "no key, so the chain's first usable hop is this Mac")
+        var blocker = core.modelBlocker
+        XCTAssertEqual(blocker?.kind, .notReady, "no key, so the selected model cannot answer and nothing stands in")
         try CloudProvider.keychain.save("sk-outside-\(UUID().uuidString)", for: CloudProvider.openai.rawValue)
         defer { try? CloudProvider.keychain.delete(CloudProvider.openai.rawValue) }
-        window = await first()
-        XCTAssertEqual(window, 4_096, "a plan never reads the Keychain: it uses what Rick already holds")
+        blocker = core.modelBlocker
+        XCTAssertEqual(blocker?.kind, .notReady, "a check never reads the Keychain: it uses what Rick already holds")
         await core.refreshKeyedProviders()
         XCTAssertTrue(core.keyedProviders.contains(.openai))
-        window = await first()
-        XCTAssertNotEqual(window, 4_096, "the key is used once it has been noticed")
+        XCTAssertNil(core.modelBlocker, "the key is used once it has been noticed")
+        let window = await first()
+        XCTAssertNotEqual(window, 4_096)
         try CloudProvider.keychain.delete(CloudProvider.openai.rawValue)
         await core.refreshKeyedProviders()
         XCTAssertFalse(core.keyedProviders.contains(.openai))
-    }
-
-    func testChatSearchNeedsTheStoreAndBothToolsWaitBehindAFourKWindow() async throws {
-        let (core, root) = try makeCore()
-        defer { try? FileManager.default.removeItem(at: root) }
-        var large = Set(await kit(core, window: 200_000).tools.map(\.name))
-        XCTAssertTrue(large.contains("brief") && !large.contains("chat_search"), "no conversation store, no chat_search")
-        core.chatSearch = SessionManager(database: try RickDatabase.inMemory())
-        large = Set(await kit(core, window: 200_000).tools.map(\.name))
-        XCTAssertTrue(large.contains("brief") && large.contains("chat_search"))
-        let small = await kit(core, window: 4_096)
-        XCTAssertTrue(Set(small.tools.map(\.name)).isDisjoint(with: ["brief", "chat_search"]), "deferred on a small window")
-        XCTAssertTrue(bridge(small).contains("chat_search") && bridge(small).contains("brief"), "named in the list find_tools opens")
     }
 
     func testChatSearchGoesOnlyToInteractiveTurnsNeverTasksRoutinesOrOutsideCallers() async throws {
@@ -86,29 +74,17 @@ final class TurnKitTests: XCTestCase {
         core.chatSearch = SessionManager(database: try RickDatabase.inMemory())
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         for source in TurnSource.allCases where source != .mcp {
-            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil)
-            XCTAssertEqual(kit.tools.map(\.name).contains("chat_search"), [.notch, .voice, .cli].contains(source), "\(source)")
+            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil)
+            XCTAssertEqual(kit.everything.map(\.name).contains("chat_search"), [.notch, .voice, .cli].contains(source), "\(source)")
         }
         let external = await core.externalTools(taskID: nil, caller: "test").map(\.name)
         XCTAssertFalse(external.contains("chat_search"))
     }
 
-    func testASmallWindowDefersToolsToFindToolsAndALargeOneSendsThemAll() async throws {
-        let (core, root) = try makeCore()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let small = await kit(core, window: 2_048), large = await kit(core, window: 200_000)
-        let smallNames = Set(small.tools.map(\.name)), largeNames = Set(large.tools.map(\.name))
-        XCTAssertTrue(smallNames.contains("find_tools") && smallNames.contains("use_tool"))
-        XCTAssertTrue(bridge(small).contains("More tools") && !large.request.system.contains("More tools"), "the deferred names ride the bridge, not the system text")
-        XCTAssertTrue(largeNames.contains("find_tools") && !largeNames.contains("use_tool"))
-        XCTAssertFalse(bridge(large).contains("More tools"))
-        XCTAssertLessThan(smallNames.count, largeNames.count)
-    }
-
     func testGenerateImageIsOfferedOnlyWhenImageOutputIsOnAgreedToAndKeyed() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
-        func offered(window: Int = 200_000) async -> Bool { await kit(core, window: window).tools.map(\.name).contains("generate_image") }
+        func offered(window: Int = 200_000) async -> Bool { await kit(core, window: window).everything.map(\.name).contains("generate_image") }
         var present = await offered()
         XCTAssertFalse(present, "off by default")
         try core.setImageOutput("openai")
@@ -126,8 +102,8 @@ final class TurnKitTests: XCTestCase {
         present = await offered()
         XCTAssertTrue(present)
         let small = await kit(core, window: 2_048)
-        XCTAssertFalse(small.tools.map(\.name).contains("generate_image"))
-        XCTAssertTrue(bridge(small).contains("generate_image"), "deferred, but named in the find_tools description")
+        XCTAssertFalse(small.tools.map(\.name).contains("generate_image"), "never listed in full")
+        XCTAssertTrue(bridge(small).contains("generate_image"), "deferred, but named in the find description")
         try core.setImageOutput("apple")
         try core.setConsent(.openai, granted: false)
         present = await offered()
@@ -143,14 +119,17 @@ final class TurnKitTests: XCTestCase {
         core.delegate = NoTasks()
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func kit(_ source: TurnSource, _ words: String = "hi", taskID: TaskID? = nil, intentWords: String? = nil) async -> TurnKit {
-            await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.", userWords: words, intentWords: intentWords, taskID: taskID)
+            await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "Now: noon.", userWords: words, intentWords: intentWords, taskID: taskID)
+        }
+        func context(_ kit: TurnKit) -> String {
+            kit.request.turnContext.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Not working right now") }.joined(separator: "\n")
         }
         for words in ["hi", "what is on my calendar tomorrow", "click the save button"] {
             let notch = await kit(.notch, words), voice = await kit(.voice, words), cli = await kit(.cli, words)
             XCTAssertEqual(cli.tools.map(\.name), notch.tools.map(\.name), words)
             XCTAssertEqual(voice.tools.map(\.name), notch.tools.map(\.name), words)
             XCTAssertEqual(cli.request.system, notch.request.system, words)
-            XCTAssertEqual(cli.request.turnContext, notch.request.turnContext, words)
+            XCTAssertEqual(context(cli), context(notch), words)
             XCTAssertEqual(voice.request.system, notch.request.system, words)
             XCTAssertTrue(voice.request.turnContext.contains(SystemPrompt.voice) && !notch.request.turnContext.contains(SystemPrompt.voice), words)
             XCTAssertTrue(cli.tools.map(\.name).contains("task"), "the command line can hand work off like the Notch")
@@ -163,19 +142,20 @@ final class TurnKitTests: XCTestCase {
         core.delegate = NoTasks()
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func kit(_ source: TurnSource, readOnly: Bool = false) async -> TurnKit {
-            await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("where is the export button")], turnContext: "Now: noon.", userWords: "where is the export button", taskID: nil, readOnly: readOnly)
+            await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("where is the export button")], turnContext: "Now: noon.", userWords: "where is the export button", taskID: nil, readOnly: readOnly)
         }
         let notch = await kit(.notch)
         for source in [TurnSource.notch, .voice] {
             let attended = await kit(source)
-            XCTAssertTrue(attended.request.system.contains(SystemPrompt.board), "\(source): a window that lists the tool holds its rule in the prompt")
-            XCTAssertFalse(attended.request.turnContext.contains(SystemPrompt.board), "\(source)")
+            XCTAssertTrue(attended.everything.map(\.name).contains("board"), "\(source): the board waits behind find")
+            XCTAssertFalse(attended.request.system.contains("Copy or Insert"), "\(source): the board rule is not in the prompt")
+            XCTAssertTrue(attended.everything.first { $0.name == "board" }?.description.contains("Copy or Insert") == true, "\(source): the rule travels with the tool")
         }
         let readOnly = await kit(.notch, readOnly: true)
         XCTAssertEqual(readOnly.request.system, notch.request.system, "a read-only request does not change the cached prompt")
         XCTAssertTrue(readOnly.request.turnContext.contains(DesktopRequestPolicy.guidance), "it says the board is refused")
         let task = await kit(.routine)
-        XCTAssertFalse(task.request.system.contains(SystemPrompt.board) || task.request.turnContext.contains(SystemPrompt.board), "an unattended turn has no board")
+        XCTAssertFalse(task.everything.map(\.name).contains("board"), "an unattended turn has no board")
     }
 
     func testAFactThatStaysTrueIsSentOnlyWhenItChanges() {
@@ -206,7 +186,7 @@ final class TurnKitTests: XCTestCase {
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func context(_ history: [NeutralMessage], fold: String? = nil) async -> String {
             let words = "tell me about my cat"
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: history + [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, memory: "", foldSummary: fold).request.turnContext
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: history + [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, memory: "", foldSummary: fold).request.turnContext
         }
         let first = await context([])
         XCTAssertTrue(first.contains("Pixel") && first.contains("com.apple.mail"))
@@ -228,13 +208,13 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let words = "send an email to Sam about lunch"
         func kit(front: String, words: String = words, window: Int = 200_000, skill: RickSkill? = nil) async -> TurnKit {
-            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), windows: [window], messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, skill: skill, memory: "", front: front)
+            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, window: window, messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, skill: skill, memory: "", front: front)
         }
         let plain = await kit(front: "", words: "hi"), mail = await kit(front: "Mail")
         XCTAssertFalse(plain.request.turnContext.contains("Notes on this Mac"), "nothing in a greeting calls for one")
         XCTAssertTrue(mail.request.turnContext.contains("com.apple.mail"))
         XCTAssertEqual(plain.request.system, mail.request.system, "the playbook rides the turn, never the cached prompt")
-        let tiny = await kit(front: "Mail", words: "hi", window: 4_096)
+        let tiny = await kit(front: "Mail", words: "hi", window: 6_144)
         XCTAssertTrue(tiny.request.turnContext.contains("Notes on this Mac") && !tiny.request.turnContext.contains("Pitfalls:"), "a small window gets the first lines of the note")
         XCTAssertTrue(mail.request.turnContext.contains("Pitfalls:"))
         let step = PlanState.Item(step: "Send it", status: .completed, check: nil, proof: .checked("saw it"), actions: [.init(tool: "mail", arguments: "{\"action\":\"send\"}", app: "Mail")])
@@ -250,35 +230,17 @@ final class TurnKitTests: XCTestCase {
         _ = root
     }
 
-    func testALargeWindowHoldsTheDesktopRulesInItsPromptAndAMessageCarriesNone() async throws {
-        let (core, root) = try makeCore()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
-        let rules = RickCore.ruleText([.board, .computer], window: 200_000)
-        for words in ["hey", "what's on my screen?", "click the blue button in the window"] {
-            let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil)
-            XCTAssertTrue(kit.request.system.contains(rules), words)
-            XCTAssertEqual(kit.request.turnContext, "Now: noon.", "\(words): the context is only what changes")
-            kit.computer.finish()
-        }
-        let small = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
-        let desktop = await core.turnKit(source: .notch, local: small, localSeesImages: false, model: ModelArgument("local"), windows: [200_000, 2_048], messages: [.user("what's on my screen?")], turnContext: "Now: noon.", userWords: "what's on my screen?", taskID: nil)
-        let fallback = desktop.fits.fit(window: 2_048)
-        XCTAssertTrue(fallback.system.contains(String(DesktopWorkflows.guidance(contextTokens: 2_048).prefix(80))), "a fallback on a desktop turn keeps the method the first target's prompt held")
-        desktop.computer.finish()
-    }
-
     func testOnlyTheDifferencesASourceRequiresChangeTheTools() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         core.delegate = NoTasks()
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func names(_ source: TurnSource) async -> Set<String> {
-            Set(await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: "t_1").tools.map(\.name))
+            Set(await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: "t_1").tools.map(\.name))
         }
         let notch = await names(.notch), task = await names(.task), routine = await names(.routine)
         XCTAssertEqual(task, notch.subtracting(["task", "agents"]).subtracting(TurnIntent.selfControlTools).union(["ask_user"]), "a background task asks the person but cannot start more tasks, manage agents or change Rick itself")
-        XCTAssertEqual(routine, notch.subtracting(["task", "agents", "board", "walkthrough"]).subtracting(TurnIntent.selfControlTools), "a routine has no one to ask, no one to report to, no screen to mark and no say over Rick's own settings")
+        XCTAssertEqual(routine, notch.subtracting(["task", "agents", "ask_user", "board", "walkthrough"]).subtracting(TurnIntent.selfControlTools), "a routine has no one to ask, no one to report to, no screen to mark and no say over Rick's own settings")
     }
 
     func testARoutinesStoredPromptPicksItsIntentEvenThoughItIsNotTheUsersWords() async throws {
@@ -286,13 +248,12 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
         func kit(intentWords: String?) async -> TurnKit {
-            await core.turnKit(source: .routine, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("Run the routine.")], turnContext: "", userWords: "", intentWords: intentWords, taskID: "t_r")
+            await core.turnKit(source: .routine, local: local, localSeesImages: false, messages: [.user("Run the routine.")], turnContext: "", userWords: "", intentWords: intentWords, taskID: "t_r")
         }
         let bare = await kit(intentWords: nil), described = await kit(intentWords: "click the save button in Notes")
         XCTAssertNil(bare.request.budget)
-        XCTAssertNil(described.request.budget, "the standard budget is already sized for desktop work, so the routine's own words only add the desktop guidance")
-        XCTAssertTrue(described.request.turnContext.contains(String(DesktopWorkflows.guidance(contextTokens: 8_192).prefix(80))))
-        XCTAssertFalse(bare.request.turnContext.contains(String(DesktopWorkflows.guidance(contextTokens: 8_192).prefix(80))))
+        XCTAssertNil(described.request.budget, "the standard budget is already sized for desktop work")
+        XCTAssertEqual(bare.request.system, described.request.system, "a routine's words change only the context")
     }
 
     func testACommandLineChatIsAConversationTheNotchListsAndContinues() async throws {
@@ -319,60 +280,13 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         await core.refreshSkills()
         let external = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))
-        let turn = Set(await kit(core, window: 200_000).tools.map(\.name))
+        let turn = Set(await kit(core, window: 200_000).everything.map(\.name))
         XCTAssertEqual(external, turn.subtracting(TurnSource.hiddenFromExternal), "one tool kit, whatever asks")
         XCTAssertTrue(Set(["files", "web", "calendar", "reminders", "contacts", "shell", "clipboard", "notify", "apps", "shortcuts", "mail", "messages", "read_skill"]).isSubset(of: external))
-        XCTAssertTrue(external.isDisjoint(with: ["computer", "screen_context", "desktop_worker", "window_dom", "task", "ask_user", "wait_until", "card", "update_plan", "board", "walkthrough", "find_tools", "use_tool"]))
+        XCTAssertTrue(external.isDisjoint(with: ["computer", "desktop_worker", "window_dom", "task", "ask_user", "wait_until", "card", "update_plan", "board", "walkthrough", "find"]))
         for skill in core.skillCatalog { try await core.setSkillEnabled(skill.name, false) }
         let withoutSkills = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))
         XCTAssertFalse(withoutSkills.contains("read_skill"), "a skill that is off is not readable from outside either")
-    }
-
-    func testAFallbackWindowGetsItsOwnToolsPromptAndResultBudget() async throws {
-        let (core, root) = try makeCore()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let local = DeferredBackend(contextSize: 2_048) { LocalBackend.apple }
-        let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), windows: [200_000, 2_048], messages: [.user("hi")], turnContext: "", userWords: "hi",
-                                     taskID: nil)
-        let cloud = kit.fits.fit(window: 200_000), small = kit.fits.fit(window: 2_048)
-        XCTAssertEqual(kit.tools.map(\.name), cloud.tools.map(\.name))
-        XCTAssertEqual(kit.request.system, cloud.system)
-        XCTAssertFalse(cloud.tools.map(\.name).contains("use_tool"))
-        XCTAssertTrue(small.tools.map(\.name).contains("use_tool") && small.tools.first { $0.name == "find_tools" }?.description.contains("More tools") == true)
-        XCTAssertLessThan(small.tools.count, cloud.tools.count)
-        XCTAssertTrue(cloud.tools.map(\.name).contains("card"))
-        XCTAssertFalse(small.tools.map(\.name).contains("card"))
-        XCTAssertTrue(small.tools.first { $0.name == "find_tools" }?.description.contains("card") == true, "a deferred card tool is still named so it can be called")
-        XCTAssertEqual(kit.fits.adapt(window: 2_048, request: kit.request).system, small.system)
-        XCTAssertTrue(cloud.system.contains(SystemPrompt.board) && small.system.contains(SystemPrompt.board), "a fallback keeps the board rule the first target's prompt holds")
-        XCTAssertFalse(small.system.contains("screen_context"), "and not the computer method on a turn about something else")
-        XCTAssertEqual(kit.fits.fit(window: 8_192).system, small.system, "a window between two built ones takes the smaller")
-        func listing(_ fit: TurnFit) async throws -> Int {
-            let tool = try XCTUnwrap(fit.tools.first { $0.name == "find_tools" } as? FindToolsTool)
-            return try await tool.call(arguments: FindToolsArguments(GeneratedContent(json: #"{"query":"","offset":0}"#))).count
-        }
-        let large = try await listing(cloud), tight = try await listing(small)
-        XCTAssertGreaterThan(large, tight)
-        XCTAssertLessThan(tight, 1_500)
-    }
-
-    func testAClaudeHopGetsNoEnforcementTextAndAnotherModelDoes() async throws {
-        let (core, root) = try makeCore()
-        defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertFalse(SystemPrompt.enforcesToolUse(provider: "anthropic", model: "claude-sonnet-5-5"))
-        XCTAssertTrue(SystemPrompt.enforcesToolUse(provider: "openai", model: "gpt-5") && SystemPrompt.enforcesToolUse(provider: "apple-local", model: AppleSystemModel.identifier))
-        let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
-        let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), windows: [200_000, 200_000, 8_192], enforces: [false, true, true], messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil)
-        defer { kit.computer.finish() }
-        let claude = kit.fits.fit(window: 200_000, enforces: false), other = kit.fits.fit(window: 200_000, enforces: true)
-        XCTAssertEqual(kit.request.system, claude.system, "the first target decides the request's prompt")
-        XCTAssertTrue(other.system.hasPrefix(SystemPrompt.text(contextTokens: 200_000, customInstructions: "", enforcesToolUse: true)))
-        XCTAssertFalse(claude.system.hasPrefix(SystemPrompt.text(contextTokens: 200_000, customInstructions: "", enforcesToolUse: true)))
-        XCTAssertNotEqual(claude.system, other.system)
-        XCTAssertEqual(try listing(claude.tools), try listing(other.tools), "the tools do not depend on the family")
-        XCTAssertEqual(kit.fits.adapt(window: 200_000, enforces: true, request: kit.request).system, other.system)
-        XCTAssertEqual(kit.fits.adapt(window: 8_192, enforces: true, request: kit.request).system, kit.fits.fit(window: 8_192).system)
-        XCTAssertEqual(kit.fits.fit(window: 8_192, enforces: false).system, kit.fits.fit(window: 8_192).system, "a family with no fit of its own at that window takes the smaller one it has")
     }
 
     func testWaitUntilIsSizedLikeAnyToolAndOnlyOfferedToATaskThatCanWait() async throws {
@@ -380,70 +294,32 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         func kit(window: Int, taskID: TaskID?) async -> TurnKit {
             let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: taskID, waits: core.waitStore)
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: taskID, waits: core.waitStore)
         }
-        let large = await kit(window: 200_000, taskID: "t_wait"), small = await kit(window: 2_048, taskID: "t_wait"), none = await kit(window: 200_000, taskID: nil)
-        XCTAssertTrue(large.tools.map(\.name).contains("wait_until"))
-        XCTAssertFalse(small.tools.map(\.name).contains("wait_until"), "a small window defers it")
-        XCTAssertTrue(bridge(small).contains("wait_until"), "and still names it for find_tools")
-        XCTAssertFalse(none.tools.map(\.name).contains("wait_until"), "a turn with no task has nothing to park")
-    }
-
-    func testTheToolListDependsOnTheWindowAndNeverOnTheMessageOrTheConversation() async throws {
-        let (core, root) = try makeCore()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let earlier = NeutralMessage(role: .assistant, content: [.tool(ToolStep(id: "1", name: "computer", argument: "apps", status: .done, result: "ok"))])
-        let chats: [(words: String, messages: [NeutralMessage])] = [
-            ("hey", [.user("hey")]), ("what is on my calendar", [.user("what is on my calendar")]), ("click the save button", [.user("click the save button")]),
-            ("yes do that", [.user("click the Notes window"), earlier, .user("yes do that")]), ("remind me to call Sam in an hour", [.user("remind me to call Sam in an hour")]), ("turn off the setting", [.user("turn off the setting")])
-        ]
-        for window in [4_096, 8_192, 16_384, 32_768, 200_000] {
-            let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-            var lists: Set<String> = [], systems: Set<String> = []
-            for chat in chats {
-                let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: chat.messages, turnContext: "", userWords: chat.words, taskID: nil, waits: core.waitStore)
-                lists.insert(try listing(kit)); systems.insert(kit.request.system)
-                kit.computer.finish()
-            }
-            XCTAssertEqual(lists.count, 1, "the tool list changed with the message @ \(window)")
-            XCTAssertEqual(systems.count, 1, "the system text changed with the message @ \(window)")
+        let large = await kit(window: 200_000, taskID: "t_wait"), small = await kit(window: 32_000, taskID: "t_wait"), none = await kit(window: 200_000, taskID: nil)
+        for held in [large, small] {
+            XCTAssertFalse(held.tools.map(\.name).contains("wait_until"), "it waits behind find at every window")
+            XCTAssertTrue(bridge(held).contains("wait_until"), "and is named there")
         }
-    }
-
-    func testTheComputerToolsAreDirectOnlyWhereTheWindowPaysForThemAndNamedBehindFindToolsBelow() async throws {
-        let (core, root) = try makeCore()
-        defer { try? FileManager.default.removeItem(at: root) }
-        func kit(_ words: String, window: Int) async -> TurnKit {
-            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "", userWords: words, taskID: nil)
-        }
-        let small = await kit("click the save button", window: 8_192), large = await kit("hey", window: 200_000)
-        XCTAssertFalse(small.tools.map(\.name).contains("computer"), "8K cannot pay for it, whatever the message says")
-        XCTAssertTrue(bridge(small).contains("computer") && bridge(small).contains("screen_context") && small.tools.map(\.name).contains("use_tool"), "still named, so it can be called")
-        XCTAssertFalse(small.request.system.contains("screen_context"), "a screen tool named in the prompt invites a call on turns about something else")
-        XCTAssertTrue(["computer", "screen_context", "desktop_worker", "board"].allSatisfy(large.tools.map(\.name).contains), "a large window lists them on the first message")
-        small.computer.finish(); large.computer.finish()
+        XCTAssertFalse(none.everything.map(\.name).contains("wait_until"), "a turn with no task has nothing to park")
     }
 
     private func turn(_ words: String, window: Int = 8_192) async throws -> (kit: TurnKit, root: URL) {
         let (core, root) = try makeCore()
         await core.refreshSkills()
         let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-        let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.\nApp used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"",
+        let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "Now: noon.\nApp used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"",
                                      userWords: words, taskID: nil)
         return (kit, root)
     }
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool 22370fda0515"),
-        ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool edb7c44c74df"),
-        ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool f359e4567282"),
-        ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 98cbee529d24"),
-        ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 9928e4e7d437"),
-        ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 920222c6633f"),
-        ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool b7e0508a2376"),
-        ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools a0dd94592747"),
-        ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 17990e36d516")
+        ("hey", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1ef8a36888dc"),
+        ("what's on my calendar tomorrow", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 3824c42c91e3"),
+        ("open Safari", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find d8bf360d404e"),
+        ("hey", 200_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1ef8a36888dc"),
+        ("what's on my screen?", 200_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find ac397eeec9fc")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.
@@ -451,7 +327,7 @@ final class TurnKitTests: XCTestCase {
         let hint = "App used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"\nThis is only the app's identity, not a screen observation or permission to act."
         let local = DeferredBackend(contextSize: scenario.window) { LocalBackend.apple }
         let context = "Now: Mon 2026-11-02 10:05 America/Los_Angeles." + (TurnIntent.classify(scenario.words) == .desktop ? "\n" + hint : "")
-        let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(scenario.words)], turnContext: context, userWords: scenario.words, taskID: nil)
+        let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: [.user(scenario.words)], turnContext: context, userWords: scenario.words, taskID: nil)
         // What the probes find on this Mac can add a "Not working right now" line to the context; the suite has no probes.
         let sent = kit.request.turnContext.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Not working right now") }.joined(separator: "\n")
         return (kit, sent)
@@ -482,18 +358,13 @@ final class TurnKitTests: XCTestCase {
         XCTAssertEqual(RickCore.attaching(glance, to: ModelRequest(system: "s", messages: [.user("hi")])).turnContext, RickCore.glanceNote, "no leading newline when the context was empty")
     }
 
-    func testSmallTalkGetsNoScreenNotesNoGuidanceAndKeepsItsTools() async throws {
-        for words in ["hey", "thanks!", "Hey, can you hear?"] {
-            let (kit, root) = try await turn(words)
-            defer { try? FileManager.default.removeItem(at: root) }
-            XCTAssertFalse(kit.request.system.contains("screen_context"), words)
-            XCTAssertFalse(kit.request.system.contains(DesktopWorkflows.guidance), words)
-            XCTAssertFalse(kit.request.system.contains("Available skills"), words)
-            XCTAssertFalse(kit.request.turnContext.contains("screen_context"), words)
-            XCTAssertFalse(kit.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))), words)
-            XCTAssertFalse(kit.request.turnContext.contains("rewrite-on-screen"), words)
-            XCTAssertFalse(kit.tools.map(\.name).contains("screen_context"), "the 8K window defers the screen tool")
-        }
+    func testAModelWithNoImageInputIsToldTheGlanceWasNotSentAndGetsNoPicture() {
+        let request = ModelRequest(system: "s", messages: [.user("what is this")], turnContext: "Now: Mon.")
+        let sent = RickCore.noting(TurnContext.glanceUnsentNote, in: request)
+        XCTAssertEqual(sent.messages, request.messages, "no picture rides the message")
+        XCTAssertEqual(sent.turnContext, "Now: Mon.\n" + TurnContext.glanceUnsentNote)
+        XCTAssertTrue(TurnContext.glanceUnsentNote.contains("no image input"))
+        XCTAssertEqual(RickCore.noting(TurnContext.glanceUnsentNote, in: ModelRequest(system: "s", messages: [.user("hi")])).turnContext, TurnContext.glanceUnsentNote)
     }
 
     func testThePromptIsTheSameForEveryKindOfTurnAndOnlyTheContextChanges() async throws {
@@ -501,8 +372,7 @@ final class TurnKitTests: XCTestCase {
         defer { for root in [rootA, rootB, rootC] { try? FileManager.default.removeItem(at: root) } }
         XCTAssertEqual(hey.request.system, calendar.request.system)
         XCTAssertEqual(try listing(hey), try listing(calendar))
-        XCTAssertFalse(calendar.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))))
-        XCTAssertEqual(Set(hey.tools.map(\.name)).intersection(["files", "web", "calendar", "reminders"]), ["files", "web", "calendar"], "the same core tools are direct every turn, and reminders wait behind find_tools")
+        XCTAssertEqual(Set(hey.tools.map(\.name)).intersection(["files", "web", "calendar", "reminders"]), ["files", "web"], "the same core tools are direct every turn, and calendar and reminders wait behind find")
     }
 
     func testTheSkillIndexIsSortedTheSameBytesForAnyWordsAndSitsBeforeTheMemoryBlock() async throws {
@@ -512,7 +382,7 @@ final class TurnKitTests: XCTestCase {
         let memory = "\nWhat I remember: the user's boat is Marigold."
         func system(_ words: String, window: Int) async -> String {
             let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "", userWords: words, taskID: nil, memory: memory).request.system
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "", userWords: words, taskID: nil, memory: memory).request.system
         }
         let names = core.enabledSkills.map(\.name)
         XCTAssertFalse(names.isEmpty)
@@ -524,56 +394,11 @@ final class TurnKitTests: XCTestCase {
         XCTAssertLessThan(range.upperBound, try XCTUnwrap(first.range(of: memory)).lowerBound)
         XCTAssertEqual(index.split(separator: "\n").dropFirst().map { String($0.split(separator: ":")[0]) }, names.sorted())
         let small = await system("hey", window: 8_192)
-        XCTAssertTrue(small.contains(RickSkill.index(of: core.enabledSkills, contextTokens: 8_192, describing: false)), "a small window gets names only")
-        XCTAssertFalse(small.contains("Rewrite selected or identified text"))
+        XCTAssertTrue(small.contains(RickSkill.index(of: core.enabledSkills, contextTokens: 8_192, describing: true)), "a small window gets fewer skills, each described, and the rest are left to find")
+        XCTAssertLessThan(RickSkill.index(of: core.enabledSkills, contextTokens: 8_192, describing: true).count, index.count)
         for skill in core.skillCatalog { try await core.setSkillEnabled(skill.name, false) }
         let none = await system("hey", window: 16_384)
         XCTAssertFalse(none.contains("Skills: call read_skill"), "no enabled skill, no index")
-    }
-
-    func testDesktopWordsBringTheGuidanceTheScreenToolAndFittingSkills() async throws {
-        for words in ["what's on my screen?", "rewrite this paragraph", "click the blue button in Safari"] {
-            let (kit, root) = try await turn(words)
-            defer { try? FileManager.default.removeItem(at: root) }
-            XCTAssertTrue(kit.request.turnContext.contains(String(DesktopWorkflows.guidance(contextTokens: 8_192).prefix(80))), words)
-            XCTAssertTrue(kit.request.turnContext.contains("screen_context"), words)
-            XCTAssertTrue(kit.request.turnContext.contains("com.apple.dt.Xcode"), words)
-            XCTAssertTrue(bridge(kit).contains("screen_context"), words)
-            XCTAssertFalse(kit.request.system.contains(DesktopWorkflows.guidance), words)
-            XCTAssertNil(kit.request.budget, "a desktop turn rides the standard budget: \(words)")
-        }
-        let (plain, plainRoot) = try await turn("what meetings do I have tomorrow?")
-        defer { try? FileManager.default.removeItem(at: plainRoot) }
-        XCTAssertNil(plain.request.budget, "other turns keep the defaults")
-        let (rewrite, root) = try await turn("rewrite this paragraph")
-        defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertTrue(rewrite.request.turnContext.contains("rewrite-on-screen") && !rewrite.request.turnContext.contains("move-items"))
-    }
-
-    func testTheCoreToolsAreDirectForTheirTasksAndSkillsAreNamedOnlyWhenTheyFit() async throws {
-        for (words, tool) in [("what meetings do I have tomorrow?", "calendar"), ("move report.pdf to Archive", "files"), ("search the news about Swift", "web")] {
-            let (kit, root) = try await turn(words)
-            defer { try? FileManager.default.removeItem(at: root) }
-            XCTAssertTrue(kit.tools.map(\.name).contains(tool), words)
-            XCTAssertFalse(kit.request.turnContext.contains("rewrite-on-screen") || kit.request.turnContext.contains("enter-text"), words)
-        }
-        let (move, root) = try await turn("move report.pdf to Archive")
-        defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertTrue(move.request.turnContext.contains("move-items"))
-    }
-
-    func testUseToolRunsADeferredToolByNameAndALargeWindowListsTheScreenToolsFromTheFirstMessage() async throws {
-        func run<T: Tool>(_ tool: T, _ json: String) async throws -> String { String(describing: try await tool.call(arguments: T.Arguments(GeneratedContent(json: json)))) }
-        let (kit, root) = try await turn("hey", window: 2_048)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let use = try XCTUnwrap(kit.tools.first { $0.name == "use_tool" })
-        _ = try await run(use, #"{"tool":"clipboard","argumentsJSON":"{\"action\":\"read\"}"}"#)
-        do { _ = try await run(use, #"{"tool":"clipbord","argumentsJSON":"{}"}"#); XCTFail("ran a tool nothing has") }
-        catch { XCTAssertTrue(error.localizedDescription.contains("Closest tools") && error.localizedDescription.contains("clipboard")) }
-
-        let (greeting, greetingRoot) = try await turn("hey", window: 200_000)
-        defer { try? FileManager.default.removeItem(at: greetingRoot) }
-        XCTAssertTrue(greeting.tools.map(\.name).contains("screen_context"), "a large window lists the screen tools from the first message, so the list never changes")
     }
 
     func testScheduleIsListedOrNamedTheSameWhateverTheMessageSays() async throws {
@@ -584,31 +409,40 @@ final class TurnKitTests: XCTestCase {
         let core = RickCore(database: try RickDatabase.inMemory(), home: home)
         core.screenHint = { "" }
         func turn(_ words: String, window: Int) async -> TurnKit {
-            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "",
+            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, messages: [.user(words)], turnContext: "",
                                userWords: words, taskID: nil, waits: core.waitStore)
         }
-        for window in [8_192, 16_384] {
+        for window in [32_000, 200_000] {
             let chat = await turn("hey", window: window), later = await turn("remind me to call Sam in an hour", window: window)
             XCTAssertEqual(chat.tools.map(\.name), later.tools.map(\.name), "@ \(window)")
-            XCTAssertTrue(chat.tools.map(\.name).contains("schedule") || bridge(chat).contains("schedule"), "reachable @ \(window)")
+            XCTAssertFalse(chat.tools.map(\.name).contains("schedule"))
+            XCTAssertTrue(bridge(chat).contains("schedule"), "named behind find @ \(window)")
         }
-        let eager = await turn("hey", window: 16_384)
-        XCTAssertTrue(eager.tools.map(\.name).contains("schedule"), "the 16K window pays for it")
     }
 
-    func testAJobsPinnedGoalEndsThePromptOfEveryWindowAndSurvivesAdapt() async throws {
+    func testAJobsPinnedGoalEndsThePrompt() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let goal = "Pinned goal: finish the quarterly report by Friday."
-        let local = DeferredBackend(contextSize: 2_048) { LocalBackend.apple }
-        let kit = await core.turnKit(source: .task, local: local, localSeesImages: false, model: ModelArgument("local"), windows: [200_000, 8_192, 2_048], messages: [.user("continue")], turnContext: "", userWords: "continue",
+        let local = DeferredBackend(contextSize: 32_000) { LocalBackend.apple }
+        let kit = await core.turnKit(source: .task, local: local, localSeesImages: false, window: 200_000, messages: [.user("continue")], turnContext: "", userWords: "continue",
                                      taskID: "t_job", pinned: goal)
         XCTAssertTrue(kit.request.system.hasSuffix(goal))
-        for window in [200_000, 16_384, 8_192, 4_096, 2_048, 1_024] {
-            XCTAssertTrue(kit.fits.adapt(window: window, request: kit.request).system.hasSuffix(goal), "window \(window)")
-        }
-        let bare = await core.turnKit(source: .task, local: local, localSeesImages: false, model: ModelArgument("local"), windows: [8_192], messages: [.user("continue")], turnContext: "", userWords: "continue", taskID: "t_job")
+        let bare = await core.turnKit(source: .task, local: local, localSeesImages: false, window: 32_000, messages: [.user("continue")], turnContext: "", userWords: "continue", taskID: "t_job")
         XCTAssertFalse(bare.request.system.contains(goal))
+    }
+
+    func testTheComputerWorkersBackendIsSizedByTheSelectedModelsWindowAndNotThisMacs() throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = DeferredBackend(contextSize: 4_096) { LocalBackend.apple }
+        let need: @Sendable () -> ModelRouter.Need = { ModelRouter.Need(tokens: 0, images: false) }
+        let selected = core.subAgents(local: local, localSeesImages: false, choice: nil, window: 200_000, need: need).backend
+        let unknown = core.subAgents(local: local, localSeesImages: false, choice: nil, need: need).backend
+        XCTAssertEqual(selected.contextSize, 200_000)
+        XCTAssertEqual(unknown.contextSize, 4_096, "with no window known it falls back to this Mac's")
+        XCTAssertGreaterThan(ImageBudget.maxPixels(contextSize: ResultBudget(contextTokens: selected.contextSize).contextTokens), ImageBudget.maxPixels(contextSize: ResultBudget(contextTokens: unknown.contextSize).contextTokens),
+                             "a screenshot for a large-window model is not shrunk to the on-device window")
     }
 
     func testOnlyAnAppGetsTheLaunchNoteAndARoutinesWordsCountToo() async throws {
@@ -616,7 +450,7 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
         func context(_ words: String, source: TurnSource = .notch, intentWords: String? = nil) async -> String {
-            await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "", userWords: words, intentWords: intentWords, taskID: source == .routine ? "t_r" : nil).request.turnContext
+            await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "", userWords: words, intentWords: intentWords, taskID: source == .routine ? "t_r" : nil).request.turnContext
         }
         for words in ["start a timer", "open my calendar", "quit smoking"] {
             let text = await context(words)
@@ -629,7 +463,7 @@ final class TurnKitTests: XCTestCase {
     }
 
     private func largeKit(_ core: RickCore, window: Int, messages: [NeutralMessage], words: String, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil) async -> TurnKit {
-        await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), windows: [window], messages: messages, turnContext: "Now: noon.", userWords: words,
+        await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, window: window, messages: messages, turnContext: "Now: noon.", userWords: words,
                            taskID: nil, readOnly: DesktopRequestPolicy.requiresReadOnly(words), waits: core.waitStore, skill: skill, plan: plan)
     }
 
@@ -641,8 +475,8 @@ final class TurnKitTests: XCTestCase {
         return try tools.map { [$0.name, $0.description, String(decoding: try encoder.encode($0.parameters), as: UTF8.self)].joined(separator: "|") }.joined(separator: "\n")
     }
 
-    /// The model's prompt cache is keyed on the tool list and the system text, so from `SystemPrompt.largeFrom` up neither may change with the message.
-    func testALargeWindowSendsTheSameToolsAndPromptOnEveryTurnWhateverTheMessage() async throws {
+    /// The model's prompt cache is keyed on the tool list and the system text, so neither may change with the message, the window or a skill.
+    func testEveryWindowSendsTheSameToolsAndPromptOnEveryTurnWhateverTheMessage() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-kit-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let home = RickHome(root: root)
@@ -656,7 +490,7 @@ final class TurnKitTests: XCTestCase {
         let mcp = SkillMCPPlan(tools: [SkillMCPPlan.Selection(server: "fixture", info: info)], unavailable: [])
         let turns: [(words: String, skill: RickSkill?, plan: SkillMCPPlan?)] = [("hey", nil, nil), ("click the Save button", nil, nil), ("what did I do yesterday", nil, nil), ("remind me at 5", nil, nil),
                                                                               ("draft only: write a reply to Sam, don't change anything", nil, nil), ("use the skill on this", skill, nil), ("$fixture echo hi", skill, mcp), ("thanks", nil, nil)]
-        for window in [SystemPrompt.largeFrom, 100_000, 200_000] {
+        for window in [32_000, 200_000] {
             var transcript: [NeutralMessage] = []
             var systems: [String] = [], lists: [String] = [], names: [String] = []
             for turn in turns {
@@ -671,12 +505,13 @@ final class TurnKitTests: XCTestCase {
             }
             XCTAssertEqual(Set(systems).count, 1, "the system text changed with the message @ \(window)")
             XCTAssertEqual(Set(lists).count, 1, "the tool list changed with the message @ \(window)")
-            if window >= 100_000 { XCTAssertTrue(Set(names[0].split(separator: ",").map(String.init)).isSuperset(of: ["computer", "screen_context", "desktop_worker", "board", "schedule"]), "@ \(window): \(names[0])") }
+            XCTAssertTrue(Set(names[0].split(separator: ",").map(String.init)).isSuperset(of: ["computer", "app", "files", "shell", "web", "update_plan", "find"]), "@ \(window): \(names[0])")
+            XCTAssertTrue(names[0].hasSuffix("find") && !names[0].contains("screen_context") && !names[0].contains("use_tool") && !names[0].contains("call_mcp_tool"))
             print("STABLE LIST @ \(window):", names[0])
         }
     }
 
-    func testAReadOnlyTurnListsEveryToolAndRefusesTheChangesWhenTheyAreCalled() async throws {
+    func testAReadOnlyTurnListsTheSameToolsAndRefusesTheChangesWhenTheyAreCalled() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         core.delegate = NoTasks()
@@ -686,7 +521,7 @@ final class TurnKitTests: XCTestCase {
         XCTAssertEqual(try listing(quiet), try listing(normal))
         XCTAssertEqual(quiet.request.system, normal.request.system)
         XCTAssertTrue(quiet.request.turnContext.contains(DesktopRequestPolicy.guidance) && !quiet.request.system.contains(DesktopRequestPolicy.guidance) && !normal.request.turnContext.contains(DesktopRequestPolicy.guidance))
-        func tool<T: Tool>(_ name: String, as: T.Type = T.self) throws -> T { try XCTUnwrap(quiet.tools.first { $0.name == name } as? T) }
+        func tool<T: Tool>(_ name: String, as: T.Type = T.self) throws -> T { try XCTUnwrap(quiet.everything.first { $0.name == name } as? T) }
         let said = [
             try await tool("clipboard", as: ClipboardTool.self).call(arguments: ClipboardArguments(GeneratedContent(json: #"{"action":"write","text":"x"}"#))),
             try await tool("shell", as: ShellTool.self).call(arguments: ShellArguments(GeneratedContent(json: #"{"command":"touch x"}"#))),
@@ -698,26 +533,112 @@ final class TurnKitTests: XCTestCase {
         catch { XCTAssertTrue(error.localizedDescription.contains("read_only_boundary")) }
     }
 
-    func testASkillsMCPToolsStayOutOfALargeWindowsListAndAreReachedThroughCallMCPTool() async throws {
+    func testAModelThatCannotUseToolsGetsTheShortPromptAndNoTools() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
-        let info = MCPToolInfo(name: "echo", description: "Echo a value", schema: .object(["type": .string("object")]))
-        let plan = SkillMCPPlan(tools: [SkillMCPPlan.Selection(server: "fixture", info: info)], unavailable: ["other (disabled)"])
-        let plain = await largeKit(core, window: 200_000, messages: [.user("hi")], words: "hi")
-        let skilled = await largeKit(core, window: 200_000, messages: [.user("hi")], words: "hi", plan: plan)
-        let small = await largeKit(core, window: 8_192, messages: [.user("hi")], words: "hi", plan: plan)
-        defer { plain.computer.finish(); skilled.computer.finish(); small.computer.finish() }
-        XCTAssertFalse(skilled.tools.map(\.name).contains { $0.hasPrefix("mcp_") }, "a `$skill` tool would sit mid-list and restart the cache")
-        XCTAssertEqual(Set(skilled.tools.map(\.name)), Set(plain.tools.map(\.name)), "the two generic MCP tools are listed whether or not this turn's skill has MCP tools")
-        XCTAssertTrue(plain.tools.map(\.name).contains("find_mcp_tools") && plain.tools.map(\.name).contains("call_mcp_tool"))
-        XCTAssertEqual(skilled.request.system, plain.request.system)
-        XCTAssertTrue(skilled.request.turnContext.contains("fixture") && skilled.request.turnContext.contains("other (disabled)"))
-        XCTAssertTrue(small.tools.map(\.name).contains("mcp_fixture_echo"), "a small window keeps the direct tool")
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
+        let chat = await core.turnKit(source: .notch, local: local, localSeesImages: false, chatOnly: true, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil)
+        defer { chat.computer.finish() }
+        XCTAssertTrue(chat.tools.isEmpty && chat.request.system.hasPrefix(SystemPrompt.chatOnly))
+        XCTAssertFalse(chat.request.system.contains("find") || chat.request.system.contains("STATUS"))
+        let opening = await core.turnKit(source: .notch, local: local, localSeesImages: false, chatOnly: true, messages: [.user("open Safari")], turnContext: "", userWords: "open Safari", taskID: nil)
+        defer { opening.computer.finish() }
+        XCTAssertFalse(opening.request.turnContext.contains("apps") || opening.request.turnContext.contains("openURL"))
+    }
+
+    func testEveryTurnWithAPersonCanAskTheUserAndARoutineOrAnOutsideCallerCannot() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
+        for source in [TurnSource.notch, .voice, .cli, .task] {
+            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: source == .task ? "t_1" : nil)
+            defer { kit.computer.finish() }
+            XCTAssertTrue(kit.tools.map(\.name).contains("ask_user"), "\(source)")
+            XCTAssertNotNil(kit.question, "\(source)")
+        }
+        let routine = await core.turnKit(source: .routine, local: local, localSeesImages: false, messages: [.user("go")], turnContext: "", userWords: "", taskID: "t_r")
+        defer { routine.computer.finish() }
+        XCTAssertFalse(routine.tools.map(\.name).contains("ask_user"))
+    }
+
+    func testASpokenTurnCarriesTheVoiceRuleInItsContextAndTheSamePromptAsATypedOne() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
+        func kit(_ source: TurnSource) async -> TurnKit {
+            await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("what is the weather")], turnContext: "Now: noon.", userWords: "what is the weather", taskID: nil)
+        }
+        let typed = await kit(.notch), spoken = await kit(.voice)
+        defer { typed.computer.finish(); spoken.computer.finish() }
+        XCTAssertTrue(spoken.request.turnContext.contains(SystemPrompt.voice) && !typed.request.turnContext.contains(SystemPrompt.voice))
+        XCTAssertEqual(typed.request.system, spoken.request.system)
+        XCTAssertEqual(try listing(typed), try listing(spoken))
+    }
+
+    func testThePromptHoldsTheContractAndTheCoreToolsAreTheOnlyOnesListed() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kit = await kit(core, window: 200_000)
+        defer { kit.computer.finish() }
+        XCTAssertTrue(kit.request.system.hasPrefix(SystemPrompt.stable) && kit.request.system.contains("STATUS: COULD_NOT"))
+        let names = kit.tools.map(\.name)
+        XCTAssertEqual(names, ToolDeferral.core.filter(names.contains), "core order, nothing else")
+        let line = try XCTUnwrap(kit.request.system.components(separatedBy: "\n").first { $0.hasPrefix("More tools are available on demand: ") }, "the deferred tools are named in the prompt")
+        let named = line.dropFirst("More tools are available on demand: ".count).prefix { $0 != "." }.components(separatedBy: ", ")
+        XCTAssertEqual(named, named.sorted())
+        XCTAssertTrue(Set(named).isDisjoint(with: Set(names)), "a tool already listed is not offered again")
+        XCTAssertTrue(Set(["computer", "app", "ask_user", "files", "shell", "web", "memory", "update_plan", "find"]).isSubset(of: Set(names)), "\(names)")
+    }
+
+    func testTheComputerMethodRidesTheFirstDesktopTurnOnceAndReplaysByteExact() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
+        func kit(_ messages: [NeutralMessage], folded: String? = nil) async -> TurnKit {
+            await core.turnKit(source: .notch, local: local, localSeesImages: false, window: 200_000, messages: messages, turnContext: "Now: noon.", userWords: messages.last?.plainText ?? "", taskID: nil, foldSummary: folded)
+        }
+        let ask = "click the Save button in the window"
+        let first = await kit([.user(ask)])
+        defer { first.computer.finish() }
+        XCTAssertTrue(first.request.turnContext.contains(DesktopWorkflows.methodNote), "a desktop turn reads the method in its context")
+        var held = NeutralMessage.user(ask); held.context = first.request.turnContext
+        let second = await kit([held, .assistant("Done."), .user("now click the Cancel button")])
+        defer { second.computer.finish() }
+        XCTAssertFalse(second.request.turnContext.contains(DesktopWorkflows.methodHeader), "the first message holds it, so a later turn does not repeat it")
+        XCTAssertEqual(first.request.system, second.request.system)
+        XCTAssertEqual(try listing(first), try listing(second))
+        let again = await kit([.user(ask)])
+        defer { again.computer.finish() }
+        XCTAssertTrue(Array(first.request.turnContext.utf8) == Array(again.request.turnContext.utf8), "the same turn gives the same bytes")
+        let folded = await kit([held, .assistant("Done."), .user("now click the Cancel button")], folded: "Clicked Save.")
+        defer { folded.computer.finish() }
+        XCTAssertTrue(folded.request.turnContext.contains(DesktopWorkflows.methodNote), "a fold drops the earlier contexts, so the method returns")
+        let chat = await kit([.user("what is the capital of France")])
+        defer { chat.computer.finish() }
+        XCTAssertFalse(chat.request.turnContext.contains(DesktopWorkflows.methodHeader), "a plain question never carries it")
+    }
+
+    func testACloudModelListsTheDailyToolsInFullAndAnyOtherModelKeepsThemBehindFind() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
+        func names(_ words: String) async -> [String] {
+            let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, window: 200_000, messages: [.user(words)], turnContext: "", userWords: words, taskID: nil)
+            defer { kit.computer.finish() }
+            return kit.tools.map(\.name)
+        }
+        let other = await names("hi")
+        XCTAssertTrue(Set(other).isDisjoint(with: ["calendar", "reminders", "contacts", "brief"]))
+        try core.setModel(.cloud(.openai, id: "gpt-5.6-terra"))
+        let cloud = await names("hi"), later = await names("what is on my calendar tomorrow")
+        XCTAssertEqual(cloud, later, "the list is the same on every turn")
+        XCTAssertEqual(cloud, ToolDeferral.cloud.filter(cloud.contains), "cloud order, nothing else")
+        XCTAssertTrue(Set(["calendar", "reminders", "contacts", "brief"]).isSubset(of: Set(cloud)), "\(cloud)")
     }
 
     private func warmableCore() throws -> (RickCore, URL) {
         let (core, root) = try makeCore()
-        core.refreshModelStatus()
+        try core.setModel(.apple)
         return (core, root)
     }
 
@@ -755,8 +676,8 @@ final class TurnKitTests: XCTestCase {
         let words = "what is on my calendar tomorrow"
         let kit = await core.turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: [.user("hi"), .user(words)], turnContext: "Now: noon.", userWords: words, taskID: "t_typed", waits: core.waitStore)
         defer { kit.computer.finish() }
-        let tools = RecoveringTools.wrap(kit.fits.fit(window: local.backend.contextSize).tools)
-        XCTAssertTrue(FoundationChatModel.holdsParkedSession(for: tools), "a typed turn lists the tools, `find_tools` text included, that the warm-up parked")
+        let tools = RecoveringTools.wrap(core.capabilities?.canUseTools == true ? kit.tools : [])
+        XCTAssertTrue(FoundationChatModel.holdsParkedSession(for: tools), "a typed turn lists the tools, `find` text included, that the warm-up parked, or none when the model is chat only")
     }
 
     func testTheWarmUpReadsNoneOfWhatATurnGathers() async throws {
@@ -790,19 +711,14 @@ final class TurnKitTests: XCTestCase {
         XCTAssertEqual(core.sessionWarmBuilds, 0)
     }
 
-    func testARouteThatStartsInTheCloudWarmsNothingOnThisMac() async throws {
+    func testASelectedCloudModelWarmsNothingOnThisMac() async throws {
         let (core, root) = try warmableCore()
         defer { try? FileManager.default.removeItem(at: root) }
-        try XCTSkipUnless(core.canChat, "the on-device model is not available in this run")
+        try XCTSkipUnless(core.canChat || core.modelStatus.isAvailable, "the on-device model is not available in this run")
         try core.setBaseURL("http://localhost:11434/v1", for: .custom)
-        try core.setCloudModel("llama3", for: .custom)
         try core.setConsent(.custom, granted: true)
-        try core.setModelChain([ChainEntry(route: .cloud(.custom))])
-        let local = core.deferredModel()
-        XCTAssertFalse(core.startsOnDevice(.init(tokens: 0, images: false), local: local.backend, localSeesImages: local.seesImages), "premise: the first message goes to the cloud")
+        try core.setModel(.cloud(.custom, id: "llama3"))
         XCTAssertNil(core.prewarmSession { true })
         XCTAssertEqual(core.sessionWarmBuilds, 0)
-        try core.setModelChain([ChainEntry(route: .cloud(.custom)), ChainEntry(route: .local)])
-        XCTAssertNil(core.prewarmSession { true }, "This Mac behind a working cloud target is only a fallback")
     }
 }

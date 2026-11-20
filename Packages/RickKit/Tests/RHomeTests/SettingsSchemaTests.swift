@@ -33,7 +33,7 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
 @Test func everyReadableRowWritesBackItsOwnValue() throws {
     let start = RickSettings()
     for spec in SettingsSchema.all where spec.kind != .object {
-        guard let value = spec.read(from: start) else { #expect(spec.key == "browser_consent"); continue }
+        guard let value = spec.read(from: start) else { #expect(["browser_consent", "model"].contains(spec.key), "\(spec.key) has no value to write back"); continue }
         #expect(try spec.write(value, into: start) == start, "\(spec.key)")
     }
 }
@@ -46,26 +46,27 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
     var expected = start
     expected.proactive.quietHours = true
     #expect(next == expected)
-    #expect(try #require(SettingsSchema.byKey["endpoint_ms"]).write(.int(1_200), into: start).endpointMs == 1_200)
-    #expect(try #require(SettingsSchema.byKey["aux_models"]).write(.map(["fast": "local"]), into: start).auxModels == ["fast": "local"])
+    #expect(try #require(SettingsSchema.byKey["fan_out_limit"]).write(.int(12), into: start).fanOutLimit == 12)
+    #expect(try #require(SettingsSchema.byKey["model"]).write(.text("anthropic:claude-sonnet-5-5"), into: start).model == "anthropic:claude-sonnet-5-5")
+    #expect(try #require(SettingsSchema.byKey["cloud_base_urls"]).write(.map(["custom": "http://localhost:1/v1"]), into: start).cloudBaseURLs == ["custom": "http://localhost:1/v1"])
     #expect(try #require(SettingsSchema.byKey["dictation.dictionary"]).write(.list(["Kubernetes"]), into: start).dictation.dictionary == ["Kubernetes"])
     #expect(try #require(SettingsSchema.byKey["proactive.volume"]).write(.text("low"), into: start).proactive.volume == .low)
 }
 
 @Test func valuesAreCheckedAgainstTheirKind() throws {
-    let flag = try #require(SettingsSchema.byKey["auto_open_on_answer"]), count = try #require(SettingsSchema.byKey["endpoint_ms"])
-    let pick = try #require(SettingsSchema.byKey["proactive.volume"]), items = try #require(SettingsSchema.byKey["dictation.dictionary"]), table = try #require(SettingsSchema.byKey["aux_models"])
+    let flag = try #require(SettingsSchema.byKey["auto_open_on_answer"]), count = try #require(SettingsSchema.byKey["fan_out_limit"])
+    let pick = try #require(SettingsSchema.byKey["proactive.volume"]), items = try #require(SettingsSchema.byKey["dictation.dictionary"]), table = try #require(SettingsSchema.byKey["cloud_base_urls"])
     #expect(try flag.parse(" On ") == .bool(true) && flag.parse("no") == .bool(false))
     #expect(throws: SettingProblem.self) { try flag.parse("maybe") }
-    #expect(try count.parse("900") == .int(900))
+    #expect(try count.parse("9") == .int(9))
     #expect(throws: SettingProblem.self) { try count.parse("100") }
     #expect(throws: SettingProblem.self) { try count.parse("fast") }
     #expect(try pick.parse("HIGH") == .text("high"))
     #expect(throws: SettingProblem.self) { try pick.parse("loud") }
     #expect(try items.parse("a, b,a,,c") == .list(["a", "b", "c"]) && items.parse(#"["x","y"]"#) == .list(["x", "y"]))
     #expect(throws: SettingProblem.self) { try items.parse((0...100).map(String.init).joined(separator: ",")) }
-    #expect(try table.parse(#"{"fast":"local"}"#) == .map(["fast": "local"]))
-    #expect(throws: SettingProblem.self) { try table.parse("fast=local") }
+    #expect(try table.parse(#"{"custom":"http://localhost:1/v1"}"#) == .map(["custom": "http://localhost:1/v1"]))
+    #expect(throws: SettingProblem.self) { try table.parse("custom=x") }
     #expect(throws: SettingProblem.self) { try #require(SettingsSchema.byKey["dictation.shortcuts"]).parse("[]") }
 }
 

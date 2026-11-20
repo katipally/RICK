@@ -1,12 +1,21 @@
 import Foundation
 import Testing
+import os
 @testable import RChat
 @testable import RTools
 
 @MainActor
 struct AutomationToolTests {
-    func tool(_ h: Harness, opened: OpenedURLs = OpenedURLs()) -> AutomationTool {
-        AutomationTool(gate: h.gate, process: h.process, locate: { _ in URL(fileURLWithPath: "/Applications/Notes.app") }, open: { opened.add($0) })
+    func tool(_ h: Harness, opened: OpenedURLs = OpenedURLs(), granted: Bool = true, sheet: Bool = false) -> AutomationTool {
+        AutomationTool(gate: h.gate, process: h.process, locate: { _ in URL(fileURLWithPath: "/Applications/Notes.app") }, open: { opened.add($0) }, granted: { _ in granted }, hasSheet: { _ in sheet })
+    }
+
+    @Test func anAppWithAnOpenSheetIsNotScriptedAndGetsTheDocumentHint() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let result = try await tool(h, sheet: true).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "get name of every note"))
+        #expect(result.hasPrefix("effect: refused\nhint: com.apple.Notes has a sheet or dialog open") && result.contains(UIDriving.documentHint("com.apple.Notes")))
+        #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
 
     @Test func filterRejectsUIDrivingAndFocusSteals() {
@@ -14,6 +23,17 @@ struct AutomationToolTests {
                    "click button 1", "get UI elements", "do shell script \"ls\"", "ACTIVATE", "tell application id \"com.apple.systemevents\" to get name"]
         for script in bad { #expect(ScriptFilter.violation(script, app: "com.apple.Notes") != nil, "\(script)") }
         #expect(ScriptFilter.violation("get name", app: "com.apple.systemevents") != nil)
+    }
+
+    @Test func systemEventsUIScriptsGetTheTypedUseComputerRefusal() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        for script in ["tell application \"System Events\" to click menu item \"Save\" of menu 1 of menu bar item \"File\" of menu bar 1", "tell application \"System Events\" to keystroke \"a\"", "tell application \"System Events\" to key code 36", "Application(\"System Events\").keystroke(\"a\")", "click button 1"] {
+            let result = try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Word", script: script))
+            #expect(result.hasPrefix("effect: refused\nhint: UI clicks and keystrokes go through the computer tool") && result.hasSuffix("refused: use_computer_tool"), "\(script)")
+        }
+        #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
+        #expect(!UIDriving.scripting("tell application \"excel\" to get name"))
     }
 
     @Test func filterIgnoresWordsInTextAndComments() {
@@ -43,7 +63,8 @@ struct AutomationToolTests {
         let result = try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "make new note"))
         #expect(result == "effect: done\nnote id 7" && h.presenter.asked.first?.risk == .system)
         let spec = try #require(h.process.specs.first)
-        #expect(spec.executable == "/usr/bin/osascript" && spec.arguments[1] == "tell application id \"com.apple.Notes\"\nmake new note\nend tell")
+        #expect(spec.executable == "/usr/bin/osascript" && spec.arguments[1] == "tell application id \"com.apple.Notes\"\nwith timeout of 10 seconds\nmake new note\nend timeout\nend tell")
+        #expect(spec.timeout == .seconds(13) && spec.grace == .seconds(2))
     }
 
     @Test func readScriptRunsWithoutAsking() async throws {
@@ -91,12 +112,37 @@ struct AutomationToolTests {
         #expect(h.presenter.asked.map(\.alwaysAsk) == [true, true, true, true, true], "one named file stays silent")
     }
 
-    @Test func automationPermissionErrorIsAPlainRefusal() async throws {
+    @Test func aPermissionErrorFromMacOSIsTheSameNotGrantedResult() async throws {
         let h = Harness()
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(status: 1, output: "execution error: Not authorized to send Apple events to Notes. (-1743)") }
         let result = try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "get name"))
-        #expect(result.hasPrefix("effect: refused\nhint: Rick is not allowed to control com.apple.Notes") && result.contains("Automation"))
+        #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of com.apple.Notes is off") && result.contains("computer tool on com.apple.Notes"))
+    }
+
+    @Test func anAppWithoutAGrantReturnsNotGrantedBeforeAnyCardOrScript() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let result = try await tool(h, granted: false).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "get name"))
+        #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of com.apple.Notes is off") && result.contains("Speed up apps"))
+        #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
+    }
+
+    @Test func theGateReadsOnlyMacOSAndAGrantSeenEarlierForAnAppThatIsNotRunning() throws {
+        let defaults = try #require(UserDefaults(suiteName: "AutomationConsentTests.\(UUID().uuidString)"))
+        func gate(_ id: String, _ state: AutomationConsent) -> Bool { AutomationConsent.granted(id, state: { _ in state }, defaults: defaults) }
+        #expect(!gate("com.t.A", .unknown), "never seen, not running")
+        #expect(gate("com.t.A", .granted))
+        #expect(gate("com.t.A", .unknown), "seen granted, now not running")
+        #expect(!gate("com.t.B", .undetermined) && !gate("com.t.B", .unknown))
+        #expect(!gate("com.t.A", .denied), "a denial drops the record")
+        #expect(!gate("com.t.A", .unknown))
+        #expect(gate("com.t.A", .granted) && !gate("com.t.A", .undetermined) && !gate("com.t.A", .unknown), "a reset drops it too")
+    }
+
+    @Test func theNotGrantedResultNamesTheAppAndTheNextStep() {
+        #expect(AutomationConsent.notGrantedReply("Mail") == "effect: automation_not_granted\nhint: Per-app control of Mail is off, so nothing was run. Do this with the computer tool on Mail; it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Do not ask them to mid-task.")
+        #expect(AutomationConsent.notGrantedReply("System Events", use: "System Settings").contains("computer tool on System Settings;"))
     }
 
     private struct Throwing: ProcessRunning {
@@ -108,10 +154,20 @@ struct AutomationToolTests {
         let h = Harness()
         defer { h.cleanUp() }
         let args = AutomationArguments(action: .script, app: "com.apple.Notes", script: "get name")
-        let stopped = AutomationTool(gate: h.gate, process: Throwing(error: CancellationError()), locate: { _ in nil }, open: { _ in })
+        let stopped = AutomationTool(gate: h.gate, process: Throwing(error: CancellationError()), locate: { _ in nil }, open: { _ in }, granted: { _ in true }, hasSheet: { _ in false })
         await #expect(throws: CancellationError.self) { try await stopped.call(arguments: args) }
-        let broken = AutomationTool(gate: h.gate, process: Throwing(error: CocoaError(.fileNoSuchFile)), locate: { _ in nil }, open: { _ in })
+        let broken = AutomationTool(gate: h.gate, process: Throwing(error: CocoaError(.fileNoSuchFile)), locate: { _ in nil }, open: { _ in }, granted: { _ in true }, hasSheet: { _ in false })
         #expect(try await broken.call(arguments: args) == "effect: failed\nhint: Could not start osascript.")
+    }
+
+    @Test func aScriptTheAppNeverAnswersReturnsTheTypedUnresponsiveResult() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let message = "effect: app_unresponsive\nhint: com.apple.Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use the computer tool to read its window, or tell the user."
+        for reply in [ProcessResult(status: 137, timedOut: true), ProcessResult(status: 1, output: "execution error: Notes got an error: AppleEvent timed out. (-1712)")] {
+            h.process.reply { _ in reply }
+            #expect(try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "get name")) == message)
+        }
     }
 
     @Test func otherScriptErrorsFailWithAHint() async throws {

@@ -33,7 +33,7 @@ private struct NoPersonal: PersonalSearching {
 private struct Stub: Tool {
     let name: String
     let description: String
-    func call(arguments: FindToolsArguments) async throws -> String { "" }
+    func call(arguments: ToolSearchArguments) async throws -> String { "" }
 }
 
 /// The tools a chat turn can list, as TurnKit builds them, with stand-ins for the meeting and chat tools.
@@ -55,7 +55,7 @@ private let routes: [(words: String, tool: String)] = [
     ("remember my cat is Pixel", "memory"),
     ("remember this: my cat is Pixel", "memory"),
     ("set a timer for 10 minutes", "schedule"),
-    ("remind me to call mom at 5pm", "schedule"),
+    ("remind me to call mom at 5pm", "reminders"),
     ("what did Sam text me", "personal"),
     ("what did I read about rust yesterday", "personal"),
     ("brief me", "brief"),
@@ -66,36 +66,44 @@ private let routes: [(words: String, tool: String)] = [
     ("open Safari", "apps")
 ]
 
-@MainActor @Test(arguments: [4_096, 8_192, 16_384, 200_000])
-func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
+@MainActor @Test func everyRequestReachesItsToolDirectlyOrThroughToolSearch() {
     let h = Harness()
     defer { h.cleanUp() }
     let all = turnTools(h)
     let catalog = CapabilityCatalog(tools: all, skills: FeatureSkills.all, servers: [:], snapshot: nil)
-    let split = ToolDeferral.split(all, window: window)
+    let split = ToolDeferral.split(all)
     for route in routes {
         let top = catalog.search(route.words, kinds: [.tool]).matches.first?.name
-        #expect(split.direct.contains { $0.name == route.tool } || top == route.tool, "\(window): \(route.words) -> direct \(split.direct.map(\.name)), find_tools \(top ?? "none")")
-        #expect(top == route.tool, "find_tools for \(route.words) gave \(top ?? "none")")
+        #expect(split.direct.contains { $0.name == route.tool } || top == route.tool, "\(route.words) -> direct \(split.direct.map(\.name)), find \(top ?? "none")")
+        #expect(top == route.tool, "find for \(route.words) gave \(top ?? "none")")
     }
 }
 
-@MainActor @Test func theSmallWindowKeepsTheDailyToolsDirectAndSkipsOnlyWhatDoesNotFit() {
+@MainActor @Test func remindMeRoutesToTheRemindersToolInThePromptTheSkillsAndBothToolDescriptions() {
+    let h = Harness()
+    defer { h.cleanUp() }
+    let tools = turnTools(h)
+    let described = { (name: String) in tools.first { $0.name == name }?.description ?? "" }
+    #expect(described("reminders").contains("remind me to X") && described("reminders").contains("repeats") && !described("reminders").contains("not 'remind me'"))
+    #expect(described("schedule").contains("'remind me to X' is reminders") && !described("schedule").contains("not Apple Reminders"))
+    #expect(SystemPrompt.stable.contains("goes in the Reminders app: reminders, and say so") && !SystemPrompt.stable.contains("\"Remind me\", timers"))
+    let skills = FeatureSkills.all.map(\.instructions).joined(separator: "\n")
+    #expect(skills.contains("any reminder, repeating ones too: reminders, the Reminders app") && skills.contains("Do not use schedule for \"remind me\""))
+    #expect(!skills.contains("Do not use reminders for") && !skills.contains("only when the user names the Reminders app"))
+}
+
+@Test func theMailSkillAsksOnceForAMissingEmailAndSavesItAsTheProfileEmail() throws {
+    let skill = try #require(FeatureSkills.all.first { $0.name == "mail-and-messages" })
+    #expect(skill.instructions.contains("If me lists no email, ask the user once, then save it with memory profile as \"Email: address\"") && skill.instructions.contains("never ask again"))
+}
+
+@MainActor @Test func theCoreSetCostsAboutAQuarterOfTheOldFullList() {
     let h = Harness()
     defer { h.cleanUp() }
     let all = turnTools(h)
-    let split = ToolDeferral.split(all, window: 8_192)
-    let direct = split.direct.map(\.name).filter { !ToolDeferral.pinned.contains($0) }
-    print("DIRECT AT 8K", direct, "COSTS", all.map { "\($0.name)=\(ToolDeferral.cost($0))" }.joined(separator: " "))
-    #expect(Array(direct.prefix(4)) == ["files", "system", "web", "calendar"] && split.deferred.map(\.name).contains("memory"))
-    #expect(!direct.contains("reminders") && split.deferred.map(\.name).contains("reminders"))
-    #expect(split.direct.filter { !ToolDeferral.pinned.contains($0.name) }.reduce(0) { $0 + ToolDeferral.cost($1) } <= 8_192 / 8)
-}
-
-@Test func aToolTooBigForTheRoomDoesNotBlockCheaperOnesAfterIt() {
-    let big = Stub(name: "files", description: String(repeating: "x", count: 3_000)), small = Stub(name: "web", description: "tiny")
-    let split = ToolDeferral.split([big, small], budgetTokens: 200)
-    #expect(split.direct.map(\.name) == ["web"] && split.deferred.map(\.name) == ["files"])
+    let split = ToolDeferral.split(all)
+    func weight(_ tools: [any Tool]) -> Int { tools.reduce(0) { $0 + $1.name.utf8.count + $1.description.utf8.count + ToolSchema.bytes(of: $1) } }
+    #expect(weight(split.direct) < weight(split.deferred) * 2)
 }
 
 @Test func anAppNamedInAnApprovalIsNotDesktopWork() {
@@ -115,10 +123,10 @@ func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
 @MainActor @Test func everyToolTheSkillsAndPromptsNameIsRegistered() {
     let h = Harness()
     defer { h.cleanUp() }
-    let registry = Set(turnTools(h).map(\.name)).union(TurnIntent.desktopTools).union(TurnSource.hiddenFromExternal).union(["read_skill", "find_tools", "use_tool", "ask_user", "wait_until"])
-    let text = (FeatureSkills.all.map(\.instructions) + [SystemPrompt.compact, SystemPrompt.extended, SystemPrompt.large, SystemPrompt.delegation, SystemPrompt.personalHistory, SystemPrompt.board]).joined(separator: "\n")
+    let registry = Set(turnTools(h).map(\.name)).union(TurnIntent.desktopTools).union(TurnSource.hiddenFromExternal).union(["read_skill", "find", "ask_user", "wait_until", "app", "agents"])
+    let text = (FeatureSkills.all.map(\.instructions) + [SystemPrompt.stable, SystemPrompt.chatOnly]).joined(separator: "\n")
     let named = text.matches(of: /\b([a-z]+(?:_[a-z]+)*) tool\b/).map { String($0.output.1) }
-    let generic: Set<String> = ["the", "a", "each", "one", "this", "that", "no", "another", "every", "its", "which", "same", "whole", "real", "right", "my", "own", "rick", "for", "any", "built", "per", "and", "in", "actual", "of", "to", "on", "an", "at", "by", "or", "your", "their", "other", "only", "next", "first", "last", "full", "new", "native", "browse", "from", "lightest", "making"]
+    let generic: Set<String> = ["dedicated", "connector", "the", "a", "each", "one", "this", "that", "no", "another", "every", "its", "which", "same", "whole", "real", "right", "my", "own", "rick", "for", "any", "built", "per", "and", "in", "actual", "of", "to", "on", "an", "at", "by", "or", "your", "their", "other", "only", "next", "first", "last", "full", "new", "native", "browse", "from", "lightest", "making"]
     for name in Set(named).subtracting(generic) { #expect(registry.contains(name), "\(name) is named as a tool but is not registered") }
     for name in ["personal", "meeting_search", "chat_search", "schedule", "memory", "brief", "task"] { #expect(registry.contains(name)) }
 }
@@ -166,7 +174,7 @@ func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
         #expect(on.contains("see you at 5") && recorder.allowed == [.messages])
         let off = try await tool(h, recorder, PersonalAccess(readable: [.browser])).call(arguments: .init(query: "Sam", source: "messages"))
         #expect(off.contains("messages source is off") && off.contains("Settings > Privacy") && off.contains("computer use"))
-        #expect(SystemPrompt.personalHistory.contains("never read personal data by driving an app with computer"))
+        #expect(SystemPrompt.stable.contains("never from driving an app") && SystemPrompt.stable.contains("Settings > Privacy"))
         #expect(!(turnTools(h).map(\.name)).isEmpty && turnTools(h).contains { $0.name == "personal" })
     }
 

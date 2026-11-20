@@ -31,6 +31,16 @@ struct ScriptedModel: ChatModel {
     #expect(completed)
 }
 
+@Test func theTurnOutcomeReachesTheEventStreamWithItsReason() async {
+    let model = ScriptedModel(events: [.textSnapshot("No."), .outcome(.couldNot("no access")), .turnStats(rounds: 1, limit: nil), .stop(.endTurn)])
+    var outcomes: [RickEvent] = []
+    for await event in ChatEngine(model: model).run(ModelRequest(messages: [.user("Hi")])) {
+        if case .outcome = event { outcomes.append(event) }
+    }
+    #expect(outcomes == [.outcome(kind: .couldNot, detail: "no access")])
+    #expect(String(decoding: try! EventEnvelope.encoder.encode(outcomes[0]), as: UTF8.self) == #"{"outcome":{"detail":"no access","kind":"could_not"}}"#)
+}
+
 @Test func snapshotCorrectionsArePreserved() async {
     let model = ScriptedModel(events: [.textSnapshot("A wrong word"), .textSnapshot("A corrected word"), .stop(.endTurn)])
     var reply = Reply()

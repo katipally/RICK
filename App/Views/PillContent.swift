@@ -460,7 +460,7 @@ struct PillContent: View {
                     .contentShape(Rectangle())
             }
             .layoutPriority(1)
-            if chat.canRetry {
+            if chat.canRetry && (chat.errorFailure?.actions.contains(.retry) ?? true) {
                 Button("Retry") { chat.retryLast() }
                     .accessibilityHint("Sends your last message again")
                     .buttonStyle(.rick(.ghost, size: .bare))

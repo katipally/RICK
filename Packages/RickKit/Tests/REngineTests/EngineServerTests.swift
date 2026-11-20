@@ -128,7 +128,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     await rig.stop()
 }
 
-@Test @MainActor func onlyATaskThatEndedOnItsOwnIsOfferedForSkillReview() async throws {
+@Test @MainActor func aTaskThatCompletedOrFailedHardIsOfferedForSkillReviewButNotOneThatWasStopped() async throws {
     let offered = OSAllocatedUnfairLock(initialState: [SkillReview.Turn]())
     let rig = try Rig(adjust: { host in
         let inner = host.prepare
@@ -155,7 +155,8 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     _ = try await client.request(.stop(task: hanging))
     #expect(await waitUntil { (try? await rig.store.task(hanging))?.status == .cancelled })
     let seen = offered.withLock { $0 }
-    #expect(seen.count == 1 && seen[0].request == "tidy the desk" && seen[0].reply == "Tidied." && seen[0].steps.map(\.name) == ["files"] && seen[0].steps.map(\.status) == [.done])
+    #expect(seen.map(\.request) == ["tidy the desk", "break it"] && seen[0].end == .complete && { if case .failed = seen[1].end { true } else { false } }())
+    #expect(seen[0].reply == "Tidied." && seen[0].steps.map(\.name) == ["files"] && seen[0].steps.map(\.status) == [.done])
     await rig.stop()
 }
 

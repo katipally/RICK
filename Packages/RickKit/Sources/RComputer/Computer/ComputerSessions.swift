@@ -67,8 +67,10 @@ struct ReadMemory: Sendable {
 struct ResolvedElement: Sendable {
     let snapshot: ElementSnapshot
     let row: Int
+    /// The frame read again after the element was scrolled into view, which the snapshot's no longer describes.
+    var live: CGRect?
     var element: any ComputerElement { snapshot.elements[row] }
-    var frame: CGRect? { snapshot.frames[row] }
+    var frame: CGRect? { live ?? snapshot.frames[row] }
     var token: String { ElementToken.format(snapshot: snapshot.id, row: row) }
 }
 
@@ -130,7 +132,7 @@ struct ComputerSessionStore: Sendable {
             let phrase = known.isEmpty ? "" : "; current snapshots for pid \(pid ?? 0): " + known.map { "\(ElementToken.label($0.id)) (window \($0.windowID))" }.joined(separator: ", ")
             let message = "element_token is stale; call get_window_state again to refresh" + phrase
             let currents = known.map { JSONValue.object(["snapshot_id": .string(ElementToken.label($0.id)), "window_id": .int($0.windowID)]) }
-            return .refused(ComputerReply.refusal("stale_element_token", message, next: "get_window_state", ["current_snapshots": .array(currents)]))
+            return .refused(ComputerReply.refusal("stale_element", message, next: "get_window_state", ["current_snapshots": .array(currents)]))
         }
         if let window, window != snapshot.windowID {
             return .refused(ComputerReply.refusal("conflicting_element_target", "element_token conflicts with window_id", next: "get_window_state"))

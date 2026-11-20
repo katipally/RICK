@@ -30,7 +30,7 @@ private func code(_ resolution: TokenResolution) -> String? {
     guard case .element(let hit) = store.resolve(token: "s00000001:1", session: "a") else { Issue.record("a fresh token resolves"); return }
     #expect(hit.row == 1 && hit.snapshot.windowID == 1 && hit.token == "s00000001:1")
     #expect(store.publish(snapshot(2), session: "a") == [1], "a newer read of the same window retires the old snapshot")
-    #expect(code(store.resolve(token: "s00000001:1", session: "a", pid: 100)) == "stale_element_token")
+    #expect(code(store.resolve(token: "s00000001:1", session: "a", pid: 100)) == "stale_element")
     #expect(code(store.resolve(token: "s00000002:5", session: "a")) == "invalid_element_token", "a row past the snapshot is refused, not clamped")
     #expect(code(store.resolve(token: "s00000002:0", session: "a", window: 9)) == "conflicting_element_target")
     #expect(code(store.resolve(token: "Save", session: "a")) == "invalid_element_token")
@@ -42,7 +42,7 @@ private func code(_ resolution: TokenResolution) -> String? {
     _ = store.publish(snapshot(2, window: 2), session: "a")
     guard case .refused(let reply) = store.resolve(token: "s000000ff:0", session: "a", pid: 100) else { Issue.record("unknown id is stale"); return }
     let report = ActionReport(reply)
-    #expect(report.isStale && report.outcome == .refused && report.next == "look again")
+    #expect(report.code == "stale_element" && report.outcome == .refused && report.next == "get_window_state again")
     #expect(reply["structuredContent"]?["current_snapshots"]?.array?.count == 2)
     #expect(report.message.contains("s00000001 (window 1)") && report.message.contains("s00000002 (window 2)"))
 }
@@ -62,7 +62,7 @@ private func code(_ resolution: TokenResolution) -> String? {
     _ = store.publish(snapshot(1), session: "a")
     _ = store.publish(snapshot(2, pid: 200), session: "b")
     #expect(store.end("a") && !store.end("a"))
-    #expect(code(store.resolve(token: "s00000001:0", session: "a")) == "stale_element_token")
+    #expect(code(store.resolve(token: "s00000001:0", session: "a")) == "stale_element")
     #expect(code(store.resolve(token: "s00000002:0", session: "b")) == nil)
     #expect(code(store.resolve(token: "s00000002:0", session: "a")) == nil, "a token names its snapshot, so it still resolves from a call that carries another label")
 }
@@ -205,7 +205,7 @@ private struct RecordingInput: RickComputerInput {
     let box = LockedBox<ComputerInputRequest?>(nil)
     let driver = RickComputerDriver(ax: FakeComputerAX(), input: RecordingInput { request in box.set(request) })
     let reply = try await driver.call("press_key", ["element_token": .string("s00000001:0"), "key": .string("a")])
-    #expect(ActionReport(reply).isStale && box.value == nil)
+    #expect(ActionReport(reply).code == "stale_element" && box.value == nil)
     let capture = try await driver.call("press_key", ["pid": .number(5), "capture_id": .string("nope")])
     #expect(ActionReport(capture).code == "px_capture_unavailable" && box.value == nil)
 }
@@ -214,8 +214,8 @@ private struct RecordingInput: RickComputerInput {
     let driver = RickComputerDriver(ax: FakeComputerAX())
     await #expect(throws: SoftFailure.self) { _ = try await driver.call("get_cursor_position", [:]) }
     #expect(RickComputerDriver.allowed == Set(["health_report", "check_permissions", "list_windows", "get_window_state", "launch_app", "click", "type_text", "set_value", "press_key",
-         "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "verify_state", "end_session", "page", "get_browser_state", "browser_prepare",
-         "browser_click", "browser_navigate"]))
+         "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "set_window", "verify_state", "end_session", "page", "get_browser_state", "browser_prepare",
+         "browser_click", "browser_navigate", "prepare_target"]))
     let ended = try await driver.call("end_session", ["session": .string("a")])
     #expect(ended["structuredContent"]?["active"] == .bool(false))
     await driver.close()

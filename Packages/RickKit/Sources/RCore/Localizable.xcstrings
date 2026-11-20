@@ -13,6 +13,9 @@
     "Private Cloud" : {
       "comment" : "Where a reply was answered, shown under it"
     },
+    "blocked: per-app control off" : {
+      "comment" : "Why a tool step did not run, shown on its row"
+    },
     "spoken.answer.approving" : {
       "comment" : "Whole replies that approve an action, separated by |, lowercase, no punctuation. The person's entire reply must equal one of these, so only list phrases that are unmistakably a yes by themselves.",
       "extractionState" : "manual",

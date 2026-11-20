@@ -160,7 +160,7 @@ public actor MemoryStore {
         return (fact, source.clipped(characters: maxSourceCharacters))
     }
 
-    /// Saves a fact, or refreshes the one that already says the same thing, and embeds it. O(S log S) for the S at most `scanLimit` indexed facts while the index is valid, else O(F log F) for F files in the folder; plus one embedding.
+    /// Saves a fact, or refreshes the one that already says the same thing (same words in order, ignoring case, punctuation and filler; a near match by meaning is not merged, since the embedding cutoff is untuned), and embeds it. O(S log S) for the S at most `scanLimit` indexed facts while the index is valid, else O(F log F) for F files in the folder; plus one embedding.
     /// An origin that is an agent's namespace keeps the fact private to that agent, and only a fact in the same namespace is refreshed, so an agent never overwrites another's or the shared memory.
     @discardableResult
     public func remember(_ fact: String, source: String, origin: String = "") async throws -> MemoryFact {
@@ -474,7 +474,15 @@ public actor MemoryStore {
 
     private static func newID() -> String { String(UUID().uuidString.lowercased().filter { $0 != "-" }.prefix(10)) }
 
-    private static func dedupeKey(_ text: String) -> String { fold(text).trimmingCharacters(in: .punctuationCharacters) }
+    /// Left out of a dedupe key: filler and the subject every fact shares, so "The user's favorite number is 42." and "Favorite number: 42" are one fact. The measured miss was the same fact worded twice.
+    private static let dedupeFiller: Set<Substring> = ["the", "a", "an", "is", "are", "was", "user", "users", "s"]
+
+    /// Words and numbers in order, without the filler; the folded text when nothing else is left. O(length).
+    private static func dedupeKey(_ text: String) -> String {
+        let folded = fold(text)
+        let key = folded.split { !$0.isLetter && !$0.isNumber }.filter { !dedupeFiller.contains($0) }.joined(separator: " ")
+        return key.isEmpty ? folded : key
+    }
 
     private static func words(_ text: String) -> Set<String> {
         Set(text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { word in

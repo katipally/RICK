@@ -13,12 +13,12 @@ extension CapabilityCatalog {
         "computer": [.access(.accessibility)], "screen_context": [.access(.screenRecording)]
     ]
 
-    /// Plain words a request uses for a tool that its name and description do not hold, so find_tools reaches it from "what meetings do I have tomorrow".
+    /// Plain words a request uses for a tool that its name and description do not hold, so a tool search reaches it from "what meetings do I have tomorrow".
     private static let synonyms: [String: [String]] = [
         "calendar": ["meeting", "event", "schedule", "appointment", "agenda", "tomorrow", "today"],
         "reminders": ["todo", "deadline", "checklist"],
-        "system": ["volume", "mute", "louder", "quieter", "brightness", "dark mode", "light mode", "appearance", "pause", "play", "music", "song", "track", "do not disturb", "focus", "timer", "lock", "sleep", "display"],
-        "schedule": ["remind", "reminder", "timer", "alarm", "alert", "routine", "recurring", "every", "later"],
+        "system": ["volume", "mute", "louder", "quieter", "brightness", "dark mode", "light mode", "appearance", "pause", "play", "music", "song", "track", "do not disturb", "focus", "lock", "sleep", "display"],
+        "schedule": ["timer", "alarm", "alert", "routine", "recurring", "every", "later"],
         "task": ["claude", "codex", "background", "delegate", "crew", "helper", "long"],
         "files": ["file", "folder", "pdf", "document", "move", "find", "copy", "rename", "archive"],
         "web": ["search", "look up", "news", "weather", "website", "internet", "online"],
@@ -34,7 +34,7 @@ extension CapabilityCatalog {
         "personal": ["who is", "my friend", "my history", "browsed", "visited", "websites", "messages from", "text", "texted", "emailed", "read", "article", "history", "browser", "yesterday", "emailed", "where was i", "steps", "sleep", "workout", "habit", "people i", "places i"],
         "meeting_search": ["meeting", "call", "transcript", "discussed", "said in", "action items", "standup", "decide", "decided"],
         "settings": ["setting", "preference", "turn on", "turn off", "enable", "disable", "toggle", "switch", "quiet hours", "notifications", "retention", "voice", "volume of rick", "change how you", "spoken progress", "cursor companion", "front context", "always allow"],
-        "models": ["model", "switch model", "provider", "chain", "fallback", "thinking", "reasoning", "effort", "claude", "gpt", "gemini", "local model", "private cloud"],
+        "models": ["model", "switch model", "provider", "thinking", "reasoning", "effort", "claude", "gpt", "gemini", "local model", "private cloud"],
         "connections": ["mcp", "server", "skill", "source", "connection", "integration", "connect", "disconnect", "app command"],
         "memory_edit": ["memory", "memories", "forget everything", "list memories", "correct a memory", "change a memory", "undo memory", "revise"],
         "meetings": ["meeting", "action item", "action items", "delete meeting", "transcript", "mark done"],
@@ -64,7 +64,7 @@ extension CapabilityCatalog {
             case .missing: .unavailable("not in mcp.json")
             case .error(let why): .unavailable(String(why.prefix(120)))
             }
-            return Capability(kind: .mcp, name: name, summary: "MCP server. List its tools with find_mcp_tools, then call one with call_mcp_tool.", status: state)
+            return Capability(kind: .mcp, name: name, summary: "MCP server. find connects it, then search for its tools.", status: state)
         }
         if let snapshot {
             entries += snapshot.apps.map { app in

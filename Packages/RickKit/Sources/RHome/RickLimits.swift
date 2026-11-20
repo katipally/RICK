@@ -13,8 +13,6 @@ public enum RickLimits {
     public enum Context {
         /// The window to assume when the active model's is unknown: Apple's 8K. Measured: no.
         public static let defaultWindow = 8_192
-        /// Tokens the direct tool definitions may take: 1/8 of the window.
-        public static func tools(window: Int) -> Int { window / 8 }
         /// Characters one tool result may take: 1/8 of the window.
         public static func results(window: Int) -> Int { Int(Tokens.characters(tokens: Double(window) / 8)) }
         /// Characters one `@` mention may take: 1/4 of the window.
@@ -32,10 +30,6 @@ public enum RickLimits {
 
     /// What marks a reply as stopped short or broken. Measured: no. The numbers are the Hermes agent's (agent/agent_runtime_helpers.py `trailing_continue_intent` and `looks_like_degenerate_final`, agent/repetition_guard.py).
     public enum Reply {
-        /// A reply longer than this is an answer, not a dangling "let me now".
-        public static let shortReply = 400
-        /// Only the last this many characters are read for an announced next action.
-        public static let tail = 160
         /// A reply of at most this many characters can be a collapsed fragment.
         public static let fragment = 24
         /// A reply shorter than this is never read for repetition: a short one trivially repeats words.
@@ -107,10 +101,6 @@ public enum RickLimits {
         public static let launchSources = Duration.milliseconds(300)
         /// The warm target, kept on purpose: the one cold sample (324 ms, n=3) paid for the memory model, which `Perf.Span.memoryWarm` now loads when the panel opens or the push-to-talk key goes down.
         public static let turnPrep = Duration.milliseconds(150)
-        /// Measured: n=15, p95 89 ms (one cold outlier, p50 3 ms), x 1.25 = 111, rounded up.
-        public static let turnPrompt = Duration.milliseconds(115)
-        /// Measured: n=15, p95 5.8 ms, x 1.25 = 7.3, rounded up to a floor that scheduling jitter on a loaded Mac stays under.
-        public static let turnDefer = Duration.milliseconds(10)
         /// Measured: n=15, p95 4.9 ms, x 1.25 = 6.1, rounded up to the same floor.
         public static let turnCatalog = Duration.milliseconds(10)
         /// Measured: no (never sampled). Placeholder target.

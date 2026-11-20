@@ -127,8 +127,6 @@ struct SpokenGrammarTests {
 
 
 struct SpokenStreamTests {
-    private let t0 = ContinuousClock.now
-
     /// Feeds each growing prefix of `text` in steps, as a stream would, and gathers what is said.
     private func stream(_ text: String, step: Int = 7) -> [String] {
         var spoken = SpokenStream()
@@ -136,18 +134,18 @@ struct SpokenStreamTests {
         var end = text.startIndex
         while end < text.endIndex {
             end = text.index(end, offsetBy: step, limitedBy: text.endIndex) ?? text.endIndex
-            out += spoken.accept(snapshot: String(text[..<end]), at: t0)
+            out += spoken.accept(snapshot: String(text[..<end]))
         }
         return out + spoken.finish()
     }
 
     @Test func eachSentenceIsSaidOnceItsEndHasArrivedAndNeverTwice() {
         var spoken = SpokenStream()
-        #expect(spoken.accept(snapshot: "The build passed", at: t0).isEmpty)
-        #expect(spoken.accept(snapshot: "The build passed.", at: t0).isEmpty, "a full stop at the very end may still be a decimal point")
-        #expect(spoken.accept(snapshot: "The build passed. Two tests", at: t0) == [], "the first sentence is held back")
-        #expect(spoken.accept(snapshot: "The build passed. Two tests were skipped! Want", at: t0) == ["The build passed.", "Two tests were skipped!"])
-        #expect(spoken.accept(snapshot: "The build passed. Two tests were skipped! Want details?", at: t0).isEmpty)
+        #expect(spoken.accept(snapshot: "The build passed").isEmpty)
+        #expect(spoken.accept(snapshot: "The build passed.").isEmpty, "a full stop at the very end may still be a decimal point")
+        #expect(spoken.accept(snapshot: "The build passed. Two tests") == ["The build passed."], "the first sentence is said as soon as it ends")
+        #expect(spoken.accept(snapshot: "The build passed. Two tests were skipped! Want") == ["Two tests were skipped!"])
+        #expect(spoken.accept(snapshot: "The build passed. Two tests were skipped! Want details?").isEmpty)
         #expect(spoken.finish() == ["Want details?"])
         #expect(spoken.finish().isEmpty)
     }
@@ -158,52 +156,47 @@ struct SpokenStreamTests {
         for step in [1, 3, 7, 50, 500] { #expect(stream(text, step: step) == expected, "step \(step)") }
     }
 
-    @Test func theFirstSentenceOfATextPartIsHeldAndAToolDropsIt() {
+    @Test func aToolDropsTheUnfinishedSentenceBeforeItAndTheNextPartIsSaidAtOnce() {
         var spoken = SpokenStream()
-        #expect(spoken.accept(snapshot: "Let me check that. ", at: t0).isEmpty)
+        #expect(spoken.accept(snapshot: "Let me check that. I will now search for") == ["Let me check that."])
         spoken.toolStarted()
-        #expect(spoken.release(at: t0 + .seconds(5)).isEmpty, "the held sentence is gone")
-
-        let second = "Let me check that. Found it."
-        #expect(spoken.accept(snapshot: second, at: t0 + .seconds(6)).isEmpty)
-        #expect(spoken.accept(snapshot: second + " It is in Downloads. ", at: t0 + .seconds(7)) == ["Found it.", "It is in Downloads."], "the new part held its first sentence too")
-        #expect(spoken.accept(snapshot: second + " It is in Downloads. Third. ", at: t0 + .seconds(7)) == ["Third."])
+        let second = "Let me check that. I will now search for\n\nFound it. It is in Downloads. "
+        #expect(spoken.accept(snapshot: second) == ["Found it.", "It is in Downloads."])
+        #expect(spoken.accept(snapshot: second + "Third. ") == ["Third."])
     }
 
-    @Test func eachPieceNamesTheTextItWasSaidFromAndAHeldOneIsStillUndecided() {
+    @Test func eachPieceNamesTheTextItWasSaidFrom() {
         var spoken = SpokenStream(budget: 1000, maxSentences: 2)
         let text = "The build passed. Two tests were skipped. A third. "
-        #expect(spoken.accept(snapshot: "The build passed. ", at: t0).isEmpty)
-        #expect(spoken.decided == 0, "the held sentence may still be said")
-        #expect(spoken.accept(snapshot: text, at: t0) == ["The build passed.", "Two tests were skipped.", SpokenStream.tail])
+        #expect(spoken.accept(snapshot: "The build passed. ") == ["The build passed."])
+        #expect(spoken.decided == 18)
+        #expect(spoken.accept(snapshot: text) == ["Two tests were skipped.", SpokenStream.tail])
         #expect(spoken.sources == [0..<17, 18..<41, nil])
         #expect(spoken.decided == text.utf8.count)
     }
 
     @Test func anUnfinishedSentenceBeforeAToolIsDroppedToo() {
         var spoken = SpokenStream()
-        #expect(spoken.accept(snapshot: "I will now search for", at: t0).isEmpty)
+        #expect(spoken.accept(snapshot: "I will now search for").isEmpty)
         spoken.toolStarted()
         #expect(spoken.finish().isEmpty)
     }
 
-    @Test func aHeldSentenceIsReleasedByASecondOneTheEndOrTime() {
+    @Test func aSentenceIsSaidAsSoonAsItEndsAndTheEndSaysWhatIsLeft() {
         var spoken = SpokenStream()
-        #expect(spoken.accept(snapshot: "All done. ", at: t0).isEmpty)
-        #expect(spoken.release(at: t0 + .milliseconds(200)).isEmpty)
-        #expect(spoken.release(at: t0 + .milliseconds(400)) == ["All done."])
-        #expect(spoken.accept(snapshot: "All done. Next one. ", at: t0 + .seconds(1)) == ["Next one."], "after a release sentences go out as they complete")
+        #expect(spoken.accept(snapshot: "All done. ") == ["All done."])
+        #expect(spoken.accept(snapshot: "All done. Next one. ") == ["Next one."])
 
         var ended = SpokenStream()
-        _ = ended.accept(snapshot: "Only this", at: t0)
+        _ = ended.accept(snapshot: "Only this")
         #expect(ended.finish() == ["Only this"])
     }
 
     @Test func nothingInsideAnUnclosedCodeFenceIsSaid() {
         var spoken = SpokenStream()
         let text = "Here is the script. It prints hello.\n```swift\nprint(\"hi. there\")\nlet key = \"sk-live-abcdefghijklmnopqrstuvwx\""
-        #expect(spoken.accept(snapshot: text, at: t0) == ["Here is the script.", "It prints hello.", "a code block"])
-        #expect(spoken.accept(snapshot: text + "\nmore code. here.", at: t0).isEmpty)
+        #expect(spoken.accept(snapshot: text) == ["Here is the script.", "It prints hello.", "a code block"])
+        #expect(spoken.accept(snapshot: text + "\nmore code. here.").isEmpty)
         #expect(spoken.finish().isEmpty)
     }
 
@@ -221,7 +214,7 @@ struct SpokenStreamTests {
         var spoken = SpokenStream()
         let text = "It is saved at /Users/yash/Documents/Finance/q3-budget-final.xlsx and the key is sk-live-abcdefghijklmnopqrstuvwx. Done."
         var seen: [String] = []
-        for end in text.indices { seen += spoken.accept(snapshot: String(text[...end]), at: t0) }
+        for end in text.indices { seen += spoken.accept(snapshot: String(text[...end])) }
         seen += spoken.finish()
         let all = seen.joined(separator: " ")
         #expect(!all.contains("/Users") && !all.contains("sk-live") && !all.contains("abcdefgh") && all.contains("q3-budget-final.xlsx"))
@@ -231,31 +224,31 @@ struct SpokenStreamTests {
     @Test func theBudgetEndsTheReplyWithOnePointerToTheScreen() {
         var spoken = SpokenStream(budget: 60, maxSentences: 10)
         let text = "This is the first sentence of the answer. This is the second one that is long enough. Third sentence here. Fourth sentence here. Fifth."
-        let said = spoken.accept(snapshot: text, at: t0) + spoken.finish()
+        let said = spoken.accept(snapshot: text) + spoken.finish()
         #expect(said == ["This is the first sentence of the answer.", "The rest is on screen."])
-        #expect(spoken.accept(snapshot: text + " More. And more. ", at: t0).isEmpty)
+        #expect(spoken.accept(snapshot: text + " More. And more. ").isEmpty)
 
         var few = SpokenStream(budget: 1000, maxSentences: 2)
-        #expect(few.accept(snapshot: "One. Two. Three. Four. ", at: t0) + few.finish() == ["One.", "Two.", "The rest is on screen."])
+        #expect(few.accept(snapshot: "One. Two. Three. Four. ") + few.finish() == ["One.", "Two.", "The rest is on screen."])
     }
 
     @Test func aSingleHugeSentenceIsClippedInsteadOfDroppingEverything() {
         var spoken = SpokenStream(budget: 50)
-        let said = spoken.accept(snapshot: String(repeating: "word ", count: 40) + "end. ", at: t0) + spoken.finish()
+        let said = spoken.accept(snapshot: String(repeating: "word ", count: 40) + "end. ") + spoken.finish()
         #expect(said.count == 2 && said[0].count <= 50 && said[1] == "The rest is on screen.")
     }
 
     @Test func joiningAReplyPartWayNeverRereadsWhatWasAlreadyThere() {
         var spoken = SpokenStream()
         spoken.skip("Earlier text. More of it. ")
-        #expect(spoken.accept(snapshot: "Earlier text. More of it. New one. Newer. ", at: t0) == ["New one.", "Newer."])
+        #expect(spoken.accept(snapshot: "Earlier text. More of it. New one. Newer. ") == ["New one.", "Newer."])
     }
 
     @Test func skippingIntoTheMiddleOfACodeBlockKeepsTheRestOfItUnread() {
         var spoken = SpokenStream()
         spoken.skip("Intro.\n```swift\nlet a = 1\n")
         let text = "Intro.\n```swift\nlet a = 1\nlet b = 2\n```\nAfter it. Then more. "
-        #expect(spoken.accept(snapshot: text, at: t0) == ["After it.", "Then more."])
+        #expect(spoken.accept(snapshot: text) == ["After it.", "Then more."])
     }
 
     @Test func theValueAfterASecretCueIsNeverSaid() {
@@ -265,13 +258,13 @@ struct SpokenStreamTests {
 
     @Test func aSteeredRunsFinalSentenceWithoutATerminatorIsStillSaid() {
         var spoken = SpokenStream()
-        _ = spoken.accept(snapshot: "Checking now. Two files differ. ", at: t0)
+        _ = spoken.accept(snapshot: "Checking now. Two files differ. ")
         spoken.toolStarted()
-        _ = spoken.accept(snapshot: "Checking now. Two files differ. Switching to beta. Beta is clean", at: t0)
-        #expect(spoken.settle(with: "Switching to beta. Beta is clean", at: t0).joined(separator: " ") == "Switching to beta. Beta is clean")
+        let part = spoken.accept(snapshot: "Checking now. Two files differ. Switching to beta. Beta is clean")
+        #expect((part + spoken.settle(with: "Switching to beta. Beta is clean")).joined(separator: " ") == "Switching to beta. Beta is clean")
         var whole = SpokenStream()
-        _ = whole.accept(snapshot: "One. Two. Three", at: t0)
-        #expect(whole.settle(with: "One. Two. Three.", at: t0) == ["Three."])
+        _ = whole.accept(snapshot: "One. Two. Three")
+        #expect(whole.settle(with: "One. Two. Three.") == ["Three."])
     }
 
     @Test func titlesInitialsAndLatinAbbreviationsDoNotEndASentence() {
@@ -293,43 +286,47 @@ struct SpokenStreamTests {
     }
 
     @Test func aLongSentenceIsCutAtACommaButAShortOneIsNot() {
-        let lead = String(repeating: "word ", count: 17) + "here,"
-        let rest = "and then the rest of this sentence goes on."
+        let lead = "word word word word here,"
+        let rest = "and then, as it goes on, the rest of this sentence ends."
         for step in [1, 8, 500] { #expect(stream("\(lead) \(rest) Done.", step: step) == [lead, rest, "Done."], "step \(step)") }
         #expect(stream("Well, yes, that works. Done.") == ["Well, yes, that works.", "Done."])
     }
 
-    @Test func aSentenceWithNoPunctuationIsCutAtASpaceOnceItReachesTheCap() {
+    @Test func aSentenceWithNoPunctuationIsCutAtASpaceOnceItReachesTheCapAndTheFirstPieceCutsSooner() {
         let words = String(repeating: "word ", count: 80)
-        let first = String(repeating: "word ", count: 48) + "word"
-        let second = String(repeating: "word ", count: 31) + "end."
-        for step in [1, 13, 1000] { #expect(stream(words + "end. Done.", step: step) == [first, second, "Done."], "step \(step)") }
+        let first = String(repeating: "word ", count: 12) + "word"
+        let second = String(repeating: "word ", count: 48) + "word"
+        let third = String(repeating: "word ", count: 18) + "end."
+        for step in [1, 13, 1000] { #expect(stream(words + "end. Done.", step: step) == [first, second, third, "Done."], "step \(step)") }
+    }
+
+    @Test func theFirstWordsStartAtAShortClauseInsteadOfWaitingForTheFullStop() {
+        #expect(stream("Okay, I will open Safari for you, then check the page. Done.") == ["Okay, I will open Safari for you,", "then check the page.", "Done."])
     }
 
     @Test func nothingIsCutInsideInlineCodeOrALinkLabel() {
-        let lead = String(repeating: "word ", count: 17)
+        let lead = String(repeating: "word ", count: 3)
         let said = stream(lead + "see [the docs, the guide] now and `a, b` ok.")
         #expect(said.count == 1 && said[0].contains("the docs, the guide"))
     }
 
     @Test func aPieceCutFromARunningSentenceDoesNotUseUpASentenceOfTheLimit() {
         var spoken = SpokenStream(budget: 2000, maxSentences: 2)
-        let lead = String(repeating: "word ", count: 17) + "here,"
+        let lead = "word word word word here,"
         let rest = "and then the rest of this sentence goes on."
-        #expect(spoken.accept(snapshot: "\(lead) \(rest) Two. Three. ", at: t0) + spoken.finish() == [lead, rest, "Two.", "The rest is on screen."])
+        #expect(spoken.accept(snapshot: "\(lead) \(rest) Two. Three. ") + spoken.finish() == [lead, rest, "Two.", "The rest is on screen."])
     }
 
-    @Test func aLongFirstSentenceIsSpokenFromItsCommaOnceTheHoldPassesWithoutItsFullStop() {
+    @Test func aLongFirstSentenceIsSpokenFromItsCommaWithoutWaitingForItsFullStop() {
         var spoken = SpokenStream()
-        let lead = String(repeating: "word ", count: 17) + "here,"
-        #expect(spoken.accept(snapshot: lead + " and the rest of it keeps going", at: t0).isEmpty)
-        #expect(spoken.release(at: t0 + SpokenStream.holdFor) == [lead])
+        let lead = "word word word word here,"
+        #expect(spoken.accept(snapshot: lead + " and the rest of it keeps going") == [lead])
     }
 
     @Test func aRewrittenSnapshotSaysNothingUntilItGrows() {
         var spoken = SpokenStream()
-        _ = spoken.accept(snapshot: "First part. Second part. ", at: t0)
-        #expect(spoken.accept(snapshot: "Totally different.", at: t0).isEmpty)
+        _ = spoken.accept(snapshot: "First part. Second part. ")
+        #expect(spoken.accept(snapshot: "Totally different.").isEmpty)
         #expect(spoken.finish().isEmpty)
     }
 }

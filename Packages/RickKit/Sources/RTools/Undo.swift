@@ -144,7 +144,7 @@ public actor UndoJournal {
     }
 
     private static func change(_ item: ReminderItem) -> ReminderChange {
-        ReminderChange(title: item.title, due: item.due, dueHasTime: item.dueHasTime, done: item.done, notes: item.notes, list: item.list.nonEmpty)
+        ReminderChange(title: item.title, due: item.due, dueHasTime: item.dueHasTime, done: item.done, notes: item.notes, list: item.list.nonEmpty, repeats: item.repeats)
     }
 
     private static var decoder: JSONDecoder { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }

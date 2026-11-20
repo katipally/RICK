@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
+import RTools
 import os
 
 /// What differs between Anthropic's Messages API and a server that copies it.
@@ -46,6 +47,12 @@ struct AnthropicModel: LanguageModel {
     static let version = "2026-10-21"
     /// Lets a request say what to do with a thinking block that the API no longer accepts. Source: platform.claude.com thinking-troubleshooting, 2026-11-01.
     static let bindingBeta = "thinking-binding-controls-2026-08-01"
+    /// Starts the signature of an entry that holds a `redacted_thinking` block, which has a `data` field and no text. Base64 signatures never hold a colon.
+    static let redactedMark = "redacted_thinking:"
+    static let serverMark = ServerBlock.mark
+    /// Anthropic's own search over the tools sent with `defer_loading`. The names it finds load as `tool_reference` blocks inline in the reply, so the tools block stays the same bytes and the cache holds. Source: platform.claude.com tool-search-tool, 2026-11-18.
+    static var nativeSearch: [String: Any] { ["type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"] }
+    private static let core = Set(ToolDeferral.cloud)
     var transport: CloudTransport
     var modelID: String
     /// The API root; requests go to `v1/messages` under it.
@@ -93,13 +100,21 @@ struct AnthropicModel: LanguageModel {
             configuration.dialect.authenticate(&http, key: key)
             if drops { http.setValue(AnthropicModel.bindingBeta, forHTTPHeaderField: "anthropic-beta") }
 
-            enum Block { case text(String), thinking(String), tool(id: String, name: String, sent: Int) }
+            enum Block { case text(String), thinking(String), tool(id: String, name: String, sent: Int), server(start: [String: Any], json: String) }
             var blocks: [Int: Block] = [:], completed = false
             var input = LanguageModelExecutorGenerationChannel.Usage.Input(totalTokenCount: 0, cachedTokenCount: 0), output = 0, reasoning = 0, written = 0
             let callsID = UUID().uuidString
             func usage() -> LanguageModelExecutorGenerationChannel.Response.Action {
                 .updateUsage(input: input, output: .init(totalTokenCount: output, reasoningTokenCount: reasoning))
             }
+            func keepServerBlock(_ block: [String: Any]) async {
+                guard let json = try? JSONSerialization.data(withJSONObject: block, options: .sortedKeys) else { return }
+                let id = UUID().uuidString
+                await channel.send(.reasoning(entryID: id, action: .appendText("", tokenCount: 0)))
+                await channel.send(.reasoning(entryID: id, action: .updateSignature(Data(AnthropicModel.serverMark.utf8) + json, tokenCount: 0)))
+            }
+            // A request that failed after its first event was billed all the same.
+            defer { configuration.clock.clock?.record(TurnUsage(input: max(input.totalTokenCount - input.cachedTokenCount - written, 0), cacheWrite: written, cacheRead: input.cachedTokenCount, output: output)) }
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 let index = event["index"] as? Int ?? 0
                 switch event["type"] as? String {
@@ -116,10 +131,17 @@ struct AnthropicModel: LanguageModel {
                         let id = UUID().uuidString
                         blocks[index] = .thinking(id)
                         await channel.send(.reasoning(entryID: id, action: .appendText("", tokenCount: 0)))
+                    case "redacted_thinking":
+                        // Its opaque `data` rides the entry's signature, so the block replays unchanged next to the call it came with.
+                        let id = UUID().uuidString
+                        await channel.send(.reasoning(entryID: id, action: .appendText("", tokenCount: 0)))
+                        await channel.send(.reasoning(entryID: id, action: .updateSignature(Data((AnthropicModel.redactedMark + (block["data"] as? String ?? "")).utf8), tokenCount: 0)))
                     case "tool_use":
                         let id = block["id"] as? String ?? UUID().uuidString, name = block["name"] as? String ?? ""
                         blocks[index] = .tool(id: id, name: name, sent: 0)
                         await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .appendArguments("", tokenCount: 0))))
+                    case "server_tool_use": blocks[index] = .server(start: block, json: "")
+                    case "tool_search_tool_result": await keepServerBlock(block)
                     default: break
                     }
                 case "content_block_delta":
@@ -133,10 +155,15 @@ struct AnthropicModel: LanguageModel {
                         let piece = delta["partial_json"] as? String ?? ""
                         blocks[index] = .tool(id: id, name: name, sent: sent + piece.utf8.count)
                         await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .appendArguments(piece, tokenCount: 0))))
+                    case (.server(let start, let json)?, "input_json_delta"): blocks[index] = .server(start: start, json: json + (delta["partial_json"] as? String ?? ""))
                     default: break
                     }
                 case "content_block_stop":
                     if case .tool(let id, let name, 0)? = blocks[index] { await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .appendArguments("{}", tokenCount: 0)))) }
+                    if case .server(var block, let json)? = blocks[index] {
+                        if let input = try? JSONSerialization.jsonObject(with: Data(json.utf8)) { block["input"] = input }
+                        await keepServerBlock(block)
+                    }
                 case "message_delta":
                     let used = event["usage"] as? [String: Any]
                     output = used?["output_tokens"] as? Int ?? output
@@ -161,7 +188,7 @@ struct AnthropicModel: LanguageModel {
             }
             // A stream that ends before the model said it was done is a cut connection, not a short answer.
             guard completed else { throw URLError(.networkConnectionLost) }
-            RickLog.info("cache on \(configuration.dialect.provider.rawValue): \(input.cachedTokenCount) read, \(written) written, \(input.totalTokenCount - input.cachedTokenCount - written) uncached\(TurnTag.logSuffix)")
+            RickLog.info("cache on \(configuration.dialect.provider.rawValue): \(input.cachedTokenCount) read, \(written) written, \(input.totalTokenCount - input.cachedTokenCount - written) uncached, \(output) output\(TurnTag.logSuffix)")
         }
 
         /// A request that nothing will follow up on: no tools, one prompt, and no earlier reply or tool round. Caching it would only pay the write.
@@ -180,14 +207,16 @@ struct AnthropicModel: LanguageModel {
 
         /// The Messages request for one model round. Every thinking block of the history is sent back as it came, which the API requires in the turn in progress and keeps or drops by model for earlier ones;
         /// a block that no longer follows what it followed is refused or dropped by the API, which `respond` answers with `ThinkingBinding`.
-        /// A picture in a tool result goes inside the `tool_result` for Anthropic. MiniMax documents images only as message content, so its pictures follow the round's results as image blocks of the same user message.
+        /// A failed call's result carries `is_error` for Anthropic; MiniMax documents no such field. A picture in a tool result goes inside the `tool_result` for Anthropic. MiniMax documents images only as message content, so its pictures follow the round's results as image blocks of the same user message.
         /// Without `vision` the pictures are left out and the tool's text stands alone.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true, ttl: CacheTTL = .fiveMinutes, vision: Bool = true) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true, ttl: CacheTTL = .fiveMinutes, vision: Bool = true) throws -> [String: Any] {
             var system: [String] = [], messages: [(role: String, content: [[String: Any]])] = [], pictures: [[String: Any]] = []
             func add(_ role: String, _ blocks: [[String: Any]]) {
                 guard !blocks.isEmpty else { return }
                 if messages.last?.role == role { messages[messages.count - 1].content += blocks } else { messages.append((role, blocks)) }
             }
+            // The app's progress ledger changes every round, so it is held back and sent as the request's last block, after the cache marks.
+            let (transcript, ledger) = PlanState.splittingLedger(request.transcript)
             func parts(_ segments: [Transcript.Segment]) -> [[String: Any]] {
                 Wire.blocks(segments, limits: .anthropic).map {
                     switch $0 {
@@ -201,7 +230,7 @@ struct AnthropicModel: LanguageModel {
                 pictures = []
             }
             var turnStart = -1
-            for entry in request.transcript {
+            for entry in transcript {
                 if case .toolOutput = entry {} else { addPictures() }
                 switch entry {
                 case .instructions(let item): system.append(Wire.text(item.segments))
@@ -211,18 +240,25 @@ struct AnthropicModel: LanguageModel {
                 case .response(let item): add("assistant", parts(item.segments).filter { $0["type"] as? String == "text" })
                 case .reasoning(let item):
                     let signature = item.signature.flatMap { String(data: $0, encoding: .utf8) }
-                    if signature != nil || dialect == .minimax {
+                    if let signature, signature.hasPrefix(AnthropicModel.serverMark) {
+                        if let block = (try? JSONSerialization.jsonObject(with: Data(signature.dropFirst(AnthropicModel.serverMark.count).utf8))) as? [String: Any] { add("assistant", [block]) }
+                    } else if let signature, signature.hasPrefix(AnthropicModel.redactedMark) {
+                        add("assistant", [["type": "redacted_thinking", "data": String(signature.dropFirst(AnthropicModel.redactedMark.count))]])
+                    } else if signature != nil || dialect == .minimax {
                         var block: [String: Any] = ["type": "thinking", "thinking": Wire.text(item.segments)]
                         block["signature"] = signature
                         add("assistant", [block])
                     }
-                case .toolCalls(let calls): add("assistant", calls.map { ["type": "tool_use", "id": id($0.id), "name": $0.toolName, "input": Wire.object($0.arguments)] })
+                case .toolCalls(let calls): add("assistant", try calls.map { ["type": "tool_use", "id": id($0.id), "name": $0.toolName, "input": try Wire.object($0.arguments)] })
                 case .toolOutput(let item):
-                    let text = Wire.text(item.segments), seen = vision ? parts(item.segments).filter { $0["type"] as? String == "image" } : []
+                    let segments = item.segments
+                    let text = Wire.text(segments), seen = vision ? parts(segments).filter { $0["type"] as? String == "image" } : []
                     var content: Any = text.isEmpty ? "(no output)" : text
                     if dialect == .anthropic, !seen.isEmpty { content = (text.isEmpty ? [] : [["type": "text", "text": text]]) + seen }
                     else if dialect == .minimax { pictures += seen }
-                    add("user", [["type": "tool_result", "tool_use_id": id(item.id), "content": content]])
+                    var result: [String: Any] = ["type": "tool_result", "tool_use_id": id(item.id), "content": content]
+                    if dialect == .anthropic, item.failed { result["is_error"] = true }
+                    add("user", [result])
                 case .data: break
                 @unknown default: break
                 }
@@ -233,11 +269,11 @@ struct AnthropicModel: LanguageModel {
             // and the message the turn before this one last sent, which lasts as long as the tools do so a pause between messages keeps the history. With no turn before, the message ahead of the last takes that mark.
             // That message is two before `turnStart`, not the reply between them: the reply was never sent, so a 1h mark on it is a miss, and a miss at a 1h mark discards the 5m entries before it, which rewrote the whole
             // last turn every turn. Source: platform.claude.com prompt-caching, mixing TTLs, 2026-11-15.
-            // Prompts under the model's minimum are simply not cached. A thinking block cannot carry one, so a message that is only thinking gets none.
+            // Prompts under the model's minimum are simply not cached. A thinking block, redacted or not, and a server-side block cannot carry one, so a message that is only those gets none.
             let caches = dialect == .minimax || !isOneShot(request)
             let stable = (dialect == .anthropic ? ttl : .fiveMinutes).marker
             func mark(_ message: Int, _ marker: [String: String] = CacheTTL.fiveMinutes.marker) {
-                if messages.indices.contains(message), let block = messages[message].content.lastIndex(where: { $0["type"] as? String != "thinking" }) {
+                if messages.indices.contains(message), let block = messages[message].content.lastIndex(where: { !["thinking", "redacted_thinking", "server_tool_use", "tool_search_tool_result"].contains($0["type"] as? String ?? "") }) {
                     messages[message].content[block]["cache_control"] = marker
                 }
             }
@@ -245,6 +281,7 @@ struct AnthropicModel: LanguageModel {
                 mark(messages.count - 1)
                 if dialect == .anthropic { turnStart > 1 ? mark(turnStart - 2, stable) : mark(messages.count - 2) }
             }
+            if let ledger { add("user", [["type": "text", "text": ledger]]) }
             var body: [String: Any] = [
                 "model": model, "stream": true,
                 "max_tokens": request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens,
@@ -258,8 +295,15 @@ struct AnthropicModel: LanguageModel {
                 body["system"] = [block]
             }
             if !request.enabledToolDefinitions.isEmpty {
-                var tools: [[String: Any]] = request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "input_schema": Wire.schema($0)] }
-                if caches { tools[tools.count - 1]["cache_control"] = stable }
+                var tools: [[String: Any]] = try request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "input_schema": try Wire.schema($0)] }
+                // Anthropic's search needs one tool that is not deferred. The core tools (`find` among them) stay in the cached prefix and every other tool is declared deferred, after the search tool,
+                // so a tool the model discovers changes no byte before the messages. A deferred tool cannot carry `cache_control`, so the mark goes on the last tool that is not deferred.
+                func isCore(_ tool: [String: Any]) -> Bool { AnthropicModel.core.contains(tool["name"] as? String ?? "") }
+                let direct = tools.filter(isCore), rest = tools.filter { !isCore($0) }
+                if dialect == .anthropic, !direct.isEmpty, !rest.isEmpty {
+                    tools = direct + [AnthropicModel.nativeSearch] + rest.map { $0.merging(["defer_loading": true]) { $1 } }
+                    if caches { tools[direct.count]["cache_control"] = stable }
+                } else if caches { tools[tools.count - 1]["cache_control"] = stable }
                 body["tools"] = tools
                 // The history keeps its tool_use blocks, which the API accepts only beside tool definitions, so a round that may not call tools says so here instead.
                 if sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = ["type": "none"] }

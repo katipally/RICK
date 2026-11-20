@@ -6,6 +6,8 @@ import Testing
 @MainActor
 private final class FakeStage: WalkthroughStage {
     var screen: [String: ElementSighting] = [:]
+    /// Controls the app has but does not draw, such as the items of a closed menu.
+    var hidden: Set<String> = []
     private(set) var locates: [String] = []
     private(set) var spoken: [String] = []
     private(set) var pointedAt: [CGRect?] = []
@@ -14,6 +16,7 @@ private final class FakeStage: WalkthroughStage {
     var send: (@MainActor @Sendable (WalkthroughEvent) -> Void)?
 
     func locate(app: String, role: String, title: String) async -> ElementSighting? { locates.append(title); return screen[title] }
+    func exists(app: String, role: String, title: String) async -> Bool { screen[title] != nil || hidden.contains(title) }
     func present(_ line: String, at sighting: ElementSighting?) async { spoken.append(line); pointedAt.append(sighting?.frame) }
     func watch(app: String, _ send: @escaping @MainActor @Sendable (WalkthroughEvent) -> Void) { watching.append(app); self.send = send }
     func finish() { finished += 1 }
@@ -80,14 +83,60 @@ struct WalkthroughRunnerTests {
         #expect(await run.value == .finished)
     }
 
-    @Test func anUnresolvableAnchorFallsBackToWordsAndStillWaits() async {
+    @Test func anAnchorTheAppHasButDoesNotDrawFallsBackToWordsAndStillWaits() async {
         let stage = FakeStage()
+        stage.hidden = ["Ghost"]
         let runner = WalkthroughRunner(steps: [step("Ghost", expecting: "X")], stage: stage)
         let run = Task { await runner.run() }
         await settle { stage.spoken.count == 1 }
         #expect(stage.pointedAt == [nil] && stage.spoken[0].contains("Ghost") && stage.spoken[0].contains("Notes"))
         runner.send(.next)
         #expect(await run.value == .finished)
+    }
+
+    @Test func aControlThatIsNotInTheAppEndsTheRunBeforePointingAtNothingAndRemembersTheStep() async {
+        let stage = FakeStage()
+        let runner = WalkthroughRunner(steps: [step("Show Hidden Files", expecting: "X")], stage: stage)
+        #expect(await runner.run() == .anchorNotFound)
+        #expect(stage.pointedAt == [nil] && stage.spoken.count == 1 && stage.spoken[0].contains("Show Hidden Files") && stage.spoken[0].contains("stopping"))
+        #expect(stage.finished == 1 && WalkthroughRunner.active == nil)
+        #expect(WalkthroughRunner.lastMiss?.position == 0 && WalkthroughRunner.lastMiss?.step.anchor.title == "Show Hidden Files")
+    }
+
+    @Test func aLaterStepWaitsForTheWindowTheStepBeforeOpenedAndEndsOnlyIfItNeverShows() async {
+        let stage = FakeStage()
+        stage.screen = ["A": sighting(1)]
+        let runner = WalkthroughRunner(steps: [step("A", expecting: "X"), step("Dialog button", expecting: "Y")], stage: stage)
+        let run = Task { await runner.run() }
+        await settle { stage.spoken.count == 1 }
+        let opening = Task { try? await Task.sleep(for: .milliseconds(300)); stage.screen["Dialog button"] = sighting(8) }
+        runner.send(.next)
+        await settle { stage.spoken.count == 2 }
+        #expect(stage.pointedAt.last??.minX == 8, "found within the wait, so it is pointed at")
+        await opening.value
+        runner.send(.next)
+        #expect(await run.value == .finished && WalkthroughRunner.lastMiss == nil)
+
+        let gone = FakeStage()
+        gone.screen = ["A": sighting(1)]
+        let missing = WalkthroughRunner(steps: [step("A", expecting: "X"), step("Made up", expecting: "Y")], stage: gone)
+        let second = Task { await missing.run() }
+        await settle { gone.spoken.count == 1 }
+        missing.send(.next)
+        #expect(await second.value == .anchorNotFound && WalkthroughRunner.lastMiss?.position == 1 && gone.pointedAt == [CGRect(x: 1, y: 10, width: 40, height: 20), nil])
+    }
+
+    @Test func preflightNamesTheFirstStepWhoseControlIsNotInTheAppAndTellsTheModelWhatToReadNext() async {
+        let stage = FakeStage()
+        stage.screen = ["Share": sighting(5)]
+        stage.hidden = ["Save"]
+        #expect(await WalkthroughRunner.preflight([step("Share", expecting: "X")], stage: stage) == nil)
+        #expect(await WalkthroughRunner.preflight([step("Save", expecting: "X")], stage: stage) == nil, "an item of a closed menu is in the app")
+        #expect(await WalkthroughRunner.preflight([], stage: stage) == nil)
+        let miss = await WalkthroughRunner.preflight([step("Show Hidden Files", expecting: "X")], stage: stage)
+        #expect(miss?.hasPrefix("anchor_not_found:") == true && miss?.contains("Show Hidden Files") == true && miss?.contains("Notes") == true && miss?.contains("get_window_state") == true && miss?.contains("did not point") == true, "\(miss ?? "")")
+        let later = await WalkthroughRunner.preflight([step("Share", expecting: "X"), step("Dialog", expecting: "Y")], stage: stage)
+        #expect(later == nil, "only the first step can be told now")
     }
 
     @Test func valueAndFocusExpectationsReadTheLiveState() async {

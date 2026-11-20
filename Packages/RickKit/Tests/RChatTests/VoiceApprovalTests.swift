@@ -86,10 +86,6 @@ private func ask(_ desk: Desk, _ summary: String = "Send the Q3 budget to alex@e
 
 @MainActor
 struct VoiceApprovalTests {
-    @Test func anOutputWhoseLevelIsNotMeasuredSaysSoByDefault() {
-        #expect(FakeSpeech().levelIsLoudness == false)
-    }
-
     @Test func aRequestThatDidNotComeFromAVoiceTurnIsNeitherReadNorCounted() async throws {
         let d = try desk(spoken: { _ in false })
         let run = ask(d)
@@ -502,26 +498,22 @@ struct StreamedReplyTests {
         #expect(speech.said.isEmpty && !replies.isSpeaking)
     }
 
-    @Test func chatterBeforeAToolIsNeverSpoken() async throws {
+    @Test func aSentenceStillRunningWhenAToolStartsIsNeverSpoken() async throws {
         let speech = FakeSpeech()
         let replies = SpokenReplies(speech: speech, enabled: { true })
         replies.sentByVoice(during: 1)
-        replies.feed(run: 1, event: snapshot("Let me check. "))
+        replies.feed(run: 1, event: snapshot("Let me check"))
         replies.feed(run: 1, event: .toolStarted(name: "web", id: "1", argument: "search x"))
-        replies.feed(run: 1, event: snapshot("Let me check. Found it. It is ready. "))
+        replies.feed(run: 1, event: snapshot("Let me check\n\nFound it. It is ready. "))
         await until { !speech.said.isEmpty }
         #expect(speech.said == ["Found it.", "It is ready."])
     }
 
-    @Test func aLoneFirstSentenceIsSpokenOnceTheHoldPassesWithNoTool() async throws {
+    @Test func aLoneFirstSentenceIsSpokenAtOnce() async throws {
         let speech = FakeSpeech()
-        let clock = Clock()
-        let replies = SpokenReplies(speech: speech, enabled: { true }, now: { clock.now }, tick: .milliseconds(5))
+        let replies = SpokenReplies(speech: speech, enabled: { true })
         replies.sentByVoice(during: 1)
         replies.feed(run: 1, event: snapshot("Yes, that works. "))
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(speech.said.isEmpty)
-        clock.offset = .seconds(1)
         await until { !speech.said.isEmpty }
         #expect(speech.said == ["Yes, that works."])
     }

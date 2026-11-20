@@ -138,8 +138,6 @@ enum BoardInsert {
 
     @MainActor private static func paste(_ text: String, mode: BoardInsertMode, into focus: BoardFocus) async -> Bool {
         guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier: focus.pid), !app.isTerminated else { return false }
-        // The person pressed Insert, which is the consent to take their keyboard for this paste.
-        guard (try? await RoutePolicy.gate({ .ask }, userInitiated: true)) != nil else { return false }
         ComputerTrace.focus("BoardInsert activate", target: focus.pid)
         app.activate()
         var front = false

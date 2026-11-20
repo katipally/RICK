@@ -3,6 +3,7 @@ import Foundation
 import GRDB
 import RChat
 import RHome
+import RModels
 import RStore
 import XCTest
 
@@ -177,6 +178,7 @@ final class ChatSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let database = try RickDatabase.inMemory()
         let chat = ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database))
+        try chat.core.setModel(.apple)
         try XCTSkipUnless(chat.core.canChat, "A model is needed for the send to start.")
         try await database.writer.write { try $0.execute(sql: "DROP TABLE message; DROP TABLE segment") }
         chat.input = "Needs a saved turn"
@@ -197,6 +199,7 @@ final class ChatSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let database = try RickDatabase.inMemory()
         let chat = ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database))
+        try chat.core.setModel(.apple)
         try XCTSkipUnless(chat.core.canChat, "A model is needed for the send to start.")
         try await database.writer.write { try $0.execute(sql: "DROP TABLE message; DROP TABLE segment") }
         chat.input = "Typed so far"

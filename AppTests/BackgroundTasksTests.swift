@@ -204,7 +204,7 @@ final class BackgroundTasksTests: XCTestCase {
 
     @MainActor func testToolIdsReadAsTitles() {
         XCTAssertEqual(InboxText.toolTitle("shell"), "Shell")
-        XCTAssertEqual(InboxText.toolTitle("call_mcp_tool"), "Call mcp tool")
+        XCTAssertEqual(InboxText.toolTitle("read_skill"), "Read skill")
         XCTAssertEqual(InboxText.toolTitle("mcp"), "MCP")
     }
 

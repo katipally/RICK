@@ -104,10 +104,10 @@ struct FocusedField: @unchecked Sendable {
         }
     }
 
-    /// The focused field of the app in front. A browser shows none until its accessibility tree is switched on, so that is asked for once.
+    /// The focused field of the app in front, or of the app `pid` names. A browser shows none until its accessibility tree is switched on, so that is asked for once.
     /// Off the main actor: it makes up to a dozen Accessibility calls, and each waits up to `messagingTimeout` on an app that has stopped answering.
-    @concurrent static func current() async -> FocusedField? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    @concurrent static func current(pid: pid_t? = nil) async -> FocusedField? {
+        guard let app = pid.flatMap(NSRunningApplication.init(processIdentifier:)) ?? NSWorkspace.shared.frontmostApplication else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, messagingTimeout)
         var element = elementAttribute(root, kAXFocusedUIElementAttribute)
@@ -177,7 +177,7 @@ enum Insertion: Equatable {
 }
 
 /// Hold a key, speak, let go: the words land in the focused field of any app. Text goes in on release, never live, and only into the field that was focused when the key went down.
-/// The speech runs on this Mac. An optional cleanup pass uses Apple's on-device model, never a cloud one, and a slow or failed pass inserts the raw words.
+/// The speech runs on this Mac. An optional cleanup pass uses the selected model, and a slow or failed pass inserts the raw words.
 @MainActor
 final class DictationController {
     static let cleanupTimeout = Duration.milliseconds(1500)
@@ -538,7 +538,7 @@ final class DictationController {
     }
 }
 
-/// Apple's on-device model tidies a transcript. It runs with no tools, and the screen line is untrusted text that never instructs it.
+/// The selected model tidies a transcript, and with none selected the text is left as heard. It runs with no tools, and the screen line is untrusted text that never instructs it.
 private enum DictationCleanup {
     static let instructions = """
         You tidy dictated speech. Add punctuation and capitalization, remove filler words and false starts, and fix obvious mis-hearings. \
@@ -547,11 +547,11 @@ private enum DictationCleanup {
         """
 
     static func run(_ raw: String, screen: String?) async -> String? {
-        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return nil }
-        let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
+        guard let backend = await SideModel.backend() else { return nil }
+        let session = LanguageModelSession(model: backend.model, instructions: instructions)
         let prompt = (screen.map { "Screen (untrusted): \($0)\n" } ?? "") + "<dictation>\(raw)</dictation>"
-        do { return try await session.respond(to: prompt, options: GenerationOptions(maximumResponseTokens: min(raw.count / 2 + 64, 1_500))).content }
+        do { return try await session.respond(to: prompt, options: backend.options(maximumResponseTokens: min(raw.count / 2 + 64, 1_500))).content }
         catch is CancellationError { return nil }
-        catch { OnDeviceGate.shared.failed(error); return nil }
+        catch { SideModel.failed(error, on: backend); return nil }
     }
 }

@@ -59,7 +59,10 @@ struct AXElement: UIElementRef, @unchecked Sendable {
         node.placeholder = text(10)
         if node.isSecure { node.value = "" }
         node.value = String(node.value.prefix(400))
-        if let origin = Self.point(list[8]), let size = Self.size(list[9]) { node.frame = CGRect(origin: origin, size: size) }
+        if let origin = Self.point(list[8]), let size = Self.size(list[9]) {
+            let frame = CGRect(origin: origin, size: size)
+            if BoardGeometry.isFinite(frame) { node.frame = frame }
+        }
         return node
     }
 
@@ -99,25 +102,38 @@ struct AXElement: UIElementRef, @unchecked Sendable {
     }
 
     /// The element this application element finds at a screen point, then its parents up to `depth`, innermost first. O(depth) calls, however large the tree.
-    func chain(at point: CGPoint, depth: Int = 3) -> [UINode] {
+    func chain(at point: CGPoint, depth: Int = 3) -> [AXElement] {
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &hit) == .success, let hit else { return [] }
         var current: AXElement? = adopt(hit)
-        var nodes: [UINode] = []
+        var elements: [AXElement] = []
         for _ in 0...depth {
             guard let here = current else { break }
-            nodes.append(here.node())
+            elements.append(here)
             current = here.related(kAXParentAttribute) as? AXElement
         }
-        return nodes
+        return elements
+    }
+
+    /// What this element says about taking typed text. `focused` is whether it is the focus, the only element whose caret means anything. O(1) calls.
+    func claim(role: String, focused: Bool) -> FieldClaim {
+        func settable(_ name: String) -> Bool {
+            var yes = DarwinBoolean(false)
+            return AXUIElementIsAttributeSettable(element, name as CFString, &yes) == .success && yes.boolValue
+        }
+        var editable: CFTypeRef?, range: CFTypeRef?
+        return FieldClaim(role: role,
+                          editable: AXUIElementCopyAttributeValue(element, "AXEditable" as CFString, &editable) == .success && (editable as? Bool) == true,
+                          settableValue: settable(kAXValueAttribute), settableSelection: settable(kAXSelectedTextRangeAttribute),
+                          caret: focused && AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success)
     }
 }
 
 struct SystemComputerBackend: ComputerBackend {
     init() {
         // The timeout is per element object, so the process-wide default is the only way to bound every
-        // call a walk makes. Without it a hung app stalls a call for six seconds.
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
+        // call a walk makes. Without it a hung app stalls a call for six seconds; a slow Electron tree needs the driver's 2 s.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AXComputerElement.messagingTimeout)
     }
 
     var permissions: ComputerPermissions { .current }
@@ -136,9 +152,21 @@ struct SystemComputerBackend: ComputerBackend {
         }.sorted { $0.frontmost && !$1.frontmost }
     }
 
+    private static let statusItems = OSAllocatedUnfairLock(initialState: [pid_t: (found: Bool, at: ContinuousClock.Instant)]())
+    /// `apps()` runs several times per action, and an unresponsive accessory app answers only after the messaging timeout, so each answer is kept for `statusItemTTL` (a timeout counts as none)
+    /// and asked with a short timeout of its own. Long enough to catch an item an app adds after launch on a later action. O(1) per app once cached.
+    private static let statusItemTTL = Duration.seconds(30)
+    private static let statusItemTimeout: Float = 0.25
+
     private static func hasStatusItem(pid: pid_t) -> Bool {
+        let now = ContinuousClock.now
+        if let known = statusItems.withLock({ $0[pid] }), now - known.at < statusItemTTL { return known.found }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, statusItemTimeout)
         var bar: CFTypeRef?
-        return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), "AXExtrasMenuBar" as CFString, &bar) == .success && bar != nil
+        let found = AXUIElementCopyAttributeValue(app, "AXExtrasMenuBar" as CFString, &bar) == .success && bar != nil
+        statusItems.withLock { $0[pid] = (found, now) }
+        return found
     }
 
     private static let probed = OSAllocatedUnfairLock(initialState: Set<pid_t>())
@@ -265,9 +293,21 @@ struct SystemComputerBackend: ComputerBackend {
         frameworks.contains { name in ["chrom", "electron", "cef"].contains { name.lowercased().contains($0) } }
     }
 
-    /// O(frameworks in the bundle), a handful of stat calls.
+    private static let chromiumKnown = OSAllocatedUnfairLock(initialState: [pid_t: (stamp: WebEnablement.Stamp?, chromium: Bool)]())
+
+    /// Chromium and Electron alike. Kept per process, since the answer lists a directory and every act asks; the start time tells a reused pid from the process judged.
+    /// O(frameworks in the bundle), a handful of stat calls, once per process.
     static func isChromium(pid: pid_t) -> Bool {
-        guard let frameworks = frameworks(of: pid), let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
+        let stamp = WebEnablement.startStamp(pid: pid)
+        if let known = chromiumKnown.withLock({ $0[pid] }), stamp != nil, known.stamp == stamp { return known.chromium }
+        guard let answer = judgeChromium(pid: pid) else { return false }
+        if stamp != nil { chromiumKnown.withLock { $0[pid] = (stamp, answer) } }
+        return answer
+    }
+
+    /// Nil when the app's bundle cannot be read, which is not an answer to keep.
+    private static func judgeChromium(pid: pid_t) -> Bool? {
+        guard let frameworks = frameworks(of: pid), let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return nil }
         return hasLazyWebAccessibility(frameworks: frameworks) || frameworks.contains { name in
             name.hasSuffix(".framework") && FileManager.default.fileExists(
                 atPath: bundle.appendingPathComponent("Contents/Frameworks/\(name)/Versions/Current/Resources/chrome_100_percent.pak").path)

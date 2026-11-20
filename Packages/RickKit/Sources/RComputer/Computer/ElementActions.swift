@@ -1,67 +1,21 @@
 import ApplicationServices
 import Foundation
 
-/// What pressing an element did. Everything here is synchronous accessibility IPC, so callers run it through `bounded`.
-enum PressResult: Sendable, Equatable {
-    /// `route` names the accessibility action or attribute that was used.
-    case done(route: String, effect: String)
-    /// The element has no press-like action and cannot be selected; only a pointer can click it.
-    case noRoute
-    case failed(ElementOutcome)
-}
-
-struct ClickResult: Sendable, Equatable {
-    var label: String
-    var disabled: Bool
-    var press: PressResult?
-}
-
 enum ElementActions {
-    /// A control answers the first of these it lists.
-    static let pressOrder = ["AXPress", "AXPick", "AXConfirm", "AXOpen"]
-    /// Roles whose value flips when pressed, which is how a press proves itself.
+    /// Roles whose value flips when pressed, which is how a click on one proves itself.
     static let toggleRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXDisclosureTriangle"]
-    /// Seconds a toggle gets to repaint its value before it is read back.
-    static let toggleSettle = 0.05
-
-    static func click(_ element: any ComputerElement) -> ClickResult {
-        let node = element.node()
-        let label = node.label.isEmpty ? node.role : node.label
-        guard node.enabled else { return ClickResult(label: label, disabled: true, press: nil) }
-        return ClickResult(label: label, disabled: false, press: press(element, role: node.role))
-    }
-
-    static func press(_ element: any ComputerElement, role: String) -> PressResult {
-        let advertised = element.actions()
-        if let action = pressOrder.first(where: advertised.contains) {
-            let before = element.controlState().value
-            switch element.perform(action) {
-            case .done:
-                guard toggleRoles.contains(role) else { return .done(route: action, effect: "unverifiable") }
-                Thread.sleep(forTimeInterval: toggleSettle)
-                return .done(route: action, effect: element.controlState().value != before ? "confirmed" : "unverifiable")
-            case .unsupported: break
-            case let failure: return .failed(failure)
-            }
-        }
-        // Rows, cells and images are chosen, not pressed.
-        if element.isSettable(kAXSelectedAttribute) {
-            switch element.write(kAXSelectedAttribute, flag: true) {
-            case .done: return .done(route: kAXSelectedAttribute, effect: element.text(kAXSelectedAttribute) == "1" ? "confirmed" : "unverifiable")
-            case .unsupported: break
-            case let failure: return .failed(failure)
-            }
-        }
-        return .noRoute
-    }
 }
 
 // MARK: set_value
 
 enum ValueWrite: Sendable, Equatable {
     case written(verified: Bool)
+    /// A page took the write, but its own copy of the value is what the user sees and accessibility only mirrors it; `reverted` says the mirror no longer holds the value.
+    case unproven(reverted: Bool)
     /// The value cannot be written through accessibility, or is not a value this control takes.
     case refused(String)
+    /// A multi-line text view already holds this many characters, which a write would replace.
+    case wouldReplace(characters: Int)
     case failed(ElementOutcome)
 }
 
@@ -74,12 +28,16 @@ enum ElementValues {
     static let popupDepth = 3
     private static let on: Set<String> = ["1", "true", "on", "yes"], off: Set<String> = ["0", "false", "off", "no"]
 
-    static func set(_ value: String, on element: any ComputerElement) -> ValueWrite {
+    /// Seconds a page gets to take back a value it did not accept, before the field is read again.
+    static let webSettle = 0.1
+
+    static func set(_ value: String, on element: any ComputerElement, web: Bool = false) -> ValueWrite {
         let role = element.node().role
         if choiceRoles.contains(role) { return choose(value, in: element) }
         guard element.isSettable(kAXValueAttribute) else {
             return .refused("This element's value is read-only to accessibility. Click it, or use type_text for a text field.")
         }
+        if role == kAXTextAreaRole, let held = element.text(kAXValueAttribute), !held.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .wouldReplace(characters: held.count) }
         let written: ElementOutcome
         if numberRoles.contains(role) {
             guard let number = Double(value.trimmingCharacters(in: .whitespaces)) else { return .refused("\(role) takes a number; \"\(value)\" is not one.") }
@@ -92,6 +50,9 @@ enum ElementValues {
             written = element.write(kAXValueAttribute, text: value)
         }
         switch written {
+        case .done where web:
+            Thread.sleep(forTimeInterval: webSettle)
+            return .unproven(reverted: !matches(element.text(kAXValueAttribute), value, role: role))
         case .done: return .written(verified: matches(element.text(kAXValueAttribute), value, role: role))
         case .unsupported: return .refused("The app refused to take that value.")
         case let failure: return .failed(failure)
@@ -138,32 +99,9 @@ enum ElementValues {
 
 // MARK: type_text
 
-enum TextInsertion: Sendable, Equatable {
-    case inserted(effect: String)
-    /// The write went through and the field is the same; the app took it and dropped it, as Chromium does.
-    case unchanged
-    /// The element cannot take selected text through accessibility.
-    case unsupported
-    case unreachable
-    /// There is no focused element to write to.
-    case noElement
-}
-
 enum TextInput {
     /// An `AXSelectedText` write to a terminal never reaches the process, so terminals are typed into key by key.
     static func isTerminal(_ bundleID: String) -> Bool { KnownApps.terminals.contains(bundleID.lowercased()) }
-
-    static func insert(_ text: String, into element: any ComputerElement) -> TextInsertion {
-        guard element.isSettable(kAXSelectedTextAttribute) else { return .unsupported }
-        let before = element.text(kAXValueAttribute)
-        switch element.write(kAXSelectedTextAttribute, text: text) {
-        case .done: break
-        case .unreachable: return .unreachable
-        default: return .unsupported
-        }
-        guard let before, let after = element.text(kAXValueAttribute) else { return .inserted(effect: "unverifiable") }
-        return after == before ? .unchanged : .inserted(effect: "confirmed")
-    }
 }
 
 // MARK: invoke_menu
@@ -208,7 +146,7 @@ enum MenuPath {
                 switch pick(titles, path[position]) {
                 case .one(let index): current = children[index]
                 case .ambiguous: return fail("\"\(path[position])\" matches more than one item at level \(position + 1)")
-                case .absent: return fail(absence(path[position], prefix: Array(path[..<position]), titles: titles))
+                case .absent: return fail(absence(path[position], prefix: Array(path[..<position]), items: children, bar: bar))
                 }
             }
             guard current.node().enabled else { return fail("\"\(path[depth])\" is disabled") }
@@ -237,31 +175,68 @@ enum MenuPath {
 
     enum Match: Equatable { case one(Int), ambiguous, absent }
 
-    /// An exact title first, then one that differs only in case; looser guesses would run a different command.
+    /// An exact title first, then one that matches ignoring case and a trailing ellipsis, then the one title that starts with the segment; a prefix shared by several titles is ambiguous.
     static func pick(_ titles: [String], _ segment: String) -> Match {
-        let wanted = key(segment)
-        guard !wanted.isEmpty else { return .absent }
-        func hits(_ same: (String) -> Bool) -> Match {
-            let found = titles.indices.filter { same(key(titles[$0])) }
-            return found.count == 1 ? .one(found[0]) : found.isEmpty ? .absent : .ambiguous
+        let wanted = key(segment), wantedStem = stem(segment)
+        guard !wantedStem.isEmpty else { return .absent }
+        let stems = titles.map(stem)
+        let tiers: [(Int) -> Bool] = [{ key(titles[$0]) == wanted }, { stems[$0] == wantedStem }, { stems[$0].hasPrefix(wantedStem) }]
+        for same in tiers {
+            let found = titles.indices.filter(same)
+            if !found.isEmpty { return found.count == 1 ? .one(found[0]) : .ambiguous }
         }
-        let exact = hits { $0 == wanted }
-        return exact == .absent ? hits { $0.lowercased() == wanted.lowercased() } : exact
+        return .absent
     }
 
     /// Three periods read as the ellipsis macOS menu titles use.
     static func key(_ title: String) -> String { title.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "...", with: "\u{2026}") }
+
+    /// A title folded for case and accents, without the ellipsis that marks an item as opening a dialog.
+    static func stem(_ title: String) -> String {
+        let folded = title.folded
+        return (folded.hasSuffix("...") ? String(folded.dropLast(3)) : folded).trimmingCharacters(in: .whitespaces)
+    }
 
     /// AppKit puts an untitled `AXMenu` between an item and its submenu items; paths name visible labels, so it is transparent.
     static func semanticChildren(of element: any ComputerElement) -> [any ComputerElement] {
         element.children().flatMap { child in child.node().role == "AXMenu" ? child.children() : [child] }
     }
 
-    private static func absence(_ segment: String, prefix: [String], titles: [String]) -> String {
-        let shown = titles.map(key).filter { !$0.isEmpty }
-        let listed = shown.prefix(listedTitles).map { "\"\($0)\"" }.joined(separator: ", ")
+    /// Levels below the menu bar that a search for a missing item reads, which reaches Format > Font > Bold.
+    static let searchDepth = 3
+    /// Most items the search reads, so a huge menu bar costs a bounded number of accessibility reads.
+    static let searchItems = 400
+    static let suggestions = 3
+
+    /// Full paths of the items titled like `segment` anywhere in the menu bar down to `searchDepth` levels. One walk of the menu tree, at most `searchItems` items read: O(min(items, searchItems)).
+    static func paths(to segment: String, in bar: any ComputerElement) -> [String] {
+        let wanted = stem(segment)
+        guard !wanted.isEmpty else { return [] }
+        var budget = searchItems, found: [String] = []
+        func walk(_ menu: any ComputerElement, above: [String]) {
+            for item in semanticChildren(of: menu) where budget > 0 && found.count < suggestions {
+                budget -= 1
+                let title = key(item.node().title)
+                guard !title.isEmpty else { continue }
+                let path = above + [title]
+                if stem(title) == wanted { found.append(path.joined(separator: " > ")) }
+                if path.count < searchDepth { walk(item, above: path) }
+            }
+        }
+        walk(bar, above: [])
+        return found
+    }
+
+    private static func absence(_ segment: String, prefix: [String], items: [any ComputerElement], bar: any ComputerElement) -> String {
+        let shown = items.filter { !key($0.node().title).isEmpty }
+        let listed = shown.prefix(listedTitles).map { item -> String in
+            let title = key(item.node().title)
+            return "\"\(!prefix.isEmpty && item.children().contains { $0.node().role == "AXMenu" } ? title + " >" : title)\""
+        }.joined(separator: ", ")
         let where_ = prefix.isEmpty ? "in the menu bar" : "under \(prefix.joined(separator: " > "))"
-        return "no menu item \"\(segment)\" \(where_). Items there: \(listed.isEmpty ? "none" : listed)\(shown.count > listedTitles ? ", and \(shown.count - listedTitles) more" : "")"
+        let didYouMean = paths(to: segment, in: bar)
+        return "no menu item \"\(segment)\" \(where_)." + (didYouMean.isEmpty ? "" : " Did you mean \(didYouMean.joined(separator: " or "))?")
+            + " Items there: \(listed.isEmpty ? "none" : listed)\(shown.count > listedTitles ? ", and \(shown.count - listedTitles) more" : "")"
     }
 
     /// The frame of the enabled item `path` leads to, read from the live menu bar and not pressed. Nil when a segment is missing, ambiguous or disabled, or has no frame.

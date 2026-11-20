@@ -9,7 +9,7 @@ private enum ReadLimits {
     /// Past `timeout_ms` one call may still be waiting on its own messaging timeout; the walk is abandoned only after both.
     static let walkGraceSeconds = 5.0
     static let timeoutRange = 100...120_000
-    /// A query filters rows after the walk, so it searches at least this far even when the caller asked for fewer.
+    /// The most nodes one read walks, whatever it asked for. A query filters rows after the walk, so it searches this far even when the caller asked for fewer.
     static let queryMaxElements = 2000
 }
 
@@ -46,8 +46,8 @@ struct WindowStateRequest: Sendable {
     let maxEdge: Int?
 
     init(_ args: ComputerArguments) throws {
-        guard let pid = args.pid, pid > 0, let window = args.int("window_id"), window > 0 else {
-            throw ComputerRefusal("invalid_arguments", "get_window_state needs pid and window_id; call list_windows for them.", next: "list_windows")
+        guard let pid = args.pid, pid > 0, let window = args.int("window_id"), window >= 0 else {
+            throw ComputerRefusal("invalid_arguments", "get_window_state needs pid and window_id (0 reads the app itself, its menu bar, for an app with no window); call list_windows for them.", next: "list_windows")
         }
         let full = args.bool("full_output") == true
         guard let format = TreeFormat(args.string("tree_format"), fullOutput: full) else {
@@ -64,7 +64,7 @@ struct WindowStateRequest: Sendable {
         options.timeoutMillis = min(max(args.int("timeout_ms") ?? TreeOptions.defaultTimeoutMillis, ReadLimits.timeoutRange.lowerBound), ReadLimits.timeoutRange.upperBound)
         // The platform default, 2000, is for a full read; a model-facing read starts narrow and widens with max_elements.
         if let asked = args.int("max_elements") {
-            options.maxElements = query == nil ? max(asked, 1) : max(asked, ReadLimits.queryMaxElements)
+            options.maxElements = query == nil ? min(max(asked, 1), ReadLimits.queryMaxElements) : ReadLimits.queryMaxElements
         } else {
             options.maxElements = query != nil || full ? ReadLimits.queryMaxElements : TreeOptions.defaultMaxElements
         }
@@ -105,9 +105,10 @@ extension RickComputerDriver {
                 return WindowCatalog.matches(app, appName: window.appName, bundleID: bundles[window.pid])
             }
         }
-        let ax = self.ax, candidates = windows
-        windows = try await bounded(ReadLimits.listSeconds) { WindowCatalog.reachable(candidates, ax: ax) } ?? candidates
-        return ComputerReply.success(WindowCatalog.summary(windows), ["windows": .array(windows.map(\.json)), "current_space_id": .null])
+        let ax = self.ax, candidates = windows, describing = args.pid != nil
+        windows = try await bounded(ReadLimits.listSeconds) { WindowCatalog.reachable(candidates, ax: ax, describing: describing) } ?? candidates
+        windows = WindowCatalog.withSpaces(windows)
+        return ComputerReply.success(WindowCatalog.summary(windows), ["windows": .array(windows.map(\.json)), "current_space_id": windows.first?.currentSpaceID.map { .int($0) } ?? .null])
     }
 
     // MARK: get_window_state
@@ -118,17 +119,19 @@ extension RickComputerDriver {
             return ComputerReply.failure("Nothing to return: both include_accessibility_tree:false and include_screenshot:false. Set at least one to true.")
         }
         let records = host.windows()
-        if let refusal = Self.scopeRefusal(WindowCatalog.owner(of: request.windowID, pid: request.pid, in: records), pid: request.pid, windowID: request.windowID) { throw refusal }
+        // Window 0 is the app itself: its menu bar belongs to the app, so a read of it needs no window and has no screenshot.
+        let appLevel = request.windowID == 0
+        if !appLevel, let refusal = Self.scopeRefusal(WindowCatalog.owner(of: request.windowID, pid: request.pid, in: records), pid: request.pid, windowID: request.windowID) { throw refusal }
 
         // The screenshot and the tree use independent system services, so they overlap.
-        let capture = host.capture, windowID = request.windowID, maxEdge = request.maxEdge, wanted = request.wantScreenshot
+        let capture = host.capture, windowID = request.windowID, maxEdge = request.maxEdge, wanted = request.wantScreenshot && !appLevel
         async let screenshot = Self.screenshot(capture, windowID: windowID, maxEdge: maxEdge, wanted: wanted)
         var walk: TreeWalk?
         if request.wantTree {
             guard ax.isTrusted else { throw ComputerRefusal("permission_required", ComputerPermissions.accessibilityMessage, next: "check_permissions") }
             let app = ax.application(pid: request.pid), options = request.options, window = request.windowID, pid = request.pid
             let seconds = Double(options.timeoutMillis) * 2 / 1000 + ReadLimits.walkGraceSeconds
-            guard let done = try await bounded(seconds, { TreeWalker.walk(application: app, window: window, options: options, owner: { WindowCatalog.owner(of: window, pid: pid, in: records) }) }) else {
+            guard let done = try await bounded(seconds, { TreeWalker.walk(application: app, window: appLevel ? nil : window, options: options, owner: { WindowCatalog.owner(of: window, pid: pid, in: records) }) }) else {
                 return ComputerReply.failure("AX tree walk for pid=\(request.pid) did not return within \(Int(seconds)) s: an accessibility call stopped answering past the \(options.timeoutMillis) ms timeout_ms budget. Retry, or act by pixel (x,y) off a screenshot-only get_window_state (include_accessibility_tree:false).")
             }
             // The window can close, or move to another process, between the check above and the walk.
@@ -137,7 +140,7 @@ extension RickComputerDriver {
         }
         var shot = await screenshot
         // The bounds a pixel call maps onto must be from after the capture: a window that moved or resized while it was taken would skew every click.
-        var settled = request.wantScreenshot ? host.windows() : records
+        var settled = wanted ? host.windows() : records
         func current() -> WindowRecord? { settled.first { $0.windowID == request.windowID } ?? records.first { $0.windowID == request.windowID } }
         if case .shot(let taken) = shot, let bounds = current()?.bounds, !taken.matches(bounds) {
             // The capture was sized from a frame the window no longer has, so its pixels do not map linearly onto the window. Once more, now that the window has settled.
@@ -173,7 +176,7 @@ extension RickComputerDriver {
             ComputerRefusal("window_id_not_found", "window_id \(windowID) is not a live window (closed, or the id is stale). Call list_windows for current window_ids.",
                             next: "list_windows", ["pid": .int(Int(pid)), "window_id": .int(windowID)])
         case .ownerPidMismatch(let owner, let name):
-            ComputerRefusal("window_owner_pid_mismatch", "window_id \(windowID) is owned by pid \(owner) (\"\(name)\"), not pid \(pid). macOS hosts a sandboxed app's Open/Save panel out-of-process. Re-call get_window_state with pid=\(owner) and the same window_id.",
+            ComputerRefusal("window_owner_pid_mismatch", "window_id \(windowID) is owned by pid \(owner) (\"\(name)\"), not pid \(pid). macOS hosts a sandboxed app's Open/Save panel out-of-process. Read it with get_window_state on the app that owns it (\"\(name)\"), passing the same window.",
                             next: "list_windows", ["pid": .int(Int(pid)), "window_id": .int(windowID), "owner_pid": .int(Int(owner)), "owner_app_name": .string(name)])
         }
     }
@@ -277,6 +280,8 @@ extension RickComputerDriver {
                 if let focus { data["focused_element"] = .string(focus) }
                 let changed = Set((report.added + report.changed).compactMap(\.index))
                 listed = listed.filter { changed.contains($0.index ?? -1) }
+                let sheet = listed.filter(\.inSheet).compactMap(\.index)
+                if !sheet.isEmpty { data["sheet_rows"] = .array(sheet.map { .int($0) }) }
                 if walk.stop != nil, let last = rows.compactMap(\.index).max(), let label {
                     header += "\nthis read stops at row [\(last)]: rows past it from a larger read are not in \(label)"
                 }

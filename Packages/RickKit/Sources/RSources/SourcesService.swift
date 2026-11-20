@@ -10,7 +10,7 @@ import Synchronization
 /// Nothing is read for a source that is off, nothing runs unless the person turned it on, and nothing leaves the Mac.
 public final class SourcesService: Sendable {
     private enum Job: CaseIterable {
-        case browser, messages, mail, health, graph, retention
+        case browser, messages, mail, health, graph, style, retention
 
         /// Base minutes between passes, before `SourcePacing` stretches them.
         var minutes: Int {
@@ -19,7 +19,7 @@ public final class SourcesService: Sendable {
             case .browser, .mail: 10
             case .graph: 15
             case .health: 60
-            case .retention: 24 * 60
+            case .style, .retention: 24 * 60
             }
         }
 
@@ -68,6 +68,8 @@ public final class SourcesService: Sendable {
     static let habitLookback: TimeInterval = 15 * 86_400
     /// Entities asked about in Contacts per pass.
     static let contactsPerPass = 20
+    /// The newest sent texts and sent-mail subjects the style job reads, and the fewest characters one must have to say anything about how the person writes.
+    static let styleTexts = 60, styleSubjects = 30, styleShortest = 12
 
     let database: SourceDatabase
     let graph: PersonalGraph
@@ -213,6 +215,7 @@ public final class SourcesService: Sendable {
         switch job {
         case .graph: s.sources.graph
         case .retention: s.sources.anyOn || s.sources.graph
+        case .style: s.sources.writingStyle && (s.sources.isOn(.messages) || s.sources.isOn(.mail))
         default: job.source.map(s.sources.isOn) ?? false
         }
     }
@@ -342,6 +345,10 @@ public final class SourcesService: Sendable {
             case .graph:
                 try await learnFromCalendarAndMeetings(retention: cutoff)
                 await resolveContacts()
+            case .style:
+                guard let leavesMac = await environment.modelLeavesMac() else { break }
+                let samples = try await Self.writingSamples(from: database, readable: s.sources.readable(leavesMac: leavesMac, askedFirst: false))
+                if !samples.isEmpty { try await environment.learnWritingStyle(samples) }
             case .retention:
                 try await database.purge(before: cutoff)
             }
@@ -399,6 +406,25 @@ public final class SourcesService: Sendable {
         }
         try? await graph.record(groups)
         try? await graph.markResolved(pending.map(\.id))
+    }
+
+    // MARK: Writing style
+
+    /// The newest texts the person sent and subjects of what they sent in Mail, from the index and only for an origin `readable` allows, so a model off this Mac sees none without the person's say.
+    /// O(rows scanned from the newest), which the limits keep to a few hundred.
+    static func writingSamples(from database: SourceDatabase, readable: Set<PersonalOrigin>) async throws -> [WritingSample] {
+        try await database.writer.read { db in
+            var samples: [WritingSample] = []
+            if readable.contains(.messages) {
+                samples += try String.fetchAll(db, sql: "SELECT text FROM messages WHERE from_me = 1 AND length(text) >= ? ORDER BY ts DESC LIMIT ?", arguments: [Self.styleShortest, Self.styleTexts])
+                    .map { WritingSample(origin: .messages, text: $0) }
+            }
+            if readable.contains(.mail) {
+                samples += try String.fetchAll(db, sql: "SELECT subject FROM mail WHERE mailbox LIKE 'Sent%' AND length(subject) >= ? ORDER BY ts DESC LIMIT ?", arguments: [Self.styleShortest, Self.styleSubjects])
+                    .map { WritingSample(origin: .mail, text: $0) }
+            }
+            return samples
+        }
     }
 
     // MARK: Habits

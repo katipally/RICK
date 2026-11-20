@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import RCore
 
-/// Rick's cursor as Core Animation layers: an upright accent arrow with a white outline and a glow in the arrow's own shape, a short tail, a click
+/// Rick's cursor as Core Animation layers: an upright accent arrow with a white outline and a glow in the arrow's own shape, a click
 /// ripple and a small chip. Everything is vector and `contentsScale` follows the screen, so it stays sharp on Retina. Layer space is points,
 /// y up, with the arrow tip at `tip`; `body` sits at the tip so a press scales the arrow about its tip.
 @MainActor
@@ -14,7 +14,9 @@ final class AgentCursorView: NSView {
     private static let dot: CGFloat = 3
     private static let rickWidth: CGFloat = chipPad * 3 + chipMark + ceil(("Rick" as NSString).size(withAttributes: [.font: chipFont]).width)
     private static let typingWidth: CGFloat = chipPad * 2 + dot * 5
-    static let chipSize = CGSize(width: max(rickWidth, typingWidth), height: chipHeight)
+    /// A key chip is as wide as its text up to this, then truncates, so the cursor window never grows with a long key name.
+    private static let keysMaxWidth: CGFloat = 72
+    static let chipSize = CGSize(width: max(rickWidth, typingWidth, keysMaxWidth), height: chipHeight)
     static let surface = CursorSurface.layout(chip: chipSize)
 
     /// The arrow in its own space: tip at the origin, left edge vertical, pointing up and to the left like the system pointer.
@@ -26,7 +28,6 @@ final class AgentCursorView: NSView {
         return path
     }()
 
-    private let tail = CAShapeLayer()
     private let body = CALayer()
     private let glow = CAShapeLayer()
     private let edge = CAShapeLayer()
@@ -36,6 +37,8 @@ final class AgentCursorView: NSView {
     private let chipText = CATextLayer()
     private let chipDots = (0..<3).map { _ in CAShapeLayer() }
     private var chipKind: CursorChip?
+    private let scrollMark = CALayer()
+    private let scrollChevrons = (0..<3).map { _ in CAShapeLayer() }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -48,16 +51,15 @@ final class AgentCursorView: NSView {
             body.addSublayer(shape)
         }
         body.position = tip
-        tail.position = tip
         glow.shadowPath = Self.arrowPath
         glow.shadowOffset = .zero
         glow.shadowRadius = 6
         edge.fillColor = nil
         edge.lineWidth = 3.2
         arrow.lineWidth = 1.6
-        root.addSublayer(tail)
         root.addSublayer(body)
         buildChip(root)
+        buildScrollMark(root)
         restyle()
         applyScale()
     }
@@ -82,7 +84,6 @@ final class AgentCursorView: NSView {
         edge.strokeColor = NSColor.black.withAlphaComponent(CGFloat(dark ? CursorLook.edgeOpacity.dark : CursorLook.edgeOpacity.light)).cgColor
         arrow.fillColor = accent
         arrow.strokeColor = OverlayLook.cursorOutline.cgColor
-        tail.fillColor = accent.copy(alpha: 0.22)
         CATransaction.commit()
     }
 
@@ -97,40 +98,11 @@ final class AgentCursorView: NSView {
 
     // MARK: Motion
 
-    /// Draws the tail behind the tip from `offsets` (`MotionTail.offsets`), or clears it.
-    func setTail(_ offsets: [CGPoint]) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        tail.path = Self.ribbon(offsets, width: 5)
-        CATransaction.commit()
-    }
-
-    /// A filled strip along the path, widest at the tip and tapering to a point. Layer space: y up, so Quartz offsets flip.
-    static func ribbon(_ offsets: [CGPoint], width: CGFloat) -> CGPath? {
-        guard offsets.count > 1 else { return nil }
-        var left: [CGPoint] = [], right: [CGPoint] = []
-        for (index, point) in offsets.enumerated() {
-            let before = offsets[max(index - 1, 0)], after = offsets[min(index + 1, offsets.count - 1)]
-            let direction = CGVector(dx: after.x - before.x, dy: -(after.y - before.y))
-            let length = max(hypot(direction.dx, direction.dy), .leastNonzeroMagnitude)
-            let half = width / 2 * (1 - CGFloat(index) / CGFloat(offsets.count - 1))
-            let normal = CGVector(dx: -direction.dy / length * half, dy: direction.dx / length * half)
-            let center = CGPoint(x: point.x, y: -point.y)
-            left.append(CGPoint(x: center.x + normal.dx, y: center.y + normal.dy))
-            right.append(CGPoint(x: center.x - normal.dx, y: center.y - normal.dy))
-        }
-        let path = CGMutablePath()
-        path.addLines(between: left + right.reversed())
-        path.closeSubpath()
-        return path
-    }
-
-    /// Hides the arrow and its tail while the user's own pointer is the one on screen, leaving the chip and the click ripple.
+    /// Hides the arrow while the user's own pointer is the one on screen, leaving the chip and the click ripple.
     func setArrowHidden(_ hidden: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         body.isHidden = hidden
-        tail.isHidden = hidden
         CATransaction.commit()
     }
 
@@ -224,6 +196,7 @@ final class AgentCursorView: NSView {
         chipMark.fillColor = OverlayLook.badgeText.cgColor
         chipMark.position = CGPoint(x: Self.chipPad, y: (Self.chipHeight - Self.chipMark) / 2)
         chipText.string = "Rick"
+        chipText.truncationMode = .end
         chipText.font = Self.chipFont
         chipText.fontSize = Self.chipFont.pointSize
         chipText.foregroundColor = OverlayLook.badgeText.cgColor
@@ -241,13 +214,31 @@ final class AgentCursorView: NSView {
         root.addSublayer(chip)
     }
 
+    private func isKeys(_ kind: CursorChip?) -> Bool {
+        if case .keys? = kind { return true }
+        return false
+    }
+
     func setChip(_ kind: CursorChip?, effects: CursorEffects) {
         guard kind != chipKind || chip.opacity != (kind == nil ? 0 : 1) else { return }
         chipKind = kind
+        var width = Self.rickWidth, textX = Self.chipPad * 2 + Self.chipMark
+        switch kind {
+        case .typing?: width = Self.typingWidth
+        case .keys(let label)?:
+            chipText.string = label
+            textX = Self.chipPad
+            width = min(ceil((label as NSString).size(withAttributes: [.font: Self.chipFont]).width) + Self.chipPad * 2, Self.keysMaxWidth)
+        case .rick?: chipText.string = "Rick"
+        case nil: break
+        }
         chipMark.isHidden = kind != .rick
-        chipText.isHidden = kind != .rick
+        chipText.isHidden = kind != .rick && !isKeys(kind)
         chipDots.forEach { $0.isHidden = kind != .typing }
-        let width = kind == .typing ? Self.typingWidth : Self.rickWidth
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chipText.frame = CGRect(x: textX, y: chipText.frame.minY, width: width - textX - Self.chipPad, height: chipText.frame.height)
+        CATransaction.commit()
         for (index, dot) in chipDots.enumerated() {
             dot.removeAnimation(forKey: "typing")
             guard kind == .typing, effects.float else { continue }
@@ -264,6 +255,72 @@ final class AgentCursorView: NSView {
         chip.bounds = CGRect(origin: .zero, size: CGSize(width: width, height: Self.chipHeight))
         chip.opacity = kind == nil ? 0 : 1
         CATransaction.commit()
+    }
+}
+
+// MARK: Scroll cue
+
+extension AgentCursorView {
+    private static let markSize = CGSize(width: 18, height: 26)
+    private static let chevronGap: CGFloat = 6
+
+    /// A badge of three chevrons drawn pointing up; a cue rotates it to the scroll direction. In the chip's own dark badge style so it reads over any app.
+    fileprivate func buildScrollMark(_ root: CALayer) {
+        let size = Self.markSize
+        scrollMark.bounds = CGRect(origin: .zero, size: size)
+        scrollMark.cornerRadius = size.width / 2
+        scrollMark.backgroundColor = OverlayLook.badge.cgColor
+        scrollMark.borderColor = OverlayLook.badgeRim.cgColor
+        scrollMark.borderWidth = 0.5
+        scrollMark.opacity = 0
+        let chevron = CGMutablePath()
+        chevron.addLines(between: [CGPoint(x: -3.5, y: -1.75), CGPoint(x: 0, y: 1.75), CGPoint(x: 3.5, y: -1.75)])
+        for (index, shape) in scrollChevrons.enumerated() {
+            shape.path = chevron
+            shape.fillColor = nil
+            shape.strokeColor = OverlayLook.badgeText.cgColor
+            shape.lineWidth = 1.5
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            shape.position = CGPoint(x: size.width / 2, y: size.height / 2 + (CGFloat(index) - 1) * Self.chevronGap)
+            scrollMark.addSublayer(shape)
+        }
+        // Up and right of the tip, clear of the chip below and the arrow body, which reach right and down.
+        scrollMark.position = CGPoint(x: Self.surface.tip.x + Self.markSize.width / 2 + 10, y: Self.surface.tip.y + Self.markSize.height / 2 - 4)
+        root.addSublayer(scrollMark)
+    }
+
+    /// The chevrons light in turn along `direction`, once, and the badge fades out. Without motion, the badge shows still and fades. The badge never intercepts anything: the window is click-through.
+    func showScroll(_ direction: CursorCue.Direction, effects: CursorEffects) {
+        let angle: CGFloat = switch direction {
+        case .up: 0
+        case .down: .pi
+        case .left: .pi / 2
+        case .right: -.pi / 2
+        }
+        let total = effects.ripple ? 0.9 : 0.5
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        scrollMark.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
+        CATransaction.commit()
+        scrollMark.removeAllAnimations()
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0, 1, 1, 0]
+        fade.keyTimes = [0, 0.12, 0.75, 1]
+        fade.duration = total
+        scrollMark.add(fade, forKey: "cue")
+        // The chevrons are stacked bottom to top in layer space, so index order is already the way an up scroll travels.
+        for (index, shape) in scrollChevrons.enumerated() {
+            shape.removeAnimation(forKey: "cue")
+            guard effects.ripple else { continue }
+            let beat = CAKeyframeAnimation(keyPath: "opacity")
+            beat.values = [0.3, 1, 0.3]
+            beat.keyTimes = [0, 0.5, 1]
+            beat.duration = total / 2
+            beat.beginTime = CACurrentMediaTime() + Double(index) * total / 6
+            beat.fillMode = .backwards
+            shape.add(beat, forKey: "cue")
+        }
     }
 }
 

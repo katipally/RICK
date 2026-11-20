@@ -25,12 +25,13 @@ struct OpenAIResponsesModel: LanguageModel {
             let key = try configuration.transport.apiKey()
             var http = URLRequest(url: configuration.baseURL.appending(components: "responses"))
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: configuration.effort, vision: configuration.vision), options: .sortedKeys)
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: configuration.effort, vision: configuration.vision, cacheKey: configuration.baseURL.host() == "api.openai.com"), options: .sortedKeys)
             http.setValue("application/json", forHTTPHeaderField: "content-type")
             if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
             enum Item { case reasoning(entryID: String), call(id: String, name: String, sent: Int) }
-            var items: [String: Item] = [:], wrote = false, completed = false
+            var items: [String: Item] = [:], wrote = false, completed = false, spent: TurnUsage?
+            defer { if let spent { configuration.clock.clock?.record(spent) } }
             let textID = UUID().uuidString, callsID = UUID().uuidString
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 let type = event["type"] as? String ?? ""
@@ -93,6 +94,7 @@ struct OpenAIResponsesModel: LanguageModel {
                     if let used = response["usage"] as? [String: Any] {
                         let cached = (used["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
                         let thought = (used["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
+                        spent = TurnUsage(input: max((used["input_tokens"] as? Int ?? 0) - cached, 0), cacheRead: cached, output: used["output_tokens"] as? Int ?? 0)
                         await channel.send(.response(action: .updateUsage(
                             input: .init(totalTokenCount: used["input_tokens"] as? Int ?? 0, cachedTokenCount: cached),
                             output: .init(totalTokenCount: used["output_tokens"] as? Int ?? 0, reasoningTokenCount: thought))))
@@ -132,7 +134,7 @@ struct OpenAIResponsesModel: LanguageModel {
 
         /// The Responses request for one model round. Reasoning is replayed only for the latest tool-using turn, from the encrypted item the stream carried in the entry's signature.
         /// A function result holds text only, so a picture in a tool result follows the round's results as a user message, and is left out without `vision`.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, effort: Effort = .default, vision: Bool = true) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, effort: Effort = .default, vision: Bool = true, cacheKey: Bool = false) throws -> [String: Any] {
             var system: [String] = [], input: [[String: Any]] = [], pictures: [[String: Any]] = []
             func parts(_ segments: [Transcript.Segment], text: String) -> [[String: Any]] {
                 Wire.blocks(segments, limits: .openAI).map {
@@ -164,7 +166,7 @@ struct OpenAIResponsesModel: LanguageModel {
                         input.append(replay)
                     }
                 case .toolCalls(let calls):
-                    input += calls.map { ["type": "function_call", "call_id": id($0.id), "name": $0.toolName, "arguments": $0.arguments.jsonString] }
+                    input += calls.map { ["type": "function_call", "call_id": id($0.id), "name": $0.toolName, "arguments": Wire.arguments($0.arguments)] }
                 case .toolOutput(let item):
                     let text = Wire.text(item.segments)
                     input.append(["type": "function_call_output", "call_id": id(item.id), "output": text.isEmpty ? "(no output)" : text])
@@ -178,9 +180,11 @@ struct OpenAIResponsesModel: LanguageModel {
             var body: [String: Any] = ["model": model, "stream": true, "store": false, "include": ["reasoning.encrypted_content"], "input": input,
                                        "max_output_tokens": request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens]
             if !system.isEmpty { body["instructions"] = system.joined(separator: "\n\n") }
+            // Only api.openai.com is known to take it; another server that speaks Responses may refuse an unknown field.
+            if cacheKey, !system.isEmpty { body["prompt_cache_key"] = Wire.cacheKey(system) }
             if let level = effort.chatValue(model: model) { body["reasoning"] = ["effort": level, "summary": "auto"] }
             if !request.enabledToolDefinitions.isEmpty {
-                body["tools"] = request.enabledToolDefinitions.map { ["type": "function", "name": $0.name, "description": $0.description, "parameters": Wire.schema($0), "strict": false] }
+                body["tools"] = try request.enabledToolDefinitions.map { ["type": "function", "name": $0.name, "description": $0.description, "parameters": try Wire.schema($0), "strict": false] }
                 if request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = "none" }
             }
             return body

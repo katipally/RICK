@@ -35,18 +35,16 @@ final class SelfControlTests: XCTestCase {
         XCTAssertFalse(core.settingsFile.value.proactive.quietHours)
     }
 
-    func testTheModelChainGoesThroughItsSetterAndASlotKeepsTheOthers() async throws {
+    func testTheModelGoesThroughItsSetterAndANameThatParsesToNothingClearsIt() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let control = RickSelfControl(core: core)
-        try await control.apply(spec("model_chain"), .list(["pcc", "local", "not-a-route"]))
-        XCTAssertEqual(core.settingsFile.value.modelChain, ["pcc", "local"], "a line that names nothing is dropped, as in Settings")
-        try await control.apply(spec("aux_models"), .map(["fast": "local"]))
-        try await control.apply(spec("cloud_models"), .map(["anthropic": "claude-opus-5"]))
-        XCTAssertEqual(core.settingsFile.value.auxModels, ["fast": "local"])
-        XCTAssertEqual(core.cloudModel(for: .anthropic), "claude-opus-5")
-        try await control.apply(spec("cloud_models"), .map([:]))
-        XCTAssertEqual(core.cloudModel(for: .anthropic), CloudProvider.anthropic.defaultModel)
+        try await control.apply(spec("model"), .text("pcc"))
+        XCTAssertEqual(core.selectedModel, .pcc)
+        try await control.apply(spec("model"), .text("not-a-route"))
+        XCTAssertNil(core.selectedModel, "nothing is picked for the person")
+        try await control.apply(spec("model"), .text("anthropic:claude-opus-5"))
+        XCTAssertEqual(core.settingsFile.value.model, "anthropic:claude-opus-5")
     }
 
     func testAKeyThatConflictsOrIsUnknownIsRefusedByTheVoiceAndDictationSetters() async throws {
@@ -66,14 +64,16 @@ final class SelfControlTests: XCTestCase {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let control = RickSelfControl(core: core)
-        XCTAssertEqual(control.canonical(.chainEntry, "anthropic:claude-sonnet-5-5"), "anthropic:claude-sonnet-5-5")
-        XCTAssertEqual(control.canonical(.chainEntry, "pcc"), "pcc")
-        XCTAssertNil(control.canonical(.chainEntry, "gpt-9000"))
+        XCTAssertEqual(control.canonical(.selection, "anthropic:claude-sonnet-5-5"), "anthropic:claude-sonnet-5-5")
+        XCTAssertEqual(control.canonical(.selection, "pcc"), "pcc")
+        XCTAssertNil(control.canonical(.selection, "gpt-9000"))
+#if false
         XCTAssertEqual(control.canonical(.auxSlot, "vision"), "vision")
         XCTAssertNil(control.canonical(.auxSlot, "dreams"))
         XCTAssertEqual(control.canonical(.auxChoice, "same"), "same")
         XCTAssertEqual(control.canonical(.auxChoice, "openai:gpt-5"), "openai:gpt-5")
         XCTAssertNil(control.canonical(.auxChoice, "nowhere"))
+#endif
         XCTAssertEqual(control.canonical(.effort, "high"), "high")
         XCTAssertNil(control.canonical(.effort, "extreme"))
         XCTAssertEqual(control.canonical(.provider, "openai"), "openai")
@@ -121,8 +121,8 @@ final class SelfControlTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 100_000) { LocalBackend.apple }
         func names(_ source: TurnSource) async -> Set<String> {
-            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("turn off the cursor companion")], turnContext: "", userWords: "turn off the cursor companion", taskID: nil)
-            return Set(kit.tools.map(\.name))
+            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("turn off the cursor companion")], turnContext: "", userWords: "turn off the cursor companion", taskID: nil)
+            return Set(kit.everything.map(\.name))
         }
         let chat = await names(.notch)
         XCTAssertTrue(["settings", "models", "connections"].allSatisfy(chat.contains))

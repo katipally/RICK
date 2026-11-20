@@ -31,7 +31,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rick controls Mail and Messages to send what you ask it to send."
+            "value" : "Rick controls the apps you ask it to, such as Music, Safari, Calendar and Reminders, to do what you request."
           }
         }
       }
@@ -124,7 +124,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rick listens through the microphone when you hold the talk key, click the mic, or turn on Speak over Rick, and sends what you say as a message."
+            "value" : "Rick listens through the microphone when you hold the talk key or click the mic, and sends what you say as a message."
           }
         }
       }

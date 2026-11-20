@@ -149,7 +149,8 @@ enum DemoAX {
         var origin = CGPoint.zero, size = CGSize.zero
         guard let at = value(element, kAXPositionAttribute), CFGetTypeID(at) == AXValueGetTypeID(), AXValueGetValue(unsafeDowncast(at, to: AXValue.self), .cgPoint, &origin),
               let extent = value(element, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(), AXValueGetValue(unsafeDowncast(extent, to: AXValue.self), .cgSize, &size) else { return nil }
-        return CGRect(origin: origin, size: size)
+        let frame = CGRect(origin: origin, size: size)
+        return BoardGeometry.isFinite(frame) ? frame : nil
     }
 
     static func focus() -> DemoFocus {

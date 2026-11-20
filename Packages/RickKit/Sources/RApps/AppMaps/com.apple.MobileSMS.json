@@ -1,0 +1,66 @@
+{
+  "appName": "Messages",
+  "appVersion": "",
+  "bundleID": "com.apple.MobileSMS",
+  "generatedAt": "2026-11-17T00:00:00Z",
+  "groups": [
+    {
+      "commands": [
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "count",
+              "required": false,
+              "summary": "Chats to return, default 15, at most 50",
+              "type": "integer"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set n_1 to 15\n    if (item 1 of argv) is not \"\" then set n_1 to (item 1 of argv) as integer\n    if n_1 < 1 then set n_1 to 1\n    if n_1 > 50 then set n_1 to 50\n    set out_1 to \"\"\n    tell application id \"com.apple.MobileSMS\"\n        set total_1 to count of chats\n        if total_1 < n_1 then set n_1 to total_1\n        repeat with k_1 from 1 to n_1\n            set c_1 to item k_1 of chats\n            set name_1 to \"\"\n            try\n                set name_1 to name of c_1 as text\n            end try\n            set who_1 to \"\"\n            set seen_1 to 0\n            repeat with p_1 in participants of c_1\n                set seen_1 to seen_1 + 1\n                if seen_1 > 5 then exit repeat\n                set who_1 to who_1 & (handle of p_1) & \" \"\n            end repeat\n            set out_1 to out_1 & (id of c_1) & tab & name_1 & tab & who_1 & linefeed\n        end repeat\n    end tell\n    return out_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "recent-chats",
+          "risk": "read",
+          "summary": "Chats in the order Messages lists them, usually most recent first. Rows are chat id, name, up to five participant handles. Message text cannot be read here."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "to",
+              "required": true,
+              "summary": "Phone number with country code, or Apple ID email",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "text",
+              "required": true,
+              "summary": "Message text",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set handle_1 to item 1 of argv\n    tell application id \"com.apple.MobileSMS\"\n        set target_1 to missing value\n        try\n            set svc_1 to first account whose service type is iMessage\n            set target_1 to participant handle_1 of svc_1\n        on error\n            try\n                set svc_1 to first account whose service type is SMS\n                set target_1 to participant handle_1 of svc_1\n            end try\n        end try\n        if target_1 is missing value then error \"No Messages account can reach \" & handle_1\n        send (item 2 of argv) to target_1\n    end tell\n    return \"Sent.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "send",
+          "risk": "destructive",
+          "summary": "Send an iMessage, or an SMS when iMessage cannot reach the number. Always asks the user first."
+        }
+      ],
+      "name": "messages",
+      "summary": "Chats and sending."
+    }
+  ],
+  "schemaVersion": 1,
+  "summary": "List chats and send iMessages or texts.",
+  "useWhen": [
+    "text someone",
+    "send an iMessage",
+    "see my chats"
+  ]
+}

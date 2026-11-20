@@ -51,6 +51,19 @@ private actor WindowDOMFixture: DesktopDriverCalling {
     #expect(await fixture.calls.allSatisfy { $0.0 == "get_browser_state" })
 }
 
+@Test @MainActor func bindInspectAndVerifyAreFreeWhileAnActSpendsTheSharedBudget() async throws {
+    let budget = ComputerBudget(calls: 1)
+    let session = WindowDOMSession(client: WindowDOMFixture(), consent: AppConsent(approveAction: { _ in true }),
+        budget: budget, trace: ToolTrace(), runningPID: { $0 == "com.fixture" ? 123 : nil })
+    _ = try await session.execute(args("bind"))
+    _ = try await session.execute(args("inspect"))
+    _ = try await session.verify(WindowDOMVerificationArguments(targetID: "target-1", tabID: "tab-1", expectedURL: "https://fixture.test/done", attribute: "title", name: "", role: "", expected: "Fixture complete"))
+    _ = try await session.execute(args("inspect"))
+    #expect(!budget.exhausted)
+    _ = try await session.execute(args("click"))
+    #expect(budget.exhausted)
+}
+
 @Test @MainActor func windowDOMVerificationRefusesUnknownCapabilitiesAndRestartedBrowsers() async throws {
     let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
     let arguments = WindowDOMVerificationArguments(targetID: "unknown", tabID: "tab-1", expectedURL: "https://fixture.test/done", attribute: "url", name: "", role: "", expected: "https://fixture.test/done")
@@ -93,7 +106,7 @@ private func args(_ operation: String, target: String = "target-1", tab: String 
     catch { #expect(error.localizedDescription.contains("Inspect this tab")) }
     let clicks = await fixture.calls.filter { $0.0 == "browser_click" }
     #expect(clicks.count == 1)
-    #expect(clicks[0].1["delivery_mode"] == .string("background"))
+    #expect(clicks[0].1["delivery_mode"] == nil)
     #expect(clicks[0].1["input_route"] == .string("dom_event"))
 }
 

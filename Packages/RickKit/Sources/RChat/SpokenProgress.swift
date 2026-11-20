@@ -35,7 +35,6 @@ public struct SpokenProgress: Sendable {
         case "verify", "verify_task", "verify_window_dom": return String(localized: "Still checking the result.", bundle: .module, comment: comment)
         case "desktop_worker": return String(localized: "Still delegating.", bundle: .module, comment: comment)
         case "read_skill": return String(localized: "Still reading a skill.", bundle: .module, comment: comment)
-        case "find_mcp_tools", "call_mcp_tool": return String(localized: "Still calling a tool.", bundle: .module, comment: comment)
         default: return label.hasPrefix("mcp_") ? String(localized: "Still calling a tool.", bundle: .module, comment: comment) : String(localized: "Still working on it.", bundle: .module, comment: comment)
         }
     }

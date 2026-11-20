@@ -10,6 +10,12 @@ public struct ModelRequest: Sendable {
     public var turnContext: String
     /// Limits for this turn, or nil for the defaults.
     public var budget: TurnBudget?
+    /// Whether the turn takes the long limits (`TurnBudget.lengthen`) once it uses the computer, an app or automation, or opens a plan. Unset, a turn with no budget of its own does and one with a set budget does not.
+    public var lengthens: Bool {
+        get { lengthening ?? (budget == nil) }
+        set { lengthening = newValue }
+    }
+    private var lengthening: Bool?
     /// Whether a loop the model ignores a warning about ends the turn. See `TurnSource.haltsOnLoop`; the safe default is to end it.
     public var haltsOnLoop = true
     /// Where a local turn keeps the summary it wrote for the start of this conversation, so the next turn reuses it.
@@ -31,35 +37,42 @@ struct ContextFold: Sendable {
     var limit: Int
 }
 
-/// The newest fold of one conversation. Folding is an extra model call and a new summary breaks the cached prompt prefix,
+/// The newest fold of one conversation, and the tool outputs it pruned. Folding is an extra model call and a new summary breaks the cached prompt prefix,
 /// so a turn that has to fold writes it here and every later turn starts from the same summary text. The messages stay whole;
 /// only what a local model reads is shortened. The owner of the conversation resets it when the conversation changes.
 public final class FoldMemory: Sendable {
     private let fold = OSAllocatedUnfairLock<ContextFold?>(initialState: nil)
+    private let stubbed = OSAllocatedUnfairLock<Set<String>>(initialState: [])
     public init() {}
     var current: ContextFold? { fold.withLock { $0 } }
+    /// The ids of the tool outputs a request shortened to a stub. They are never expanded again, so the bytes after a prune repeat in every later request.
+    var pruned: Set<String> { stubbed.withLock { $0 } }
+    func remember(pruned ids: some Sequence<String>) {
+        let added = Set(ids)
+        stubbed.withLock { $0.formUnion(added) }
+    }
     /// What the folded turns said, or nil before the first fold.
     public var summary: String? { current?.summary }
     func remember(_ value: ContextFold) { fold.withLock { $0 = value } }
-    public func reset() { fold.withLock { $0 = nil } }
+    public func reset() { fold.withLock { $0 = nil }; stubbed.withLock { $0 = [] } }
 }
 
-/// What `--model` asks for: `auto`, `local`, `pcc`, or a provider with an optional model id, such as `anthropic:claude-opus-5-5`.
-/// It becomes the first line of the model chain for that turn, so the app reads `route` and `model` with `ChainEntry(setting:)`. It grants nothing: consent and keys still decide.
+/// What `--model` asks for, for one run: `apple`, `pcc`, or a provider with an optional model id, such as `anthropic:claude-opus-5-5`.
+/// It replaces the selected model for that run alone and never changes the selection, so the app reads `route` and `model` with `SelectedModel(setting:)`. It grants nothing: consent and keys still decide.
 public struct ModelArgument: Sendable, Equatable {
-    /// Provider names a model chain line accepts besides `auto`, `local` and `pcc`. A test keeps this equal to `CloudProvider`.
+    /// Provider names `--model` accepts besides `apple` and `pcc`. A test keeps this equal to `CloudProvider`.
     public static let providers = ["anthropic", "google", "openai", "minimax", "openrouter", "custom"]
     /// What `--model` takes, in words, for the error a bad value gets.
     public static var usage: String {
         let named = providers.map { "\($0)[:ID]" }
-        return "--model takes auto, local, pcc, \(named.dropLast().joined(separator: ", ")) or \(named.last ?? "")."
+        return "--model takes apple, pcc, \(named.dropLast().joined(separator: ", ")) or \(named.last ?? "")."
     }
     public let route: String
     public let model: String?
 
     public init?(_ text: String) {
         let parts = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        guard let route = parts.first, parts.count == 1 ? ["auto", "local", "pcc"].contains(route) || Self.providers.contains(route) : Self.providers.contains(route),
+        guard let route = parts.first, parts.count == 1 ? ["apple", "pcc"].contains(route) || Self.providers.contains(route) : Self.providers.contains(route),
               parts.count == 1 || (!parts[1].isEmpty && parts[1].allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0)) }) else { return nil }
         self.route = route
         model = parts.count == 2 ? parts[1] : nil
@@ -72,11 +85,11 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case thinkingSnapshot(String)
     case toolStep(ToolStepEvent)
     /// One model-called tool's full arguments and result for the turn's record. It changes nothing the person sees.
-    case toolDetail(id: String, name: String, arguments: String, result: String)
+    case toolDetail(id: String, name: String, arguments: String, result: String, status: ToolCallStatus? = nil)
     case contextTrimmed
     /// An entry the turn added to the model's transcript, in order, for the replay a later turn repeats. A steered message and the first prompt are left out: they are messages of their own.
     case recorded(Replay.Entry)
-    /// What the model was sent can no longer be replayed byte for byte, such as after a fallback to another model or a picture in a tool result, so the reply replays from its text.
+    /// What the model was sent can no longer be replayed byte for byte, such as after a fallback to another model or a picture too large to keep, so the reply replays from its text.
     case unrecorded
     /// Messages the person sent during the turn, now part of the conversation. The reply continues after them.
     case steered(String)
@@ -86,8 +99,10 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case answered(model: String, provider: String)
     /// A model round failed in a way worth another try. The next round starts after `delay`.
     case retrying(attempt: Int, delay: Duration, reason: String)
+    /// Sent once before `turnStats`: how the turn ended, as the reply stated it and the tools bore out.
+    case outcome(TurnOutcome)
     /// Sent once before `stop`: the model rounds the turn took and the limit that ended it, if any.
-    case turnStats(rounds: Int, limit: TurnLimit?)
+    case turnStats(rounds: Int, limit: TurnLimit?, usage: TurnUsage? = nil)
     case stop(StopReason)
 }
 public protocol ChatModel: Sendable {

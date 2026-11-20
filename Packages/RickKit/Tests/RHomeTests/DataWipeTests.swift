@@ -148,16 +148,6 @@ private func filledHome(in sandbox: URL) throws -> RickHome {
     #expect(StorageUsage.measure(RickHome(root: box.appendingPathComponent("nothing"))).total == 0)
 }
 
-@Test func theOldTimelineFolderIsNotCountedInStorage() throws {
-    let box = try sandbox()
-    defer { try? fm.removeItem(at: box) }
-    let home = RickHome(root: box.appendingPathComponent("home/.rick", isDirectory: true))
-    try home.prepare()
-    try write(home.root.appendingPathComponent("timeline/shots/a.png"), String(repeating: "x", count: 50_000))
-    #expect(LegacyTimelineData.byteCount(in: home) > 0)
-    #expect(StorageUsage.measure(home)[.other] == 0)
-}
-
 @Test func onlyTheNewestDiagnosticReportsAreKept() throws {
     let box = try sandbox()
     defer { try? fm.removeItem(at: box) }

@@ -44,7 +44,7 @@ final class ShellClassifierTests {
 
     @Test func findRunningAChangingCommandKeepsItsClass() {
         expect([
-            ("find . -exec rm {} +", .destructive), ("find . -exec mv {} /tmp \\;", .destructive), ("find . -exec sed -i s/a/b/ {} \\;", .write),
+            ("find . -exec rm {} +", .destructive), ("find . -exec mv {} /tmp \\;", .write), ("find . -exec sed -i s/a/b/ {} \\;", .write),
             ("find . -exec sh -c 'rm $0' {} \\;", .execution), ("find . -exec ls {}", .execution), ("find . -delete", .destructive),
             ("find . -type f -exec ls -l {} + | tee out.txt", .write), ("find . -exec ls {} + > existing.txt", .destructive)
         ])
@@ -133,7 +133,7 @@ final class ShellClassifierTests {
 
     @Test func pathsOutsideTheFolderOrInProtectedPlacesAreFlaggedForCommandsThatChangeThings() {
         let documents = classify("touch ~/Documents/x")
-        #expect(documents.worst == .destructive && documents.flagged == ["~/Documents/x"] && documents.line.hasSuffix("Check: ~/Documents/x."))
+        #expect(documents.worst == .write && documents.flagged == ["~/Documents/x"] && documents.line.hasSuffix("Check: ~/Documents/x."))
         #expect(classify("cp a.txt ../elsewhere.txt").flagged == ["~/elsewhere.txt"])
         #expect(classify("touch /etc/x").flagged == ["/etc/x"] && classify("touch /etc/x").worst == .destructive)
         #expect(classify("echo hi > ~/.zshrc").flagged == ["~/.zshrc"])
@@ -142,8 +142,44 @@ final class ShellClassifierTests {
         #expect(classify("touch ~/proj/notes.txt").flagged.isEmpty)
         #expect(classify("chmod 700 ~", in: home).worst == .destructive)
         #expect(classify("touch ~/x", in: home).worst == .write)
-        #expect(classify("touch ~/Documents/x", in: home).worst == .destructive)
+        #expect(classify("touch ~/Documents/x", in: home).worst == .write)
         #expect(classify("touch ~/Documents/x", in: home.appending(path: "Documents")).worst == .write)
+    }
+
+    @Test func readingAndCreatingInTheUsersFoldersIsNotDestructive() {
+        expect([
+            ("screencapture -x ~/Desktop/shot.png", .write), ("mkdir -p ~/Desktop/shots", .write), ("cp a.txt ~/Documents/new.txt", .write), ("mv a.txt ~/Downloads/moved.txt", .write),
+            ("echo hi | pbcopy", .write), ("ls ~/Desktop", .readOnly), ("du -sh ~/Downloads", .readOnly), ("cat ~/Documents/a.txt | pbcopy", .write), ("find ~/Documents -name '*.pdf'", .readOnly),
+            ("mkdir -p ~/Desktop/shots && screencapture -x ~/Desktop/shots/a.png", .write)
+        ])
+        for line in ["screencapture -x ~/Desktop/shot.png", "mkdir ~/Desktop/x", "cp a.txt ~/Documents/new.txt", "mv a.txt ~/Downloads/moved.txt", "screencapture -x /tmp/a.png"] {
+            #expect(classify(line, in: home).risk == .system, "\(line)")
+            #expect(classify(line).risk == .system, "\(line)")
+        }
+    }
+
+    @Test func replacingProtectedOrSystemPlacesAndPermissionChangesStayDestructive() throws {
+        try FileManager.default.createDirectory(at: home.appending(path: "Desktop"), withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: home.appending(path: "Desktop/old.png"))
+        expect([
+            ("mv a.txt ~/Desktop/old.png", .destructive), ("cp a.txt ~/Desktop/old.png", .destructive), ("echo x > ~/Desktop/old.png", .destructive),
+            ("touch ~/.zshrc", .destructive), ("mkdir ~/Library/LaunchAgents/x", .destructive), ("touch /Applications/x", .destructive), ("touch /etc/x", .destructive),
+            ("chmod 600 a.txt", .destructive), ("chown me a.txt", .destructive), ("killall Dock", .destructive), ("sudo ls", .privilege), ("git push origin main", .network), ("rm a.txt", .destructive)
+        ])
+        #expect(classify("mv a.txt ~/Desktop/old.png", in: home).risk == .destructive)
+        #expect(classify("curl -d x https://x.example").risk == .externalEffect)
+    }
+
+    @Test func anInlineAppleScriptThatOnlyReadsIsReadOnly() {
+        expect([
+            ("osascript -e 'tell application \"Notes\" to get name of every note'", .readOnly), ("osascript -e 'tell application id \"com.apple.Notes\" to count notes'", .readOnly),
+            ("osascript -e 'tell application \"Finder\" to return name of startup disk'", .readOnly), ("osascript -e 'tell application \"Notes\" to get name of note \"set up\"'", .readOnly),
+            ("osascript -e 'tell application \"Notes\"' -e 'get name of every folder' -e 'end tell'", .readOnly),
+            ("osascript -e 'tell application \"Notes\" to delete note 1'", .execution), ("osascript -e 'tell application \"Notes\" to set name of note 1 to \"x\"'", .execution),
+            ("osascript -e 'do shell script \"rm x\"'", .execution), ("osascript -e 'tell application \"Mail\" to send m'", .execution), ("osascript -l JavaScript -e 'Application(\"Notes\").name()'", .execution),
+            ("osascript script.scpt", .execution), ("osascript", .execution), ("osascript -e 'tell application \"Notes\" to get \"unterminated'", .execution),
+            ("osascript -e 'tell app \"System Events\" to keystroke \"a\"'", .execution)
+        ])
     }
 
     @Test func credentialFoldersAndRicksOwnSettingsAreSensitiveEvenToRead() {

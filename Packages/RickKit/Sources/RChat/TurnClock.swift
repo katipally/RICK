@@ -1,4 +1,5 @@
 import Foundation
+import RCore
 import os
 
 /// Working time of one turn. Waiting on a person is paused, so a slow answer to an approval neither spends the
@@ -13,19 +14,33 @@ public final class TurnClock: Sendable {
         var waitingSince: ContinuousClock.Instant
         var waited = Duration.zero
         var steerer: ObjectIdentifier?
+        var usage = TurnUsage()
+        var toolCalls: Int
     }
     private let state: OSAllocatedUnfairLock<State>
     private let now: @Sendable () -> ContinuousClock.Instant
     private let parent: TurnClock?
     /// The turn's tool-call limit, so a tool gate inside the turn counts against the same number the loop does.
-    public let toolCalls: Int
+    public var toolCalls: Int { state.withLock { $0.toolCalls } }
 
     /// A clock made inside another turn's work (a sub-agent) reports its waits and progress to that turn too.
     public init(toolCalls: Int = TurnBudget.standard.toolCalls, parent: TurnClock? = TurnClock.current, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
-        self.toolCalls = toolCalls; self.parent = parent; self.now = now
+        self.parent = parent; self.now = now
         let start = now()
-        state = OSAllocatedUnfairLock(initialState: State(started: start, touched: start, waitingSince: start))
+        state = OSAllocatedUnfairLock(initialState: State(started: start, touched: start, waitingSince: start, toolCalls: toolCalls))
     }
+
+    /// Raises the limit when the turn takes its long budget. It never lowers one.
+    func allow(toolCalls: Int) { state.withLock { $0.toolCalls = max($0.toolCalls, toolCalls) } }
+
+    /// Adds what a model request used to the turn, and to the turn this one is a sub-agent of.
+    public func record(_ used: TurnUsage) {
+        state.withLock { $0.usage += used }
+        parent?.record(used)
+    }
+
+    /// Everything the turn's model requests used so far.
+    public var usage: TurnUsage { state.withLock { $0.usage } }
 
     public func touch() {
         state.withLock { $0.touched = now() }

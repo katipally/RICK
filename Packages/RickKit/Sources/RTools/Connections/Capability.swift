@@ -117,12 +117,20 @@ public struct CapabilityCatalog: Sendable {
         public var total: Int
         public var offset: Int
         public var end: Bool { offset + matches.count >= total }
+        /// Apps an empty search left out past its `appLimit`, not counted in `total`.
+        public var hiddenApps = 0
     }
 
+    /// The words that name a kind, as the query stems them. A search made of only these lists that kind instead of matching words.
+    private static let kindWords: [String: Capability.Kind] = ["skill": .skill, "mcp": .mcp, "server": .mcp, "app": .app, "cli": .cli, "tool": .tool]
+    /// What a search with no words lists first. A tool is listed only for a provider whose `find` loads tools.
+    private static let browseOrder: [Capability.Kind] = [.skill, .mcp, .tool, .cli, .app]
+
     /// Entries that share words with `query`, best BM25 score first; ready ones ahead of blocked ones at equal score, and an entry named exactly as the query first of all.
-    /// An empty query lists everything ready first. A word also matches longer words it begins, at half weight. Entries scoring below `minimumScore` are left out.
+    /// An empty query, or one of only kind words ("skills", "what apps"), lists by kind (skills, servers, tools, command line tools, apps), ready first; a kind word lists just that kind. With `appLimit`, an empty query lists that many apps and counts the rest in `hiddenApps`.
+    /// A word also matches longer words it begins, at half weight. Entries scoring below `minimumScore` are left out.
     /// O(postings of the query's words and their prefixes + matches x log matches).
-    public func search(_ query: String, kinds: Set<Capability.Kind> = Set(Capability.Kind.allCases), offset: Int = 0, limit: Int = 8, minimumScore: Double = 0) -> Page {
+    public func search(_ query: String, kinds: Set<Capability.Kind> = Set(Capability.Kind.allCases), offset: Int = 0, limit: Int = 8, minimumScore: Double = 0, appLimit: Int? = nil) -> Page {
         var score: [Int: Double] = [:]
         let asked = Self.terms(in: query)
         func add(_ word: String, share: Double) {
@@ -143,27 +151,52 @@ public struct CapabilityCatalog: Sendable {
             }
         }
         let exact = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let candidates = asked.isEmpty ? Array(entries.indices) : Array(score.keys)
-        let ranked = candidates.filter { kinds.contains(entries[$0].kind) && score[$0, default: 0] >= minimumScore }.sorted {
+        let named = Set(asked.compactMap { Self.kindWords[$0] })
+        let browsing = asked.isEmpty || asked.allSatisfy { Self.kindWords[$0] != nil }
+        let wanted = browsing && !asked.isEmpty ? kinds.intersection(named) : kinds
+        let candidates = browsing ? Array(entries.indices) : Array(score.keys)
+        let rank = Dictionary(uniqueKeysWithValues: Self.browseOrder.enumerated().map { ($1, $0) })
+        var ranked = candidates.filter { wanted.contains(entries[$0].kind) && score[$0, default: 0] >= minimumScore }.sorted {
             let (a, b) = (entries[$0], entries[$1])
-            let (named, other) = (a.name.lowercased() == exact, b.name.lowercased() == exact)
-            if named != other { return named }
-            if score[$0] != score[$1] { return score[$0, default: 0] > score[$1, default: 0] }
+            let (isNamed, other) = (a.name.lowercased() == exact, b.name.lowercased() == exact)
+            if isNamed != other { return isNamed }
+            if !browsing, score[$0] != score[$1] { return score[$0, default: 0] > score[$1, default: 0] }
+            if browsing, rank[a.kind] != rank[b.kind] { return rank[a.kind, default: 0] < rank[b.kind, default: 0] }
             if a.status.isReady != b.status.isReady { return a.status.isReady }
             return (a.name, $0) < (b.name, $1)
         }
+        var hiddenApps = 0
+        if let appLimit, asked.isEmpty {
+            let apps = ranked.filter { entries[$0].kind == .app }
+            if apps.count > appLimit {
+                let hidden = Set(apps.dropFirst(appLimit))
+                ranked.removeAll { hidden.contains($0) }
+                hiddenApps = hidden.count
+            }
+        }
         let start = min(max(offset, 0), ranked.count)
-        return Page(matches: ranked[start...].prefix(max(limit, 0)).map { entries[$0] }, total: ranked.count, offset: start)
+        return Page(matches: ranked[start...].prefix(max(limit, 0)).map { entries[$0] }, total: ranked.count, offset: start, hiddenApps: hiddenApps)
     }
 
     public func entry(_ kind: Capability.Kind, _ name: String) -> Capability? { entries.first { $0.kind == kind && $0.name == name } }
 
-    /// What is not working right now, for the system prompt, so the model does not promise it. Empty when everything is.
-    public func blockedLine(limit: Int = 6, excluding hidden: Set<String> = []) -> String {
+    /// What is not working right now, for the turn context, so the model does not promise it. Empty when everything is.
+    /// `accessibilityOff` and `ungranted` (app names, see `ungrantedApps`) come from the system, not the catalog, and are named first; only blocked entries count toward `limit`.
+    public func blockedLine(limit: Int = 6, excluding hidden: Set<String> = [], accessibilityOff: Bool = false, ungranted: [String] = []) -> String {
         let blocked = entries.filter { !$0.status.isReady && $0.kind != .app && $0.kind != .cli && !hidden.contains($0.name) }
-        guard !blocked.isEmpty else { return "" }
-        let shown = blocked.prefix(limit).map { "\($0.name) (\($0.status.reason ?? "unavailable"))" }.joined(separator: "; ")
+        let system = (accessibilityOff ? ["computer: Accessibility is off for Rick"] : []) + (ungranted.isEmpty ? [] : ["\(ungranted.joined(separator: ", ")): app control is not granted"])
+        guard !blocked.isEmpty || !system.isEmpty else { return "" }
+        let shown = (system + blocked.prefix(limit).map { "\($0.name) (\($0.status.reason ?? "unavailable"))" }).joined(separator: "; ")
         return "Not working right now: \(shown)\(blocked.count > limit ? "; and \(blocked.count - limit) more" : ""). Say so instead of trying them."
+    }
+
+    /// The names among `candidates` that `words` mentions and whose app Rick may not script yet (`granted` never prompts), sorted and capped so the same state gives the same bytes.
+    /// A name matches whole words, case-insensitively. O(candidates x length of words).
+    public static func ungrantedApps(named words: String, among candidates: [(name: String, bundleID: String)], granted: (String) -> Bool, limit: Int = 4) -> [String] {
+        func padded(_ text: String) -> String { " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " " }
+        let said = padded(words)
+        let names = Set(candidates.filter { said.contains(padded($0.name)) && !granted($0.bundleID) }.map { $0.name })
+        return Array(names.sorted().prefix(limit))
     }
 }
 

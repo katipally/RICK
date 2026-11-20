@@ -80,9 +80,9 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
 
 Options: --json (one result object), --stream-json (every event as a line), --no-wait (exit 5 instead of waiting
 for an approval), --unattended (deny whatever needs an approval, exit 5; standing always-allow rules do not apply), --budget turns=N,tools=N,tokens=N,time=5m
-(lower this task's limits), --model auto|local|pcc|PROVIDER[:ID], PROVIDER being anthropic, google, openai, minimax, openrouter or custom (pick the route; consent and keys
-still apply, so an unconsented provider falls back with a notice), --no-launch, -n COUNT.
+(lower this task's limits), --model apple|pcc|PROVIDER[:ID], PROVIDER being anthropic, google, openai, minimax, openrouter or custom (use that model for this run only; consent and keys
+still apply, so an unconsented provider fails the run and never falls back), --no-launch, -n COUNT.
 Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval (--no-wait, or --unattended hit one), 6 budget used,
-7 stopped, 8 model unavailable, 9 timeout, 130 Ctrl-C.
+7 stopped, 8 model unavailable or failed, 9 timeout, 10 needs the user's answer (ask_user, or a reply ending STATUS: NEEDS_USER), 130 Ctrl-C. With --json a failure adds error: {kind, message, action}.
 Routines run unattended: whatever needs an approval is denied.
 """

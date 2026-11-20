@@ -133,7 +133,7 @@ actor FakeEvents: EventStoring {
     }
     func addReminder(_ c: ReminderChange) async throws -> ReminderItem {
         counter += 1; calls.append("addReminder")
-        let item = ReminderItem(id: "r\(counter)", title: c.title ?? "", due: c.due, dueHasTime: c.dueHasTime ?? false, notes: c.notes ?? "", list: c.list ?? "Reminders")
+        let item = ReminderItem(id: "r\(counter)", title: c.title ?? "", due: c.due, dueHasTime: c.dueHasTime ?? false, notes: c.notes ?? "", list: c.list ?? "Reminders", repeats: c.repeats)
         todos.append(item); return item
     }
     func editReminder(id: String, _ c: ReminderChange) async throws -> ReminderItem {
@@ -142,6 +142,7 @@ actor FakeEvents: EventStoring {
         if let v = c.title { todos[index].title = v }
         if let v = c.done { todos[index].done = v }
         if let v = c.due { todos[index].due = v; todos[index].dueHasTime = c.dueHasTime ?? false }
+        if let v = c.repeats { todos[index].repeats = v }
         return todos[index]
     }
     func removeReminder(id: String) async throws { calls.append("removeReminder"); todos.removeAll { $0.id == id } }
@@ -149,7 +150,13 @@ actor FakeEvents: EventStoring {
 
 actor FakeContacts: ContactSearching {
     var people: [ContactItem] = []
+    var own: ContactItem?
     func seed(_ people: [ContactItem]) { self.people = people }
+    var accounts: [OwnAddress] = []
+    func seed(me: ContactItem?) { own = me }
+    func seed(accounts: [OwnAddress]) { self.accounts = accounts }
+    func me() async throws -> ContactItem? { own }
+    func accountAddresses() async -> [OwnAddress] { accounts }
     func search(_ query: String, limit: Int) async throws -> [ContactItem] {
         people.filter { $0.name.localizedCaseInsensitiveContains(query) }.prefix(limit).map { $0 }
     }

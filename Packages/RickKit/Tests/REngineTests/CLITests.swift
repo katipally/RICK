@@ -296,7 +296,7 @@ private let shellAsk: Script = { job, approver, c in
 @Test @MainActor func aRefusedClientIsToldWhyAndExitsThree() async throws {
     let rig = try Rig(policy: .denyAll)
     let (code, io) = await rick(rig, ["run", "hello"])
-    #expect(code == 3 && io.err.contains("refused"))
+    #expect(code == 3 && io.err.contains("refused") && io.err.contains("unsigned or ad-hoc") && io.err.contains("Sign Rick.app") && io.err.contains("signed build"))
     await rig.stop()
 }
 
@@ -386,11 +386,54 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
     await rig.stop()
 }
 
+@Test @MainActor func aReplyEndingNeedsUserExitsTenWithItsQuestion() async throws {
+    let rig = try Rig()
+    rig.script("which", { _, _, c in c.yield(.textSnapshot("Which folder?")); c.yield(.outcome(.needsUser("Which folder?"))); c.yield(.stop(.endTurn)) })
+    let (code, io) = await rick(rig, ["run", "which", "--json"])
+    let object = try JSONSerialization.jsonObject(with: Data(io.out.utf8)) as! [String: Any]
+    #expect(code == 10 && object["exit"] as? Int == 10 && object["outcome"] as? String == "needs_user" && object["outcome_detail"] as? String == "Which folder?")
+    await rig.stop()
+}
+
+@Test @MainActor func runJSONReportsWhatTheTurnUsedWithTheCachedPartApart() async throws {
+    let rig = try Rig()
+    rig.script("cached", { _, _, c in c.yield(.textSnapshot("ok")); c.yield(.turnStats(rounds: 2, limit: nil, usage: TurnUsage(input: 12, cacheWrite: 300, cacheRead: 4_000, output: 90))); c.yield(.stop(.endTurn)) })
+    rig.script("uncounted", { _, _, c in c.yield(.textSnapshot("ok")); c.yield(.turnStats(rounds: 1, limit: nil)); c.yield(.stop(.endTurn)) })
+    let (_, io) = await rick(rig, ["run", "cached", "--json"])
+    let usage = (try JSONSerialization.jsonObject(with: Data(io.out.utf8)) as! [String: Any])["usage"] as? [String: Int]
+    #expect(usage == ["input": 12, "cache_write": 300, "cache_read": 4_000, "output": 90])
+    let (_, bare) = await rick(rig, ["run", "uncounted", "--json"])
+    #expect(((try JSONSerialization.jsonObject(with: Data(bare.out.utf8)) as! [String: Any])["usage"] as? [String: Int])?.values.allSatisfy { $0 == 0 } == true)
+    await rig.stop()
+}
+
 @Test @MainActor func onlyAModelThatCouldNotStartExitsEightNotATextThatSaysSo() async throws {
     let rig = try Rig()
     rig.script("boom", { _, _, _ in throw Offline() })
     let (code, io) = await rick(rig, ["run", "boom"])
     #expect(code == 1 && io.err.contains("Model unavailable"))
+    await rig.stop()
+}
+
+@Test @MainActor func aTypedModelFailureExitsEightAndRunJSONCarriesItsKindMessageAndAction() async throws {
+    let rig = try Rig()
+    let message = "gone-model-7 is not served by the provider."
+    rig.script("gone", { _, _, _ in throw ChatError.modelDeclined(ModelFailure(.modelNotFound, message, actions: [.openSettings]).noted().message) })
+    let (code, io) = await rick(rig, ["run", "gone", "--json"])
+    let object = try JSONSerialization.jsonObject(with: Data(io.out.utf8)) as! [String: Any]
+    #expect(code == 8 && object["exit"] as? Int == 8)
+    #expect(object["error"] as? [String: String] == ["kind": "modelNotFound", "message": message, "action": "openSettings"])
+    let (streamCode, stream) = await rick(rig, ["run", "gone", "--stream-json"])
+    #expect(streamCode == 8 && stream.out.contains("\"modelFailure\""))
+    await rig.stop()
+}
+
+@Test @MainActor func anUntypedFailureIsStillNamedInRunJSON() async throws {
+    let rig = try Rig()
+    rig.script("boom", { _, _, _ in throw Offline() })
+    let (code, io) = await rick(rig, ["run", "boom", "--json"])
+    let error = (try JSONSerialization.jsonObject(with: Data(io.out.utf8)) as! [String: Any])["error"] as? [String: String]
+    #expect(code == 1 && error?["kind"] == "failed" && error?["message"]?.contains("only a sentence") == true)
     await rig.stop()
 }
 
@@ -461,9 +504,9 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
 }
 
 @Test func modelArgumentTakesARouteOrAProviderWithAnOptionalId() {
-    for good in ["auto", "local", "pcc", "anthropic", "google", "anthropic:claude-opus-5-5", "google:gemini-3.8-flash"] { #expect(ModelArgument(good) != nil, "\(good)") }
-    #expect(ModelArgument("anthropic:claude-opus-5-5")?.route == "anthropic" && ModelArgument("anthropic:claude-opus-5-5")?.model == "claude-opus-5-5" && ModelArgument("auto")?.model == nil)
-    for bad in ["", "gpt", "auto:x", "pcc:x", "local:x", "anthropic:", ":x", "anthropic:a b", "anthropic:a/b", "Anthropic", "anthropic:x:y", "yolo"] { #expect(ModelArgument(bad) == nil, "\(bad)") }
+    for good in ["apple", "pcc", "anthropic", "google", "anthropic:claude-opus-5-5", "google:gemini-3.8-flash"] { #expect(ModelArgument(good) != nil, "\(good)") }
+    #expect(ModelArgument("anthropic:claude-opus-5-5")?.route == "anthropic" && ModelArgument("anthropic:claude-opus-5-5")?.model == "claude-opus-5-5" && ModelArgument("apple")?.model == nil)
+    for bad in ["", "gpt", "auto", "local", "auto:x", "pcc:x", "apple:x", "local:x", "anthropic:", ":x", "anthropic:a b", "anthropic:a/b", "Anthropic", "anthropic:x:y", "yolo"] { #expect(ModelArgument(bad) == nil, "\(bad)") }
 }
 
 @Test @MainActor func theModelFlagReachesTheTurnAndABadOneNeverStartsATask() async throws {

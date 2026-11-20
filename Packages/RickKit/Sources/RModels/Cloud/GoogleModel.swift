@@ -39,13 +39,16 @@ struct GoogleModel: LanguageModel {
             for (name, value) in ["x-goog-api-key": key, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
 
             let textID = UUID().uuidString, thoughtID = UUID().uuidString, callsID = UUID().uuidString
-            var called = false, wrote = false, completed = false
+            var called = false, wrote = false, completed = false, spent: TurnUsage?
+            defer { if let spent { configuration.clock.clock?.record(spent) } }
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let block = (event["promptFeedback"] as? [String: Any])?["blockReason"] as? String {
                     throw ChatError.modelDeclined(String(localized: "Gemini declined this request (\(block)). Rephrase it, or switch models.", bundle: .module, comment: "Chat error banner"))
                 }
                 if let used = event["usageMetadata"] as? [String: Any] {
                     let cached = used["cachedContentTokenCount"] as? Int ?? 0
+                    // Every chunk repeats the running total, so the last one stands.
+                    spent = TurnUsage(input: max((used["promptTokenCount"] as? Int ?? 0) - cached, 0), cacheRead: cached, output: (used["candidatesTokenCount"] as? Int ?? 0) + (used["thoughtsTokenCount"] as? Int ?? 0))
                     await channel.send(.response(action: .updateUsage(
                         input: .init(totalTokenCount: used["promptTokenCount"] as? Int ?? 0, cachedTokenCount: cached),
                         output: .init(totalTokenCount: (used["candidatesTokenCount"] as? Int ?? 0) + (used["thoughtsTokenCount"] as? Int ?? 0), reasoningTokenCount: used["thoughtsTokenCount"] as? Int ?? 0))))
@@ -55,14 +58,20 @@ struct GoogleModel: LanguageModel {
                     if let call = part["functionCall"] as? [String: Any] {
                         called = true
                         let id = UUID().uuidString, name = call["name"] as? String ?? ""
-                        let arguments = String(data: (try? JSONSerialization.data(withJSONObject: call["args"] ?? [String: Any]())) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+                        let args = call["args"] ?? [String: Any]()
+                        guard JSONSerialization.isValidJSONObject(args) else { throw HTTPFailure(status: 502, message: "Gemini sent arguments for \(name) that are not a JSON object.") }
+                        let arguments = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
                         await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .appendArguments(arguments, tokenCount: 0))))
                         if let signature = part["thoughtSignature"] as? String {
-                            await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .updateMetadata(["thoughtSignature": signature]))))
+                            await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .updateMetadata([Replay.thoughtSignatureKey: signature]))))
                         }
                     } else if let text = part["text"] as? String {
                         if part["thought"] as? Bool == true { await channel.send(.reasoning(entryID: thoughtID, action: .appendText(text, tokenCount: 1))) }
-                        else { wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1))) }
+                        else {
+                            wrote = true
+                            await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1)))
+                            if let signature = part["thoughtSignature"] as? String { await channel.send(.response(entryID: textID, action: .updateMetadata([Replay.thoughtSignatureKey: signature]))) }
+                        }
                     }
                 }
                 if let reason = candidate["finishReason"] as? String, reason != "FINISH_REASON_UNSPECIFIED" { completed = true }
@@ -84,9 +93,9 @@ struct GoogleModel: LanguageModel {
         }
 
         /// The request for one model round. Function results go back by tool name in the order the calls were made, each call
-        /// with the thought signature Gemini attached to it, which its tool turns require. A tool's pictures travel as `functionResponse.parts`
+        /// with the thought signature Gemini attached to it, which its tool turns require, and a reply's text with the one it came with. A failed call's result goes under `error`, the key Gemini reads as a failure. A tool's pictures travel as `functionResponse.parts`
         /// that the result names with `$ref`, which Gemini 3 and later read; without `vision` the tool's text stands alone.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String = "", effort: Effort = .default, vision: Bool = true) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String = "", effort: Effort = .default, vision: Bool = true) throws -> [String: Any] {
             var system: [String] = [], contents: [(role: String, parts: [[String: Any]])] = []
             func add(_ role: String, _ parts: [[String: Any]]) {
                 guard !parts.isEmpty else { return }
@@ -105,15 +114,18 @@ struct GoogleModel: LanguageModel {
                 switch entry {
                 case .instructions(let item): system.append(Wire.text(item.segments))
                 case .prompt(let item): add("user", parts(item.segments))
-                case .response(let item): add("model", parts(item.segments).filter { $0["text"] != nil })
+                case .response(let item):
+                    var texts = parts(item.segments).filter { $0["text"] != nil }
+                    if let signature = try? item.metadata[Replay.thoughtSignatureKey]?.value(String.self), !texts.isEmpty { texts[texts.count - 1]["thoughtSignature"] = signature }
+                    add("model", texts)
                 case .toolCalls(let calls):
-                    add("model", calls.map { call in
-                        var part: [String: Any] = ["functionCall": ["name": call.toolName, "args": Wire.object(call.arguments)]]
-                        if let signature = try? call.metadata["thoughtSignature"]?.value(String.self) { part["thoughtSignature"] = signature }
+                    add("model", try calls.map { call in
+                        var part: [String: Any] = ["functionCall": ["name": call.toolName, "args": try Wire.object(call.arguments)]]
+                        if let signature = try? call.metadata[Replay.thoughtSignatureKey]?.value(String.self) { part["thoughtSignature"] = signature }
                         return part
                     })
                 case .toolOutput(let item):
-                    var response: [String: Any] = ["result": Wire.text(item.segments)], shown: [[String: Any]] = []
+                    var response: [String: Any] = [(item.failed ? "error" : "result"): Wire.text(item.segments)], shown: [[String: Any]] = []
                     for (index, blob) in (vision ? parts(item.segments).compactMap { $0["inlineData"] as? [String: Any] } : []).enumerated() {
                         let name = "image-\(index + 1)"
                         response[name] = ["$ref": name]
@@ -135,7 +147,7 @@ struct GoogleModel: LanguageModel {
             ]
             if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system.joined(separator: "\n\n")]]] }
             if !request.enabledToolDefinitions.isEmpty {
-                body["tools"] = [["functionDeclarations": request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "parametersJsonSchema": Wire.schema($0)] }]]
+                body["tools"] = [["functionDeclarations": try request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "parametersJsonSchema": try Wire.schema($0)] }]]
                 if request.generationOptions.toolCallingMode == .disallowed { body["toolConfig"] = ["functionCallingConfig": ["mode": "NONE"]] }
             }
             return body

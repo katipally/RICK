@@ -3,7 +3,7 @@ app: Keynote
 bundle: com.apple.iWork.Keynote
 words: keynote, presentation, presentations, slides, slide, deck, slideshow
 ---
-Routes, in order: the Keynote app CLI via the app tool (app com.apple.iWork.Keynote), then the automation tool, then Keynote's menus and keys with computer, then the pointer.
+Route: computer works in Keynote like a person. Fast paths when the exact action exists: the Keynote app CLI via the app tool (app com.apple.iWork.Keynote) and the automation tool.
 App CLI commands: new-document (theme), add-slide (title, body, layout), set-slide-text (slide, title, body, notes), read-slides, export-pdf (hfs_path).
 Goals:
 - New deck: app run new-document with an exact theme name, or none. done_when value of the window title holding the document name.
@@ -19,3 +19,4 @@ Pitfalls:
 - Slide numbers shift after inserts; read-slides again before editing by number.
 - Images, shapes and charts have no app CLI command; use script with the iWork shape and image classes, or computer.
 - A new document is untitled until saved; give export-pdf a path outside the user's own files unless asked.
+- automation_not_granted: use computer, never ask the user to grant it.

@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import RChat
@@ -13,12 +14,26 @@ struct WindowRecord: Sendable, Equatable {
     var zIndex: Int
     var isOnScreen: Bool
     var alpha: Double = 1
+    /// Whether the app reports this window minimized, as `WindowCatalog.reachable` read it. An on-screen window is not.
+    var minimized = false
+    /// The window's `AXSubrole` (AXStandardWindow for a document or browser window, another for a utility, system or floating one), and whether it is the app's `AXMain` and `AXFocused`
+    /// window, as `WindowCatalog.reachable` read them with `describing`. Empty and false when not read.
+    var subrole = ""
+    var isMainWindow = false
+    var isFocused = false
+    /// The Spaces this window is on and the Space the user is on, as `WindowCatalog.withSpaces` read them. Nil when not read or not available.
+    var spaceIDs: [Int]?
+    var currentSpaceID: Int?
 
-    /// The shape `list_windows` and `launch_app` return. Space membership needs a private API, so those fields are null.
+    var onCurrentSpace: Bool? { spaceIDs.flatMap { ids in currentSpaceID.map { ids.contains($0) } } }
+
+    /// The shape `list_windows` and `launch_app` return. The Space fields are null when they were not read.
     var json: JSONValue {
         .object(["window_id": .int(windowID), "pid": .int(Int(pid)), "app_name": .string(appName), "title": .string(title), "bounds": .rect(bounds),
-                 "layer": .int(layer), "z_index": .int(zIndex), "is_on_screen": .bool(isOnScreen),
-                 "current_space_id": .null, "on_current_space": .null, "space_ids": .null])
+                 "layer": .int(layer), "z_index": .int(zIndex), "is_on_screen": .bool(isOnScreen), "minimized": .bool(minimized),
+                 "subrole": .string(subrole), "is_main": .bool(isMainWindow), "is_focused": .bool(isFocused),
+                 "current_space_id": currentSpaceID.map { .int($0) } ?? .null, "on_current_space": onCurrentSpace.map { .bool($0) } ?? .null,
+                 "space_ids": spaceIDs.map { .array($0.map { .int($0) }) } ?? .null])
     }
 }
 
@@ -42,6 +57,17 @@ enum WindowCatalog {
         return raw.enumerated().compactMap { position, entry in record(entry, rank: raw.count - position) }
     }
 
+    /// `windows` with the Spaces each is on and the current Space. One WindowServer call per window, O(windows). Unchanged where the private calls are missing.
+    static func withSpaces(_ windows: [WindowRecord], symbols: SkyLightSymbols = .system) -> [WindowRecord] {
+        guard let current = symbols.currentSpaceID else { return windows }
+        return windows.map { window in
+            var read = window
+            read.currentSpaceID = current
+            read.spaceIDs = symbols.spaceIDs(of: window.windowID)
+            return read
+        }
+    }
+
     static func window(id: Int) -> WindowRecord? { all().first { $0.windowID == id } }
 
     static func owner(of windowID: Int, pid: pid_t, in windows: [WindowRecord]) -> WindowOwner {
@@ -57,17 +83,27 @@ enum WindowCatalog {
         return !wanted.isEmpty && (bundleID?.folded == wanted || appName.folded.contains(wanted))
     }
 
-    /// Drops the helper windows AppKit keeps off screen with no title, which no accessibility call can read or move, unless the app's own
-    /// window list holds them. An app whose list cannot be read keeps everything. Runs accessibility calls, so not on the main actor.
+    /// Drops the helper windows AppKit keeps off screen with no title, which no accessibility call can read or move, unless the app's own window list holds them,
+    /// and marks the windows that list reports minimized. An app with no window has only helpers, so an empty list drops them too; one whose accessibility is off keeps everything.
+    /// `describing` also reads each listed window's subrole and whether it is the app's main and focused window, three accessibility reads per window, for a list of one app.
+    /// Runs accessibility calls, so not on the main actor.
     /// A window on another Space that also has no title looks like a helper here; telling them apart needs Space membership, a private API.
-    static func reachable(_ windows: [WindowRecord], ax: any ComputerAX) -> [WindowRecord] {
+    static func reachable(_ windows: [WindowRecord], ax: any ComputerAX, describing: Bool = false) -> [WindowRecord] {
         guard ax.isTrusted else { return windows }
-        var listed: [pid_t: Set<Int>] = [:]
-        return windows.filter { window in
-            guard !window.isOnScreen, window.title.trimmingCharacters(in: .whitespaces).isEmpty else { return true }
-            if listed[window.pid] == nil { listed[window.pid] = Set(ax.application(pid: window.pid).elements("AXWindows").compactMap(\.windowID)) }
-            let ids = listed[window.pid] ?? []
-            return ids.isEmpty || ids.contains(window.windowID)
+        var listed: [pid_t: [any ComputerElement]] = [:]
+        return windows.compactMap { window in
+            guard !window.isOnScreen || describing else { return window }
+            if listed[window.pid] == nil { listed[window.pid] = ax.application(pid: window.pid).elements(kAXWindowsAttribute) }
+            let known = listed[window.pid]?.first { $0.windowID == window.windowID }
+            guard window.isOnScreen || known != nil || !window.title.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            var kept = window
+            if !window.isOnScreen { kept.minimized = known?.text(kAXMinimizedAttribute) == "1" }
+            if describing, let known {
+                kept.subrole = known.text(kAXSubroleAttribute) ?? ""
+                kept.isMainWindow = known.text(kAXMainAttribute) == "1"
+                kept.isFocused = known.text(kAXFocusedAttribute) == "1"
+            }
+            return kept
         }
     }
 

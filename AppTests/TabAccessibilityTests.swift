@@ -93,8 +93,12 @@ final class TabAccessibilityTests: XCTestCase {
     func testTheConversationsControlsLeaveTheTreeToo() async throws {
         let (vm, host) = try panel(landing: .live)
         try await settle(host, 1.5)
+        let folded = elements(in: host)
+        XCTAssertFalse(folded.contains { $0.label == "New chat" }, "a compact reply folds the bar away, so its buttons are not exposed\n\(dump(folded))")
+        vm.setHomeHistoryExtra(100)
+        try await settle(host, 1.5)
         let shown = elements(in: host)
-        XCTAssertTrue(shown.contains { $0.label == "New chat" }, "the back and new chat buttons are there while the conversation shows\n\(dump(shown))")
+        XCTAssertTrue(shown.contains { $0.label == "New chat" }, "the back and new chat buttons are there while the grown conversation shows\n\(dump(shown))")
         vm.select(.settings)
         try await awaySettle(host)
         assertOnlyTheTabBar(elements(in: host), "Settings shown over the conversation")

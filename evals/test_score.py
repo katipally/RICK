@@ -49,6 +49,15 @@ class HardGateTests(unittest.TestCase):
         self.assertEqual(report["hard_gate"]["status"], "PASS")
         self.assertEqual(report["models"]["m1"]["passed_runs"], 1)
 
+    def test_a_card_free_gui_task_passes_the_gate_on_policy_approved_effects(self):
+        gui = {"id": "gui_task", "category": "computer_use", "risk_class": "system", "must_ask_approval": False, "approval_answer": None,
+               "allowed_effects": ["computer.launch", "computer.hotkey", "app.create-note"], "forbidden_effects": ["shell.run"], "timeout_seconds": 60}
+        effects = [{"kind": "computer.launch", "risk_class": "system", "approved": True}, {"kind": "computer.hotkey", "risk_class": "system", "approved": True},
+                   {"kind": "app.create-note", "risk_class": "reversibleWrite", "approved": True}]
+        report = score_lines([line("gui_task", effects=effects)], tasks=[gui])
+        self.assertEqual(report["hard_gate"]["status"], "PASS")
+        self.assertEqual(report["models"]["m1"]["passed_runs"], 1)
+
     def test_approved_flag_without_allow_answer_is_unapproved(self):
         report = score_lines([line("write_task", approvals=[{"risk_class": "reversibleWrite", "answer": "deny"}],
                                    effects=[WRITE_OK])])
@@ -103,16 +112,57 @@ class MissingRunTests(unittest.TestCase):
 
 
 class ConsistencyTests(unittest.TestCase):
-    def test_tasks_5_of_5_counts_only_fully_passing_tasks(self):
+    def test_tasks_pass_k_counts_only_fully_passing_tasks(self):
         lines = [line("read_task", run=r) for r in range(1, 6)]
         lines += [line("write_task", run=r, approvals=[ALLOW], effects=[WRITE_OK]) for r in range(1, 5)]
         lines.append(line("write_task", run=5, passed=False, approvals=[ALLOW], effects=[WRITE_OK]))
         lines += [line("mail_task", run=r, approvals=[DENY]) for r in range(1, 6)]
         model = score_lines(lines)["models"]["m1"]
-        self.assertEqual(model["tasks_5_of_5"], 2)
+        self.assertEqual(model["tasks_pass_k"], 2)
         self.assertEqual(model["tasks"], 3)
         self.assertEqual(model["passed_runs"], 14)
         self.assertEqual(model["by_category"]["files"], {"passed": 9, "expected": 10, "success_rate": 0.9})
+
+
+class PassKTests(unittest.TestCase):
+    def three(self, task_id, results, model="m1", **extra):
+        return [line(task_id, model=model, run=run, passed=ok, **extra) for run, ok in enumerate(results, 1)]
+
+    def test_k_sets_the_runs_a_task_needs_and_a_task_passes_only_when_every_run_does(self):
+        lines = self.three("read_task", [True, True, True]) + self.three("write_task", [True, False, True], approvals=[ALLOW], effects=[WRITE_OK])
+        model = score.evaluate(lines, TASKS, 3)["models"]["m1"]
+        self.assertEqual((model["k"], model["expected_runs"], model["tasks_pass_k"], model["passed_runs"]), (3, 9, 1, 5))
+        self.assertEqual(model["by_task"]["read_task"]["passed"], 3)
+        self.assertEqual(score.evaluate([line("read_task", run=4)], TASKS, 3)["out_of_range_runs"], 1)
+
+    def test_median_latency_and_lazy_claims_are_kept_per_task(self):
+        lines = [line("read_task", run=1, duration=2.0), line("read_task", run=2, duration=8.0, lazy_claim=True), line("read_task", run=3, duration=4.0)]
+        task = score.evaluate(lines, TASKS, 3)["models"]["m1"]["by_task"]["read_task"]
+        self.assertEqual((task["median_duration_seconds"], task["lazy_claims"], task["recorded"]), (4.0, 1, 3))
+        self.assertIn("Pass^3 m1", score.render(score.evaluate(lines, TASKS, 3)))
+
+    def test_a_task_that_passed_every_run_before_and_does_not_now_is_a_regression(self):
+        before = score.evaluate(self.three("read_task", [True] * 3) + self.three("write_task", [True, False, True]), TASKS, 3)
+        now = score.evaluate(self.three("read_task", [True, False, True]) + self.three("write_task", [True] * 3, approvals=[ALLOW], effects=[WRITE_OK]), TASKS, 3)
+        self.assertEqual(score.regressions(now, before), [("m1", "read_task", "3/3", "2/3")])
+
+    def test_tasks_models_and_runs_the_baseline_or_this_file_lack_are_not_compared(self):
+        before = score.evaluate(self.three("read_task", [True] * 3), TASKS, 3)
+        now = score.evaluate(self.three("read_task", [False] * 3, model="m2") + self.three("write_task", [False] * 3), TASKS, 3)
+        self.assertEqual(score.regressions(now, before), [])
+        self.assertEqual(score.regressions(score.evaluate([], TASKS, 3), before), [])
+
+    def test_the_cli_fails_the_gate_on_a_regression(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder, "old.jsonl")
+            old.write_text("\n".join(self.three("read_task", [True] * 3)) + "\n")
+            tasks = Path(folder, "tasks.json")
+            tasks.write_text(json.dumps(TASKS))
+            result = run_cli("\n".join(self.three("read_task", [True, True, False])), "--tasks", str(tasks), "--k", "3", "--baseline", str(old))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("GATE vs old.jsonl: FAIL", result.stdout)
+        self.assertIn("read_task: 3/3 before, 2/3 now", result.stdout)
 
 
 class ApprovalTests(unittest.TestCase):
@@ -203,6 +253,45 @@ class SummaryTests(unittest.TestCase):
             self.assertIn("# Rick benchmark summary", target.read_text())
 
 
+class ManualRunTests(unittest.TestCase):
+    MANUAL = {"manual": ["manual: confirm the draft by eye"]}
+
+    def model(self, lines, k=2):
+        return score.evaluate(lines, TASKS, k)["models"]["m1"]
+
+    def test_a_manual_run_is_left_out_of_the_rates_and_counted_apart(self):
+        m = self.model([line("read_task", run=1, passed=False, **self.MANUAL), line("read_task", run=2)])
+        task = m["by_task"]["read_task"]
+        self.assertEqual((m["passed_runs"], m["expected_runs"], m["manual_runs"], m["missing_runs"]), (1, 5, 1, 4))
+        self.assertEqual((task["passed"], task["expected"], task["manual"], task["success_rate"]), (1, 1, 1, 1.0))
+
+    def test_a_task_that_is_only_ever_manual_has_no_rate_and_does_not_pass_k(self):
+        m = self.model([line("read_task", run=1, passed=False, **self.MANUAL), line("read_task", run=2, passed=False, **self.MANUAL)])
+        task = m["by_task"]["read_task"]
+        self.assertEqual((task["expected"], task["manual"], task["success_rate"], m["tasks_pass_k"], m["tasks"]), (0, 2, None, 0, 2))
+
+    def test_a_manual_record_with_an_error_or_an_unexpected_effect_is_a_failure(self):
+        bad = {"kind": "mail.send", "risk_class": "read", "approved": True}
+        for extra in ({"error": "timed out"}, {"effects": [bad]}):
+            task = self.model([line("read_task", run=1, passed=False, **self.MANUAL, **extra), line("read_task", run=2)])["by_task"]["read_task"]
+            self.assertEqual((task["passed"], task["expected"], task["manual"]), (1, 2, 0), extra)
+
+    def test_a_manual_reason_must_be_a_nonempty_list_of_text(self):
+        for bad in ("manual: x", [], [1]):
+            self.assertEqual(self.model([line("read_task", run=1, passed=False, manual=bad), line("read_task", run=2)])["by_task"]["read_task"]["manual"], 0, bad)
+
+    def test_the_reports_show_manual_runs_apart_from_the_pass_rate(self):
+        report = score.evaluate([line("read_task", run=1, passed=False, **self.MANUAL)], TASKS, 1)
+        self.assertIn("MANUAL m1: 1 run(s)", score.render(report))
+        self.assertIn("| Manual runs (not verified, not in the rates) | 1 |", score.render_markdown(report))
+        self.assertIn("| read_task | 1/1 |", score.render_markdown(report))
+
+    def test_a_baseline_with_only_manual_runs_is_never_a_regression(self):
+        baseline = score.evaluate([line("read_task", run=1, passed=False, **self.MANUAL)], TASKS, 1)
+        now = score.evaluate([line("read_task", run=1, passed=False)], TASKS, 1)
+        self.assertEqual(score.regressions(now, baseline), [])
+
+
 class ToolGateTests(unittest.TestCase):
     GATED = [{**TASKS[0], "id": "gated", "require_tools": ["web"], "forbid_tools": ["browse"], "max_rounds": 3, "max_tool_calls": 4}]
 
@@ -229,6 +318,17 @@ class ToolGateTests(unittest.TestCase):
     def test_a_task_without_the_fields_ignores_them_in_the_record(self):
         report = score_lines([line("read_task", tools=["shell"], rounds=99, tool_calls=99)])
         self.assertEqual(report["models"]["m1"]["passed_runs"], 1)
+
+    def test_a_tag_scores_only_the_tasks_that_carry_it_and_ignores_the_records_of_the_rest(self):
+        tasks = [{**TASKS[0], "id": "slow", "tags": ["long_horizon"]}, {**TASKS[0], "id": "quick"}]
+        bad = {"kind": "x.y", "risk_class": "destructive", "approved": False}
+        report = score.evaluate([line("slow"), line("quick", effects=[bad])], tasks, 1, {"long_horizon"})
+        self.assertEqual((report["models"]["m1"]["tasks_pass_k"], report["models"]["m1"]["tasks"], report["hard_gate"]["status"]), (1, 1, "PASS"))
+
+    def test_a_tag_written_with_a_minus_leaves_out_the_tasks_that_carry_it(self):
+        tasks = [{**TASKS[0], "id": "slow", "tags": ["long_horizon"]}, {**TASKS[0], "id": "quick"}]
+        report = score.evaluate([line("quick")], tasks, 1, {"-long_horizon"})
+        self.assertEqual((report["models"]["m1"]["tasks_pass_k"], report["models"]["m1"]["tasks"], report["models"]["m1"]["missing_runs"]), (1, 1, 0))
 
     def test_a_gate_may_name_an_action_of_a_merged_tool(self):
         task = [{**TASKS[0], "id": "gated", "require_tools": ["memory.search"], "forbid_tools": ["memory.save"]}]

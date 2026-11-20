@@ -91,8 +91,8 @@ targets:
         INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: Rick reads and edits your reminders when you ask it to.
         INFOPLIST_KEY_NSContactsUsageDescription: Rick looks up people in your contacts when you ask it to.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Rick finds photos in your library and attaches the ones you pick to a message.
-        INFOPLIST_KEY_NSAppleEventsUsageDescription: Rick controls Mail and Messages to send what you ask it to send.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Rick listens through the microphone when you hold the talk key, click the mic, or turn on Speak over Rick, and sends what you say as a message.
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: Rick controls the apps you ask it to, such as Music, Safari, Calendar and Reminders, to do what you request.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Rick listens through the microphone when you hold the talk key or click the mic, and sends what you say as a message.
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Rick transcribes your voice on this Mac to turn it into a message.
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "2"

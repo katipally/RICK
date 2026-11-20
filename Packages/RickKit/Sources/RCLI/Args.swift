@@ -70,7 +70,7 @@ struct Args {
         return budget
     }
 
-    /// `--model auto|local|pcc|PROVIDER[:ID]`. It picks a route, never grants consent: a provider the person has not agreed to is still skipped, with a notice.
+    /// `--model apple|pcc|PROVIDER[:ID]`. It names the model for this run only and never grants consent: a provider the person has not agreed to fails the run.
     func model() throws -> String? {
         guard let text = values["model"] else { return nil }
         guard ModelArgument(text) != nil else { throw Invalid(message: ModelArgument.usage) }

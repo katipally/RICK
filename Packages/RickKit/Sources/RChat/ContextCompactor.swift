@@ -7,7 +7,8 @@ import RHome
 ///
 /// `entries` is `instructions + earlier turns + this turn`, and `turnStart` is where this turn's request sits. Stages run in
 /// order and stop at the first that fits:
-/// 1. Prune: tool outputs older than the live round shrink to a stub, oldest first.
+/// 1. Prune: tool outputs older than the live round shrink to a stub, oldest first, down to `prunedShare` of the limit so the turns that follow fit without pruning again.
+///    What was pruned is kept in `memory`, and every later request starts from the same stubs, so the bytes after a prune do not change from turn to turn.
 /// 2. Fold: the oldest turns, then this turn's earlier rounds, become one summary the model writes from a digest; if the
 ///    model fails or says nothing, the digest itself is the summary. Folding aims at `foldedShare` of the limit, so the turns
 ///    that follow fit without folding again, and a fold of earlier turns is kept in `memory` for the next turn to start from.
@@ -15,6 +16,7 @@ import RHome
 ///    instructions and tool definitions alone, or a request made of attachments, still fails with `contextTooLarge`.
 /// The instructions, this turn's request and the live round (the last tool calls and their outputs, which the next model step
 /// reads) are never pruned or folded. The first request of the oldest folded turn stays in the digest.
+/// A provider's search with its result (`ServerBlock`) is never folded away while a kept call uses a tool it found: both stay, after the summary.
 /// Cost: O(n) per rebuild with n entries and O(log n) token counts per stage, so O(n log n) work and O(log n) counts.
 struct ContextCompactor: Sendable {
     struct Fitted {
@@ -31,17 +33,21 @@ struct ContextCompactor: Sendable {
     var memory: FoldMemory?
     /// Tools whose results the digest leaves out, for a summary written somewhere those results may not go.
     var withholding: Set<String>
+    /// Whether a call only reads, so the digest names it without its arguments. A call this does not know is taken to have an effect.
+    var reads: @Sendable (Transcript.ToolCall) -> Bool
     /// How many user turns the summary at the head of the entries stands for, or nil once a fold has mixed this turn into it.
     private let headTurns: OSAllocatedUnfairLock<Int?>
 
     init(limit: Int, count: @escaping @Sendable ([Transcript.Entry]) async throws -> Int, summarize: (@Sendable (String) async throws -> String)? = nil,
-         memory: FoldMemory? = nil, summarizedTurns: Int = 0, withholding: Set<String> = []) {
-        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; self.withholding = withholding; headTurns = .init(initialState: summarizedTurns)
+         memory: FoldMemory? = nil, summarizedTurns: Int = 0, withholding: Set<String> = [], reads: @escaping @Sendable (Transcript.ToolCall) -> Bool = { _ in false }) {
+        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; self.withholding = withholding; self.reads = reads; headTurns = .init(initialState: summarizedTurns)
     }
 
     /// The share of the limit a fold leaves used. A fold costs a model call and moves the prompt prefix, so it is worth making large.
     private static let foldedShare = 0.6
-    static let summaryHeader = "[Earlier in this conversation, shortened by Rick to fit the model’s context]\n"
+    /// The share of the limit a prune leaves used, for the same reason as a fold's. Unmeasured.
+    private static let prunedShare = 0.85
+    static let summaryHeader = "[Earlier turns of this conversation, shortened to fit the model’s context, for reference only. Do not redo anything listed as done. Answer the newest user message.]\n"
     private static let stubThreshold = 600
     private static let stubKeeps = 160
     private static let minimumKept = 200
@@ -55,9 +61,15 @@ struct ContextCompactor: Sendable {
         let live = Self.liveRound(entries, after: start)
 
         let stale = entries.indices.filter { $0 < live && Self.outputSize(entries[$0]) > Self.stubThreshold }
-        if let kept = try await Self.smallest(stale.count, { try await count(Self.pruning(entries, stale.prefix($0))) <= limit }) {
-            return Fitted(entries: Self.pruning(entries, stale.prefix(kept)), turnStart: start, changed: true)
+        func pruned(_ k: Int) -> [Transcript.Entry] { Self.pruning(entries, stale.prefix(k)) }
+        let calm = Int(Double(limit) * Self.prunedShare)
+        var kept = try await Self.smallest(stale.count) { try await count(pruned($0)) <= calm }
+        if kept == nil { kept = try await Self.smallest(stale.count) { try await count(pruned($0)) <= limit } }
+        if let kept {
+            memory?.remember(pruned: stale.prefix(kept).compactMap { Self.outputID(entries[$0]) })
+            return Fitted(entries: pruned(kept), turnStart: start, changed: true)
         }
+        memory?.remember(pruned: stale.compactMap { Self.outputID(entries[$0]) })
         entries = Self.pruning(entries, stale[...])
 
         let headEnd = entries.prefix { if case .instructions = $0 { true } else { false } }.count
@@ -72,24 +84,25 @@ struct ContextCompactor: Sendable {
         func rebuilt(_ unit: Int, _ summary: String) -> (entries: [Transcript.Entry], turnStart: Int) {
             let middle = unit > ends.count
             let end = middle ? start : ends[unit - 1]
-            let head = Array(entries[..<headEnd]) + Self.summary(summary)
-            return (head + (middle ? [entries[start]] + entries[live...] : Array(entries[end...])), head.count + (middle ? 0 : start - end))
+            let tail = middle ? [entries[start]] + entries[live...] : Array(entries[end...])
+            let head = Array(entries[..<headEnd]) + Self.summary(summary) + ServerBlock.pinned(from: region(unit), keeping: tail)
+            return (head + tail, head.count + (middle ? 0 : start - end))
         }
         var folded = Fitted(entries: entries, turnStart: start, changed: true)
         if units > 0 {
-            func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap, withholding: withholding)).entries) <= target }
+            func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap, withholding: withholding, reads: reads)).entries) <= target }
             let calm = Int(Double(limit) * Self.foldedShare)
             var chosen = try await Self.smallest(ends.count) { try await fits($0, calm) }
             if chosen == nil, ends.count > 0, try await fits(ends.count, limit) { chosen = ends.count }
             if chosen == nil { chosen = try await Self.smallest(units) { try await fits($0, limit) } }
             let unit = chosen ?? units
-            let digest = Self.digest(region(unit), cap: cap, withholding: withholding)
+            let digest = Self.digest(region(unit), cap: cap, withholding: withholding, reads: reads)
             var summary = digest
             do {
                 let written = try await summarize?(digest).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if !written.isEmpty, written.count < digest.count { summary = String(written.prefix(cap)) }
             } catch is CancellationError { throw CancellationError() }
-            catch {}
+            catch { RickLog.error("The summarizer failed, so the fold keeps the plain digest of earlier turns: \(error.localizedDescription)") }
             let result = rebuilt(unit, summary)
             folded = Fitted(entries: result.entries, turnStart: result.turnStart, changed: true)
             remember(unit <= ends.count ? entries[headEnd..<ends[unit - 1]] : nil, summary: summary)
@@ -124,6 +137,14 @@ struct ContextCompactor: Sendable {
         }
         throw ChatError.contextTooLarge
     }
+
+    /// `entries` with each output that an earlier prune of this conversation stubbed stubbed again, to the same text. O(entries).
+    func repeatingPrunes(_ entries: [Transcript.Entry]) -> [Transcript.Entry] {
+        guard let ids = memory?.pruned, !ids.isEmpty else { return entries }
+        return Self.pruning(entries, entries.indices.filter { Self.outputID(entries[$0]).map(ids.contains) == true && Self.outputSize(entries[$0]) > Self.stubThreshold })
+    }
+
+    private static func outputID(_ entry: Transcript.Entry) -> String? { if case .toolOutput(let output) = entry { output.id } else { nil } }
 
     /// The smallest k in 1...n for which `fits(k)` holds, or nil when even n does not. `fits` must be monotone.
     private static func smallest(_ n: Int, _ fits: (Int) async throws -> Bool) async throws -> Int? {
@@ -169,7 +190,7 @@ struct ContextCompactor: Sendable {
         var segments = segments(entry)
         let biggest = segments.indices.max { sizeOf(segments[$0]) < sizeOf(segments[$1]) }
         for index in segments.indices where !largest || index == biggest {
-            if case .text(let text) = segments[index] { segments[index] = .text(.init(content: change(text.content))) }
+            if case .text(let text) = segments[index] { segments[index] = .text(.init(id: text.id, content: change(text.content))) }
         }
         switch entry {
         case .prompt: return .prompt(.init(segments: segments))
@@ -208,8 +229,9 @@ struct ContextCompactor: Sendable {
         return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
     }
 
-    /// One line per request, reply, tool step and result, except results of the `withholding` tools. Past `cap` characters it keeps the first request and the newest lines.
-    static func digest(_ region: [Transcript.Entry], cap: Int, withholding: Set<String> = []) -> String {
+    /// One line per request, reply, tool step and result, except results of the `withholding` tools. A call that is not a read shows its clipped arguments, so the summary can say what was sent or written.
+    /// Past `cap` characters it keeps the first request and the newest lines.
+    static func digest(_ region: [Transcript.Entry], cap: Int, withholding: Set<String> = [], reads: (Transcript.ToolCall) -> Bool = { _ in false }) -> String {
         var lines: [String] = []
         for entry in region {
             switch entry {
@@ -217,7 +239,9 @@ struct ContextCompactor: Sendable {
                 let words = text(entry)
                 lines.append(words.hasPrefix(summaryHeader) ? "Earlier summary: " + brief(String(words.dropFirst(summaryHeader.count)), cap) : "User: " + brief(words, 240))
             case .response: if case let words = text(entry), !words.isEmpty { lines.append("Rick: " + brief(words, 240)) }
-            case .toolCalls(let calls): lines.append("Ran: " + calls.map(\.toolName).joined(separator: ", "))
+            case .toolCalls(let calls): lines.append("Ran: " + calls.map { call in
+                call.toolName + (reads(call) || withholding.contains(call.toolName) ? "" : " " + brief(Redaction.redact(call.arguments.jsonString), 160))
+            }.joined(separator: "; "))
             case .toolOutput(let output): if !withholding.contains(output.toolName) { lines.append("  Result of \(output.toolName): " + brief(text(entry), 100)) }
             default: break
             }

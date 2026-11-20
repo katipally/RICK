@@ -117,7 +117,7 @@ final class DelegateInbox {
         for envelope in events {
             digest.cursor = max(digest.cursor, envelope.seq)
             switch envelope.event {
-            case .toolDetail(_, let name, _, let result) where name == UpdatePlanArguments.toolName:
+            case .toolDetail(_, let name, _, let result, _) where name == UpdatePlanArguments.toolName:
                 let steps = planItems(result)
                 if !steps.isEmpty { digest.plan = steps }
             case .question(_, _, let choices):

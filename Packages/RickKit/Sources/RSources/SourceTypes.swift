@@ -34,6 +34,13 @@ public struct SourceMoment: Sendable, Equatable {
     public init(title: String, location: String = "", start: Date, end: Date) { self.title = title; self.location = location; self.start = start; self.end = end }
 }
 
+/// One thing the person sent, as the writing-style job reads it: the words of a text, or the subject line of a mail (Mail's index holds no bodies).
+public struct WritingSample: Sendable, Equatable {
+    public var origin: PersonalOrigin
+    public var text: String
+    public init(origin: PersonalOrigin, text: String) { self.origin = origin; self.text = text }
+}
+
 /// What the service reads that it does not own. Each answers empty when its permission is missing, so polling never raises a prompt.
 public struct SourcesEnvironment: Sendable {
     /// The one contact a handle or a name belongs to, nil when none or several do.
@@ -41,6 +48,10 @@ public struct SourcesEnvironment: Sendable {
     public var contactsAllowed: @Sendable () -> Bool = { false }
     public var events: @Sendable (_ from: Date, _ to: Date) async -> [SourceMoment] = { _, _ in [] }
     public var meetings: @Sendable (_ since: Date) async -> [SourceMoment] = { _ in [] }
+    /// Whether the selected model runs off this Mac, or nil when none is selected or it cannot answer now. The writing-style job reads nothing without an answer.
+    public var modelLeavesMac: @Sendable () async -> Bool? = { nil }
+    /// Turns what the person sent into a note on how they write, with the selected model, and keeps it in memory. Does nothing when a note is already there.
+    public var learnWritingStyle: @Sendable (_ samples: [WritingSample]) async throws -> Void = { _ in }
     public init() {}
 }
 

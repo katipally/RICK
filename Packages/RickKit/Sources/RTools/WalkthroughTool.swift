@@ -23,7 +23,7 @@ import RComputer
 /// Teaches by showing: it points at the real control, says each step, and moves on only when the user did it. It has no way to click, type or press a key.
 public struct WalkthroughTool: Tool {
     public let name = "walkthrough"
-    public let description = "Teach the user how to do something in an app, step by step, when they ask how or want to be shown. Rick points at each control on screen and says the step; the user does it themselves and Rick moves on when it is done. Rick never clicks or types here. Plan 1 to 15 steps from what is on screen (computer look or screen_context first), then start. When the user says next or stop, call next or stop. Use computer instead when the user wants it done for them."
+    public let description = "Teach the user how to do something in an app, step by step, when they ask how or want to be shown. Rick points at each control on screen and says the step; the user does it themselves and Rick moves on when it is done. Rick never clicks or types here. Plan 1 to 15 steps from what is on screen (computer get_window_state first), then start. When the user says next or stop, call next or stop. Use computer instead when the user wants it done for them."
     static let limit = 15
     let gate: ToolGate
     let say: (@MainActor @Sendable (String) async -> Void)?
@@ -54,6 +54,7 @@ public struct WalkthroughTool: Tool {
             let bundleID = NSWorkspace.shared.runningApplications.first { $0.localizedName?.lowercased() == step.anchor.app.lowercased() }?.bundleIdentifier ?? ""
             try await AppControlGate.authorize(bundleID: bundleID, appName: step.anchor.app, risk: .read, summary: "Point at controls in \(step.anchor.app) and say what to do. Rick will not click or type.", approver: gate.approver)
         }
+        if let miss = await WalkthroughRunner.preflight(steps) { throw SoftFailure(miss) }
         let (say, stopSpeech) = (self.say, self.stopSpeech)
         await MainActor.run {
             let runner = WalkthroughRunner(steps: steps, stage: ScreenWalkthrough(say: say, stopSpeech: stopSpeech))
@@ -64,7 +65,7 @@ public struct WalkthroughTool: Tool {
 
     private func progress() async -> String {
         await MainActor.run {
-            guard let runner = WalkthroughRunner.active else { return "No walkthrough is running." }
+            guard let runner = WalkthroughRunner.active else { return WalkthroughRunner.lastMiss.map { WalkthroughRunner.anchorNotFound($0.step) } ?? "No walkthrough is running." }
             return "Now on step \(runner.index + 1) of \(runner.steps.count)."
         }
     }

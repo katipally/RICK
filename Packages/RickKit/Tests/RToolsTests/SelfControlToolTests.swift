@@ -32,14 +32,12 @@ final class FakeControl: SelfControlling, @unchecked Sendable {
         changed()
     }
     func providers() -> [ModelProviderInfo] {
-        [ModelProviderInfo(name: "anthropic", configured: true, consented: true, model: "claude-sonnet-5-5"), ModelProviderInfo(name: "openai", configured: false, consented: false, model: "gpt-5")]
+        [ModelProviderInfo(name: "anthropic", configured: true, consented: true), ModelProviderInfo(name: "openai", configured: false, consented: false)]
     }
     nonisolated func canonical(_ field: ModelField, _ text: String) -> String? {
         let provider = String(text.prefix { $0 != ":" })
         return switch field {
-        case .chainEntry: ["local", "pcc", "auto"].contains(text) || ["anthropic", "openai"].contains(provider) ? text : nil
-        case .auxSlot: ["fast", "vision", "voice"].contains(text) ? text : nil
-        case .auxChoice: ["same", "local", "pcc"].contains(text) || ["anthropic", "openai"].contains(provider) ? text : nil
+        case .selection: ["apple", "pcc"].contains(text) || ["anthropic", "openai"].contains(provider) && text.count > provider.count + 1 ? text : nil
         case .effort: ["default", "off", "low", "medium", "high"].contains(text) ? text : nil
         case .provider: ["anthropic", "openai"].contains(text) ? text : nil
         }
@@ -79,7 +77,7 @@ struct SettingsToolTests {
         #expect(found.contains("proactive.quiet_hours = off") && found.contains("proactive.quiet_start_minute = 1320"))
         let locked = try await r.settings.call(arguments: .init(action: .get, key: "app_control"))
         #expect(locked.contains("app_control = on") && locked.contains("[Settings only]"))
-        #expect(try await r.settings.call(arguments: .init(action: .get, key: "model_chain")).contains("[use models]"))
+        #expect(try await r.settings.call(arguments: .init(action: .get, key: "model")).contains("[use models]"))
         #expect(try await r.settings.call(arguments: .init(action: .search, key: "zzzz")).contains("No setting matches"))
         #expect(r.asked.isEmpty)
     }
@@ -99,11 +97,11 @@ struct SettingsToolTests {
     @Test func nestedKeysAndNumbersGoThroughTheSameRoute() async throws {
         let r = Rig(); defer { r.h.cleanUp() }
         _ = try await r.set("proactive.quiet_hours", "true")
-        _ = try await r.set("endpoint_ms", "1200")
+        _ = try await r.set("fan_out_limit", "12")
         let now = r.control.current
-        #expect(now.proactive.quietHours && now.endpointMs == 1_200)
-        #expect(try await r.set("endpoint_ms", "1200").contains("already 1200"))
-        #expect(r.control.written == ["proactive.quiet_hours", "endpoint_ms"])
+        #expect(now.proactive.quietHours && now.fanOutLimit == 12)
+        #expect(try await r.set("fan_out_limit", "12").contains("already 12"))
+        #expect(r.control.written == ["proactive.quiet_hours", "fan_out_limit"])
     }
 
     @Test func undoWithoutAnIdTakesTheNewestAndAnIdTakesThatOne() async throws {
@@ -120,20 +118,20 @@ struct SettingsToolTests {
 
     @Test func undoLeavesAValueAloneThatChangedAfterwards() async throws {
         let r = Rig(); defer { r.h.cleanUp() }
-        _ = try await r.set("endpoint_ms", "1200")
-        r.control.edit { $0.endpointMs = 700 }
+        _ = try await r.set("fan_out_limit", "12")
+        r.control.edit { $0.fanOutLimit = 20 }
         #expect(try await r.settings.call(arguments: .init(action: .undo)).contains("changed since"))
-        #expect(r.control.current.endpointMs == 700)
+        #expect(r.control.current.fanOutLimit == 20)
     }
 
     @Test func badInputIsRefusedBeforeAnythingChangesOrAsks() async throws {
         let r = Rig(); defer { r.h.cleanUp() }
         #expect(try await r.set("auto_open_on_answer", "maybe").contains("takes on or off"))
-        #expect(try await r.set("endpoint_ms", "99999").contains("from 500 to 2000"))
-        #expect(try await r.set("endpoint_ms", "fast").contains("whole number"))
+        #expect(try await r.set("fan_out_limit", "999").contains("from 1 to 32"))
+        #expect(try await r.set("fan_out_limit", "fast").contains("whole number"))
         #expect(try await r.set("proactive.volume", "loud").contains("takes one of"))
         #expect(try await r.set("no_such_key", "1").contains("No setting is named"))
-        #expect(try await r.settings.call(arguments: .init(action: .set, key: "endpoint_ms")).contains("Give value"))
+        #expect(try await r.settings.call(arguments: .init(action: .set, key: "fan_out_limit")).contains("Give value"))
         #expect(try await r.settings.call(arguments: .init(action: .set, value: "1")).contains("Give key"))
         #expect(r.asked.isEmpty && (r.control.written).isEmpty)
     }
@@ -152,11 +150,11 @@ struct SettingsToolTests {
         for (key, value) in [("app_control", "off"), ("approval_mode", "auto"), ("always_allow", "shell.run"), ("cloud_consent", "openai"), ("sentinel_mode", "off"), ("sensitive_apps", "x"), ("scripts_may_answer_approvals", "on")] {
             #expect(try await r.set(key, value).contains("only the person can change it"), "\(key)")
         }
-        #expect(try await r.set("model_chain", "local").contains("models tool"))
+        #expect(try await r.set("model", "apple").contains("models tool"))
         #expect(try await r.set("disabled_skills", "x").contains("connections tool"))
         #expect(r.asked.isEmpty)
         let now = r.control.current
-        #expect(now.appControl && now.approvalMode == .auto && now.alwaysAllow.isEmpty && now.cloudConsent.isEmpty)
+        #expect(now.appControl && now.approvalMode == .askOnce && now.alwaysAllow.isEmpty && now.cloudConsent.isEmpty)
     }
 
     @Test func aRiskyChangeShowsACardEveryTimeAndAppliesOnlyWhenAllowed() async throws {
@@ -180,7 +178,7 @@ struct SettingsToolTests {
     }
 
     @Test func dataDeletingRetentionAndSafetyLikeSwitchesAsk() async throws {
-        let r = Rig([.allowOnce, .allowOnce, .allowOnce, .allowOnce]); defer { r.h.cleanUp() }
+        let r = Rig([.allowOnce, .allowOnce]); defer { r.h.cleanUp() }
         for (key, value) in [("meetings_retention_days", "3"), ("audit_retention_days", "10"), ("cancel_window", "off"), ("front_context", "off")] { _ = try await r.set(key, value) }
         #expect(r.asked.map(\.key) == ["settings.set#system", "settings.set#system", "settings.set#system"])
     }
@@ -246,15 +244,15 @@ struct SettingsToolTests {
         #expect(control.written == ["custom_instructions"], "the refused change wrote nothing")
     }
 
-    @Test func aModelChainEditIsAppliedAsShownAndRefusedWhenTheChainMovedMeanwhile() async throws {
+    @Test func aModelChangeIsAppliedAsShownAndRefusedWhenTheModelMovedMeanwhile() async throws {
         let h = Harness(journal: true); defer { h.cleanUp() }
         let control = FakeControl(), presenter = Meddling()
         let tool = ModelsTool(gate: presenter.gate(h), control: control, log: SelfUndoLog(launch: "t"))
-        presenter.before = { control.edit { $0.modelChain = ["pcc"] } }
-        let refused = try await tool.call(arguments: .init(action: .add, entry: "anthropic"))
-        #expect(refused.contains("changed after the change was planned") && control.current.modelChain == ["pcc"])
+        presenter.before = { control.edit { $0.model = "pcc" } }
+        let refused = try await tool.call(arguments: .init(action: .set, entry: "anthropic:claude-sonnet-5-5"))
+        #expect(refused.contains("changed after the change was planned") && control.current.model == "pcc")
         presenter.before = {}
-        #expect(try await tool.call(arguments: .init(action: .add, entry: "anthropic")).contains("model_chain: pcc -> pcc, anthropic"))
+        #expect(try await tool.call(arguments: .init(action: .set, entry: "anthropic:claude-sonnet-5-5")).contains("model: pcc -> anthropic:claude-sonnet-5-5"))
     }
 
     @Test func aConnectionSwitchIsAppliedAsShownAndRefusedWhenItFlippedMeanwhile() async throws {
@@ -336,72 +334,62 @@ private extension FakeControl {
 
 @MainActor
 struct ModelsToolTests {
-    @Test func showListsTheChainSlotsAndProvidersWithoutAnyKey() async throws {
+    @Test func showNamesTheSelectedModelAndProvidersWithoutAnyKey() async throws {
         let r = Rig(); defer { r.h.cleanUp() }
-        r.control.edit { $0.modelChain = ["anthropic:claude-sonnet-5-5", "local"]; $0.auxModels = ["fast": "local"]; $0.reasoningEffort = ["anthropic": "low"] }
+        #expect(try await r.models.call(arguments: .init(action: .show)).contains("Selected model: none"))
+        r.control.edit { $0.model = "anthropic:claude-sonnet-5-5"; $0.reasoningEffort = ["anthropic": "low"] }
         let shown = try await r.models.call(arguments: .init(action: .show))
-        #expect(shown.contains("1 anthropic:claude-sonnet-5-5") && shown.contains("2 local") && shown.contains("fast=local"))
-        #expect(shown.contains("anthropic: set up, allowed, model claude-sonnet-5-5, effort low") && shown.contains("openai: not set up, not allowed"))
+        #expect(shown.contains("Selected model: anthropic:claude-sonnet-5-5"))
+        #expect(shown.contains("anthropic: set up, allowed, effort low") && shown.contains("openai: not set up, not allowed"))
         #expect(!shown.lowercased().contains("sk-") && r.asked.isEmpty)
     }
 
-    @Test func changingTheChainShowsACardThenAppliesAndUndoRestoresIt() async throws {
-        let r = Rig([.allowOnce, .allowOnce, .allowOnce, .allowOnce]); defer { r.h.cleanUp() }
-        var added = try await r.models.call(arguments: .init(action: .add, entry: "anthropic:claude-sonnet-5-5", position: 1))
-        #expect(added.contains("model_chain: local -> anthropic:claude-sonnet-5-5, local") && added.contains("[Undo with id s1-t]"))
-        _ = try await r.models.call(arguments: .init(action: .add, entry: "pcc"))
-        _ = try await r.models.call(arguments: .init(action: .move, position: 3, to: 1))
-        #expect(r.control.current.modelChain == ["pcc", "anthropic:claude-sonnet-5-5", "local"])
-        added = try await r.models.call(arguments: .init(action: .set, entry: "auto", position: 2))
-        #expect(r.control.current.modelChain == ["pcc", "auto", "local"])
-        #expect(r.asked.count == 4 && r.asked.allSatisfy { $0.risk == .system && $0.askEveryTime })
+    @Test func changingTheModelShowsACardThenAppliesAndUndoRestoresIt() async throws {
+        let r = Rig([.allowOnce, .allowOnce]); defer { r.h.cleanUp() }
+        let set = try await r.models.call(arguments: .init(action: .set, entry: "anthropic:claude-sonnet-5-5"))
+        #expect(set.contains("model: ") && set.contains("-> anthropic:claude-sonnet-5-5") && set.contains("[Undo with id s1-t]"))
+        _ = try await r.models.call(arguments: .init(action: .set, entry: "pcc"))
+        #expect(r.control.current.model == "pcc")
+        #expect(r.asked.count == 2 && r.asked.allSatisfy { $0.risk == .system && $0.askEveryTime })
         _ = try await r.models.call(arguments: .init(action: .undo))
-        #expect(r.control.current.modelChain == ["pcc", "anthropic:claude-sonnet-5-5", "local"])
+        #expect(r.control.current.model == "anthropic:claude-sonnet-5-5")
+        r.control.edit { $0.model = "pcc" }
         #expect(try await r.models.call(arguments: .init(action: .undo, id: "s1-t")).contains("changed since"))
-        #expect(r.control.current.modelChain == ["pcc", "anthropic:claude-sonnet-5-5", "local"])
+        #expect(r.control.current.model == "pcc")
     }
 
-    @Test func aDeniedChainChangeLeavesTheChainAlone() async throws {
+    @Test func aDeniedModelChangeLeavesTheModelAlone() async throws {
         let r = Rig([.deny]); defer { r.h.cleanUp() }
-        #expect(try await r.models.call(arguments: .init(action: .add, entry: "openai:gpt-5")).contains("Declined"))
-        #expect(r.control.current.modelChain == ["local"])
+        #expect(try await r.models.call(arguments: .init(action: .set, entry: "openai:gpt-5")).contains("Declined"))
+        #expect(r.control.current.model == nil)
     }
 
-    @Test func badChainEditsAreRefusedBeforeAsking() async throws {
+    @Test func aBadModelIsRefusedBeforeAsking() async throws {
         let r = Rig(); defer { r.h.cleanUp() }
-        #expect(try await r.models.call(arguments: .init(action: .add, entry: "gpt-9000")).contains("Use local, pcc, auto"))
-        #expect(try await r.models.call(arguments: .init(action: .add, entry: "local")).contains("already in the chain"))
-        #expect(try await r.models.call(arguments: .init(action: .remove, position: 1)).contains("at least one hop"))
-        #expect(try await r.models.call(arguments: .init(action: .remove, position: 5)).contains("hop number from 1 to 1"))
-        #expect(try await r.models.call(arguments: .init(action: .move, position: 1)).contains("to is a hop number"))
+        #expect(try await r.models.call(arguments: .init(action: .set, entry: "gpt-9000")).contains("Use apple, pcc, or a provider name with its model"))
+        #expect(try await r.models.call(arguments: .init(action: .set, entry: "openai")).contains("Use apple, pcc, or a provider name with its model"))
+        #expect(try await r.models.call(arguments: .init(action: .set)).contains("Give entry"))
         #expect(r.asked.isEmpty && (r.control.written).isEmpty)
     }
 
-    @Test func aHopThatCannotRunIsFlaggedInTheReply() async throws {
+    @Test func aModelWhoseProviderCannotAnswerIsFlaggedInTheReply() async throws {
         let r = Rig([.allowOnce]); defer { r.h.cleanUp() }
-        let said = try await r.models.call(arguments: .init(action: .add, entry: "openai"))
+        let said = try await r.models.call(arguments: .init(action: .set, entry: "openai:gpt-5"))
         #expect(said.contains("openai is not set up"))
     }
 
-    @Test func sideJobSlotsAndProviderModelsAskAndThinkingEffortDoesNot() async throws {
-        let r = Rig([.allowOnce, .allowOnce]); defer { r.h.cleanUp() }
-        _ = try await r.models.call(arguments: .init(action: .aux, value: "local", slot: "vision"))
-        _ = try await r.models.call(arguments: .init(action: .model, provider: "anthropic", value: "claude-opus-5"))
-        #expect(r.asked.count == 2)
+    @Test func thinkingEffortDoesNotAsk() async throws {
+        let r = Rig(); defer { r.h.cleanUp() }
         let effort = try await r.models.call(arguments: .init(action: .effort, provider: "anthropic", value: "high"))
-        #expect(effort.contains("[Undo with id s3-t]") && r.asked.count == 2)
-        let now = r.control.current
-        #expect(now.auxModels == ["vision": "local"] && now.cloudModels == ["anthropic": "claude-opus-5"] && now.reasoningEffort == ["anthropic": "high"])
-        _ = try await r.models.call(arguments: .init(action: .aux, value: "same", slot: "vision"))
+        #expect(effort.contains("[Undo with id s1-t]") && r.asked.isEmpty)
+        #expect(r.control.current.reasoningEffort == ["anthropic": "high"])
         _ = try await r.models.call(arguments: .init(action: .effort, provider: "anthropic", value: "default"))
-        #expect(r.control.current.auxModels.isEmpty && r.control.current.reasoningEffort.isEmpty)
+        #expect(r.control.current.reasoningEffort.isEmpty)
     }
 
-    @Test func unknownSlotsProvidersAndLevelsAreRefused() async throws {
+    @Test func unknownProvidersAndLevelsAreRefused() async throws {
         let r = Rig(); defer { r.h.cleanUp() }
-        #expect(try await r.models.call(arguments: .init(action: .aux, value: "local", slot: "dreams")).contains("fast, vision or voice"))
-        #expect(try await r.models.call(arguments: .init(action: .aux, value: "nowhere", slot: "fast")).contains("Use same, local, pcc"))
-        #expect(try await r.models.call(arguments: .init(action: .model, provider: "acme", value: "x")).contains("provider name from show"))
+        #expect(try await r.models.call(arguments: .init(action: .effort, provider: "acme", value: "low")).contains("provider name from show"))
         #expect(try await r.models.call(arguments: .init(action: .effort, provider: "anthropic", value: "extreme")).contains("Use default, off, low"))
         #expect(try await r.models.call(arguments: .init(action: .effort, provider: "anthropic")).contains("Give value"))
         #expect(r.asked.isEmpty && (r.control.written).isEmpty)

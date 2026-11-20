@@ -84,6 +84,21 @@ final class SessionKeeper: Sendable {
 
         func keep(_ session: LanguageModelSession) { held.withLock { $0 = session } }
 
+        /// Tools loaded after the turn began, which the kept session was not built with.
+        private let loaded = OSAllocatedUnfairLock<[YieldShim]>(initialState: [])
+
+        /// What the model is shown: the leased tools and any loaded since.
+        var listed: [YieldShim] { tools + loaded.withLock { $0 } }
+
+        /// Adds tools the model may call from the next round. The kept session lists the old set, so it is dropped, and nothing is parked at the end: the next turn starts from the tools it was given.
+        func load(_ more: [any Tool]) {
+            let known = Set(listed.map(\.name))
+            let fresh = more.filter { !known.contains($0.name) }
+            guard !fresh.isEmpty else { return }
+            loaded.withLock { $0 += fresh.map { YieldShim(base: $0) } }
+            held.withLock { $0 = nil }
+        }
+
         /// Learns tokens per character from a request of `entries` that the model counted as `tokens`.
         func record(tokens: Int, of entries: [Transcript.Entry]) {
             guard let characters = Self.characters(of: entries) else { return }
@@ -97,7 +112,7 @@ final class SessionKeeper: Sendable {
             return Double(characters + toolCharacters) * density.withLock { $0 } * 1.25 <= Double(limit)
         }
 
-        func end() { keeper.checkIn(key, held.withLock { $0 }, density: density.withLock { $0 }) }
+        func end() { keeper.checkIn(key, loaded.withLock { $0.isEmpty } ? held.withLock { $0 } : nil, density: density.withLock { $0 }) }
 
         private static func characters(of entries: [Transcript.Entry]) -> Int? {
             var total = 0

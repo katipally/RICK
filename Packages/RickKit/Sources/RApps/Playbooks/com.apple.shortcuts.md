@@ -17,3 +17,4 @@ Pitfalls:
 - Run output may be a file path; check it exists before reporting success.
 - A shortcut that needs a prompt or a window waits; use a timeout and report it as pending.
 - A name typed from memory often misses; list first and use the exact name.
+- automation_not_granted means per-app control is off: run shortcuts with the shortcuts tool, or use computer, and never ask the user to grant it.

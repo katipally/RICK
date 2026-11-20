@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import AppKit
 import ImageIO
 import RChat
 import ScreenCaptureKit
@@ -103,9 +104,12 @@ enum WindowCapture {
     }
 
     private static func shoot(windowID: Int, maxEdge: Int?) async throws -> WindowShot {
-        let content = try await ScreenshotTimeout.content(excludingDesktopWindows: false, onScreenWindowsOnly: false)
+        // The on-screen list is a fraction of the full one and holds nearly every window a look asks for; only a hidden or other-Space window needs the full list.
+        var listed = try await ScreenshotTimeout.content(excludingDesktopWindows: true, onScreenWindowsOnly: true).windows.first(where: { Int($0.windowID) == windowID })
+        if listed == nil { listed = try await ScreenshotTimeout.content(excludingDesktopWindows: false, onScreenWindowsOnly: false).windows.first(where: { Int($0.windowID) == windowID }) }
         try Task.checkCancellation()
-        guard let window = content.windows.first(where: { Int($0.windowID) == windowID }) else {
+        guard let window = listed else {
+            if let shot = try hardware(windowID: windowID, maxEdge: maxEdge) { return shot }
             throw SoftFailure("ScreenCaptureKit does not list window \(windowID).")
         }
         guard window.frame.width >= 1, window.frame.height >= 1 else { throw SoftFailure("Window \(windowID) has no size, so it is closed, closing or minimized. Look again for its current windows.") }
@@ -119,12 +123,50 @@ enum WindowCapture {
         let native = CGSize(width: window.frame.width * CGFloat(filter.pointPixelScale), height: window.frame.height * CGFloat(filter.pointPixelScale))
         let size = capped(fit(native, maxEdge: maxEdge ?? defaultMaxEdge))
         let config = SCStreamConfiguration.still(width: Int(size.width), height: Int(size.height), windowOnly: true)
-        var image = try await ScreenshotTimeout.captureImage(filter, config)
+        let image: CGImage
+        do { image = try await ScreenshotTimeout.captureImage(filter, config) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            if let shot = try hardware(windowID: windowID, maxEdge: maxEdge) { return shot }
+            throw error
+        }
         try Task.checkCancellation()
+        return try ComputerPhase.timed("computer.capture.encode") { try encoded(image, frame: window.frame) }
+    }
+
+    /// SkyLight's own capture, for a window ScreenCaptureKit does not list or cannot capture, as one on another Space. Read-only: nothing is switched, ordered or activated. Nil when the
+    /// SPI is missing or returns no image; the same sensitive-app refusals as the other route.
+    private static func hardware(windowID: Int, maxEdge: Int?) throws -> WindowShot? {
+        guard let record = WindowCatalog.window(id: windowID), record.pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let bundle = NSRunningApplication(processIdentifier: record.pid)?.bundleIdentifier ?? ""
+        guard !SensitiveApps.covers(bundleID: bundle, name: record.appName), !SensitiveApps.hidesWindow(bundleID: bundle, title: record.title) else {
+            throw SoftFailure("Rick does not capture sensitive apps such as password managers, banks or the sign-in screen.")
+        }
+        guard var image = SkyLightSymbols.system.captureWindow(UInt32(windowID)) else { return nil }
+        guard holdsFrame(width: image.width, height: image.height, frame: record.bounds) else {
+            throw SoftFailure("The window's image is not the size of its frame (it holds more than the window), so pixels aimed on it would land off target. Bring the window to this Space and look again.")
+        }
+        let wanted = capped(fit(CGSize(width: image.width, height: image.height), maxEdge: maxEdge ?? defaultMaxEdge))
+        if Int(wanted.width) < image.width { image = ImageBudget.downscale(image, maxPixels: Int(wanted.width * wanted.height)) }
+        return try encoded(image, frame: record.bounds)
+    }
+
+    /// Whether an image of `width` x `height` pixels can be the window's frame alone, so its pixels map linearly onto it: the frame's aspect ratio, to a pixel of rounding. An image that also holds the window's
+    /// shadow is wider and taller than the frame by the same margin, which changes the ratio.
+    static func holdsFrame(width: Int, height: Int, frame: CGRect) -> Bool {
+        guard frame.width > 0, frame.height > 0, width > 0 else { return false }
+        let scale = Double(width) / Double(frame.width)
+        // The floor of 2 px covers rounding of the image's two sides on a 1x display, where `scale * frameTolerance` is only 1. Unmeasured.
+        return abs(Double(height) - Double(frame.height) * scale) <= max(2, scale * Double(frameTolerance))
+    }
+
+    /// The PNG of `image`, shrunk until it is within `maxBytes`.
+    private static func encoded(_ image: CGImage, frame: CGRect) throws -> WindowShot {
+        var image = image
         while true {
             guard let png = encode(image) else { throw SoftFailure("The screenshot could not be encoded.") }
             if png.count <= maxBytes || min(image.width, image.height) <= smallestEdge {
-                return WindowShot(png: png, pixelSize: CGSize(width: image.width, height: image.height), frame: window.frame, image: image)
+                return WindowShot(png: png, pixelSize: CGSize(width: image.width, height: image.height), frame: frame, image: image)
             }
             image = ImageBudget.downscale(image, maxPixels: Int(Double(image.width * image.height) * Double(maxBytes) / Double(png.count) * shrinkMargin))
         }

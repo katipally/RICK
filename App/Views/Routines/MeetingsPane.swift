@@ -1,4 +1,5 @@
 import AppKit
+import RComputer
 import RHome
 import RMeetings
 import SwiftUI
@@ -65,7 +66,7 @@ private struct MeetingSettingsView: View {
                 SettingsRow("Accessibility", footnote: "Lets Rick see call windows open and close. Without it, Rick relies on the microphone and your calendar to spot a meeting.") {
                     switch accessibilityAllowed {
                     case true: StatusLabel(text: "Allowed", tone: .success)
-                    case false: Button("Allow") { Task { await SystemAccess.accessibility.request(); NSWorkspace.shared.open(SystemAccess.accessibility.settings) } }
+                    case false: Button("Allow") { ComputerPermissions.requestAccessibility(); NSWorkspace.shared.open(ComputerPermissions.accessibilitySettings) }
                     case nil: StatusLabel(text: "Checking", tone: .neutral)
                     }
                 }
@@ -82,7 +83,7 @@ private struct MeetingSettingsView: View {
             guard !hidden else { return }
             // The system announces a change to Accessibility, which is the one status here that can change without Rick doing it.
             await ChangeFeed.follow([Self.accessibilityChanged], in: DistributedNotificationCenter.default()) {
-                accessibilityAllowed = await Task.detached { SystemAccess.accessibility.status == .allowed }.value
+                accessibilityAllowed = await ComputerPermissions.refreshed().accessibility
             }
         }
     }

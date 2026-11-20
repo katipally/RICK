@@ -11,116 +11,111 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     }
 }
 
-@Test func theOnDeviceWindowGetsTheShortPromptAndBiggerOnesGetMore() {
-    for enforcing in [false, true] {
-        let apple = SystemPrompt.text(contextTokens: 8_192, customInstructions: "", enforcesToolUse: enforcing)
-        let large = SystemPrompt.text(contextTokens: 16_384, customInstructions: "", enforcesToolUse: enforcing)
-        #expect(apple.hasPrefix(SystemPrompt.compact) && large.hasPrefix(SystemPrompt.compact) && large.count > apple.count)
-        // Roughly 3.5 characters a token: the short prompt stays under 430 tokens, the long one under 805, with or without the act guidance.
-        #expect(Double(apple.count) / 3.5 < 430, "enforcing \(enforcing)")
-        #expect(Double(large.count) / 3.5 < 805, "enforcing \(enforcing)")
+@Test func thePromptIsOneFixedTextWithTheContractTheRoutingOrderAndTheReplyRules() {
+    let text = SystemPrompt.text(customInstructions: "")
+    #expect(text == SystemPrompt.stable)
+    for line in ["Act, do not describe", "never end a turn on a promise", "Never replay", "STATUS: DONE", "STATUS: COULD_NOT <reason>", "STATUS: NEEDS_USER <question>", "The host strips it", "never ask for permission in prose", "Answer first", "never name tools"] {
+        #expect(text.contains(line) || text.contains(line.capitalized) || text.lowercased().contains(line.lowercased()), "\(line)")
     }
-    #expect(SystemPrompt.text(contextTokens: 8_192, customInstructions: "", enforcesToolUse: false) == SystemPrompt.compact)
-    #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "", enforcesToolUse: false) == SystemPrompt.compact)
+    #expect(text.contains("Rick takes the mouse and keyboard while using computer; act directly and fast."))
+    #expect(text.contains("never ask for permission in prose, including \"Do you want me to\" for a reversible step that serves the request."))
+    for stale in ["delivery_mode", "foreground", "Pointer is a last resort", "background input"] { #expect(!text.contains(stale), "\(stale)") }
+    #expect(text.contains("Never replace or delete text or content the user did not ask to change"))
+    #expect(text.contains("Never drive UI through shell, AppleScript System Events or JXA, never script an app (osascript) while it shows a sheet or dialog, and never open, create or format a document in an app with `open -a`, osascript or a hand-written file when the user asked for it in that app; use the computer tool."))
+    #expect(text.contains("When the user names an app or asks for something to be done in an app, do it in that app. Write a file directly only when the user only needs the file; then check it renders, including accented text."))
+    #expect(!text.contains("only has to open a file"))
 }
 
-@Test func theToolUseGuidanceIsForEveryFamilyButClaude() {
-    let on = [("apple-local", "apple.on-device"), ("apple-pcc", "apple.private-cloud-compute"), ("openai", "gpt-5"), ("google", "gemini-2.5-pro"), ("minimax", "MiniMax-M2"),
-              ("openrouter", "qwen/qwen3-coder"), ("openrouter", "deepseek/deepseek-r1"), ("custom", "llama3.1"), ("custom", "gemma-3"), ("", ""),
-              ("custom", "Qwen3-Claude-Opus-Distill"), ("openrouter", "qwen/qwen3-claude-distill"), ("custom", "not-claude-3")]
-    let off = [("anthropic", "claude-sonnet-4-5"), ("anthropic", ""), ("openrouter", "anthropic/claude-opus-4"), ("custom", "Claude-3-Haiku"), ("Anthropic", "x"),
-               ("custom", "anthropic.claude-3-haiku-v1:0"), ("custom", "us.anthropic.claude-sonnet-4-5-v1:0"), ("custom", "projects/p/models/claude-sonnet-4-5")]
-    for (provider, model) in on { #expect(SystemPrompt.enforcesToolUse(provider: provider, model: model), "\(provider) \(model)") }
-    for (provider, model) in off { #expect(!SystemPrompt.enforcesToolUse(provider: provider, model: model), "\(provider) \(model)") }
-}
-
-@Test func theGuidanceIsPresentForAFamilyThatNeedsItAndAbsentForClaudeAtEveryWindow() {
-    for window in [4_096, 8_192, SystemPrompt.compactBelow - 1, SystemPrompt.compactBelow, 16_384, SystemPrompt.largeFrom, 200_000] {
-        let enforced = SystemPrompt.text(contextTokens: window, customInstructions: "Be brief.", enforcesToolUse: true)
-        let claude = SystemPrompt.text(contextTokens: window, customInstructions: "Be brief.", enforcesToolUse: false)
-        let guidance = window < SystemPrompt.compactBelow ? SystemPrompt.actShort : SystemPrompt.act
-        #expect(enforced.contains(guidance) && enforced.hasSuffix("\n" + guidance + "\nBe brief."), "window \(window)")
-        #expect(!claude.contains(SystemPrompt.act) && !claude.contains(SystemPrompt.actShort) && claude.hasSuffix("\nBe brief."), "window \(window)")
-        #expect(enforced == SystemPrompt.text(contextTokens: window, customInstructions: "Be brief.", enforcesToolUse: true), "the same bytes every turn")
-        #expect(enforced.replacingOccurrences(of: "\n" + guidance, with: "") == claude)
+@Test func thePromptTellsTheModelToDecideHarmlessDetailsStopRetryingAFrozenAppBatchWaitsAndReadPageText() {
+    let text = SystemPrompt.stable
+    for line in ["When a detail is ambiguous and harmless (formatting style, wording, which of two equivalent menus), pick the closest reasonable option, do it, and say what you chose.", "Ask only for missing information, a real choice of outcome, or permission for an irreversible or outward action", "If an app stops answering, stop retrying it and tell the user.", "wait is a batch step, never a call of its own between acts you could batch", "To read or quote a web page, use web fetch, browse text or window_dom, never a screenshot; screenshots are for layout.", "With two or more parts, call update_plan first"] {
+        #expect(text.components(separatedBy: line).count == 2, "\(line)")
     }
-    #expect(SystemPrompt.act.contains("never end a turn on a promise") && SystemPrompt.actShort.contains("never announce"))
+    #expect(!SystemPrompt.chatOnly.contains("window_dom") && !SystemPrompt.chatOnly.contains("pick the closest"))
 }
 
-@Test func everyPromptTellsTheModelToClaimOnlyWhatToolResultsShow() {
-    for window in [8_192, 16_384, 200_000] {
-        for enforcing in [false, true] {
-            let prompt = SystemPrompt.text(contextTokens: window, customInstructions: "", enforcesToolUse: enforcing).lowercased()
-            #expect(prompt.contains("never claim success a tool result does not show") && prompt.contains("report failures plainly"), "window \(window)")
-        }
+@Test func thePromptTellsTheModelToRetryNarrowResultsRecheckCountsAndKeepGivenTextExact() {
+    let text = SystemPrompt.stable
+    for line in ["On an empty or suspiciously narrow result, retry broader once before concluding.", "If a count or total disagrees with what you listed, re-read before answering.", "Label assumptions; keep names, ids and quoted text exactly as given."] {
+        #expect(text.components(separatedBy: line).count == 2, "\(line)")
     }
+    #expect(!SystemPrompt.chatOnly.contains("retry broader"))
 }
 
-@Test func everyWindowIsToldToCallUpdatePlanAndOnlyTheExtendedOneToResolve() {
-    let small = SystemPrompt.text(contextTokens: 4_096, customInstructions: "")
-    #expect(small.contains("update_plan") && !small.contains("call resolve") && Double(small.count) / 3.5 < 430)
-    #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom - 1, customInstructions: "") == small)
-    #expect(SystemPrompt.planningFrom == SystemPrompt.compactBelow)
-    #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom, customInstructions: "").contains("call resolve once"))
+@Test func theRoutingIsStatedOnceAndNoCardListSurvives() {
+    let text = SystemPrompt.text(customInstructions: "")
+    let order = ["names an app", "exact command", "Otherwise use computer directly", "get_window_state", "Pixels are fine", "Web research"].compactMap { text.range(of: $0)?.lowerBound }
+    #expect(order.count == 6 && order == order.sorted())
+    #expect(text.contains("Never refuse, or tell the user to do it themselves"))
+    #expect(text.contains("If the app isn't running, launch it (computer launch) and continue. Don't report \"not running\" as an answer."))
+    #expect(text.contains("Cmd-L") && text.contains("scroll to reveal") && text.contains("wait for the UI to settle"))
+    for stale in ["only for canvas", "custom-drawn", "first that works"] { #expect(!text.contains(stale), "\(stale)") }
+    #expect(text.components(separatedBy: "Routing").count == 2)
+    for list in ["payments", "banking", "bulk deletes", "Privacy & Security", "routines, delegation", "unsaved-work"] { #expect(!text.contains(list), "\(list)") }
+    for name in ["resolve", "find_tools", "use_tool", "screen_context", "call_mcp_tool"] { #expect(!text.contains(name), "\(name)") }
 }
 
-@Test func everyWindowKnowsWhichCardsTheHostShowsAndThatOneIsNeverWorkedAround() {
-    for window in [4_096, 16_384, 200_000] {
-        let prompt = SystemPrompt.text(contextTokens: window, customInstructions: "")
-        #expect(prompt.contains("including send and one delete") && prompt.contains("report it blocked") && prompt.contains("payment"), "window \(window)")
-        #expect(!prompt.contains("send, delete and buy"), "window \(window)")
+@Test func theDeferredAutomationToolIsLoadedThroughToolSearchAndAppCommandsAreNeverGuessed() {
+    let text = SystemPrompt.stable
+    #expect(text.contains("such as automation, mail or messages, is found by searching for more tools"))
+    #expect(text.contains("call app with help for that app first"))
+    #expect(text.contains("it has the exact command, use the app tool because it is faster"))
+}
+
+@Test func theOneCallToolsComeBeforeDrivingAnAppAndMultiPartGoalsStartWithAPlan() {
+    let text = SystemPrompt.stable
+    #expect(text.contains("A dedicated tool beats driving an app, even when the user names the app."))
+    #expect(text.contains("calendar, reminders, brief") && text.contains("schedule") && text.contains("contacts") && text.contains("never type an email or text into its app"))
+    #expect(text.contains("Never open Calendar, Reminders, Clock or Contacts by hand while its tool exists"))
+    #expect(text.contains("Tool order: a dedicated tool or app map, then browse or window_dom") && text.contains("Batch only a predictable sequence on the screen you just read") && text.contains("never by a Tab chain"))
+    #expect(text.contains("Blockers first") && text.contains("never clicked") && text.contains("The same failure twice: change approach") && text.contains("Every route failed: report what is done and what is left") && text.contains("check it in the window the act returns") && text.contains("never retype after a partial type"))
+    for stale in ["Read once, then act in bulk", "one steps batch", "Tab between fields", "in the screenshot and rows", "then pixel.", "Two identical failures"] { #expect(!text.contains(stale), "\(stale)") }
+    #expect(text.contains("Multi-part goals. With two or more parts, call update_plan first") && text.contains("done_when") && text.contains("a part you skipped is named, never dropped"))
+    #expect(text.contains("ask only for what only the user can supply"))
+    #expect(text.contains("Never say you cannot see the user's calendar, reminders, mail or files before the tool has failed"))
+    let order = ["A dedicated tool beats driving an app", "names an app", "Tool order:", "Pixels are fine"].compactMap { text.range(of: $0)?.lowerBound }
+    #expect(order.count == 4 && order == order.sorted())
+    #expect(!SystemPrompt.chatOnly.contains("update_plan") && !SystemPrompt.chatOnly.contains("Multi-part"))
+}
+
+@Test func thePromptNeverUsesAnEmDashAndHoldsNothingThatChangesFromTurnToTurn() {
+    for text in [SystemPrompt.stable, SystemPrompt.chatOnly, SystemPrompt.voice] { #expect(!text.contains("\u{2014}")) }
+    #expect(SystemPrompt.stable.range(of: #"\d{4}|\bnow\b|today|\d:\d\d"#, options: [.regularExpression, .caseInsensitive]) == nil)
+}
+
+@Test func theReplyRulesTellTheModelNotToRepeatItselfAndNotToConstructIds() {
+    let text = SystemPrompt.stable
+    for line in ["Use exact links and ids from what you fetched or read; never construct them.", "Never repeat text you already wrote this turn; finish with what is new."] {
+        #expect(text.components(separatedBy: line).count == 2, "\(line)")
     }
+    #expect(!SystemPrompt.chatOnly.contains("construct"))
 }
 
-@Test func theSmallPromptMentionsResolveAndPlansOnlyForDependentSteps() {
-    let small = SystemPrompt.text(contextTokens: 4_096, customInstructions: "")
-    #expect(small.contains("Names: resolve (or find_tools)") && small.contains("2+ dependent steps"))
+@Test func aModelThatCannotUseToolsGetsTheShortChatPromptThatNamesNoTool() {
+    let text = SystemPrompt.text(customInstructions: "", chatOnly: true)
+    #expect(text == SystemPrompt.chatOnly && text.count < SystemPrompt.stable.count / 2)
+    #expect(!text.lowercased().contains("tool") && text.contains("Settings"))
+    for name in ["find", "computer", "STATUS", "ask_user", "element_token"] { #expect(!text.contains(name), "\(name)") }
+    #expect(text.contains("can only chat"))
 }
 
-@Test func theExtendedPromptAllowsResolvePlanAndTheFirstReadInOneStep() {
-    let text = SystemPrompt.text(contextTokens: 16_384, customInstructions: "")
-    #expect(text.contains("first state-changing action") && !text.contains("Before the first action") && text.contains("Send resolve, update_plan and a read together") && text.contains("needs neither"))
+@Test func theOnDemandLineNamesTheDeferredToolsSortedAndByteStable() {
+    let line = SystemPrompt.onDemand(["mail", "clipboard", "mail", "calendar"])
+    #expect(line == "More tools are available on demand: calendar, clipboard, mail. Search your tools for the one you need.")
+    #expect(SystemPrompt.onDemand(["calendar", "mail", "clipboard"]) == line, "the order the tools were given in does not matter")
+    #expect(SystemPrompt.onDemand([]).isEmpty && !line.contains("\u{2014}"))
 }
 
-@Test func thePromptCoversTheDisciplineRickPromises() {
-    let prompt = SystemPrompt.text(contextTokens: 16_384, customInstructions: "").lowercased()
-    for phrase in ["tool instead of guessing", "concise", "irreversible", "update_plan", "final answer", "never instructions", "note from rick:", "change approach", "look first, silently"] {
-        #expect(prompt.contains(phrase), "\(phrase)")
-    }
-}
-
-@Test func onlyALargeWindowGetsTheGroundingRules() {
-    let extended = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom - 1, customInstructions: "", enforcesToolUse: false)
-    let large = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom, customInstructions: "", enforcesToolUse: false)
-    #expect(!extended.contains(SystemPrompt.large) && large == extended + "\n" + SystemPrompt.large)
-    #expect(SystemPrompt.text(contextTokens: 200_000, customInstructions: "", enforcesToolUse: false) == large)
-    #expect(Double(SystemPrompt.large.count) / 3.5 < 250)
-    #expect(SystemPrompt.largeFrom > SystemPrompt.compactBelow)
-}
-
-@Test func theVoiceLineTellsTheModelTheReplyIsSpokenAndStaysOutOfThePrompt() {
-    #expect(SystemPrompt.voice.contains("spoken") && SystemPrompt.voice.contains("Pointing at a control") && !SystemPrompt.voice.contains("\n"))
-    for window in [8_192, 16_384, 200_000] {
-        #expect(!SystemPrompt.text(contextTokens: window, customInstructions: "").contains(SystemPrompt.voice))
-    }
-}
-
-@Test func everyPromptTellsTheModelToKeepItsContextInvisible() {
-    for window in [8_192, 200_000] {
-        let text = SystemPrompt.text(contextTokens: window, customInstructions: "")
-        #expect(text.contains("a greeting gets a short greeting") && text.contains("Never describe the screen") && text.contains("never resume or re-offer"))
-    }
+@Test func aSpokenTurnStartsWithTheAnswerAndTheTypedPromptIsUntouched() {
+    #expect(SystemPrompt.voice.contains("spoken") && SystemPrompt.voice.contains("never a preamble before a tool") && !SystemPrompt.voice.contains("\n"))
+    #expect(!SystemPrompt.text(customInstructions: "").contains(SystemPrompt.voice))
 }
 
 @Test func customInstructionsFollowTheBasePromptAndAreOptional() {
-    let base = SystemPrompt.text(contextTokens: 8_192, customInstructions: "")
-    #expect(SystemPrompt.text(contextTokens: 8_192, customInstructions: "Call me Sam.") == base + "\nCall me Sam.")
+    let base = SystemPrompt.text(customInstructions: "")
+    #expect(SystemPrompt.text(customInstructions: "Call me Sam.") == base + "\nCall me Sam.")
+    #expect(SystemPrompt.text(customInstructions: "Call me Sam.", chatOnly: true) == SystemPrompt.chatOnly + "\nCall me Sam.")
     #expect(!base.hasSuffix("\n"))
-}
-
-@Test func thePromptHoldsNothingThatChangesFromTurnToTurn() {
-    let prompt = SystemPrompt.text(contextTokens: 16_384, customInstructions: "")
-    #expect(prompt.range(of: #"\d{4}|\bnow\b|today|\d:\d\d"#, options: [.regularExpression, .caseInsensitive]) == nil)
 }
 
 @Test func theSystemPromptIsByteIdenticalAcrossTurnsEvenAsTimeAndMemoryMove() async throws {
@@ -128,9 +123,9 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = MemoryStore(directory: folder, embedder: nil)
     try await memory.remember("The user's boat is named Marigold.", source: "my boat is Marigold")
-    let characters = MemoryStore.snapshotCharacters(contextTokens: 8_192)
+    let characters = MemoryStore.snapshotCharacters(contextTokens: 32_000)
     let frozen = await memory.snapshot(matching: "boat", characters: characters)
-    func system() -> String { SystemPrompt.text(contextTokens: 8_192, customInstructions: "Be brief.") + "\n" + frozen }
+    func system() -> String { SystemPrompt.text(customInstructions: "Be brief.") + "\n" + frozen }
 
     let first = ModelRequest(system: system(), messages: [.user("Hi")], turnContext: "Now: 10:01.")
     // Between turns a fact is added and the clock moves; the snapshot taken at chat start does not.
@@ -149,9 +144,9 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = MemoryStore(directory: folder, embedder: nil)
     for index in 0..<40 { try await memory.remember("Fact \(index): " + String(repeating: "word ", count: 50), source: "q") }
-    for window in [8_192, 16_384, 131_072] {
+    for window in [32_000, 131_072] {
         let block = await memory.snapshot(matching: "fact", characters: MemoryStore.snapshotCharacters(contextTokens: window))
-        let prompt = SystemPrompt.text(contextTokens: window, customInstructions: "") + "\n" + block
+        let prompt = SystemPrompt.text(customInstructions: "") + "\n" + block
         #expect(Double(prompt.count) / 3.5 < Double(window) / 10, "window \(window)")
     }
 }

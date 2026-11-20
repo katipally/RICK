@@ -3,6 +3,7 @@ import Foundation
 import RChat
 import REngine
 import RHome
+import RModels
 import RStore
 import XCTest
 
@@ -112,7 +113,7 @@ final class ComposerSegmentTests: XCTestCase {
         XCTAssertEqual(chat.input, "des cribe  it")
         chat.appendText("!")
         XCTAssertTrue(chat.input.hasSuffix("it!"))
-        XCTAssertTrue(chat.canSend)
+        XCTAssertTrue(chat.hasDraft, "text and chips together are a sendable draft")
         chat.input = ""
         XCTAssertTrue(chat.hasDraft, "chips are still a draft")
         chat.draft = []
@@ -150,6 +151,7 @@ final class ComposerSegmentTests: XCTestCase {
     func testAFailedSendBringsBackTheWholeDraftChipsIncluded() async throws {
         let (chat, root, database) = try makeChat()
         defer { try? FileManager.default.removeItem(at: root) }
+        try chat.core.setModel(.apple)
         try XCTSkipUnless(chat.core.canChat, "A model is needed for the send to start.")
         try await database.writer.write { try $0.execute(sql: "DROP TABLE message; DROP TABLE segment") }
         let draft: [ComposerSegment] = [.text("compare "), .attachment(picture), .text(" with "), .mention(slack), .text(" now")]

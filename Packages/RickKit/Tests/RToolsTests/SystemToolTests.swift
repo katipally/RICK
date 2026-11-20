@@ -42,9 +42,9 @@ private final class FakeTimers: Scheduling, @unchecked Sendable {
 
 @MainActor
 struct SystemToolTests {
-    private func tool(_ h: Harness, _ controls: FakeControls = FakeControls(), timers: (any Scheduling)? = nil, readOnly: Bool = false) -> SystemTool {
+    private func tool(_ h: Harness, _ controls: FakeControls = FakeControls(), timers: (any Scheduling)? = nil, readOnly: Bool = false, granted: Bool = true) -> SystemTool {
         let gate = ToolGate(approver: h.approver, trace: h.trace, results: ResultBudget(contextTokens: 16_384), readOnly: readOnly, undo: h.undo)
-        return SystemTool(gate: gate, controls: controls, process: h.process, scheduler: timers, calendar: h.system.calendar, now: h.system.now)
+        return SystemTool(gate: gate, controls: controls, process: h.process, scheduler: timers, calendar: h.system.calendar, now: h.system.now, granted: { _ in granted })
     }
 
     @Test func volumeIsClampedToZeroAndOneHundredAndNeverAsks() async throws {
@@ -166,6 +166,14 @@ struct SystemToolTests {
         #expect(try await system.call(arguments: .init(action: .media_next)).contains("not allowed"))
     }
 
+    @Test func darkModeWithoutASystemEventsGrantReturnsNotGrantedAndSendsNothing() async throws {
+        let h = Harness(journal: true)
+        defer { h.cleanUp() }
+        let result = try await tool(h, granted: false).call(arguments: .init(action: .toggle_dark_mode))
+        #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of System Events is off") && result.contains("computer tool on System Settings, Appearance"))
+        #expect(h.process.specs.isEmpty)
+    }
+
     @Test func darkModeUsesSystemEventsAndExplainsADeniedAutomation() async throws {
         let h = Harness(journal: true)
         defer { h.cleanUp() }
@@ -176,7 +184,7 @@ struct SystemToolTests {
         _ = try await system.call(arguments: .init(action: .toggle_dark_mode))
         #expect(h.process.specs.last?.arguments.contains { $0.contains("set dark mode to not dark mode") } == true)
         h.process.reply { _ in ProcessResult(status: 1, output: "execution error: Not authorized (-1743)") }
-        #expect(try await system.call(arguments: .init(action: .light_mode)).contains("Privacy & Security > Automation"))
+        #expect(try await system.call(arguments: .init(action: .light_mode)).contains("Per-app control of System Events is off"))
     }
 
     @Test func focusRunsTheUsersShortcutOrExplainsHowToMakeOne() async throws {
@@ -196,7 +204,7 @@ struct SystemToolTests {
         defer { h.cleanUp() }
         #expect(try await tool(h).call(arguments: .init(action: .sleep_display)) == "Display asleep.")
         #expect(h.process.specs.last?.executable == "/usr/bin/pmset")
-        #expect(ToolDeferral.priority.firstIndex(of: "system")! < ToolDeferral.priority.firstIndex(of: "web")!)
+        #expect(ToolDeferral.priority.firstIndex(of: "system")! < ToolDeferral.priority.firstIndex(of: "mail")!)
         #expect(h.tools.contains { $0.name == "system" })
     }
 }

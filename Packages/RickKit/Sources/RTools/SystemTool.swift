@@ -18,7 +18,7 @@ import RChat
 /// Siri-style Mac controls in one call. Each is reversible, so it runs without a card; a read-only turn still refuses every change.
 public struct SystemTool: Tool, ReadOnlyCall {
     public let name = "system"
-    public let description = "Mac controls: volume, mute, brightness, dark mode, media, Do Not Disturb, timers, lock. Prefer over computer or shortcuts."
+    public let description = "Mac controls: volume, mute, brightness, dark mode, media, Do Not Disturb, timers, lock, display sleep. Dark mode returns effect automation_not_granted when per-app control is off: change Appearance in System Settings with computer. Prefer over computer or shortcuts."
     static let volumeStep = 10
     /// Brightness keys move a sixteenth of the range each, so a few presses make a visible change.
     static let brightnessPresses = 4
@@ -30,6 +30,7 @@ public struct SystemTool: Tool, ReadOnlyCall {
     let scheduler: (any Scheduling)?
     let calendar: Calendar
     let now: @Sendable () -> Date
+    var granted: @Sendable (String) -> Bool = AutomationConsent.isGranted
 
     public func isReadOnly(_ a: SystemArguments) -> Bool { Self.reads.contains(a.action) }
 
@@ -109,6 +110,7 @@ public struct SystemTool: Tool, ReadOnlyCall {
 
     /// `value` is an AppleScript boolean expression for dark mode.
     private func appearance(_ value: String) async throws -> String {
+        guard granted("com.apple.systemevents") else { return AutomationConsent.notGrantedReply("System Events", use: "System Settings, Appearance") }
         let on = try await script.run("tell application \"System Events\"\ntell appearance preferences\nset dark mode to \(value)\nreturn dark mode\nend tell\nend tell", [], app: "System Events")
         return "Dark mode is \(on == "true" ? "on" : "off")."
     }

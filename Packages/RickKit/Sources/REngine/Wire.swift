@@ -18,7 +18,7 @@ public struct RunOptions: Codable, Sendable, Equatable {
     public var unattended: Bool
     /// Limits for this task, or nil for the defaults.
     public var budget: TurnBudget?
-    /// A `--model` value such as `anthropic:claude-opus-5-5`, or nil for the route chosen in Settings.
+    /// A `--model` value such as `anthropic:claude-opus-5-5`, or nil for the model selected in Settings.
     public var model: String?
     /// `claude` or `codex`: the task is that CLI's whole loop instead of Rick's own model.
     public var agent: String?
@@ -129,7 +129,7 @@ public struct DoctorCheck: Codable, Sendable, Equatable {
 
 public struct EngineInfo: Codable, Sendable, Equatable {
     public var pid: Int32, version: String, startedAt: Date, running: Int
-    /// How clients are vetted, for example `team ABCDE12345` or `unsigned build: every client is refused`.
+    /// How clients are vetted, for example `team ABCDE12345` or `unsigned or ad-hoc build: every client is refused. ...`.
     public var peers: String
     public init(pid: Int32, version: String, startedAt: Date, running: Int, peers: String) {
         self.pid = pid; self.version = version; self.startedAt = startedAt; self.running = running; self.peers = peers

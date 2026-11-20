@@ -114,6 +114,58 @@ struct FilesTests {
         #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].inWorkspace == false)
     }
 
+    @Test func patchReplacesTheOneMatchAndTheJournalRestoresTheFile() async throws {
+        let h = Harness(journal: true)
+        defer { h.cleanUp() }
+        let file = try make(h, "Rick/p.txt", "alpha\nbeta\ngamma\n")
+        let tool = h.filesTool
+        _ = try await tool.call(arguments: .init(action: .read, path: "~/Rick/p.txt"))
+        let result = try await tool.call(arguments: .init(action: .patch, path: "~/Rick/p.txt", old_text: "beta", new_text: "BETA"))
+        #expect(result.hasPrefix("Patched ") && h.presenter.asked.isEmpty)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "alpha\nBETA\ngamma\n")
+        let second = try await tool.call(arguments: .init(action: .patch, path: "~/Rick/p.txt", old_text: "gamma", new_text: "GAMMA"))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "alpha\nBETA\nGAMMA\n", "a patch after Rick's own patch is not a stale file")
+        let id = try #require(second.split(separator: " ").last.map { String($0.dropLast()) })
+        try await h.undo!.undo(id, using: h.system)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "alpha\nBETA\ngamma\n")
+    }
+
+    @Test func patchIgnoresSpacingAndLineEndingsButStillNeedsOneMatch() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let file = try make(h, "Rick/code.txt", "if x {\r\n\treturn  1\r\n}\nif y {\n\treturn 2\n}\n")
+        let result = try await h.filesTool.call(arguments: .init(action: .patch, path: "~/Rick/code.txt", old_text: "if x {\n    return 1\n}", new_text: "if x { return 0 }"))
+        #expect(result.hasPrefix("Patched "))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "if x { return 0 }\nif y {\n\treturn 2\n}\n")
+        let gone = try await h.filesTool.call(arguments: .init(action: .patch, path: "~/Rick/code.txt", old_text: "if  { return  }", new_text: "x"))
+        #expect(gone.contains("not found"))
+    }
+
+    @Test func patchRefusesZeroOrManyMatchesAndWritesNothing() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let file = try make(h, "Rick/m.txt", "a\nb\na\n")
+        let many = try await h.filesTool.call(arguments: .init(action: .patch, path: "~/Rick/m.txt", old_text: "a", new_text: "z"))
+        #expect(many.contains("more than one place"))
+        let none = try await h.filesTool.call(arguments: .init(action: .patch, path: "~/Rick/m.txt", old_text: "missing", new_text: "z"))
+        #expect(none.contains("not found"))
+        let empty = try await h.filesTool.call(arguments: .init(action: .patch, path: "~/Rick/m.txt", new_text: "z"))
+        #expect(empty.contains("old_text"))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "a\nb\na\n")
+    }
+
+    @Test func patchRefusesAFileThatChangedSinceItWasRead() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let file = try make(h, "Rick/s.txt", "one two")
+        let tool = h.filesTool
+        _ = try await tool.call(arguments: .init(action: .read, path: "~/Rick/s.txt"))
+        try Data("one two three".utf8).write(to: file)
+        let result = try await tool.call(arguments: .init(action: .patch, path: "~/Rick/s.txt", old_text: "two", new_text: "2"))
+        #expect(result.contains("changed since you read it"))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "one two three")
+    }
+
     @Test func writeValidatesBeforeAsking() async throws {
         let h = Harness()
         defer { h.cleanUp() }

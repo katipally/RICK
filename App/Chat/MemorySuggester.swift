@@ -19,8 +19,8 @@ private struct CorrectionVerdict {
 }
 
 /// After a reply, looks at the lasting facts the person stated about themselves. It reads only the person's own typed or spoken words, never a reply, a tool result or the screen,
-/// and only Apple's model on this Mac (or patterns, when that model is not ready). A low-stakes fact is saved on its own when "Learn automatically" is on, and announced with Undo; any other waits for the person to say Yes.
-/// A message that corrects Rick is also read by the Helpers model, when the person chose one, and kept as a lesson.
+/// and only the selected model (or patterns, when none can answer). A low-stakes fact is saved on its own when "Learn automatically" is on, and announced with Undo; any other waits for the person to say Yes.
+/// A message that corrects Rick is also read by that model and kept as a lesson.
 @MainActor @Observable
 final class MemorySuggester {
     private(set) var suggestions: [MemorySuggestion] = []
@@ -84,13 +84,9 @@ final class MemorySuggester {
         announce(saved)
     }
 
-    /// Keeps a rule from a correction. Needs a Helpers model the person picked: with "Same as chat" there is none, and nothing is read.
+    /// Keeps a rule from a correction. Needs a selected model: with none, nothing is read.
     private func learnLesson(from words: String) async {
-        guard Self.canSpendPower else { return }
-        let local = core.deferredModel()
-        guard let backend = await core.helpers(local: local.backend, localSeesImages: local.seesImages, choice: nil)(false) else { return }
-        let onDevice = backend.provider == nil
-        guard !onDevice || (AppleSystemModel.status.isAvailable && !FoundationChatModel.isRunning && OnDeviceGate.shared.isOpen) else { return }
+        guard Self.canSpendPower, let backend = await SideModel.backend() else { return }
         do {
             let session = LanguageModelSession(model: backend.model, instructions: Self.correctionInstructions)
             let verdict = try await session.respond(to: words, generating: CorrectionVerdict.self, options: backend.options(maximumResponseTokens: 160)).content
@@ -98,7 +94,7 @@ final class MemorySuggester {
                   !MemorySuggestions.isKnown(lesson.lesson, among: await core.lessons.facts()) else { return }
             announce([Learned(fact: try await core.lessons.remember(lesson.lesson, source: lesson.source, origin: "chat"), isLesson: true)])
         } catch {
-            if onDevice { OnDeviceGate.shared.failed(error) }
+            SideModel.failed(error, on: backend)
             RickLog.info("Could not learn from a correction: \(error.localizedDescription)")
         }
     }
@@ -165,11 +161,11 @@ final class MemorySuggester {
         return !system.isLowPowerModeEnabled && system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
 
-    /// Nil when Apple's model cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
+    /// Nil when no model is selected or it cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
     private static func extract(from words: String) async -> [String]? {
-        guard canSpendPower, AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return nil }
-        let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
-        do { return try await session.respond(to: words, generating: StatedFacts.self, options: GenerationOptions(maximumResponseTokens: 200)).content.facts }
-        catch { OnDeviceGate.shared.failed(error); return nil }
+        guard canSpendPower, let backend = await SideModel.backend() else { return nil }
+        let session = LanguageModelSession(model: backend.model, instructions: instructions)
+        do { return try await session.respond(to: words, generating: StatedFacts.self, options: backend.options(maximumResponseTokens: 200)).content.facts }
+        catch { SideModel.failed(error, on: backend); return nil }
     }
 }

@@ -222,7 +222,7 @@ private struct PrivacySettingsView: View {
         LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
             approvals
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                SystemAccessSection(title: "System access")
+                SystemAccessSection(title: "System access", includesSpeedUp: true)
                 Text("Rick never types into password fields. Unless you let Rick act freely until you quit, it asks before anything that looks destructive and before sensitive apps. Stop ends a task, and Command–Escape stops everything.")
                     .settingsFootnote()
                 SettingsToggle("Let Rick control apps",
@@ -425,12 +425,16 @@ private struct VoiceSettingsView: View {
             }
             SettingsSection("Talk") {
                 SettingsToggle("Push to talk",
-                               footnote: "Turns on talking to Rick and hearing it back, including tap to talk, hands free and spoken replies. To talk, hold \(core.voiceKey.label) alone for a moment, speak, then let go to send. Esc cancels, and pressing any other key during the hold abandons it. Dictation runs on this Mac.",
+                               footnote: "Turns on talking to Rick and hearing spoken replies. To talk, hold \(core.voiceKey.label) alone for a moment, speak, then let go to send. Esc cancels, and pressing any other key during the hold abandons it. Dictation runs on this Mac.",
                                isOn: Binding(get: { core.voiceEnabled }, set: { save(enabled: $0, key: core.voiceKey) }))
                 SettingsRow("Key") {
                     SettingsMenu(selection: Binding(get: { core.voiceKey }, set: { save(enabled: core.voiceEnabled, key: $0) }),
                                  options: PushToTalkKey.allCases.filter { core.dictationKey.map($0.conflicts(with:)) != true }, title: \.label)
                 }.disabled(!core.voiceEnabled)
+                SettingsToggle("Tap the talk key to type",
+                               footnote: "A quick tap of \(core.voiceKey.label), with no other key, opens Rick so you can type. Holding it still talks.",
+                               isOn: option(\.voiceTapToType))
+                .disabled(!core.voiceEnabled)
             }
             SettingsSection("Dictation") {
                 SettingsToggle("Dictate into any app",
@@ -475,26 +479,6 @@ private struct VoiceSettingsView: View {
                     SettingsToggle("Cursor companion", footnote: "A small companion follows your cursor while Rick listens and works.", isOn: option(\.cursorCompanion))
                     SettingsToggle("Speak suggestions", footnote: "Rick reads aloud a suggestion it shows on its own.", isOn: option(\.speakProactive))
                 }.disabled(!core.voiceEnabled)
-            }
-            SettingsDisclosure("Hands free (Advanced)") {
-                SettingsSection {
-                    if !core.voiceEnabled { Text("Turn on Push to talk above to use hands free.").settingsFootnote() }
-                    Group {
-                        SettingsToggle("Tap to talk",
-                                       footnote: "Tap \(core.voiceKey.label) once to listen without holding it. Rick sends when you pause, and another tap sends early. Tapping while Rick speaks cuts it off. Esc cancels.",
-                                       isOn: option(\.handsFreeEnabled))
-                        SettingsToggle("Speak over Rick",
-                                       footnote: "Start talking while Rick speaks and it stops and listens. Rick's own voice is cancelled out of the microphone where this Mac supports it. Otherwise a loud room or loud speakers can fool it, so keep the volume moderate.",
-                                       isOn: ambientOption(\.bargeInEnabled))
-                        if let line = listenerStatus { StatusLabel(text: "\(line.text)", tone: line.tone, symbol: line.symbol).accessibilityElement(children: .combine) }
-                        SettingsRow("Pause before sending", footnote: "How long you stay silent before Rick sends what you said.") {
-                            RickStepper(label: "Pause before sending", value: option(\.endpointMs), range: 500...2000, step: 50, format: { String(localized: "\($0) ms", comment: "Milliseconds") })
-                        }
-                        SettingsRow("Listen for", footnote: "How long a follow-up may take to start.") {
-                            RickStepper(label: "Listen for", value: option(\.conversationWindowSeconds), range: 3...15, format: { String(localized: "\($0) s", comment: "Seconds, abbreviated") })
-                        }
-                    }.disabled(!core.voiceEnabled)
-                }
             }
         }
         .onAppear { words = core.dictation.dictionary.joined(separator: "\n") }
@@ -566,32 +550,6 @@ private struct VoiceSettingsView: View {
         })
     }
 
-    /// A switch for speaking over Rick. Turning it on asks for the microphone when it has not been asked about yet.
-    private func ambientOption(_ path: WritableKeyPath<RickSettings, Bool>) -> Binding<Bool> {
-        Binding(get: { core.settingsFile.value[keyPath: path] }, set: { on in
-            report.attempt { try core.setVoiceOption { $0[keyPath: path] = on } }
-            guard on, grants?.microphone == .notDetermined else { return }
-            Task {
-                _ = await AVCaptureDevice.requestAccess(for: .audio)
-                await readGrants()
-            }
-        })
-    }
-
-    /// What the always-on microphone is doing, or nil when Speak over Rick is off.
-    private var listenerStatus: (text: String, tone: SettingsTone, symbol: String?)? {
-        guard core.settingsFile.value.bargeInEnabled, let ambient = core.ambient else { return nil }
-        switch ambient.status {
-        case .off: return nil
-        case .listening:
-            let line = String(localized: "Listening for you while Rick speaks.")
-            let mode = ambient.bargeInMode.map { $0 == .cancelling ? String(localized: "Echo cancellation on.") : String(localized: "Basic barge-in.") }
-            return ([line, mode].compactMap { $0 }.joined(separator: " "), .success, "mic.fill")
-        case .paused(let reason): return (reason, .neutral, "pause.circle")
-        case .unavailable(let reason): return (reason, .warning, nil)
-        }
-    }
-
     private func save(enabled: Bool, key: PushToTalkKey) {
         report.attempt { try core.setVoice(enabled: enabled, key: key) }
     }
@@ -600,28 +558,25 @@ private struct VoiceSettingsView: View {
 /// The pure choices behind the Brain pane.
 enum ModelsPane {
     enum Source: CaseIterable {
-        case thisMac, appleCloud, yourKey, anyProvider
+        case thisMac, appleCloud, yourKey
 
         var title: String {
             switch self {
             case .thisMac: String(localized: "This Mac")
             case .appleCloud: String(localized: "Apple Cloud")
             case .yourKey: String(localized: "Your key")
-            case .anyProvider: String(localized: "Any connected provider")
             }
         }
 
-        /// What the first chain line shows. `anyProvider` is set from the command line or settings.json, so it is offered only while it is the choice.
-        init(_ entry: ChainEntry?) {
-            switch entry?.route ?? .local {
-            case .local: self = .thisMac
-            case .auto: self = .anyProvider
-            case .pcc: self = .appleCloud
-            case .cloud: self = .yourKey
+        /// What the selected model shows as; nil while none is selected.
+        init?(_ model: SelectedModel?) {
+            switch model {
+            case nil: return nil
+            case .apple?: self = .thisMac
+            case .pcc?: self = .appleCloud
+            case .cloud?: self = .yourKey
             }
         }
-
-        static let pickable: [Source] = [.thisMac, .appleCloud, .yourKey]
     }
 
     static let imageOutputs = ["off", "openai", "google", "openrouter", "apple"]
@@ -646,108 +601,17 @@ enum ModelsPane {
         }
     }
 
-    static func route(_ source: Source, provider: CloudProvider) -> RoutePreference {
-        switch source {
-        case .thisMac: .local
-        case .appleCloud: .pcc
-        case .yourKey: .cloud(provider)
-        case .anyProvider: .auto
-        }
+    /// The provider Your key shows: the last one picked here, else the selected model's, else the first that is connected, else the first listed.
+    static func keyProvider(selected: SelectedModel?, remembered: CloudProvider?, connected: [CloudProvider]) -> CloudProvider {
+        remembered ?? selected?.provider ?? connected.first ?? CloudProvider.allCases[0]
     }
 
-    /// The route a pick switches to now, or nil while it is not usable: Apple Cloud needs its consent, and a provider needs to be connected.
-    static func usableRoute(_ source: Source, provider: CloudProvider, connected: Bool, privateCloud: Bool) -> RoutePreference? {
-        let usable = switch source {
-        case .thisMac: true
-        case .appleCloud: privateCloud
-        case .yourKey: connected
-        case .anyProvider: true
-        }
-        return usable ? route(source, provider: provider) : nil
-    }
-
-    /// The chain with its first line replaced; a later line that repeats it is dropped.
-    static func chain(primary entry: ChainEntry, in chain: [ChainEntry]) -> [ChainEntry] { deduped([entry] + chain.dropFirst()) }
-
-    /// Lines that repeat an earlier one are dropped. O(N).
-    static func deduped(_ chain: [ChainEntry]) -> [ChainEntry] {
-        var seen = Set<ChainEntry>()
-        return chain.filter { seen.insert($0).inserted }
-    }
-
-    /// Moves a fallback line one place; the first line stays where it is.
-    static func moved(_ chain: [ChainEntry], at index: Int, by step: Int) -> [ChainEntry] {
-        let target = index + step
-        guard index >= 1, index < chain.count, target >= 1, target < chain.count else { return chain }
-        var next = chain
-        next.swapAt(index, target)
-        return next
-    }
-
-    /// Drops a fallback line; the first line stays.
-    static func removed(_ chain: [ChainEntry], at index: Int) -> [ChainEntry] {
-        guard index >= 1, index < chain.count else { return chain }
-        var next = chain
-        next.remove(at: index)
-        return next
-    }
-
-    static func added(_ entry: ChainEntry, to chain: [ChainEntry]) -> [ChainEntry] { deduped(chain + [entry]) }
-
-    /// A model that is the provider's chosen one is not stored on the line, so the line follows the provider's pick.
-    static func override(_ model: String, default chosen: String) -> String? { model.isEmpty || model == chosen ? nil : model }
-
-    /// What Add offers: each connected provider, This Mac, Apple Cloud once it is allowed, then any connected provider, minus what the chain already has.
-    static func additions(connected: [CloudProvider], privateCloud: Bool, to chain: [ChainEntry]) -> [ChainEntry] {
-        let all = connected.map { ChainEntry(route: .cloud($0)) } + [ChainEntry(route: .local)] + (privateCloud ? [ChainEntry(route: .pcc)] : []) + [ChainEntry(route: .auto)]
-        let have = Set(chain)
-        return all.filter { !have.contains($0) }
-    }
-
-    /// A provider that can no longer answer leaves the chain, and a first line that was it becomes This Mac.
-    static func chain(without route: RoutePreference, from chain: [ChainEntry]) -> [ChainEntry] {
-        let kept = chain.filter { $0.route != route }
-        return chain.first?.route == route ? deduped([ChainEntry(route: .local)] + kept) : kept
-    }
-
-    /// The provider Your key shows: the last one picked here, else the routed one, else the first that is connected, else the first listed.
-    static func keyProvider(route: RoutePreference, remembered: CloudProvider?, connected: [CloudProvider]) -> CloudProvider {
-        if let remembered { return remembered }
-        if case .cloud(let routed) = route { return routed }
-        return connected.first ?? CloudProvider.allCases[0]
-    }
-
-    /// `same`, This Mac, Apple Cloud once it is allowed, then each connected provider; the stored choice stays on the list even when it no longer qualifies.
-    static func helperTargets(connected: [CloudProvider], privateCloud: Bool, current: String) -> [String] {
-        let all = ["same", "local"] + (privateCloud ? ["pcc"] : []) + connected.map(\.rawValue)
-        return all.contains(current) ? all : all + [current]
-    }
-
-    /// What the first Helpers menu shows for a choice: `same`, `local`, `pcc`, or a provider's name.
-    static func helperTarget(_ choice: HelperChoice) -> String {
-        if case .cloud(let provider, _) = choice { provider.rawValue } else { choice.setting }
-    }
-
-    /// A pick from the first Helpers menu. A provider starts on `model`, which is the one the chat uses for it.
-    static func helperChoice(target: String, model: String) -> HelperChoice {
-        CloudProvider(rawValue: target).map { HelperChoice.cloud($0, model: model) } ?? HelperChoice(setting: target)
-    }
-
-    static func title(helper target: String) -> String {
-        switch target {
-        case "same": String(localized: "Same as chat")
-        case "local": String(localized: "This Mac")
-        case "pcc": String(localized: "Apple Cloud")
-        case "auto": Source.anyProvider.title
-        default: CloudProvider(rawValue: target).map(title) ?? target
-        }
-    }
-
-    /// What the person should know about the Helpers choice right now: that it is not usable and the jobs follow the chat, or that the jobs that read images follow the chat.
-    static func helperNotes(_ choice: HelperChoice, usable: Bool, readsImages: Bool) -> [String] {
-        guard choice != .same else { return [] }
-        guard usable else { return [String(localized: "\(title(helper: helperTarget(choice))) is not available, so side jobs follow the chat.")] }
-        return readsImages ? [] : [String(localized: "Screen reading, desktop tasks and their checks need a model that reads images, so they follow the chat.")]
+    /// What the person should know about a model before picking it: what it cannot do.
+    static func limits(_ capabilities: ModelCapabilities?) -> String {
+        let facts = [capabilities.map { $0.window > 0 ? String(localized: "\($0.window.formatted()) token window") : String(localized: "Window unknown") },
+                     capabilities.map { $0.vision ? String(localized: "reads images") : String(localized: "text only") },
+                     capabilities.map { $0.canUseTools ? String(localized: "calls tools") : String(localized: "chat only") }]
+        return facts.compactMap { $0 }.joined(separator: " · ")
     }
 
     /// Fast is the quickest level, so that level is not listed a second time beside it.
@@ -774,67 +638,64 @@ enum ModelsPane {
 
 private struct BrainSettingsView: View {
     @Bindable var core: RickCore
-    @Environment(\.settingsReport) private var report
-    @State private var remembered: CloudProvider?
-    @State private var chosen: ModelsPane.Source?
-
-    private var primary: ChainEntry? { core.modelChain.first }
-    private var source: ModelsPane.Source { chosen ?? .init(primary) }
-    private var provider: CloudProvider {
-        ModelsPane.keyProvider(route: primary?.route ?? .local, remembered: remembered, connected: CloudProvider.allCases.filter { core.isConnected($0) })
-    }
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
-            SettingsSection("Where Rick thinks") {
-                RickSegmented(label: "Model source", options: source == .anyProvider ? ModelsPane.Source.allCases : ModelsPane.Source.pickable, selection: Binding(get: { source }, set: choose), title: \.title)
-                switch source {
-                case .thisMac: OnDeviceModelStatus(core: core)
-                case .appleCloud: appleCloud
-                case .yourKey: yourKey
-                case .anyProvider: Text("Rick tries each connected provider in turn.").settingsFootnote(.rickTextSecondary)
-                }
-            }
-            if source == .yourKey, core.isConnected(provider) { ModelChoiceView(core: core, provider: provider).id(provider) }
-            FallbackSettingsView(core: core)
-            let showsSideJobs = source != .thisMac || core.allowsPrivateCloud || CloudProvider.allCases.contains(where: core.isConnected)
-            if showsSideJobs { HelperSettingsView(core: core) }
-            CrewSettingsView(core: core, showsSideJobs: showsSideJobs)
+            ModelSelectionView(core: core)
+            CrewSettingsView(core: core)
             SettingsDisclosure("Advanced") {
                 ImageSettingsView(core: core)
             }
         }
-        .onChange(of: primary) { chosen = nil }
+    }
+}
+
+/// Picks the one model: Apple on this Mac, Apple Cloud, or a provider the person has a key for. Nothing is chosen until they choose, Rick never switches on its own, and each choice names its limits.
+struct ModelSelectionView: View {
+    @Bindable var core: RickCore
+    @Environment(\.settingsReport) private var report
+    @State private var remembered: CloudProvider?
+    @State private var chosen: ModelsPane.Source?
+
+    private var source: ModelsPane.Source? { chosen ?? .init(core.selectedModel) }
+    private var provider: CloudProvider {
+        ModelsPane.keyProvider(selected: core.selectedModel, remembered: remembered, connected: CloudProvider.allCases.filter { core.isConnected($0) })
     }
 
+    var body: some View {
+        Group {
+            SettingsSection("Model") {
+                    RickSegmented(label: "Model source", options: ModelsPane.Source.allCases.map(Optional.some), selection: Binding(get: { source }, set: { if let next = $0 { choose(next) } }), title: { $0?.title ?? "" })
+                switch source {
+                case nil: Text("Pick the one model Rick uses. It never switches to another by itself.").settingsFootnote(.rickTextSecondary)
+                case .thisMac?:
+                    OnDeviceModelStatus(core: core)
+                    useButton(.apple)
+                case .appleCloud?:
+                    Text("\(ModelRouter.pccNote)").settingsFootnote(.rickTextSecondary)
+                    useButton(.pcc)
+                case .yourKey?: yourKey
+                }
+                ModelStatusRow(core: core)
+            }
+            if source == .yourKey, core.isConnected(provider) { ModelChoiceView(core: core, provider: provider).id(provider) }
+        }
+        .onChange(of: core.selectedModel) { chosen = nil }
+    }
+
+    /// A tab only shows its page; the selected model changes on an explicit pick.
     private func choose(_ next: ModelsPane.Source) {
-        if case .cloud(let current)? = primary?.route { remembered = remembered ?? current }
-        chosen = next
-        route(next, provider: provider)
+        chosen = next == ModelsPane.Source(core.selectedModel) ? nil : next
+    }
+
+    private func useButton(_ model: SelectedModel) -> some View {
+        let inUse = core.selectedModel == model
+        return Button(inUse ? "In use" : "Use this model") { report.attempt { try core.setModel(model) } }.disabled(inUse)
     }
 
     private func pick(_ next: CloudProvider) {
         remembered = next
-        route(.yourKey, provider: next)
-    }
-
-    private func route(_ source: ModelsPane.Source, provider: CloudProvider) {
-        guard let target = ModelsPane.usableRoute(source, provider: provider, connected: core.isConnected(provider), privateCloud: core.allowsPrivateCloud) else { return }
-        report.attempt { try core.setModelChain(ModelsPane.chain(primary: ChainEntry(route: target), in: core.modelChain)) }
-    }
-
-    private var appleCloud: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            Text("Apple’s own servers answer when you pick this, and also step in when a request is too large for this Mac or your provider fails.")
-                .settingsFootnote(.rickTextSecondary)
-            SettingsToggle("Use Apple Private Cloud", footnote: "\(ModelRouter.pccNote)",
-                           isOn: Binding(get: { core.allowsPrivateCloud }, set: { value in
-                               report.attempt {
-                                   try core.setPrivateCloud(allowed: value)
-                                   try core.setModelChain(value ? ModelsPane.chain(primary: ChainEntry(route: .pcc), in: core.modelChain) : ModelsPane.chain(without: .pcc, from: core.modelChain))
-                               }
-                           }))
-        }
+        chosen = .yourKey
     }
 
     private var yourKey: some View {
@@ -843,6 +704,34 @@ private struct BrainSettingsView: View {
                 SettingsMenu(selection: Binding(get: { provider }, set: pick), options: CloudProvider.allCases, title: { ModelsPane.title($0) })
             }
             KeySetupView(core: core, provider: provider).id(provider)
+        }
+    }
+}
+
+/// The selected model, what it can do, and a test that it answers.
+struct ModelStatusRow: View {
+    @Bindable var core: RickCore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            if let model = core.selectedModel {
+                StatusLabel(text: "Selected model: \(model.name)", tone: core.canChat ? .success : .warning)
+                if let blocker = core.modelBlocker {
+                    Text(blocker.message).settingsFootnote()
+                } else {
+                    Text(ModelsPane.limits(core.capabilities)).settingsFootnote()
+                    HStack(spacing: RickSpacing.sm) {
+                        Button(core.modelCheck == .testing ? "Testing…" : "Test connection") { Task { await core.testModel() } }.disabled(core.modelCheck == .testing)
+                        switch core.modelCheck {
+                        case .passed: StatusLabel(text: "It answered.", tone: .success)
+                        case .failed(let failure): StatusLabel(text: "\(failure.message)", tone: .error)
+                        case .untested, .testing: EmptyView()
+                        }
+                    }
+                }
+            } else {
+                StatusLabel(text: "No model selected", tone: .warning)
+            }
         }
     }
 }
@@ -890,12 +779,7 @@ struct KeySetupView: View {
             HStack(alignment: .firstTextBaseline, spacing: RickSpacing.md) {
                 StatusLabel(text: provider == .custom ? "Connected to \(provider.host(entered: core.baseURL(for: provider)))" : "Connected", tone: .success)
                 Spacer(minLength: RickSpacing.sm)
-                Button("Disconnect", role: .destructive) {
-                    report.attempt {
-                        try core.setModelChain(ModelsPane.chain(without: .cloud(provider), from: core.modelChain))
-                        try core.disconnect(provider)
-                    }
-                }
+                Button("Disconnect", role: .destructive) { report.attempt { try core.disconnect(provider) } }
             }
         } else {
             VStack(alignment: .leading, spacing: RickSpacing.sm) {
@@ -906,8 +790,8 @@ struct KeySetupView: View {
                 }
                 let destination = provider == .custom ? provider.host(entered: addressText.wrappedValue) : provider.company
                 (provider.keyRequired
-                    ? Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Summaries of long chats, skill reviews, screen reading and desktop tasks go there too when the chat or the Side jobs model points to it. Your key stays in your Keychain.")
-                    : Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Summaries of long chats, skill reviews, screen reading and desktop tasks go there too when the chat or the Side jobs model points to it."))
+                    ? Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Summaries of long chats, skill reviews, screen reading, desktop tasks and side jobs go there too while it is the selected model. Your key stays in your Keychain.")
+                    : Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Summaries of long chats, skill reviews, screen reading, desktop tasks and side jobs go there too while it is the selected model."))
                     .settingsFootnote()
             }
         }
@@ -929,7 +813,6 @@ struct KeySetupView: View {
         report.attempt {
             if provider == .custom { try core.setBaseURL(addressText.wrappedValue, for: provider) }
             try core.connect(provider, key: key)
-            try core.setModelChain(ModelsPane.chain(primary: ChainEntry(route: .cloud(provider)), in: core.modelChain))
             key = ""
             address = nil
         }
@@ -974,9 +857,10 @@ struct ModelChoiceView: View {
     @State private var viewport: CGFloat?
 
     private var identity: String { "\(core.isConnected(provider)) \(core.baseURL(for: provider))" }
+    /// The selected model's id when it is this provider's; empty while another provider's model, or none, is selected.
+    private var current: String { if case .cloud(provider, let id)? = core.selectedModel { id } else { "" } }
 
     var body: some View {
-        let current = core.cloudModel(for: provider)
         let found = CloudModelPicker.sections(provider, listed: listing, current: current, matching: search)
         let typed = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let levels = ModelsPane.choices(Effort.levels(provider: provider.rawValue, modelID: current))
@@ -1009,7 +893,7 @@ struct ModelChoiceView: View {
                 Color.clear.containerRelativeFrame(.vertical)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
             }
-            if !levels.isEmpty {
+            if !current.isEmpty, !levels.isEmpty {
                 VStack(alignment: .leading, spacing: RickSpacing.xs) {
                     Text("Thinking")
                     RickSegmented(label: "Thinking", options: levels, selection: Binding(get: { ModelsPane.shown(core.reasoningEffort(for: provider.rawValue), levels: levels) },
@@ -1046,7 +930,8 @@ struct ModelChoiceView: View {
     }
 
     private func choose(_ id: String) {
-        report.attempt { try core.setCloudModel(id.trimmingCharacters(in: .whitespacesAndNewlines), for: provider) }
+        let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !id.isEmpty { report.attempt { try core.setModel(.cloud(provider, id: id)) } }
         search = ""
     }
 }
@@ -1078,140 +963,14 @@ private struct ModelRow: View {
     }
 }
 
-private struct HelperSettingsView: View {
-    @Bindable var core: RickCore
-
-    var body: some View {
-        let choice = core.auxChoice(.fast)
-        let usable = switch choice {
-        case .same, .local: true
-        case .pcc: core.allowsPrivateCloud
-        case .cloud(let provider, _): core.isConnected(provider)
-        }
-        SettingsSection("Side jobs") {
-            AuxSlotRows(core: core, slot: .fast, title: "Side jobs model", footnote: "Side jobs get summaries of long chats, without meeting details, and live screenshots for screen reading and desktop tasks. Same as chat sends them wherever the chat goes.", seesImagesOnly: false)
-            ForEach(ModelsPane.helperNotes(choice, usable: usable, readsImages: core.helperReadsImages()), id: \.self) { Text($0).settingsFootnote() }
-            AuxSlotRows(core: core, slot: .vision, title: "Vision", footnote: "Reads screens and pictures. Only models that read images are listed.", seesImagesOnly: true)
-            AuxSlotRows(core: core, slot: .voice, title: "Voice", footnote: "Answers spoken turns. A quick model gives a quicker first word.", seesImagesOnly: false)
-        }
-    }
-}
-
-/// One side-job slot: where it runs, and which model when that is a provider.
-private struct AuxSlotRows: View {
-    @Bindable var core: RickCore
-    let slot: AuxSlot
-    let title: LocalizedStringKey
-    let footnote: LocalizedStringKey
-    /// Offers only providers whose chosen model reads images.
-    let seesImagesOnly: Bool
-    @Environment(\.settingsReport) private var report
-    @State private var listed: [ListedModel] = []
-
-    var body: some View {
-        let choice = core.auxChoice(slot)
-        let target = ModelsPane.helperTarget(choice)
-        let connected = CloudProvider.allCases.filter { core.isConnected($0) && (!seesImagesOnly || core.seesImages($0)) }
-        SettingsRow(title, footnote: footnote) {
-            SettingsMenu(selection: Binding(get: { target }, set: { value in report.attempt { try core.setAux(slot, ModelsPane.helperChoice(target: value, model: CloudProvider(rawValue: value).map(core.cloudModel) ?? "")) } }),
-                         options: ModelsPane.helperTargets(connected: connected, privateCloud: core.allowsPrivateCloud, current: target), title: { ModelsPane.title(helper: $0) })
-        }
-        .task(id: target) {
-            listed = []
-            guard let provider = CloudProvider(rawValue: target), core.isConnected(provider) else { return }
-            let found = await core.listing(provider)
-            if !Task.isCancelled { listed = found.models }
-        }
-        if case .cloud(let provider, let model) = choice {
-            let found = CloudModelPicker.sections(provider, listed: listed, current: model, matching: "")
-            SettingsRow("Model") {
-                SettingsMenu(selection: Binding(get: { model }, set: { id in report.attempt { try core.setAux(slot, .cloud(provider, model: id)) } }),
-                             options: (found.recommended + found.others).map(\.id), title: { ModelName($0).title })
-            }
-        }
-    }
-}
-
-/// The ordered fallback lines after the first: where Rick tries next when the first cannot answer.
-private struct FallbackSettingsView: View {
-    @Bindable var core: RickCore
-    @Environment(\.settingsReport) private var report
-
-    var body: some View {
-        let chain = core.modelChain
-        let adds = ModelsPane.additions(connected: CloudProvider.allCases.filter(core.isConnected), privateCloud: core.allowsPrivateCloud, to: chain)
-        SettingsSection("If it fails") {
-            if chain.count < 2 { Text("Nothing yet. If the first choice fails, Rick says so.").settingsFootnote() }
-            ForEach(Array(chain.enumerated().dropFirst()), id: \.element) { index, entry in
-                FallbackRow(core: core, entry: entry, canMoveUp: index > 1, canMoveDown: index < chain.count - 1,
-                            move: { step in save(ModelsPane.moved(chain, at: index, by: step)) },
-                            remove: { save(ModelsPane.removed(chain, at: index)) },
-                            setModel: { model in var next = chain; next[index].model = model; save(next) })
-            }
-            if !adds.isEmpty {
-                Menu("Add") {
-                    ForEach(adds, id: \.self) { added in Button(ModelsPane.title(helper: added.route.setting)) { save(ModelsPane.added(added, to: chain)) } }
-                }
-                .menuStyle(.button).fixedSize()
-            }
-            Text("Rick never switches silently. It says which model answered. Offline, it uses this Mac.").settingsFootnote()
-        }
-    }
-
-    private func save(_ chain: [ChainEntry]) { report.attempt { try core.setModelChain(ModelsPane.deduped(chain)) } }
-}
-
-private struct FallbackRow: View {
-    @Bindable var core: RickCore
-    let entry: ChainEntry
-    let canMoveUp: Bool
-    let canMoveDown: Bool
-    let move: (Int) -> Void
-    let remove: () -> Void
-    let setModel: (String?) -> Void
-    @State private var listed: [ListedModel] = []
-
-    var body: some View {
-        let name = ModelsPane.title(helper: entry.route.setting)
-        HStack(spacing: RickSpacing.sm) {
-            VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                Text(name).font(.rickRow).lineLimit(1).truncationMode(.tail).help(name)
-                if case .cloud(let provider) = entry.route {
-                    let chosen = core.cloudModel(for: provider)
-                    let current = entry.model ?? chosen
-                    let found = CloudModelPicker.sections(provider, listed: listed, current: current, matching: "")
-                    SettingsMenu(selection: Binding(get: { current }, set: { setModel(ModelsPane.override($0, default: chosen)) }),
-                                 options: (found.recommended + found.others).map(\.id), title: { ModelName($0).title })
-                        .task(id: core.isConnected(provider)) {
-                            guard core.isConnected(provider) else { return }
-                            let found = await core.listing(provider)
-                            if !Task.isCancelled { listed = found.models }
-                        }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button { move(-1) } label: { Image(systemName: "chevron.up") }.disabled(!canMoveUp).accessibilityLabel("Move \(name) up")
-            Button { move(1) } label: { Image(systemName: "chevron.down") }.disabled(!canMoveDown).accessibilityLabel("Move \(name) down")
-            Button(role: .destructive, action: remove) { Image(systemName: "xmark") }.accessibilityLabel("Remove \(name)")
-        }
-        .buttonStyle(.borderless)
-    }
-}
-
-/// How many things Rick runs at once, and where each kind of crew helper thinks.
+/// How many things Rick runs at once, and the agents it can start.
 private struct CrewSettingsView: View {
     @Bindable var core: RickCore
-    /// Whether the Side jobs section is on screen for helpers to point at.
-    let showsSideJobs: Bool
     @Environment(\.settingsReport) private var report
     @State private var agents = AgentProfiles.current
     @State private var removing: AgentProfile?
 
-    /// `helpers` follows the Helpers choice; the rest are the Helpers menu's own targets.
-    private static let followsHelpers = "helpers"
-
     var body: some View {
-        let connected = CloudProvider.allCases.filter(core.isConnected)
         SettingsSection("Helpers working together") {
             SettingsRow("Working at once", footnote: "Background tasks, routine runs and crew helpers share this limit. The rest wait for a free slot.") {
                 RickStepper(label: "Working at once", value: Binding(get: { core.fanOutLimit }, set: { value in report.attempt { try core.setFanOutLimit(value) } }), range: 1...8)
@@ -1220,17 +979,7 @@ private struct CrewSettingsView: View {
                 RickStepper(label: "Long job limit", value: Binding(get: { core.longJobMinutes }, set: { value in report.attempt { try core.setLongJobMinutes(value) } }), range: 5...240, step: 5,
                             format: { String(localized: "\($0) min", comment: "Minutes, abbreviated") })
             }
-            ForEach([WorkerRole.research, .mail]) { role in
-                let own = core.ownCrewChoice(for: role.id)
-                let target = own.map(ModelsPane.helperTarget) ?? Self.followsHelpers
-                SettingsRow("\(role.title) helper model") {
-                    SettingsMenu(selection: Binding(get: { target }, set: { value in
-                        report.attempt { try core.setCrewChoice(value == Self.followsHelpers ? nil : ModelsPane.helperChoice(target: value, model: CloudProvider(rawValue: value).map(core.cloudModel) ?? ""), for: role.id) }
-                    }), options: [Self.followsHelpers] + ModelsPane.helperTargets(connected: connected, privateCloud: core.allowsPrivateCloud, current: target == Self.followsHelpers ? "same" : target),
-                                 title: { $0 == Self.followsHelpers ? showsSideJobs ? String(localized: "Same as Side jobs model") : String(localized: "Same as chat") : ModelsPane.title(helper: $0) })
-                }
-            }
-            Text(showsSideJobs ? "The Mac helper follows the Side jobs model, and the coder helper uses its own agent’s model." : "The Mac helper follows the chat model, and the coder helper uses its own agent’s model.").settingsFootnote()
+            Text("Helpers and side jobs use the selected model. The coder helper uses its own agent’s model.").settingsFootnote()
         }
         SettingsSection("Agents") {
             if agents.isEmpty { Text("No agents yet. Ask Rick to create one.").settingsFootnote() }

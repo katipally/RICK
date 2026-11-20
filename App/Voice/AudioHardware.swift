@@ -40,10 +40,6 @@ final class AudioHardware: AudioGraph, @unchecked Sendable {
         }
     }
 
-    func setVolume(_ volume: Float) {
-        queue.async { self.engine?.mainMixerNode.outputVolume = volume }
-    }
-
     private func build(voiceProcessing: Bool, hooks: AudioHooks) throws -> AVAudioFormat? {
         teardown()
         let engine = AVAudioEngine()

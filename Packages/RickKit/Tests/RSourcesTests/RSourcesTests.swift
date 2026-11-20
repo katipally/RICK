@@ -156,3 +156,27 @@ private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
     SQLiteAccess.sweepStaleCopies()
     #expect(!fm.fileExists(atPath: stale.path), "the default sweep reads the copy folder")
 }
+
+@Test func learningAWritingStyleIsOffUntilThePersonTurnsItOn() throws {
+    #expect(!SourcesSettings().writingStyle)
+    #expect(try !JSONDecoder().decode(SourcesSettings.self, from: Data("{}".utf8)).writingStyle)
+    var on = SourcesSettings()
+    on.writingStyle = true
+    #expect(try JSONDecoder().decode(SourcesSettings.self, from: JSONEncoder().encode(on)).writingStyle)
+}
+
+@Test func writingSamplesAreOnlyWhatThePersonSentFromAnOriginThatMayBeRead() async throws {
+    let database = try SourceDatabase.inMemory()
+    try await database.writer.write { db in
+        try db.execute(sql: """
+            INSERT INTO messages (id, ts, handle, chat, from_me, text) VALUES
+                (1, 100, 'tel:1', 'c', 1, 'See you at the park at five!'), (2, 101, 'tel:1', 'c', 0, 'Incoming words from someone else'), (3, 102, 'tel:1', 'c', 1, 'ok');
+            INSERT INTO mail (id, ts, sender, subject, mailbox) VALUES
+                (1, 100, 'me@example.com', 'Re: Lunch on Friday', 'Sent Messages'), (2, 101, 'a@example.com', 'Your invoice is ready', 'INBOX');
+            """)
+    }
+    let both = try await SourcesService.writingSamples(from: database, readable: [.messages, .mail])
+    #expect(both == [WritingSample(origin: .messages, text: "See you at the park at five!"), WritingSample(origin: .mail, text: "Re: Lunch on Friday")])
+    #expect(try await SourcesService.writingSamples(from: database, readable: [.mail]).map(\.origin) == [.mail])
+    #expect(try await SourcesService.writingSamples(from: database, readable: [.calendar, .meetings]).isEmpty)
+}

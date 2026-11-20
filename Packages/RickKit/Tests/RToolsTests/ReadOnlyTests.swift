@@ -32,8 +32,10 @@ struct ReadOnlyTests {
         let tools = readOnlyTools(h, memory: store)
         try "keep".write(to: h.home.appending(path: "a.txt"), atomically: true, encoding: .utf8)
         h.workspace.apps = [AppInfo(name: "Notes", bundleID: "com.apple.Notes", pid: 77)]
-        let files = try #require(tools["files"] as? FilesTool), shell = try #require(tools["shell"] as? ShellTool), mail = try #require(tools["mail"] as? MailTool)
-        let messages = try #require(tools["messages"] as? MessagesTool), memory = try #require(tools["memory"] as? MemoryTool), clipboard = try #require(tools["clipboard"] as? ClipboardTool)
+        let files = try #require(tools["files"] as? FilesTool), shell = try #require(tools["shell"] as? ShellTool)
+        let script = AppleScript(process: h.process, granted: { _ in true }), readOnlyGate = ToolGate(approver: h.approver, trace: h.trace, readOnly: true)
+        let mail = MailTool(gate: readOnlyGate, script: script), messages = MessagesTool(gate: readOnlyGate, script: script)
+        let memory = try #require(tools["memory"] as? MemoryTool), clipboard = try #require(tools["clipboard"] as? ClipboardTool)
         let apps = try #require(tools["apps"] as? AppsTool), notify = try #require(tools["notify"] as? NotifyTool)
         var replies: [String: String] = [:]
         replies["files write"] = try await files.call(arguments: .init(action: .write, path: "new.txt", text: "x"))

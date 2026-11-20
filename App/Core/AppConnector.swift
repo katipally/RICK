@@ -188,7 +188,7 @@ extension RickCore {
     }
 
     /// Probe, then one model round (and at most one repair round), then the checks. The prompt holds an app's scripting dictionary and bundled `--help` text, never the person's data,
-    /// and it travels only where chat does: the chosen route, its consent and its fallback rules decide where it goes.
+    /// and it travels only where chat does: the selected model and its consent decide where it goes.
     func designAppCLI(at appURL: URL, progress: @MainActor @Sendable (AppConnectPhase) -> Void) async throws -> AppMapValidation {
         progress(.probing)
         let report = try await AppProbe.cached(ttl: 60).probe(appURL)
@@ -205,7 +205,7 @@ extension RickCore {
 
     private func askModel(_ prompt: String) async throws -> String {
         let request = ModelRequest(system: "You are a careful tool designer. Reply with the JSON object only.", messages: [.user(prompt)], maxTokens: 4_096)
-        let route = await routed(request, local: .apple) { FoundationChatModel(backend: $0) }
+        let route = await routed(request, local: deferredModel().backend) { FoundationChatModel(backend: $0) }
         var text = ""
         defer { Task { await route.model.finished() } }
         for try await event in route.model.stream(route.request) { if case .textSnapshot(let snapshot) = event { text = snapshot } }

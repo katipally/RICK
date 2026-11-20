@@ -14,7 +14,7 @@ private func assistantRow(_ sessions: SessionManager) async throws -> String {
 private func partialReply() -> Reply {
     var reply = Reply()
     reply.apply(snapshot: "Half an ans")
-    reply.apply(.started(id: "s", name: "call_mcp_tool", argument: "files/read"))
+    reply.apply(.started(id: "s", name: "mcp_files_read_file", argument: "files/read"))
     return reply
 }
 

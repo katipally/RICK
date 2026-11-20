@@ -58,7 +58,7 @@ final class TurnPreparationBenchTests: XCTestCase {
         for n in 0..<12 { _ = try await core.routineStore.add(RoutineDraft(name: "Routine \(n)", prompt: "Check on item \(n) and tell me briefly.", schedule: .daily(hour: 6 + n, minute: 0, weekdays: [2, 3, 4, 5, 6]))) }
         let memory = try XCTUnwrap(core.toolSystem.memory)
         for n in 0..<facts { _ = try await memory.remember("The user's note number \(n) is about \(Self.topics[n % 5]) on day \(n).", source: "bench \(n)") }
-        try core.setModelChain([ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)])
+        try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
         try core.connect(.anthropic, key: "sk-bench-\(UUID().uuidString)")
         return core
     }
@@ -100,7 +100,7 @@ final class TurnPreparationBenchTests: XCTestCase {
         guard !preps.isEmpty else { print("BENCH prepareTurn  skipped: the on-device model is not available in this run"); return }
         print("BENCH prepareTurn  \(Self.percentiles(preps))")
         XCTAssertLessThanOrEqual(Self.p95(preps), Self.ms(RickLimits.Budget.turnPrep), "turn.prep p95")
-        for (name, budget) in [("turn.catalog", RickLimits.Budget.turnCatalog), ("model.plan", RickLimits.Budget.modelPlan), ("turn.prompt", RickLimits.Budget.turnPrompt)] {
+        for (name, budget) in [("turn.catalog", RickLimits.Budget.turnCatalog), ("model.plan", RickLimits.Budget.modelPlan)] {
             XCTAssertLessThanOrEqual(Self.p95(seen[name] ?? [0]), Self.ms(budget), "\(name) p95")
         }
     }
@@ -153,17 +153,15 @@ final class TurnPreparationBenchTests: XCTestCase {
         core.refreshModelStatus()
         guard core.canChat else { print("BENCH open skipped: the on-device model is not available in this run"); return }
         try core.setConsent(.anthropic, granted: true)
-        for (label, chain, warms) in [("cloud first", [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], false), ("on-device", [ChainEntry(route: .local)], true)] {
-            try core.setModelChain(chain)
-            let local = core.deferredModel()
-            let first = core.router(choice: nil).plan(.init(tokens: 0, images: false), localWindow: local.backend.contextSize, localSeesImages: local.seesImages).targets.first
+        for (label, model, warms) in [("cloud", SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5"), false), ("on-device", .apple, true)] {
+            try core.setModel(model)
             let (built, spans) = (core.sessionWarmBuilds, Spans())
             Perf.observe { spans.add($0, $1) }
             var opens: [Double] = []
-            for _ in 0..<10 { opens.append(try await Self.milliseconds { await core.prewarmSession { true }?.value }) }
+            for _ in 0..<10 { opens.append(await Self.milliseconds { await core.prewarmSession { true }?.value }) }
             Perf.observe(nil)
             let builds = core.sessionWarmBuilds - built
-            print("BENCH open [\(label)] first target \(first.map(String.init(describing:)) ?? "none") warm-ups built \(builds) of 10 opens, \(Self.percentiles(opens)), turn.gather ran \(spans.take()["turn.gather"]?.count ?? 0) times")
+            print("BENCH open [\(label)] model \(model.name) warm-ups built \(builds) of 10 opens, \(Self.percentiles(opens)), turn.gather ran \(spans.take()["turn.gather"]?.count ?? 0) times")
             XCTAssertEqual(builds, warms ? 1 : 0, label)
         }
     }
@@ -178,7 +176,7 @@ final class TurnPreparationBenchTests: XCTestCase {
         var started: [Double] = []
         for round in 0..<3 {
             var opened: Bool?
-            started.append(try await Self.milliseconds {
+            started.append(await Self.milliseconds {
                 let service = await Perf.measure(.launchSources) { await SourcesLive.start(core: core, home: home, meetings: nil) }
                 opened = service != nil
                 await service?.shutdown()

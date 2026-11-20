@@ -32,6 +32,16 @@ enum CursorStacking: Equatable {
     }
 }
 
+/// The menu bar is a window of its own at `kCGMainMenuWindowLevel`, above every app window, so a cursor stacked above an app's window would hide under it.
+/// Stacking above the bar's window shows the cursor on a menu title. O(windows).
+enum MenuBarWindow {
+    static let layer = 24
+
+    static func id(at point: CGPoint, in windows: [WindowRecord]) -> Int? {
+        windows.first { $0.layer == layer && $0.alpha > 0 && $0.bounds.contains(point) }?.windowID
+    }
+}
+
 /// What the cursor may animate. Reduce Motion drops everything that travels or scales and keeps a short fade.
 struct CursorEffects: Equatable {
     var trail: Bool
@@ -47,11 +57,37 @@ struct CursorEffects: Equatable {
     }
 }
 
-/// The small label beside the arrow. Typing wins over the name; the name shows only while the real pointer or keyboard is in use.
+/// The small label beside the arrow. Typing wins over a key chip, which wins over the name; the name shows only while the real pointer or keyboard is in use.
 enum CursorChip: Equatable {
     case rick, typing
+    case keys(String)
 
-    static func shown(realInput: Bool, typing: Bool) -> CursorChip? { typing ? .typing : realInput ? .rick : nil }
+    static func shown(realInput: Bool, typing: Bool, keys: String? = nil) -> CursorChip? {
+        if typing { return .typing }
+        if let keys { return .keys(keys) }
+        return realInput ? .rick : nil
+    }
+}
+
+/// A key or chord as the chip writes it: modifiers as their symbols in the order macOS menus use, then the key.
+enum KeyChipLabel {
+    private static let modifiers: [(names: Set<String>, symbol: String)] = [
+        (["ctrl", "control"], "⌃"), (["option", "alt"], "⌥"), (["shift"], "⇧"), (["cmd", "command", "super", "meta", "win"], "⌘"), (["fn"], "fn")
+    ]
+    private static let keys: [String: String] = [
+        "return": "↩", "enter": "↩", "tab": "⇥", "space": "␣", "delete": "⌫", "backspace": "⌫", "escape": "⎋", "esc": "⎋", "del": "⌦",
+        "left": "←", "right": "→", "up": "↑", "down": "↓", "pageup": "PgUp", "pagedown": "PgDn", "home": "Home", "end": "End", "capslock": "⇪"
+    ]
+
+    /// `names` mixes modifier names and keys in any order, as `hotkey` takes them; the last non-modifier is the key. O(names).
+    static func label(_ names: [String]) -> String {
+        let held = names.map { $0.lowercased() }
+        let symbols = modifiers.filter { entry in held.contains { entry.names.contains($0) } }.map(\.symbol).joined()
+        guard let key = names.last(where: { name in !modifiers.contains { $0.names.contains(name.lowercased()) } }) else { return symbols }
+        return symbols + (keys[ComputerKeys.canonical(key)] ?? key.uppercased())
+    }
+
+    static func label(key: String, modifiers names: [String]) -> String { label(names + [key]) }
 }
 
 enum CursorLook {
@@ -62,7 +98,10 @@ enum CursorLook {
     static let press: TimeInterval = 0.09
     static let ripple: TimeInterval = 0.5
     static let ripplePeak: Float = 0.2
-    static let idleDelay: Duration = .seconds(3)
+    /// A stalled turn's safety net, not a per-action fade: the cursor stays through the model's thinking between actions and is cleared when the turn ends (`DesktopOverlay.hide`).
+    static let idleDelay: Duration = .seconds(30)
+    /// How long a `CursorCue` stays beside the cursor.
+    static let cue: Duration = .milliseconds(900)
 }
 
 /// The cursor window: the arrow tip, its glow, the click ripple and the tail all stay within `reach` of the tip; the chip hangs below and to the right.
@@ -80,37 +119,6 @@ enum CursorSurface {
     }
 
     static func chipOrigin(tip: CGPoint, chip: CGSize) -> CGPoint { CGPoint(x: tip.x + chipGap.x, y: tip.y - chipGap.y - chip.height) }
-}
-
-/// The recent path behind the tip.
-enum MotionTail {
-    static let span: TimeInterval = 0.18
-    /// A fast move would otherwise leave a streak across the screen; the tail stays a cue.
-    static let maxLength: CGFloat = 28
-
-    /// The part of `history` (oldest first, times on one clock) that is younger than `span` and within `maxLength` of path, as offsets from the newest
-    /// point, newest first, so the first offset is zero. Quartz orientation (y down). O(history).
-    static func offsets(_ history: [(t: TimeInterval, point: CGPoint)], now: TimeInterval) -> [CGPoint] {
-        guard let newest = history.last?.point else { return [] }
-        var result = [CGPoint.zero]
-        var length: CGFloat = 0
-        var previous = newest
-        for entry in history.dropLast().reversed() {
-            guard now - entry.t <= span else { break }
-            let step = hypot(entry.point.x - previous.x, entry.point.y - previous.y)
-            guard step > 0 else { continue }
-            if length + step >= maxLength {
-                let k = (maxLength - length) / step
-                let cut = CGPoint(x: previous.x + (entry.point.x - previous.x) * k, y: previous.y + (entry.point.y - previous.y) * k)
-                result.append(CGPoint(x: cut.x - newest.x, y: cut.y - newest.y))
-                break
-            }
-            length += step
-            previous = entry.point
-            result.append(CGPoint(x: entry.point.x - newest.x, y: entry.point.y - newest.y))
-        }
-        return result
-    }
 }
 
 /// Follows a `MotionPlan` by the clock, not by counting frames: each tick asks the plan where the cursor is at the time that frame will be shown,

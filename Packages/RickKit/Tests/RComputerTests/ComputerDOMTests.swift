@@ -152,7 +152,6 @@ private func code(_ reply: JSONValue) -> String? { data(reply)["code"]?.string }
     #expect(code(try await rig.call("browser_prepare", [:])) == "browser_requires_setup")
     #expect(code(try await rig.call("browser_prepare", ["allow_launch": .bool(true)])) == "browser_consent_required")
     #expect(code(try await rig.call("browser_prepare", ["strategy": .string("attach")])) == "browser_route_unavailable")
-    #expect(code(try await rig.call("browser_prepare", ["allow_launch": .bool(true), "profile": .object(["mode": .string("isolated_new")]), "delivery_mode": .string("foreground")])) == "foreground_unavailable")
     #expect(rig.browser.commands.isEmpty)
 }
 

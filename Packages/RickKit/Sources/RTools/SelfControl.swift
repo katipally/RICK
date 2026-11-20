@@ -53,16 +53,15 @@ public struct ModelProviderInfo: Sendable, Equatable {
     /// Whether Settings holds what the provider needs: a saved key, or an address for a server that takes none. The key itself never leaves the Keychain.
     public var configured: Bool
     public var consented: Bool
-    public var model: String
 
-    public init(name: String, configured: Bool, consented: Bool, model: String) {
-        self.name = name; self.configured = configured; self.consented = consented; self.model = model
+    public init(name: String, configured: Bool, consented: Bool) {
+        self.name = name; self.configured = configured; self.consented = consented
     }
 }
 
 /// What a model-facing text must name for `models`, so the app can say whether it means something.
 public enum ModelField: Sendable {
-    case chainEntry, auxSlot, auxChoice, effort, provider
+    case selection, effort, provider
 }
 
 /// Something Rick can reach out to that the person can switch on or off.

@@ -92,7 +92,7 @@ struct UndoTests {
         await #expect(throws: UndoError.unknown("u_none")) { try await journal.undo("u_none", using: Harness().system) }
         let h = Harness(journal: true)
         defer { h.cleanUp() }
-        _ = try await MailTool(gate: h.gate, script: AppleScript(process: h.process)).call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b"))
+        _ = try await MailTool(gate: h.gate, script: AppleScript(process: h.process, granted: { _ in true })).call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b"))
         #expect(await h.undo!.entries().isEmpty, "a send is not undoable, so the journal stays empty")
     }
 

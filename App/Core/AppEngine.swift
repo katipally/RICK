@@ -39,7 +39,6 @@ final class AppEngine {
         host.home = core.home
         host.longJobMinutes = { await core.settingsFile.value.longJobMinutes }
         AgentProfiles.open(home: core.home)
-        host.crewModel = { role in await core.crewModel(for: role) }
         host.crewBackend = { await core.crewBackend() }
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
         host.tools = tools
@@ -112,25 +111,11 @@ final class AppEngine {
         await engine.stopAll()
     }
 
-    /// Names each step of the model chain and whether its provider has a key. The key itself is never read here: `keyedProviders` only records that one exists.
+    /// Names the selected model and whether it can start. The key itself is never read here: `keyedProviders` only records that one exists.
     private static func routeCheck(_ core: RickCore) -> DoctorCheck {
-        let steps = core.modelChain.map { entry -> DoctorCheck in
-            switch entry.route {
-            case .local: return DoctorCheck("route", .ok, "local: Apple on-device model")
-            case .pcc: return DoctorCheck("route", .ok, "Apple Private Cloud Compute")
-            case .auto:
-                let keyed = core.keyedProviders.map(\.rawValue).sorted()
-                return DoctorCheck("route", .ok, "auto: cloud keys: " + (keyed.isEmpty ? "none" : keyed.joined(separator: ", ")))
-            case .cloud(let provider):
-                let model = entry.model ?? core.cloudModel(for: provider)
-                let label = "\(provider.rawValue) \(model.isEmpty ? "(no model chosen)" : model)"
-                guard provider.keyRequired else { return DoctorCheck("route", core.isConfigured(provider) ? .ok : .warn, "\(label): no key needed, server address \(core.isConfigured(provider) ? "set" : "missing")") }
-                return DoctorCheck("route", core.keyedProviders.contains(provider) ? .ok : .fail, "\(label): API key \(core.keyedProviders.contains(provider) ? "present" : "missing")")
-            }
-        }
-        guard !steps.isEmpty else { return DoctorCheck("route", .fail, "model chain: no entry names a model") }
-        let levels = steps.map(\.level)
-        return DoctorCheck("route", levels.contains(.fail) ? .fail : levels.contains(.warn) ? .warn : .ok, steps.map(\.detail).joined(separator: " > "))
+        guard let selected = core.selectedModel else { return DoctorCheck("route", .fail, "no model selected") }
+        if let blocker = core.modelBlocker { return DoctorCheck("route", .fail, "\(selected.name): \(blocker.message)") }
+        return DoctorCheck("route", .ok, selected.name + (selected.provider.map { $0.keyRequired ? ": API key present" : ": server address set" } ?? ""))
     }
 
     /// Probing the Dock waits on another process, and reading the signing identity verifies the signature chain, which Security refuses to do on the main thread.
@@ -152,7 +137,7 @@ final class AppEngine {
             .filter { !$0.status.isReady && [.tool, .skill, .mcp].contains($0.kind) }
         let driverProbe = await ComputerDriverDiagnostics.check()
         return [
-            DoctorCheck("model", core.canChat ? .ok : .fail, core.canChat ? core.modelName : model.detail),
+            DoctorCheck("model", core.canChat ? .ok : .fail, core.canChat ? core.modelName : core.modelBlocker?.message ?? model.detail),
             routeCheck(core),
             DoctorCheck("accessibility", permissions.accessibility ? .ok : .warn, permissions.accessibility ? "granted to Rick" : "not granted: computer control is off"),
             DoctorCheck("screen", permissions.screenRecording ? .ok : .warn, permissions.screenRecording ? "granted to Rick" : "not granted: screen reading is off"),

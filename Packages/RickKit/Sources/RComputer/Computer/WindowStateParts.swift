@@ -121,10 +121,11 @@ extension RickComputerDriver {
         }
         if !node.actions.isEmpty { entry["actions"] = .array(node.actions.map { .string($0) }) }
         if node.inWebContent { entry["in_web_content"] = .bool(true) }
-        if let frame = node.frame {
+        if node.inSheet { entry["in_sheet"] = .bool(true) }
+        if let frame = node.frame, BoardGeometry.isFinite(frame) {
             entry["frame"] = .object(["x": .number(frame.minX), "y": .number(frame.minY), "w": .number(frame.width), "h": .number(frame.height)])
-            if let pixelFrame {
-                func pixels(_ value: CGFloat) -> JSONValue { .int(Int(value.rounded())) }
+            if let pixelFrame, pixelFrame.origin.x.isFinite, pixelFrame.origin.y.isFinite, pixelFrame.scale.isFinite {
+                func pixels(_ value: CGFloat) -> JSONValue { .int(Int(min(max(value, -1e9), 1e9).rounded())) }
                 entry["screenshot_frame"] = .object(["x": pixels((frame.minX - pixelFrame.origin.x) * pixelFrame.scale), "y": pixels((frame.minY - pixelFrame.origin.y) * pixelFrame.scale),
                                                      "w": pixels(frame.width * pixelFrame.scale), "h": pixels(frame.height * pixelFrame.scale)])
             }

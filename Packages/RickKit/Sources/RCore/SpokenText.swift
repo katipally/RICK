@@ -168,17 +168,19 @@ public enum SpokenText {
 /// Turns the growing text of one reply into sentences to say as they complete, so Rick starts talking before the reply is done.
 /// A sentence is said only once its end has arrived, so a half secret or half path is never read. Snapshots are cumulative across tool steps; each is read from where the last stopped.
 /// A sentence that runs long is cut at a comma, semicolon or colon once `clauseFrom` characters are in, and at a space once `cap` are, so speech never waits for a full stop that is far off.
+/// Until something has been said the first two are `firstClauseFrom` and `firstCap`, so the first words start after a clause or about ten words, not a whole sentence.
 /// Abbreviations (Dr., e.g., p.m.), initials and decimals do not end a sentence. Nothing is cut inside inline code or a link label.
-/// Code blocks, lists and tables are skipped and stay on screen. The first piece of a text part is held back, because it is usually "Let me check..." before a tool;
-/// the tool dropping it, a second piece, the end of the reply or `holdFor` passing releases it. At most `budget` characters and `maxSentences` sentences are said per reply.
+/// Code blocks, lists and tables are skipped and stay on screen. A sentence still running when a tool starts is dropped. At most `budget` characters and `maxSentences` sentences are said per reply.
 /// Every byte of the text is looked at once, so a reply costs O(n) however it is split into snapshots.
 public struct SpokenStream: Sendable {
-    public static let holdFor = Duration.milliseconds(400)
     public static let tail = "The rest is on screen."
     /// Characters of a sentence before a comma may end a spoken piece.
     static let clauseFrom = 80
     /// Characters of a sentence before the next space ends a spoken piece.
     static let cap = 240
+    /// The same two limits for the first piece of a reply. Not measured.
+    static let firstClauseFrom = 20
+    static let firstCap = 60
     /// How much of a line is looked at to tell a code fence, list item or table row from prose.
     private static let head = 80
     /// Bytes compared to tell that a snapshot still continues the text read so far.
@@ -195,7 +197,7 @@ public struct SpokenStream: Sendable {
     private let budget: Int
     private let maxSentences: Int
     private var seen = ""
-    /// How many utf8 bytes of `seen` are done with: said, held, skipped or dropped.
+    /// How many utf8 bytes of `seen` are done with: said, skipped or dropped.
     private var consumed = 0
     /// How many utf8 bytes of `seen` have been looked at for a place to cut. At least `consumed`; the bytes between hold no cut yet.
     private var scanned = 0
@@ -208,11 +210,8 @@ public struct SpokenStream: Sendable {
     /// The line before was a secret cue such as "Your password is:", so the value on this one is dropped unread.
     private var dropNextLine = false
     private var saidCodeBlock = false
-    private var partSentences = 0
     /// Pieces cut from a sentence that was still running; they do not use up `maxSentences`.
     private var continuations = 0
-    private var held: [(text: String, source: Range<Int>?)] = []
-    private var heldAt: ContinuousClock.Instant?
     private var said = 0
     private var sentences = 0
     private var exhausted = false
@@ -224,8 +223,8 @@ public struct SpokenStream: Sendable {
 
     /// True once anything of this reply was handed out to be said.
     public var hasSpoken: Bool { sentences > 0 }
-    /// UTF-8 bytes of the snapshot that will not be said from here on: said, skipped or dropped. What lies past them, a held piece among it, may still be said.
-    public var decided: Int { held.lazy.compactMap(\.source).first?.lowerBound ?? consumed }
+    /// UTF-8 bytes of the snapshot that will not be said from here on: said, skipped or dropped. What lies past them may still be said.
+    public var decided: Int { consumed }
 
     /// Marks text that was on screen before this reply was spoken, so joining a reply part way never re-reads it.
     public mutating func skip(_ snapshot: String) {
@@ -238,37 +237,26 @@ public struct SpokenStream: Sendable {
     }
 
     /// The pieces that completed since the last call. O(new text).
-    public mutating func accept(snapshot: String, at now: ContinuousClock.Instant = .now) -> [String] {
+    public mutating func accept(snapshot: String) -> [String] {
         // Text that is not an extension of what was read has been rewritten; nothing of it is said until it grows past what was read.
         let grew = Self.continues(snapshot, seen, through: scanned)
         let extends = grew || Self.continues(snapshot, seen, through: consumed)
         seen = snapshot
         if !extends { consume(to: snapshot.utf8.count) }
         else if !grew { rewind() }
-        return drain(final: false, at: now) + release(at: now)
+        return drain(final: false)
     }
 
-    /// A tool started: what was held and any unfinished sentence before it was chatter, and the next text is a new part.
-    public mutating func toolStarted() {
-        held = []
-        heldAt = nil
-        consume(to: seen.utf8.count)
-        partSentences = 0
-    }
+    /// A tool started: an unfinished sentence before it was chatter, and the next text is a new part.
+    public mutating func toolStarted() { consume(to: seen.utf8.count) }
 
-    /// The held piece once `holdFor` has passed without a tool starting.
-    public mutating func release(at now: ContinuousClock.Instant = .now) -> [String] {
-        guard let heldAt, now - heldAt >= Self.holdFor else { return [] }
-        return flushHeld()
-    }
-
-    /// The reply ended: whatever is left, held or unfinished, is said. An unclosed code block stays unread.
-    public mutating func finish() -> [String] { drain(final: true, at: .now) + flushHeld() }
+    /// The reply ended: whatever is left is said. An unclosed code block stays unread.
+    public mutating func finish() -> [String] { drain(final: true) }
 
     /// The run ended with `reply` as its newest answer. After a steer that is only the text written since, which this stream already holds in full, so only the end is said.
-    public mutating func settle(with reply: String, at now: ContinuousClock.Instant = .now) -> [String] {
+    public mutating func settle(with reply: String) -> [String] {
         let extends = Self.continues(reply, seen, through: consumed)
-        return (extends ? accept(snapshot: reply, at: now) : []) + finish()
+        return (extends ? accept(snapshot: reply) : []) + finish()
     }
 
     /// True when `new` starts with the last `window` bytes of `old` before `end`. Comparing only the tail keeps a snapshot O(1) to check.
@@ -294,12 +282,7 @@ public struct SpokenStream: Sendable {
         inLabel = false
     }
 
-    private mutating func flushHeld() -> [String] {
-        defer { held = []; heldAt = nil }
-        return fit(held)
-    }
-
-    private mutating func drain(final: Bool, at now: ContinuousClock.Instant) -> [String] {
+    private mutating func drain(final: Bool) -> [String] {
         var out: [String] = []
         let total = seen.utf8.count
         while consumed < total {
@@ -317,11 +300,11 @@ public struct SpokenStream: Sendable {
                 if !dropping, opening.hasPrefix("```") {
                     let opened = !inFence
                     inFence = opened && !opening.dropFirst(3).contains("```")
-                    if opened, !saidCodeBlock { saidCodeBlock = true; out += add("a code block", from: nil, whole: true, at: now) }
+                    if opened, !saidCodeBlock { saidCodeBlock = true; out += add("a code block", from: nil, whole: true) }
                 }
             } else {
                 if cut.kind == .line { dropNextLine = dropNextLine || SpokenText.endsWithSecretCue(String(line)) }
-                out += add(String(line), from: consumed..<cut.end, whole: cut.kind != .fragment, at: now)
+                out += add(String(line), from: consumed..<cut.end, whole: cut.kind != .fragment)
             }
             consume(to: cut.next, atLineStart: cut.lineStart)
         }
@@ -337,6 +320,7 @@ public struct SpokenStream: Sendable {
     private mutating func nextCut(prose: Bool) -> Cut? {
         let bytes = seen.utf8
         let total = bytes.count
+        let (clauseFrom, cap) = hasSpoken ? (Self.clauseFrom, Self.cap) : (Self.firstClauseFrom, Self.firstCap)
         var i = scanned
         var index = offset(i)
         while i < total {
@@ -356,10 +340,10 @@ public struct SpokenStream: Sendable {
                         case .wait: scanned = i; mark = pending; return nil
                         }
                     case .clause(let at)?:
-                        if i - consumed >= Self.clauseFrom, !inCode, !inLabel, !endsWithSecretCue(through: at) { kind = .fragment }
+                        if i - consumed >= clauseFrom, !inCode, !inLabel, !endsWithSecretCue(through: at) { kind = .fragment }
                     case nil: break
                     }
-                    if kind == nil, i - consumed >= Self.cap, !inCode, !inLabel { kind = .fragment }
+                    if kind == nil, i - consumed >= cap, !inCode, !inLabel { kind = .fragment }
                     if let kind { return Cut(end: i, next: i + 1, kind: kind, lineStart: false) }
                 case 46, 33, 63: mark = .stop(at: i)
                 case 44, 59, 58: mark = .clause(at: i)
@@ -403,14 +387,10 @@ public struct SpokenStream: Sendable {
         (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 46
     }
 
-    /// The first piece of a part waits for a second; after that each one goes out as it completes.
-    private mutating func add(_ raw: String, from source: Range<Int>?, whole: Bool, at now: ContinuousClock.Instant) -> [String] {
+    private mutating func add(_ raw: String, from source: Range<Int>?, whole: Bool) -> [String] {
         guard let sentence = SpokenText.aloud(raw) else { return [] }
         if !whole { continuations += 1 }
-        partSentences += 1
-        if partSentences == 1 { held = [(sentence, source)]; heldAt = now; return [] }
-        defer { held = []; heldAt = nil }
-        return fit(held + [(sentence, source)])
+        return fit([(sentence, source)])
     }
 
     /// Spends the budget. The first piece over it ends the reply with a pointer to the screen.

@@ -3,16 +3,63 @@ import RHome
 
 /// The few checks Rick makes of a model's reply text. Both are narrow on purpose: policy lives in the prompt, and a reply is trusted unless its shape is plainly broken.
 enum ReplyText {
-    /// A short reply that ENDS on an announced next action ("Let me now check the file"), so a mid-sentence "I will" never counts. O(tail).
-    static func announcesNextStep(_ text: String) -> Bool {
-        let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard reply.count <= RickLimits.Reply.shortReply else { return false }
-        return reply.suffix(RickLimits.Reply.tail).contains(#/(?i)\b(?:let me (?:now|go ahead)|i['’]ll (?:now|go ahead)|i will (?:now|go ahead)|now i(?:['’]ll| will)|next[,:] i(?:['’]ll| will| am going to))\b[^.!?\n]{0,100}[.:…]?\s*$/#)
+    /// A reply that stops on a colon or an ellipsis, as one does after announcing what it is about to do. Punctuation, not words, so it holds in any language. O(1).
+    static func leavesOpen(_ text: String) -> Bool {
+        guard let last = text.last(where: { !$0.isWhitespace }) else { return false }
+        return ":\u{FF1A}\u{2026}".contains(last) || text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("...")
+    }
+
+    /// A reply split into what the person reads and the status line the model closed it with.
+    struct Closing: Equatable {
+        var text: String
+        var status: TurnOutcome?
+    }
+
+    nonisolated(unsafe) private static let statusLine = #/^[\s*_`>]*STATUS\s*:\s*(DONE|COULD_NOT|NEEDS_USER)\b[\s*_`]*(.*?)[\s*_`]*$/#.ignoresCase()
+
+    /// `reply` without its `STATUS: DONE`, `STATUS: COULD_NOT <reason>` or `STATUS: NEEDS_USER <question>` lines, and what they said. Lines that disagree count as a failure.
+    /// A reply that is only a status shows its reason or question, so the person is never left with nothing. O(length).
+    static func closing(of reply: String) -> Closing {
+        var kept: [Substring] = [], stated: [TurnOutcome] = [], kinds = Set<String>()
+        for line in reply.split(separator: "\n", omittingEmptySubsequences: false) {
+            guard let match = line.wholeMatch(of: statusLine) else { kept.append(line); continue }
+            let kind = match.1.uppercased(), detail = String(match.2)
+            kinds.insert(kind)
+            stated.append(kind == "DONE" ? .done : kind == "COULD_NOT" ? .couldNot(detail) : .needsUser(detail))
+        }
+        guard let last = stated.last else { return Closing(text: reply, status: nil) }
+        let status = kinds.count > 1 ? TurnOutcome.couldNot("The reply stated conflicting outcomes.") : last
+        let text = kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch status {
+        case .couldNot(let detail), .needsUser(let detail): return Closing(text: text.isEmpty ? detail : text, status: status)
+        default: return Closing(text: text, status: status)
+        }
+    }
+
+    /// `reply` as it shows while it streams: without a closing status line, or the start of one the model is still typing, which `closing` settles once the reply ends. O(last line).
+    static func shown(_ reply: String) -> String {
+        var head = reply[...]
+        while head.last?.isWhitespace == true { head.removeLast() }
+        let start = head.lastIndex(where: \.isNewline).map { head.index(after: $0) } ?? head.startIndex
+        let line = head[start...].drop { "*_`> \t".contains($0) }.uppercased()
+        guard !line.isEmpty, "STATUS:".hasPrefix(line) || line.hasPrefix("STATUS") else { return reply }
+        var kept = head[..<start]
+        while kept.last?.isWhitespace == true { kept.removeLast() }
+        return String(kept)
     }
 
     /// A reply that says the work stopped on something only the user can clear, so a reminder about open steps would only make it repeat itself. O(length).
     static func statesBlock(_ text: String) -> Bool {
         text.lowercased().contains(#/\b(?:captcha|sign(?:ed)?[ -]?in|log(?:ged)?[ -]?in|permission|declined|blocked|needs? you to|need your)\b/#)
+    }
+
+    /// A reply that writes a tool call as text, `ask_user({...})`, or the JSON of a question, instead of making the call. Narrow on purpose: a fenced block, a method call such as `db.find({`
+    /// and a tool name in prose never match, and a name counts only when `({` follows it. O(length x tools).
+    static func writesToolCall(_ text: String, tools: Set<String>) -> Bool {
+        let prose = text.replacing(/```[\s\S]*?```/, with: "")
+        let named = tools.isEmpty ? "" : #"(?:^|[^\w.])(?:\#(tools.sorted().map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")))\s*\(\s*\{|"#
+        guard let pattern = try? Regex(#"(?m)\#(named)^[ \t]*\{\s*"(?:question|options)"\s*:"#) else { return false }
+        return prose.contains(pattern)
     }
 
     /// A reply that is a collapsed fragment, not a terse answer: a token that opens mid-punctuation ("?warming"). A word is never one, in any script:

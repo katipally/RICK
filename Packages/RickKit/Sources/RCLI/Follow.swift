@@ -10,10 +10,14 @@ struct RunSummary {
     var status: TaskStatus = .failed
     var text = ""
     var failure: String?
+    var modelFailure: (kind: String, message: String, action: String?)?
     var steps = 0
     var rounds = 0
     var limit: TurnLimit?
+    var usage = TurnUsage()
     var outcome: TaskOutcome?
+    var verdict: OutcomeKind?
+    var verdictDetail: String?
     var approvals: [String] = []
     var denied = false
 }
@@ -49,6 +53,7 @@ struct Follower {
                     case .widgetUpdate(let id, _, let fallback): note("card \(id) changed: \(fallback)")
                     case .image(let source): note("picture: \(source.name ?? source.file ?? "saved")")
                     case .failed(let message): summary.failure = message
+                    case .modelFailure(let kind, let message, let actions): summary.modelFailure = (kind, message, actions.first)
                     case .approvalRequested(let id, let tool, _, let text, let risk, _):
                         summary.approvals.append(id)
                         if noWait {
@@ -62,7 +67,8 @@ struct Follower {
                         if decision == .deny { summary.denied = true }
                         if prompt?.id == id { prompt?.task.cancel(); prompt = nil }
                         note("answered from \(by.rawValue)")
-                    case .turnStats(let rounds, let limit): summary.rounds = rounds; summary.limit = limit
+                    case .turnStats(let rounds, let limit, let usage): summary.rounds = rounds; summary.limit = limit; summary.usage = usage ?? TurnUsage()
+                    case .outcome(let kind, let detail): summary.verdict = kind; summary.verdictDetail = detail; if let detail { note("\(kind.rawValue): \(detail)") }
                     case .turnEnded(let status, let outcome):
                         summary.status = status; summary.outcome = outcome
                         finish(&summary, printed)
@@ -89,8 +95,9 @@ struct Follower {
         summary.exit = switch summary.status {
         case .cancelled: .stopped
         case .waiting: .completed
-        case .failed: summary.outcome == .modelUnavailable ? .modelUnavailable : summary.outcome == .limitReached ? (summary.limit == .wallClock ? .timeout : .budget) : .failed
-        case .completed: summary.limit.map { $0 == .wallClock ? .timeout : .budget } ?? (summary.denied ? (unattended ? .needsApproval : .denied) : .completed)
+        case .failed: summary.outcome == .modelUnavailable || summary.modelFailure != nil ? .modelUnavailable : summary.outcome == .limitReached ? (summary.limit == .wallClock ? .timeout : .budget) : .failed
+        case .completed: summary.limit.map { $0 == .wallClock ? .timeout : .budget } ?? (summary.denied ? (unattended ? .needsApproval : .denied) : summary.verdict == .needsUser ? .needsUser : .completed)
+        case .needsInput: .needsUser
         default: .failed
         }
     }

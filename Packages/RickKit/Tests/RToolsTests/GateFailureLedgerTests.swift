@@ -65,3 +65,21 @@ private func asCalled<T: Tool>(_ tool: T, _ path: String) async throws -> String
     for number in 0..<ToolFailureLedger.limit { _ = try await asCalled(nested, "/tmp/\(number)") }
     #expect(inner.isBlocked("gate_probe") && !outer.isBlocked("gate_probe"))
 }
+
+@MainActor @Test func aFailedReadSaysItFailedAndAFailedChangeAddsThatItsEffectsMayBeUnknown() async throws {
+    let h = Harness([.allowOnce])
+    defer { h.cleanUp() }
+    let read = GateTool(gate: h.gate, runs: OSAllocatedUnfairLock(initialState: 0)) { _ in SoftFailure("disk full") }
+    #expect(try await asCalled(read, "/tmp/a") == "gate_probe read failed: disk full")
+    let change = try await h.gate.run("gate_probe", "write", "x", ask: { Ask("Change x", .reversibleWrite) }) { throw SoftFailure("disk full") }
+    #expect(change.hasPrefix("gate_probe write failed: disk full") && change.contains("effects may be unknown") && change.contains("Re-read the current state before retrying"))
+}
+
+@MainActor @Test func aCallThatNeverReachedItsBodyIsReportedAsNotRunAndADeclineKeepsItsOwnWords() async throws {
+    let h = Harness()
+    defer { h.cleanUp() }
+    let declined = GateTool(gate: h.gate, runs: OSAllocatedUnfairLock(initialState: 0)) { _ in ChatError.declined("The user said no.") }
+    #expect(try await asCalled(declined, "/tmp/a") == "The user said no.")
+    let refused = try await h.gate.run("gate_probe", "write", "x", ask: { throw ChatError.invalidRequest("No such folder.") }) { "never" }
+    #expect(refused == "Not run: No such folder.")
+}

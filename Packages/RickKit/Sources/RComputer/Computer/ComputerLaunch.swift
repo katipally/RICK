@@ -8,56 +8,72 @@ struct LaunchedApp: Sendable {
     let pid: pid_t
     let bundleID: String
     let name: String
-    /// Whether the app it came in front of is back in front. Nil when nothing was in front to give it back to.
-    let focusKept: Bool?
 }
 
 enum AppLauncher {
     static let searchFolders = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
                                 NSHomeDirectory() + "/Applications"]
-    /// Seconds after launch in which an app may still activate itself, and the longer span for an app handed files or arguments,
-    /// whose open handler activates it a second time.
-    static let activationWindow = 0.5
+    /// Seconds after a launch in which an app handed files or arguments may activate itself a second time, from its open handler.
     static let slowActivationWindow = 2.5
     static let launchTimeout = Duration.seconds(30)
     static let windowWait = Duration.seconds(3)
     static let windowPoll = Duration.milliseconds(100)
 
-    /// A bundle ID, an absolute path to a `.app`, or an app's name in the usual folders. O(search folders).
+    /// A bundle ID, an absolute path to a `.app`, or an app's name in the usual folders, whatever its case or a missing `.app`; failing that, the one app whose name contains it,
+    /// or a bundle ID given as a name. O(search folders x entries).
     static func locate(bundleID: String?, name: String?) -> URL? {
         if let bundleID { return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) }
         guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
         if name.hasPrefix("/") { return FileManager.default.fileExists(atPath: name) ? URL(fileURLWithPath: name) : nil }
         let file = name.hasSuffix(".app") ? name : name + ".app"
-        return searchFolders.map { URL(fileURLWithPath: $0).appendingPathComponent(file) }.first { FileManager.default.fileExists(atPath: $0.path) }
+        if let exact = searchFolders.map({ URL(fileURLWithPath: $0).appendingPathComponent(file) }).first(where: { FileManager.default.fileExists(atPath: $0.path) }) { return exact }
+        let wanted = file.folded
+        let apps = searchFolders.flatMap { folder in
+            ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".app") }.map { URL(fileURLWithPath: folder).appendingPathComponent($0) }
+        }
+        if let same = apps.first(where: { $0.lastPathComponent.folded == wanted }) { return same }
+        let partial = apps.filter { $0.lastPathComponent.folded.contains(name.folded) }
+        if partial.count == 1 { return partial[0] }
+        return name.contains(".") ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) : nil
     }
 
-    /// Opens an app without activating it, then gives the front back to whatever held it if the app takes it anyway.
+    /// A path or an address: a value with a scheme, such as `x-apple.systempreferences:` or `https://`, is a URL, anything else is a path. Nil for a value that claims to be a URL and is not one.
+    static func url(_ text: String) -> URL? {
+        if !text.hasPrefix("/"), let url = URL(string: text), url.scheme != nil, url.host != nil || !url.path.isEmpty { return url }
+        return text.contains("://") ? nil : URL(fileURLWithPath: text)
+    }
+
+    /// Opens a URL in the app that handles its scheme and lets that app take the front.
+    static func openWithHandler(_ url: URL) async throws -> LaunchedApp {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.addsToRecentItems = false
+        ComputerTrace.focus("AppLauncher.openWithHandler (activates: true)", detail: url.scheme ?? "")
+        let running = try await NSWorkspace.shared.open(url, configuration: configuration)
+        return LaunchedApp(pid: running.processIdentifier, bundleID: running.bundleIdentifier ?? "", name: running.localizedName ?? url.scheme ?? "")
+    }
+
+    /// Opens an app and lets it take the front: Rick works in it next, so the front is not held back for the app that had it.
     static func launch(_ application: URL, urls: [URL], arguments: [String], newInstance: Bool) async throws -> LaunchedApp {
-        let preventer = FocusStealPreventer()
-        defer { preventer.finish() }
-        let app = try await withThrowingTaskGroup(of: LaunchedApp?.self) { group in
+        try await ComputerPhase.measure("computer.launch.open") { try await withThrowingTaskGroup(of: LaunchedApp?.self) { group in
             group.addTask { try await start(application, urls: urls, arguments: arguments, newInstance: newInstance) }
             group.addTask { try await Task.sleep(for: launchTimeout); return nil }
             defer { group.cancelAll() }
             guard let first = try await group.next(), let launched = first else { throw SoftFailure("\(application.lastPathComponent) did not finish launching within \(launchTimeout.components.seconds) s.") }
             return launched
-        }
-        let window = urls.isEmpty && arguments.isEmpty ? activationWindow : slowActivationWindow
-        let kept = await preventer.hold(launched: app.pid, for: .seconds(window))
-        return LaunchedApp(pid: app.pid, bundleID: app.bundleID, name: app.name, focusKept: kept)
+        } }
     }
 
     private static func start(_ application: URL, urls: [URL], arguments: [String], newInstance: Bool) async throws -> LaunchedApp {
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        ComputerTrace.focus("AppLauncher.launch openApplication(activates: false)", detail: application.lastPathComponent)
+        configuration.activates = true
+        ComputerTrace.focus("AppLauncher.launch openApplication(activates: true)", detail: application.lastPathComponent)
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = newInstance
         configuration.arguments = arguments
         let running = urls.isEmpty ? try await NSWorkspace.shared.openApplication(at: application, configuration: configuration)
                                    : try await NSWorkspace.shared.open(urls, withApplicationAt: application, configuration: configuration)
-        return LaunchedApp(pid: running.processIdentifier, bundleID: running.bundleIdentifier ?? "", name: running.localizedName ?? application.deletingPathExtension().lastPathComponent, focusKept: nil)
+        return LaunchedApp(pid: running.processIdentifier, bundleID: running.bundleIdentifier ?? "", name: running.localizedName ?? application.deletingPathExtension().lastPathComponent)
     }
 }
 
@@ -157,35 +173,42 @@ extension RickComputerDriver {
     func launchApp(_ args: ComputerArguments) async throws -> JSONValue {
         let bundleID = args.string("bundle_id"), name = args.string("name")
         guard bundleID != nil || name != nil else { throw ComputerRefusal("invalid_arguments", "launch_app needs bundle_id or name.", next: "launch_app") }
-        guard let application = AppLauncher.locate(bundleID: bundleID, name: name) else {
-            throw ComputerRefusal("app_not_found", "No app found for \(bundleID ?? name ?? ""). Pass its bundle_id, or the path to its .app.")
-        }
-        let urls = (args.strings("urls") ?? []).map { $0.contains("://") ? URL(string: $0) : URL(fileURLWithPath: $0) }
+        let urls = (args.strings("urls") ?? []).map(AppLauncher.url)
         guard !urls.contains(where: { $0 == nil }) else { throw ComputerRefusal("invalid_arguments", "urls holds a value that is neither a path nor a URL.") }
+        let located = AppLauncher.locate(bundleID: bundleID, name: name)
+        guard located != nil || !urls.isEmpty else {
+            throw ComputerRefusal("app_not_found", "\(bundleID ?? name ?? "") is not installed: no app with that name or bundle id was found. Check the name with apps, or pass its bundle id or the path to its .app.")
+        }
+        let label = located?.lastPathComponent ?? "the urls"
         let app: LaunchedApp
         do {
-            app = try await AppLauncher.launch(application, urls: urls.compactMap { $0 }, arguments: args.strings("additional_arguments") ?? [],
-                                               newInstance: args.bool("creates_new_application_instance") == true)
+            if let located {
+                app = try await AppLauncher.launch(located, urls: urls.compactMap { $0 }, arguments: args.strings("additional_arguments") ?? [],
+                                                   newInstance: args.bool("creates_new_application_instance") == true)
+            } else {
+                let targets = urls.compactMap { $0 }
+                for url in targets.dropLast() { _ = try await host.openURL(url) }
+                app = try await host.openURL(targets[targets.count - 1])
+            }
         } catch is CancellationError { throw CancellationError() }
-        catch { return ComputerReply.failure("Could not launch \(application.lastPathComponent): \(error.localizedDescription)", ["error": .string("launch_failed")]) }
+        catch { return ComputerReply.failure("Could not launch \(label): \(error.localizedDescription)", ["error": .string("launch_failed")]) }
 
-        let windows = await readyWindows(of: app.pid)
-        var text = "Launched \(app.name) (pid \(app.pid)) in background."
+        let windows = await ComputerPhase.measure("computer.launch.windows") { await readyWindows(of: app.pid) }
+        var text = "Launched \(app.name) (pid \(app.pid))."
         if !windows.isEmpty {
             text += "\n\nWindows:" + windows.map { "\n- " + ($0.title.isEmpty ? "(no title)" : "\"\($0.title)\"") + " [window_id: \($0.windowID)]" }.joined()
             text += "\n-> Call get_window_state(pid: \(app.pid), window_id) to inspect."
         }
-        var data: [String: JSONValue] = ["pid": .int(Int(app.pid)), "bundle_id": .string(app.bundleID), "name": .string(app.name), "windows": .array(windows.map(\.json)),
+        let data: [String: JSONValue] = ["pid": .int(Int(app.pid)), "bundle_id": .string(app.bundleID), "name": .string(app.name), "windows": .array(windows.map(\.json)),
             "launch_state": .object(["requested": .bool(true), "process_running": .bool(true), "window_ready": .bool(!windows.isEmpty)])]
-        if let kept = app.focusKept { data["self_activation_suppressed"] = .bool(kept) }
         return ComputerReply.success(text, data)
     }
 
-    /// A launched app's windows, front to back, waiting briefly for the first one to appear.
+    /// A launched app's windows on screen, front to back, waiting briefly for the first one to appear. An app with none, as TextEdit with no document, has only off-screen helpers.
     private func readyWindows(of pid: pid_t) async -> [WindowRecord] {
         let clock = ContinuousClock(), end = clock.now + AppLauncher.windowWait
         while true {
-            let windows = host.windows().filter { $0.pid == pid && $0.layer == 0 }.sorted { $0.zIndex > $1.zIndex }
+            let windows = host.windows().filter { $0.pid == pid && $0.layer == 0 && $0.isOnScreen }.sorted { $0.zIndex > $1.zIndex }
             if !windows.isEmpty || clock.now >= end { return windows }
             do { try await Task.sleep(for: AppLauncher.windowPoll) } catch { return windows }
         }

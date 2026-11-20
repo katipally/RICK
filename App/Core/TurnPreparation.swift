@@ -22,7 +22,7 @@ extension RickCore {
         let span = Perf.begin(.turnPrep)
         defer { Perf.end(span, "source=\(job.source)") }
         refreshModelStatus()
-        guard canChat else { throw ChatError.unavailable(modelStatus.detail) }
+        if let blocker = modelBlocker { throw ChatError.unavailable(blocker.noted().message) }
         skillReviewer.cancel()
         let local = deferredModel()
         let skill = try pickedSkill(named: job.skill)
@@ -31,7 +31,6 @@ extension RickCore {
         // Connects the skill's MCP servers; a read-only turn never calls them.
         var plan: SkillMCPPlan?
         if !readOnly, let skill, !skill.mcp.isEmpty { plan = await mcp.prepare(skill.mcp) }
-        let slot: AuxSlot? = job.source == .voice ? .voice : nil
         // A greeting or a plain question never reads the screen: nothing is captured and no front-window line rides the turn, so the model has nothing to narrate.
         let glanceOn = (job.source == .notch || job.source == .voice) && settingsFile.value.frontContext
             && TurnIntent.mayNeedScreen(.init(job.intentWords ?? job.userWords), history: job.history, desktop: readOnly || skill != nil || plan != nil, apps: .init(runningAppNames()))
@@ -41,32 +40,37 @@ extension RickCore {
             frontApp = String(line.dropFirst("Front app now: ".count).prefix { $0 != "," && $0 != "(" })
             front = line
         }
-        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", job.report ?? "", job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        let pending = job.source.isChat ? backgroundTasks.openQuestion(in: job.conversation).map(TurnContext.pendingQuestionNote) ?? "" : ""
+        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .voice ? Self.dictatedNote : "", job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", job.report ?? "", pending, job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let building = Perf.begin(.turnKit)
-        let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
+        let chosen = router(choice: job.model)
+        let capabilities = await chosen.capabilities(local: local.backend.contextSize, localSeesImages: local.seesImages)
+        let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, window: capabilities?.window, chatOnly: capabilities?.canUseTools == false, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
                                 userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, memory: job.memory, chatNote: job.chatNote, foldSummary: job.foldSummary, pinned: job.pinned, role: role, front: frontApp)
         Perf.end(building)
         turnMemory.note(kit.memory, for: job.taskID)
         var request = kit.request
         var sent: NeutralMessage?
         request.budget = job.budget ?? request.budget
+        if job.lengthens { request.lengthens = true }
         request.haltsOnLoop = job.source.haltsOnLoop
-        if glanceOn, let glance = job.glance, !request.messages.isEmpty {
-            let withPicture = Self.attaching(glance, to: request)
-            if pictureKeepsRoute(withPicture, local: local.backend, localSeesImages: local.seesImages, choice: job.model, slot: slot) {
-                request = withPicture
-                sent = withPicture.messages.last.map { var message = $0; message.context = withPicture.turnContext; return message }
-            }
+        if glanceOn, job.source != .voice || Self.pointsAtScreen(job.userWords), let glance = job.glance, !request.messages.isEmpty {
+            let shown = capabilities?.vision == true ? Self.attaching(glance, to: request) : Self.noting(TurnContext.glanceUnsentNote, in: request)
+            request = shown
+            sent = shown.messages.last.map { var message = $0; message.context = shown.turnContext; return message }
         }
         let review: @Sendable (SkillReview.Turn) async -> Void = { [self, remote = kit.remote] turn in
-            guard let backend = await reviewBackend(remote: remote, local: local.backend) else { return }
-            await skillReviewer.schedule(turn, end: .complete, backend: backend)
+            guard let backend = await remote() else { return }
+            await skillReviewer.schedule(turn, end: turn.end, backend: backend)
         }
         let learn: @Sendable (ReplyEnd, String?) async -> Void = { [routes = routes, plan = kit.plan, offered = kit.routes] end, goal in
             routes.ended(end, plan: plan, offered: offered, goal: goal) { SensitiveApps.covers(bundleID: $0, name: $0) }
         }
-        let cleanup: @Sendable () async -> Void = { await kit.computer.finish() }
-        // A saved worker task is carried on from its checkpoint, whatever the route.
+        let cleanup: @Sendable () async -> Void = { kit.rememberLoadedTools(); await kit.computer.finish() }
+        if capabilities?.canUseTools == false, job.resuming != nil || role?.claimsComputer == true {
+            throw ChatError.unavailable(ModelFailure.capabilityMissing(model: chosen.selection?.name ?? modelName, String(localized: "use tools")).noted().message)
+        }
+        // A saved worker task is carried on from its checkpoint with the selected model.
         if let id = job.resuming {
             return PreparedTurn(model: kit.computer.modelForResumingTask(id), request: request, context: kit.request.turnContext, memory: kit.memory, cleanup: cleanup, reviewed: review, question: kit.question)
         }
@@ -74,18 +78,21 @@ extension RickCore {
         if role?.claimsComputer == true, let id = job.taskID {
             return PreparedTurn(model: kit.computer.modelForCrewWorker(id, goal: job.prompt), request: request, context: kit.request.turnContext, memory: kit.memory, cleanup: cleanup, reviewed: review, question: kit.question)
         }
-        let fits = kit.fits, steer = job.steer, trace = kit.trace
-        let helped = helpers(local: local.backend, localSeesImages: local.seesImages, choice: job.model)
-        let withheld = summaryWithheld(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, slot: slot)
+        let tools = kit.tools, steer = job.steer, trace = kit.trace
+        let chatOnly = capabilities?.chatOnlyNotice
         // No one waits between a background task's, a routine's or a crew helper's rounds, so a long cache write would not pay for itself.
         let machinePaced = [.task, .routine, .mcp].contains(job.source) || role != nil
         let routing = Perf.begin(.turnRoute)
-        let route = await routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, slot: slot, machinePaced: machinePaced, adapt: fits.adapt) {
-            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer, summarizer: { await helped(false) }, summaryWithholds: withheld)
+        let route = await routed(request, local: local.backend, choice: job.model, machinePaced: machinePaced, quickReasoning: job.source == .voice, notices: chatOnly.map { [$0] } ?? []) {
+            FoundationChatModel(backend: $0, tools: chatOnly == nil ? RecoveringTools.wrap(tools) : [], trace: trace, steer: steer)
         }
         Perf.end(routing)
-        let model = AnswerNoted(base: route.model) { [self, routed = route.model] in await answer(of: routed, local: local.backend) }
-        return PreparedTurn(model: model, request: route.request, context: kit.request.turnContext, memory: kit.memory, sent: sent, cleanup: cleanup, reviewed: review, question: kit.question, learned: learn)
+        return PreparedTurn(model: route.model, request: route.request, context: kit.request.turnContext, memory: kit.memory, sent: sent, cleanup: cleanup, reviewed: review, question: kit.question, learned: learn)
+    }
+
+    /// Whether spoken words point at what is on screen, which is the only reason a spoken turn carries its picture.
+    private static func pointsAtScreen(_ words: String) -> Bool {
+        words.lowercased().split { !$0.isLetter }.contains { ["this", "these", "here", "screen"].contains($0) }
     }
 
     /// The names of the apps running now, Rick excluded, so a message that names one reads as work in it. O(apps).
@@ -105,38 +112,18 @@ extension RickCore {
     static func attaching(_ glance: ImageSource, to request: ModelRequest) -> ModelRequest {
         var request = request
         request.messages[request.messages.count - 1].content.append(.image(glance))
-        request.turnContext += (request.turnContext.isEmpty ? "" : "\n") + glanceNote
+        return noting(glanceNote, in: request)
+    }
+
+    static func noting(_ line: String, in request: ModelRequest) -> ModelRequest {
+        var request = request
+        request.turnContext += (request.turnContext.isEmpty ? "" : "\n") + line
         return request
     }
 
     static let glanceNote = TurnContext.glanceNote
 
+    static let dictatedNote = "This request was dictated and may be misheard; if a wrong guess would matter, ask instead of guessing."
+
     private static let backgroundNote = "You run in the background for a user who is chatting. No one sees your steps. Finish with a short report. If you truly need an answer, call ask_user."
-}
-
-/// Writes the model that answers into the turn once it is known, and again if a fallback changes it, as `recordAnswer` does for a chat message.
-private struct AnswerNoted: ChatModel {
-    let base: any ChatModel
-    let answer: @Sendable () async -> (model: String, provider: String)?
-
-    func finished() async { await base.finished() }
-
-    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                var noted: (model: String, provider: String)?
-                func note() async {
-                    guard let now = await answer(), now != noted ?? ("", "") else { return }
-                    noted = now
-                    continuation.yield(.answered(model: now.model, provider: now.provider))
-                }
-                do {
-                    for try await event in base.stream(request) { await note(); continuation.yield(event) }
-                    await note()
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
 }

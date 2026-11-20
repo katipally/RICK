@@ -12,6 +12,10 @@ public struct LiveProcessRunner: ProcessRunning {
         let timer = Task {
             try await Task.sleep(for: spec.timeout)
             timedOut.withLock { $0 = true }
+            if spec.grace > .zero {
+                child.terminate()
+                try await Task.sleep(for: spec.grace)
+            }
             child.kill()
         }
         let result = await withTaskCancellationHandler {
@@ -66,6 +70,10 @@ private final class Child: Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
         return Child(pid: pid, readEnd: pipeEnds[0])
+    }
+
+    func terminate() {
+        reaped.withLock { if !$0 { killpg(pid, SIGTERM) } }
     }
 
     func kill() {

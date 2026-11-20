@@ -115,55 +115,7 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(interrupts(), 1)
     }
 
-    func testSoundAloneNeverInterruptsTheReplyButWordsDoOnce() async {
-        let (voice, engine, interrupts) = interruptible()
-        voice.begin(confirmed: false)
-        engine.emit(.listening)
-        await eventually { voice.phase == .listening }
-        engine.emit(.partial("..."))
-        engine.emit(.partial(" "))
-        try? await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(interrupts(), 0, "noise or an echo with no word is not the person")
-        engine.emit(.partial("wait"))
-        await eventually { interrupts() == 1 }
-        engine.emit(.partial("wait stop"))
-        try? await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(interrupts(), 1)
-    }
-
-    func testAnEngineFailureAfterSoundAloneLeavesTheReplyRunning() async {
-        let (voice, engine, interrupts) = interruptible()
-        voice.begin(confirmed: false)
-        engine.emit(.failed("Voice input stopped unexpectedly."))
-        await eventually { voice.phase == .notice }
-        XCTAssertEqual(interrupts(), 0)
-    }
-
-    func testEndpointingSendsOnceTheTranscriptHasBeenQuietAndKeepsTheStopControl() async {
-        let (voice, engine) = makeVoice(heard: "open mail")
-        voice.begin(source: .click, endpointing: Endpointer(quiet: .milliseconds(80)))
-        engine.emit(.listening)
-        await eventually { voice.phase == .listening }
-        engine.emit(.partial("open"))
-        try? await Task.sleep(for: .milliseconds(30))
-        XCTAssertTrue(sent.isEmpty)
-        engine.emit(.partial("open mail"))
-        await eventually { sent == ["open mail"] }
-        XCTAssertEqual(voice.source, .click)
-        await eventually { voice.phase == .idle }
-    }
-
-    func testEndpointingClosesSilentlyWhenNothingIsSaid() async {
-        let (voice, engine) = makeVoice(heard: "")
-        voice.begin(source: .click, endpointing: Endpointer(noSpeech: .milliseconds(80)))
-        engine.emit(.listening)
-        await eventually { voice.phase == .idle }
-        XCTAssertNil(voice.notice)
-        XCTAssertTrue(sent.isEmpty)
-        await eventually { engine.stops == 1 }
-    }
-
-    func testASessionWithoutEndpointingNeverEndsOnItsOwn() async {
+    func testASessionNeverEndsOnItsOwn() async {
         let (voice, engine) = makeVoice(heard: "hi")
         await listening(voice, engine)
         engine.emit(.partial("hi"))

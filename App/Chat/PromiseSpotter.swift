@@ -20,7 +20,7 @@ private struct StatedCommitment {
 }
 
 /// Finds commitments in the person's own words in a chat: "I'll send it by Friday", "remind me tomorrow to call". It reads only what they typed or said, never a reply or a tool result, and only
-/// Apple's model on this Mac (or patterns, when that model is not ready), so what they said never goes anywhere because of it. A find needs a time, which is read by `PromiseTime`.
+/// the selected model (or patterns, when none can answer). A find needs a time, which is read by `PromiseTime`.
 enum PromiseSpotter {
     struct Found: Equatable {
         var task: String
@@ -54,14 +54,14 @@ enum PromiseSpotter {
         }.prefix(3).map { $0 }
     }
 
-    /// Nil when Apple's model cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
+    /// Nil when no model is selected or it cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
     static func extract(from words: String) async -> [Found]? {
-        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return nil }
-        let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
+        guard let backend = await SideModel.backend() else { return nil }
+        let session = LanguageModelSession(model: backend.model, instructions: instructions)
         do {
-            let found = try await session.respond(to: String(words.prefix(maxCharacters)), generating: StatedCommitments.self, options: GenerationOptions(maximumResponseTokens: 300)).content
+            let found = try await session.respond(to: String(words.prefix(maxCharacters)), generating: StatedCommitments.self, options: backend.options(maximumResponseTokens: 300)).content
             return found.commitments.map { Found(task: $0.task, when: $0.when, quote: $0.quote) }
-        } catch { OnDeviceGate.shared.failed(error); return nil }
+        } catch { SideModel.failed(error, on: backend); return nil }
     }
 
     /// What survives checking against the words: the quote is really there, the task rests on them, nothing looks like a secret and the time is one `PromiseTime` can read. O(F * length).

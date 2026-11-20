@@ -190,7 +190,8 @@ func problems(_ command: AppCommand, in app: FakeApp, terms: ScriptTerms = fakeT
 }
 
 @Test func bundledMapsPassTheRunnersValidation() async throws {
-    #expect(Set(AppMapStore.bundled.map(\.bundleID)) == ["com.apple.finder", "com.apple.Notes", "com.apple.iWork.Keynote", "com.apple.iWork.Numbers"])
+    #expect(Set(AppMapStore.bundled.map(\.bundleID)) == ["com.apple.finder", "com.apple.Notes", "com.apple.iWork.Keynote", "com.apple.iWork.Numbers", "com.apple.mail", "com.apple.MobileSMS", "com.apple.iCal",
+                                                       "com.apple.reminders", "com.apple.Safari", "com.google.Chrome", "com.apple.Music"])
     for map in AppMapStore.bundled {
         #expect(map.schemaVersion == AppMap.currentSchema)
         #expect(Set(map.commands.map(\.name)).count == map.commands.count)
@@ -202,6 +203,23 @@ func problems(_ command: AppCommand, in app: FakeApp, terms: ScriptTerms = fakeT
         let result = try await AppMapValidator().validate(map, appURL: appURL, terms: terms)
         #expect(result.issues.isEmpty, "\(map.bundleID): \(result.issues)")
     }
+}
+
+@Test func bundledCommandsThatSendOrDeleteAreDestructive() throws {
+    for (bundle, name) in [("com.apple.mail", "send"), ("com.apple.MobileSMS", "send"), ("com.apple.iCal", "delete-event"), ("com.apple.reminders", "delete"), ("com.apple.Notes", "delete-note"), ("com.google.Chrome", "page-text")] {
+        let item = try #require(AppMapStore.bundled.first { $0.bundleID == bundle }?.command(named: name), "\(bundle) \(name)")
+        #expect(item.risk == .destructive && AppMapValidator.risk(of: item) == .destructive, "\(bundle) \(name)")
+    }
+    let notes = try #require(AppMapStore.bundled.first { $0.bundleID == "com.apple.Notes" })
+    let update = try #require(notes.command(named: "update-note"))
+    #expect(update.risk == .write && AppMapValidator.risk(of: update) == .write && update.args.map(\.name) == ["note", "text", "title"] && update.args.map(\.required) == [true, true, false])
+    #expect(try #require(notes.command(named: "append-to-note")).risk == .write)
+    let deletion = try #require(notes.command(named: "delete-note"))
+    #expect(deletion.args.map(\.name) == ["note"] && deletion.summary.contains("Recently Deleted") && deletion.summary.contains("asks the user first"))
+    let read = try #require(notes.command(named: "read-note"))
+    #expect(read.summary.contains("name, then the body") && read.summary.contains("first line is usually the title") && read.summary.count <= 120)
+    let draft = try #require(AppMapStore.bundled.first { $0.bundleID == "com.apple.mail" }?.command(named: "compose-draft"))
+    #expect(draft.risk == .write && AppMapValidator.risk(of: draft) == .write)
 }
 
 @Test func userMapBeatsBundledDefault() async throws {

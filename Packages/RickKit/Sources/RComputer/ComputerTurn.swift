@@ -28,20 +28,23 @@ public final class ComputerTurn {
     private var appControl: AppControl?
     private var windowDOM: WindowDOMSession?
     private var ended = false
+    private let awake = DisplayAwake()
+    private let audit: AppControl.Audit
     private let ownership = ComputerOwnership()
 
     private func sharedOverlay() -> DesktopOverlay {
         if let overlay { return overlay }
-        let created = DesktopOverlay(status: status)
-        overlay = created
-        return created
+        let shared = DesktopOverlay.shared(status: status)
+        overlay = shared
+        return shared
     }
 
     private func driverClient() throws -> RickComputerDriver {
         guard !ended else { throw CancellationError() }
         if let cua { return cua }
+        awake.on()
         let cursor = OverlayComputerCursor(sharedOverlay())
-        let client = RickComputerDriver.native(cursor: cursor, motion: cursor, realPointer: realPointer)
+        let client = RickComputerDriver.native(cursor: cursor, realPointer: realPointer)
         cua = client
         return client
     }
@@ -50,7 +53,8 @@ public final class ComputerTurn {
         if let appControl { return appControl }
         let created = AppControl(client: try driverClient(), consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize),
                                  realPointer: realPointer, procedure: { [skills] name in skills.first { $0.name == name }?.directory.flatMap(DemoProcedure.load) },
-                                 seesImages: { [backend] in await backend().supportsImages }, overlay: sharedOverlay())
+                                 seesImages: { [backend] in await backend().supportsImages },
+                                 imageLimit: { [backend] in let loaded = await backend(); return .of(provider: loaded.provider, model: loaded.modelName) }, overlay: sharedOverlay(), audit: audit)
         appControl = created
         return created
     }
@@ -76,7 +80,7 @@ public final class ComputerTurn {
     private func workerSession() -> DesktopWorkerSession {
         if let worker { return worker }
         let catalog = skills.prefix(12).map { "\($0.name): \(String($0.description.prefix(140)))" }.joined(separator: "\n")
-        let session = DesktopWorkerSession(trace: trace, timeout: WorkerRole.mac.budget.wallClock, journal: journal, workflowInstructions: DesktopWorkflows.guidance(contextTokens: backend.contextSize, worker: true) + (catalog.isEmpty ? "" : "\nAvailable skills; read with read_skill when relevant:\n" + catalog), stopComputer: { [weak self] in self?.finish() }, completionCheck: { [backend] goal, report, receipts in
+        let session = DesktopWorkerSession(trace: trace, timeout: WorkerRole.mac.budget.wallClock, journal: journal, workflowInstructions: DesktopWorkflows.workerGuidance + (catalog.isEmpty ? "" : "\nAvailable skills; read with read_skill when relevant:\n" + catalog), stopComputer: { [weak self] in self?.finish() }, completionCheck: { [backend] goal, report, receipts in
             try await TaskCompletionChecker(backend: await backend()).check(goal: goal, report: report, receipts: receipts)
         }, admit: { [ownership] in
             let id = try ownership.acquire(.worker)
@@ -86,7 +90,6 @@ public final class ComputerTurn {
             let computer: any Tool = readOnly ? WorkerTool(base: ReadOnlyComputerTool(control: controlProvider), budget: meter) : WorkerTool(base: ComputerTool(control: controlProvider), budget: meter)
             var tools: [any Tool] = [
                 computer,
-                WorkerTool(base: ScreenContextTool(session: screen), budget: meter),
                 WorkerTool(base: TaskVerificationTool(session: access), budget: meter)
             ]
             if let skillLibrary, !skills.isEmpty {
@@ -120,8 +123,12 @@ public final class ComputerTurn {
                              approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
                              controlOn: { approver.appControl }, sensitiveIDs: { approver.sensitiveApps })
         consent.claims = .shared
+        audit = { [parentTaskID] action, summary, risk in
+            let authorization = try await approver.note(ApprovalRequest(tool: "computer", action: action, summary: summary, risk: risk, taskID: parentTaskID, caller: caller))
+            return { result in await approver.finish(authorization, error: nil, undo: nil, result: result) }
+        }
         realPointer = { await approver.appControl }
-        access = ComputerUseSession(budget: budget, trace: trace)
+        access = ComputerUseSession(trace: trace)
         screen = ScreenContextSession(backend: backend, trace: trace)
         self.journal = journal; self.parentTaskID = parentTaskID
         self.skillLibrary = skillLibrary; self.skills = skills
@@ -151,19 +158,34 @@ public final class ComputerTurn {
     public func readElement(app: String, label: String, text: String) async -> (met: Bool?, evidence: String) {
         guard !ended else { return (nil, "Computer control ended.") }
         do {
-            let read = try await control().check(ComputerAction(operation: .verify, app: app, target: label, text: text))
+            let read = try await control().check(app: app, label: label, text: text)
             return (read.verified == "unknown" ? nil : read.verified == "true", read.text)
         } catch is CancellationError { return (nil, "Cancelled.") }
         catch { return (nil, AppControl.render(error)) }
     }
 
+    /// The independent review of a turn that says it is done: the same checker a delegated worker's report goes through, given the plan checks the host just read again as its observations.
+    /// Nil when the turn never drove the computer, nothing read as met, or the reviewer could not answer. Unmet and unreadable checks are the caller's to report, so only met ones reach the reviewer.
+    public func review(goal: String, report: String, readings: [PlanState.Reading]) async -> (satisfied: Bool, evidence: String)? {
+        let met = readings.filter { $0.met == true }
+        guard hasDriver, !met.isEmpty else { return nil }
+        let receipts = met.map { reading in
+            TaskVerificationReceipt(bundleID: reading.check.app, target: reading.check.target, role: reading.check.kind.rawValue, attribute: reading.check.kind == .value ? "value" : "exists", expected: reading.check.expected,
+                                    actual: reading.evidence, satisfied: true, observedAt: .now, source: "plan check", context: "Step \(reading.step): \(reading.text)")
+        }
+        do {
+            let verdict = try await TaskCompletionChecker(backend: await backend()).check(goal: goal, report: report, receipts: receipts)
+            return (verdict.satisfied, verdict.evidence)
+        } catch { return nil }
+    }
+
     /// False until the turn's first computer call creates the driver, and after the turn ends. Without a driver no element token can resolve.
     public var hasDriver: Bool { cua != nil && !ended }
 
-    /// The screen frame of a row token from this turn's latest `look`. Nil when the token is stale or its row has no position.
+    /// The screen frame of a row token from this turn's latest `get_window_state`. Nil when the token is stale or its row has no position.
     public func frame(ofToken token: String) async -> CGRect? { await cua?.frame(ofToken: token) }
 
-    /// A rect in a window's screenshot pixels, as `look` reports them with pixels on, as screen points. Nil without a screenshot of that window.
+    /// A rect in a window's screenshot pixels, as `get_window_state` reports them, as screen points. Nil without a screenshot of that window.
     public func screenRect(window: Int, pixels: CGRect) -> CGRect? { appControl?.screenRect(window: window, pixels: pixels) }
 
     public func modelForResumingTask(_ checkpointID: String) -> any ChatModel {
@@ -183,6 +205,7 @@ public final class ComputerTurn {
 
     /// Ends the turn: removes the cursor and Stop panel and stops watching for input.
     public func finish() {
+        defer { awake.off() }
         ownership.finish()
         consent.releaseClaims()
         if !ended { ComputerTrace.stopWatching() }

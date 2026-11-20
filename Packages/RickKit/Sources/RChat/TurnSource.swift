@@ -38,8 +38,8 @@ public enum TurnSource: String, Sendable, CaseIterable {
     public var searchesChats: Bool { self == .notch || self == .voice || self == .cli }
     /// The turn's request is what the person typed or said. A task's brief is written by the model and a routine's prompt was saved earlier, so a skill is never learned from them.
     public var isPersonsOwnRequest: Bool { self == .notch || self == .voice || self == .cli }
-    /// Gets `ask_user`: a background task parks until the person answers.
-    public var asksUser: Bool { self == .task }
+    /// Gets `ask_user`: the turn parks until the person answers. A routine has nobody to ask, and a call from outside runs no model.
+    public var asksUser: Bool { runsModel && !unattended }
     /// A model answers the turn. `mcp` only runs tools.
     public var runsModel: Bool { self != .mcp }
     /// A call from outside the person's chat asks before it reads private data too.
@@ -49,8 +49,8 @@ public enum TurnSource: String, Sendable, CaseIterable {
 
     /// Tools that make no sense outside a Rick conversation: they need the screen, a chat, a task or a model. Not listed over MCP.
     public static let hiddenFromExternal = Set([
-        "computer", "screen_context", "desktop_worker", "window_dom", "verify_task", "verify_window_dom",
-        "task", "ask_user", "wait_until", "schedule", "update_plan", "keep", "resolve",
-        "card", "board", "walkthrough", "chat_search", "personal", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
+        "computer", "desktop_worker", "window_dom",
+        "task", "ask_user", "wait_until", "schedule", "update_plan",
+        "card", "board", "walkthrough", "chat_search", "personal", "find"
     ]).union(TurnIntent.selfControlTools)
 }

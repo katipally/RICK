@@ -2,15 +2,16 @@ import AppKit
 import AVFoundation
 import CoreServices
 import EventKit
+import RApps
 import RChat
 import RComputer
 import RTools
 
 /// The system permissions Rick can use, all optional. Status comes from the probes the rest of the app reads, and asking reuses `ComputerPermissions` and `LiveContacts`.
 enum SystemAccess: CaseIterable, Identifiable {
-    case microphone, accessibility, screenRecording, systemAudio, inputMonitoring, automation, calendar, reminders, contacts
+    case microphone, computerUse, systemAudio, inputMonitoring, calendar, reminders, contacts
 
-    /// `notAsked` for Accessibility, Screen Recording and Input Monitoring means not allowed: macOS does not say whether Rick asked.
+    /// `notAsked` for Computer use (Accessibility and Screen Recording) and Input Monitoring means not allowed: macOS does not say whether Rick asked.
     /// `unchecked` is for a grant macOS gives no way to read, such as System Audio Recording.
     enum Status: Sendable { case allowed, notAsked, denied, restricted, unchecked }
 
@@ -19,11 +20,9 @@ enum SystemAccess: CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .microphone: String(localized: "Microphone")
-        case .accessibility: String(localized: "Accessibility")
-        case .screenRecording: String(localized: "Screen Recording")
+        case .computerUse: String(localized: "Computer use")
         case .systemAudio: String(localized: "System Audio Recording")
         case .inputMonitoring: String(localized: "Input Monitoring")
-        case .automation: String(localized: "Automation")
         case .calendar: String(localized: "Calendar")
         case .reminders: String(localized: "Reminders")
         case .contacts: String(localized: "Contacts")
@@ -33,11 +32,9 @@ enum SystemAccess: CaseIterable, Identifiable {
     var reason: String {
         switch self {
         case .microphone: String(localized: "So you can talk to Rick. Dictation runs on this Mac.")
-        case .accessibility: String(localized: "So Rick can read and operate other apps for you.")
-        case .screenRecording: String(localized: "So Rick can look at an app's window when it needs to. macOS may ask you to restart Rick.")
+        case .computerUse: String(localized: "So Rick can see and operate any app for you. This asks for Accessibility, then Screen Recording. macOS may ask you to restart Rick.")
         case .systemAudio: String(localized: "Optional. So Rick can hear the other people on a call you say yes to recording. macOS has no way to check this, so Rick finds out when a meeting records. If a meeting records only your side, allow Rick in System Settings under Privacy & Security > Screen & System Audio Recording.")
         case .inputMonitoring: String(localized: "Optional. So Rick can tell when you press a key while it uses your keyboard, and stop. Moving the mouse stops it without this.")
-        case .automation: String(localized: "So Rick can send mail and messages for you. macOS asks the first time Rick sends one.")
         case .calendar: String(localized: "So Rick can read and add your events.")
         case .reminders: String(localized: "So Rick can read and add your reminders.")
         case .contacts: String(localized: "So Rick can look up the people you mention.")
@@ -47,36 +44,34 @@ enum SystemAccess: CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .microphone: "mic"
-        case .accessibility: "accessibility"
-        case .screenRecording: "record.circle"
+        case .computerUse: "cursorarrow.rays"
         case .systemAudio: "speaker.wave.2"
         case .inputMonitoring: "keyboard"
-        case .automation: "gearshape.2"
         case .calendar: "calendar"
         case .reminders: "checklist"
         case .contacts: "person.crop.circle"
         }
     }
 
-    /// Whether Rick can raise the system's own prompt. Automation is asked only when Rick first sends something.
-    var canPrompt: Bool { self != .automation && self != .systemAudio }
+    /// Whether Rick can raise the system's own prompt.
+    var canPrompt: Bool { self != .systemAudio }
 
     /// Their prompt shows once and their status cannot tell a dismissed prompt from a refusal, so the pane stays on offer beside it.
-    var promptShowsOnce: Bool { self == .accessibility || self == .screenRecording || self == .inputMonitoring }
+    var promptShowsOnce: Bool { self == .computerUse || self == .inputMonitoring }
 
     var settings: URL {
         switch self {
-        case .accessibility: ComputerPermissions.accessibilitySettings
-        case .screenRecording: ComputerPermissions.screenRecordingSettings
+        case .computerUse: SystemFacts.live.grant(.accessibility) == .granted ? ComputerPermissions.screenRecordingSettings : ComputerPermissions.accessibilitySettings
         case .systemAudio: Self.pane("Privacy_AudioCapture")
         case .inputMonitoring: ComputerPermissions.inputMonitoringSettings
         case .microphone: Self.pane("Privacy_Microphone")
-        case .automation: Self.pane("Privacy_Automation")
         case .calendar: Self.pane("Privacy_Calendars")
         case .reminders: Self.pane("Privacy_Reminders")
         case .contacts: Self.pane("Privacy_Contacts")
         }
     }
+
+    static let automationSettings = pane("Privacy_Automation")
 
     private static func pane(_ name: String) -> URL { URL(string: "x-apple.systempreferences:com.apple.preference.security?\(name)")! }
 
@@ -90,11 +85,9 @@ enum SystemAccess: CaseIterable, Identifiable {
             case .restricted: .restricted
             default: .denied
             }
-        case .accessibility: SystemFacts.live.grant(.accessibility) == .granted ? .allowed : .notAsked
-        case .screenRecording: SystemFacts.live.grant(.screenRecording) == .granted ? .allowed : .notAsked
+        case .computerUse: SystemFacts.live.grant(.accessibility) == .granted && SystemFacts.live.grant(.screenRecording) == .granted ? .allowed : .notAsked
         case .systemAudio: .unchecked
         case .inputMonitoring: ComputerPermissions.inputMonitoring ? .allowed : .notAsked
-        case .automation: Self.automationStatus()
         case .calendar: Status(SystemFacts.live.grant(.calendar))
         case .reminders: Status(SystemFacts.live.grant(.reminders))
         case .contacts: Status(SystemFacts.live.grant(.contacts))
@@ -110,8 +103,7 @@ enum SystemAccess: CaseIterable, Identifiable {
     @MainActor func request() async {
         switch self {
         case .microphone: _ = await AVCaptureDevice.requestAccess(for: .audio)
-        case .accessibility: ComputerPermissions.requestAccessibility()
-        case .screenRecording: ComputerPermissions.requestScreenRecording()
+        case .computerUse: await Self.requestComputerUse()
         case .inputMonitoring: ComputerPermissions.requestInputMonitoring()
         case .calendar:
             let store = EKEventStore()
@@ -120,24 +112,43 @@ enum SystemAccess: CaseIterable, Identifiable {
             let store = EKEventStore()
             _ = try? await store.requestFullAccessToReminders()
         case .contacts: await LiveContacts.shared.requestAccess()
-        case .automation, .systemAudio: break
+        case .systemAudio: break
         }
     }
 
-    private static let automationTargets = ["com.apple.mail", "com.apple.MobileSMS"]
-    private static let permitted: OSStatus = 0
-    private static let notPermitted: OSStatus = -1743
+    /// One prompt at a time: Accessibility first, then Screen Recording once Accessibility is answered or `accessibilityWait` has passed. Prompts already answered are skipped.
+    private static let accessibilityWait = Duration.seconds(20)
 
-    /// Asks the system without prompting, and only of the apps already running, since a closed one cannot be asked and Rick must not open it.
-    private static func automationStatus() -> Status {
-        let results = automationTargets.filter { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }.map { permission(for: $0) }
-        if results.contains(permitted) { return .allowed }
-        return results.contains(notPermitted) ? .denied : .notAsked
+    @MainActor private static func requestComputerUse() async {
+        if !(await ComputerPermissions.refreshed().accessibility) {
+            ComputerPermissions.requestAccessibility()
+            let deadline = ContinuousClock.now + accessibilityWait
+            while ContinuousClock.now < deadline, !(await ComputerPermissions.refreshed().accessibility) {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+        }
+        if !(await ComputerPermissions.refreshed().screenRecording) { ComputerPermissions.requestScreenRecording() }
     }
+}
 
-    private static func permission(for bundleID: String) -> OSStatus {
-        let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
-        return withExtendedLifetime(target) { AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) }
+/// An installed app Rick has AppleScript shortcuts for, with whether macOS lets Rick script it.
+struct SpeedUpApp: Identifiable, Sendable {
+    let bundleID: String
+    let name: String
+    let granted: Bool
+    var id: String { bundleID }
+
+    private static let candidates: [(bundleID: String, name: String)] = AppMapStore.bundled
+        .filter { map in map.commands.contains { if case .appleScript = $0.backend { true } else { false } } }
+        .map { ($0.bundleID, $0.appName) }
+
+    /// The candidates installed on this Mac, by name, with their grants read without prompting. Off the main thread. O(candidates).
+    static func installed() async -> [SpeedUpApp] {
+        await Task.detached {
+            candidates.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.bundleID) != nil }
+                .map { SpeedUpApp(bundleID: $0.bundleID, name: $0.name, granted: AutomationConsent.isGranted($0.bundleID)) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }.value
     }
 }
 

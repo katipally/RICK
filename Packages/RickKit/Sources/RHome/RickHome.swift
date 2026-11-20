@@ -41,6 +41,8 @@ public struct RickHome: Sendable, Equatable {
     public var browser: URL { root.appendingPathComponent("browser", isDirectory: true) }
     /// Prior state of Rick's changes, kept so `rick undo` can reverse them.
     public var undo: URL { root.appendingPathComponent("undo", isDirectory: true) }
+    /// Tool results too large for the model's window, saved whole, one `<digest>.txt` each, so they can be read in pages. Cleared after a day.
+    public var results: URL { root.appendingPathComponent("scratch", isDirectory: true).appendingPathComponent("results", isDirectory: true) }
     /// The engine socket and its endpoint file. Owner-only.
     public var run: URL { root.appendingPathComponent("run", isDirectory: true) }
     /// The socket and token the browser extension's host connects to. Owner-only.

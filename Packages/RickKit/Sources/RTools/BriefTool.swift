@@ -47,7 +47,7 @@ public struct BriefTool: Tool, ConcurrentRead {
             let sections = brief.card.sections.map { section in
                 ([section.title.map { $0 + ":" }].compactMap { $0 } + section.rows.map { "- " + [$0.title, $0.detail].compactMap { $0 }.joined(separator: " | ") }).joined(separator: "\n")
             }
-            let text = ([briefNote, "\(brief.title) (\(kind.rawValue))"] + sections).joined(separator: "\n") + tail
+            let text = ([briefNote, "Now: \(calendar.compact(at)).", "\(brief.title) (\(kind.rawValue))"] + sections).joined(separator: "\n") + tail
             if !queued.isEmpty { await release?(queued) }
             return text
         }

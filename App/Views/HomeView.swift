@@ -312,7 +312,9 @@ struct HomeView: View {
         // The trim notice is a detail; retry and deferred notices are live status and always show.
         let notice = chat.contextNotice.flatMap { showDetails || $0 != ChatEngine.contextTrimmedNotice ? $0 : nil }
         let background = chat.core.backgroundTasks
-        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
+        // With no model that can answer, the composer is off and this banner says why and where to fix it.
+        let blocker = chat.errorText == nil ? chat.core.modelBlocker : nil
+        let hasContent = chat.errorText != nil || blocker != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
                 historyUI?.section = .tasks
@@ -326,8 +328,8 @@ struct HomeView: View {
             }
             if chat.phase == .responding { SteerRow(chat: chat, vm: vm) }
             MemorySuggestionChips(suggester: chat.suggester)
-            if let error = chat.errorText {
-                ErrorBanner(error: error, chat: chat)
+            if let error = chat.errorText ?? blocker?.message {
+                ErrorBanner(error: error, failure: chat.errorFailure ?? blocker, chat: chat, openSettings: { vm.select(.settings) })
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
@@ -340,11 +342,13 @@ struct HomeView: View {
     }
 }
 
-/// The single error surface: message + dismiss, Copy details, and Retry when the newest reply failed, above the composer.
-/// The message shows two lines; a click (or the tooltip) gives the rest.
+/// The single error surface: message + dismiss, Copy details, and the buttons its failure asks for (Retry, Open Settings, New chat), above the composer.
+/// An error that is not a model failure keeps Retry when the newest reply failed. The message shows two lines; a click (or the tooltip) gives the rest.
 private struct ErrorBanner: View {
     let error: String
+    let failure: ModelFailure?
     let chat: ChatStore
+    let openSettings: () -> Void
     @State private var expanded = false
     @State private var copied = false
     @State private var maxTextHeight: CGFloat = .infinity
@@ -383,7 +387,20 @@ private struct ErrorBanner: View {
                 .foregroundStyle(Color.rickTextSecondary)
                 .lineLimit(1)
                 .accessibilityHint("Copies the error and its technical details to the clipboard")
-            if chat.canRetry && chat.showsFailure {
+            let actions = failure?.actions
+            if actions?.contains(.openSettings) == true {
+                Button("Open Settings", action: openSettings)
+                    .buttonStyle(.rick(.ghost, size: .bare))
+                    .font(.rickCaption.weight(.semibold))
+                    .foregroundStyle(Color.rickTextPrimary)
+            }
+            if actions?.contains(.newChat) == true {
+                Button("New chat") { chat.newSession() }
+                    .buttonStyle(.rick(.ghost, size: .bare))
+                    .font(.rickCaption.weight(.semibold))
+                    .foregroundStyle(Color.rickTextPrimary)
+            }
+            if chat.canRetry && (actions?.contains(.retry) ?? chat.showsFailure) {
                 Button("Retry") { chat.retryLast() }
                     .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickCaption.weight(.semibold))
@@ -827,6 +844,9 @@ private struct ToolStepRow: View {
                     Text(step.argument)
                         .foregroundStyle(Color.rickTextTertiary)
                         .lineLimit(1).truncationMode(.middle)
+                    if step.status == .failed || step.status == .denied, let reason = step.result.split(whereSeparator: \.isNewline).first {
+                        Text(reason).foregroundStyle(tint).lineLimit(1).truncationMode(.tail)
+                    }
                     Spacer(minLength: 0)
                     if let duration = step.duration {
                         Text(Duration.seconds(duration), format: .units(allowed: [.minutes, .seconds], width: .narrow, fractionalPart: .show(length: 1)))

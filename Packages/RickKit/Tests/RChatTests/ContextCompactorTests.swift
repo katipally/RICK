@@ -78,6 +78,23 @@ func aLongConversationFitsEveryContextSizeAndKeepsTheRequestAndTheLiveRound(cont
     #expect(kept.contains { $0.hasPrefix("Request 5:") })
 }
 
+@Test func aPruneIsRememberedSoEveryLaterRequestStartsFromTheSameStubs() async throws {
+    let memory = FoldMemory()
+    let (entries, start) = conversation(turns: 6, liveOutput: String(repeating: "L", count: 3_000))
+    let fit = ContextCompactor(limit: tokens(entries) - 1_500, count: tokens, memory: memory)
+    let first = try await fit.fit(entries, turnStart: start)
+    try #require(first.entries.count == entries.count && texts(first.entries).contains { $0.contains("Older tool output shortened") })
+    #expect(!memory.pruned.isEmpty && !memory.pruned.contains("live"), "The live round is never pruned or remembered")
+
+    // The next turn has room again, as when the window grew or the entries shrank, yet the old outputs are still the stubs.
+    let roomy = ContextCompactor(limit: tokens(entries) * 4, count: tokens, memory: memory)
+    #expect(texts(roomy.repeatingPrunes(entries)) == texts(first.entries))
+    #expect(texts(roomy.repeatingPrunes(roomy.repeatingPrunes(entries))) == texts(first.entries), "Repeating a prune changes nothing more")
+    #expect(texts(ContextCompactor(limit: tokens(entries) * 4, count: tokens).repeatingPrunes(entries)) == texts(entries), "Without a memory nothing is stubbed")
+    memory.reset()
+    #expect(memory.pruned.isEmpty)
+}
+
 @Test func theModelsSummaryReplacesTheDigestWhenItIsShorter() async throws {
     let (entries, start) = conversation(turns: 40)
     let result = try await compactor(context: 8_192) { _ in "SHORT SUMMARY" }.fit(entries, turnStart: start)
@@ -238,6 +255,23 @@ private func fitTurn(_ request: ModelRequest, limit: Int, calls: SummaryCalls) a
     #expect(try LocalTranscript.prepare(request, limit: 1_000).foldedTurns == 0)
 }
 
+@Test func aSummaryIsFramedAsReferenceAndStaysAnAlternatingPair() {
+    #expect(ContextCompactor.summaryHeader == "[Earlier turns of this conversation, shortened to fit the model’s context, for reference only. Do not redo anything listed as done. Answer the newest user message.]\n")
+    #expect(texts(ContextCompactor.summary("Done: sent the invoice.")) == [ContextCompactor.summaryHeader + "Done: sent the invoice.", "Understood."])
+}
+
+@Test func theDigestShowsTheClippedAndRedactedArgumentsOfCallsThatActAndNotOfReads() {
+    func sent(_ body: String) -> Transcript.Entry { .toolCalls(.init([.init(id: "s", toolName: "mail", arguments: GeneratedContent(properties: ["body": body]))])) }
+    let region = [prompt("Email Ana"), sent("Lunch at noon"), output("s", "sent", "mail"), calls("r", "files"), output("r", "notes", "files")]
+    let digest = ContextCompactor.digest(region, cap: 2_000, reads: { $0.toolName == "files" })
+    #expect(digest.contains("Ran: mail ") && digest.contains("Lunch at noon") && digest.contains("Ran: files\n"))
+    let long = ContextCompactor.digest([sent(String(repeating: "z", count: 500))], cap: 2_000)
+    #expect(long.count < 200 && long.hasSuffix("…"))
+    #expect(!ContextCompactor.digest([sent("password is hunter2")], cap: 2_000).contains("hunter2"))
+    #expect(!ContextCompactor.digest(region, cap: 2_000, withholding: ["mail"]).contains("Lunch at noon"))
+    #expect(ContextCompactor.digest(region, cap: 2_000, reads: { _ in false }) == ContextCompactor.digest(region, cap: 2_000), "a call not known to read is taken to act")
+}
+
 @Test func aSummaryInTheHistoryIsDigestedWhole() {
     let region = ContextCompactor.summary("Earlier the user asked about taxes and about a trip to Lisbon in May.") + [prompt("next"), reply("ok")]
     #expect(ContextCompactor.digest(region, cap: 600).contains("Earlier summary: Earlier the user asked about taxes and about a trip to Lisbon in May."))
@@ -251,4 +285,56 @@ private func fitTurn(_ request: ModelRequest, limit: Int, calls: SummaryCalls) a
     #expect(texts(prepared.history).prefix(2).last == "<rick_context>\nRole note.\n</rick_context>")
     #expect(texts([prepared.promptEntry]).last == "<rick_context>\nNow: 10:05.\n</rick_context>")
     #expect(!texts(prepared.history).contains { $0.contains("Now: 10:05.") })
+}
+
+
+private func serverBlock(_ json: String) -> Transcript.Entry { .reasoning(.init(segments: [], signature: Data((ServerBlock.mark + json).utf8))) }
+
+/// A provider's search and its result, as a reply keeps them.
+private func search(_ id: String, finds tool: String) -> [Transcript.Entry] {
+    [serverBlock(#"{"id":"\#(id)","input":{"query":"x"},"name":"tool_search_tool_bm25","type":"server_tool_use"}"#),
+     serverBlock(#"{"content":{"tool_references":[{"tool_name":"\#(tool)","type":"tool_reference"}],"type":"tool_search_tool_search_result"},"tool_use_id":"\#(id)","type":"tool_search_tool_result"}"#)]
+}
+
+/// Forty turns, the first of which searched and found `tool`, and a live round that calls `live`.
+private func searched(finds tool: String, calls live: String) -> (entries: [Transcript.Entry], turnStart: Int) {
+    var (entries, start) = conversation(turns: 40)
+    entries.insert(contentsOf: search("srvtoolu_1", finds: tool), at: 2)
+    entries[entries.count - 2] = calls("live", live)
+    return (entries, start + 2)
+}
+
+private func serverTypes(_ entries: [Transcript.Entry]) -> [String] { entries.compactMap { ServerBlock.json($0)?["type"] as? String } }
+
+@Test func aFoldKeepsASearchAndItsResultWhileAKeptCallUsesAToolItFound() async throws {
+    let (entries, start) = searched(finds: "mail", calls: "mail")
+    let result = try await compactor(context: 4_096).fit(entries, turnStart: start)
+    #expect(result.changed && serverTypes(result.entries) == ["server_tool_use", "tool_search_tool_result"], "both halves stay, in their order")
+    let use = try #require(result.entries.firstIndex { ServerBlock.json($0)?["type"] as? String == "server_tool_use" })
+    #expect(use + 2 <= result.turnStart && result.entries[use - 1].isReply, "after the summary and before the current request")
+    guard case .prompt(let current) = result.entries[result.turnStart], case .text(let text)? = current.segments.first else { Issue.record("turnStart must point at the request"); return }
+    #expect(text.content == "CURRENT REQUEST")
+}
+
+@Test func aFoldDropsASearchWhoseToolNothingKeptCalls() async throws {
+    let (entries, start) = searched(finds: "mail", calls: "files")
+    let result = try await compactor(context: 4_096).fit(entries, turnStart: start)
+    #expect(result.changed && serverTypes(result.entries).isEmpty)
+}
+
+@Test func nothingIsPinnedUnlessAKeptCallNamesAToolASearchFound() {
+    let (entries, _) = searched(finds: "mail", calls: "mail")
+    #expect(serverTypes(ServerBlock.pinned(from: entries, keeping: [calls("x", "mail")])) == ["server_tool_use", "tool_search_tool_result"])
+    #expect(ServerBlock.pinned(from: entries, keeping: [calls("x", "files")]).isEmpty && ServerBlock.pinned(from: entries, keeping: [reply("hi")]).isEmpty)
+}
+
+@Test func twoSearchesPinOnlyTheOneWhoseToolIsCalled() {
+    let both = search("srvtoolu_1", finds: "mail") + search("srvtoolu_2", finds: "calendar")
+    let pinned = ServerBlock.pinned(from: both, keeping: [calls("x", "calendar")])
+    #expect(pinned.compactMap { ServerBlock.json($0).flatMap { ($0["id"] ?? $0["tool_use_id"]) as? String } } == ["srvtoolu_2", "srvtoolu_2"])
+    #expect(ServerBlock.discovered(in: both) == ["mail", "calendar"])
+}
+
+private extension Transcript.Entry {
+    var isReply: Bool { if case .response = self { true } else { false } }
 }

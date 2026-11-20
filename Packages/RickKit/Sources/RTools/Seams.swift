@@ -13,8 +13,10 @@ public struct ProcessSpec: Sendable, Equatable {
     public var maxBytes: Int
     /// With a value, the result also carries the last this many bytes of output, kept in a rolling window, so what a failing command printed last survives `maxBytes`.
     public var tailBytes: Int
-    public init(_ executable: String, _ arguments: [String] = [], directory: URL? = nil, environment: [String: String]? = nil, timeout: Duration = .seconds(30), maxBytes: Int = 64 * 1024, tailBytes: Int = 0) {
-        self.executable = executable; self.arguments = arguments; self.directory = directory; self.environment = environment; self.timeout = timeout; self.maxBytes = maxBytes; self.tailBytes = tailBytes
+    /// At the timeout the group gets SIGTERM, and SIGKILL this much later if it is still running. Zero kills at once.
+    public var grace: Duration
+    public init(_ executable: String, _ arguments: [String] = [], directory: URL? = nil, environment: [String: String]? = nil, timeout: Duration = .seconds(30), maxBytes: Int = 64 * 1024, tailBytes: Int = 0, grace: Duration = .zero) {
+        self.executable = executable; self.arguments = arguments; self.directory = directory; self.environment = environment; self.timeout = timeout; self.maxBytes = maxBytes; self.tailBytes = tailBytes; self.grace = grace
     }
 }
 
@@ -30,7 +32,7 @@ public struct ProcessResult: Sendable, Equatable {
     }
 }
 
-/// Runs a child in its own process group. Cancelling the caller or hitting the timeout kills the whole group.
+/// Runs a child in its own process group. Cancelling the caller or hitting the timeout (after `grace`) kills the whole group.
 public protocol ProcessRunning: Sendable {
     func run(_ spec: ProcessSpec) async throws -> ProcessResult
 }
@@ -134,15 +136,16 @@ public struct ReminderItem: Codable, Sendable, Equatable {
     public var done: Bool
     public var notes: String
     public var list: String
-    public init(id: String, title: String, due: Date? = nil, dueHasTime: Bool = false, done: Bool = false, notes: String = "", list: String = "") {
-        self.id = id; self.title = title; self.due = due; self.dueHasTime = dueHasTime; self.done = done; self.notes = notes; self.list = list
+    public var repeats: ReminderRepeat?
+    public init(id: String, title: String, due: Date? = nil, dueHasTime: Bool = false, done: Bool = false, notes: String = "", list: String = "", repeats: ReminderRepeat? = nil) {
+        self.id = id; self.title = title; self.due = due; self.dueHasTime = dueHasTime; self.done = done; self.notes = notes; self.list = list; self.repeats = repeats
     }
 }
 
 public struct ReminderChange: Sendable, Equatable {
-    public var title: String?, due: Date?, dueHasTime: Bool?, done: Bool?, notes: String?, list: String?
-    public init(title: String? = nil, due: Date? = nil, dueHasTime: Bool? = nil, done: Bool? = nil, notes: String? = nil, list: String? = nil) {
-        self.title = title; self.due = due; self.dueHasTime = dueHasTime; self.done = done; self.notes = notes; self.list = list
+    public var title: String?, due: Date?, dueHasTime: Bool?, done: Bool?, notes: String?, list: String?, repeats: ReminderRepeat?
+    public init(title: String? = nil, due: Date? = nil, dueHasTime: Bool? = nil, done: Bool? = nil, notes: String? = nil, list: String? = nil, repeats: ReminderRepeat? = nil) {
+        self.title = title; self.due = due; self.dueHasTime = dueHasTime; self.done = done; self.notes = notes; self.list = list; self.repeats = repeats
     }
 }
 
@@ -178,8 +181,24 @@ public struct ContactItem: Sendable, Equatable {
     }
 }
 
+/// An email address of the person's own, with where the system had it.
+public struct OwnAddress: Sendable, Equatable {
+    public var address: String
+    public var source: String
+    public init(_ address: String, source: String) { self.address = address; self.source = source }
+}
+
 public protocol ContactSearching: Sendable {
     func search(_ query: String, limit: Int) async throws -> [ContactItem]
+    /// The person's own card, nil when none is set. Throws when Contacts is not allowed.
+    func me() async throws -> ContactItem?
+    /// The person's own emails from system account settings (Apple ID, configured mail accounts), never from mail, web or screen content. Empty when none can be read.
+    func accountAddresses() async -> [OwnAddress]
+}
+
+public extension ContactSearching {
+    func me() async throws -> ContactItem? { nil }
+    func accountAddresses() async -> [OwnAddress] { [] }
 }
 
 public enum SystemKey: Sendable, Equatable { case brightnessUp, brightnessDown, playPause, next, previous, lock }

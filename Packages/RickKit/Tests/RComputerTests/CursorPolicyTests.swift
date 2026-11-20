@@ -78,6 +78,11 @@ private final class FakeClock: @unchecked Sendable {
     #expect(reduced.fadeIn > 0 && reduced.fadeOut > 0 && reduced.fadeOut < full.fadeOut)
 }
 
+@Test func theCursorStaysThroughTheModelsThinkingBetweenActionsAndFadesOnlyAsAStallSafetyNet() {
+    #expect(CursorLook.idleDelay >= .seconds(10), "longer than any single action or model round, so it is seen; the turn's end hides it")
+    #expect(CursorEffects.policy(reduceMotion: true).fadeOut < CursorEffects.policy(reduceMotion: false).fadeOut)
+}
+
 @Test func theChipNamesRickOnlyForRealInputAndTypingWinsOverIt() {
     #expect(CursorChip.shown(realInput: false, typing: false) == nil)
     #expect(CursorChip.shown(realInput: true, typing: false) == .rick)
@@ -96,28 +101,6 @@ private final class FakeClock: @unchecked Sendable {
     }
     let (size, _) = AgentCursorView.surface
     #expect(size.width * size.height < 104 * 80)
-}
-
-@Test func theTailKeepsOnlyTheLastFractionOfASecondAndNeverStreaksFar() {
-    let history: [(t: TimeInterval, point: CGPoint)] = (0...10).map { (Double($0) * 0.04, CGPoint(x: Double($0) * 3, y: 0)) }
-    let offsets = MotionTail.offsets(history, now: 0.4)
-    #expect(offsets.first == .zero)
-    #expect(offsets.count == 5, "samples at 0.4, 0.36 ... 0.24 are within 0.18 s")
-    #expect(offsets.last == CGPoint(x: -12, y: 0))
-    let far: [(t: TimeInterval, point: CGPoint)] = [(0.9, CGPoint(x: 0, y: 0)), (1.0, CGPoint(x: 400, y: 300))]
-    let cut = MotionTail.offsets(far, now: 1.0)
-    #expect(cut.count == 2 && abs(hypot(cut[1].x, cut[1].y) - MotionTail.maxLength) < 0.001, "cut at the longest tail, on the path")
-    #expect(cut[1].x < 0 && cut[1].y < 0, "behind the tip")
-    #expect(MotionTail.offsets([], now: 1).isEmpty)
-    #expect(MotionTail.offsets([(0, CGPoint(x: 5, y: 5))], now: 1) == [.zero])
-}
-
-@Test @MainActor func theTailRibbonTapersFromTheTipAndFlipsToLayerSpace() throws {
-    let offsets = [CGPoint.zero, CGPoint(x: -10, y: 0), CGPoint(x: -20, y: -10)]
-    let path = try #require(AgentCursorView.ribbon(offsets, width: 6))
-    let box = path.boundingBox
-    #expect(box.minX < -19 && box.maxX <= 3.01 && box.maxY > 9, "moving up-left on screen is up in layer space")
-    #expect(AgentCursorView.ribbon([.zero], width: 6) == nil)
 }
 
 @Test @MainActor func aPlanIsFollowedByTheClockNotByCountingFrames() {
@@ -224,14 +207,14 @@ private actor Gates {
     await gates.release(1)
 }
 
-@Test func aBackgroundMoveIsSqueezedToTheBudgetAndAShortOneIsLeftAlone() {
+@Test func aPointerMoveIsSqueezedToTheBudgetAndAShortOneIsLeftAlone() {
     let long = line([0, 0.2, 0.4, 0.7])
-    let squeezed = long.capped(at: MotionPlan.backgroundBudget)
-    #expect(abs(squeezed.arrival - MotionPlan.backgroundBudget) < 1e-9 && squeezed.start == long.start && squeezed.end == long.end)
-    #expect(abs(squeezed.samples[1].t - 0.2 * 0.3 / 0.7) < 1e-9)
+    let squeezed = long.capped(at: MotionPlan.pointerBudget)
+    #expect(abs(squeezed.arrival - MotionPlan.pointerBudget) < 1e-9 && squeezed.start == long.start && squeezed.end == long.end)
+    #expect(abs(squeezed.samples[1].t - 0.2 * MotionPlan.pointerBudget / 0.7) < 1e-9)
     let short = line([0, 0.1, 0.2])
-    #expect(short.capped(at: MotionPlan.backgroundBudget).arrival == 0.2)
-    #expect(MotionPlan.backgroundBudget <= 0.3)
+    #expect(short.capped(at: MotionPlan.pointerBudget).arrival == 0.2)
+    #expect(MotionPlan.pointerBudget <= 0.3)
 }
 
 @Test func theGlowIsStrongerOnDark() {
@@ -242,25 +225,16 @@ private actor Gates {
     let status = ComputerUseStatus()
     #expect(status.hint == nil && status.line(after: "Working") == "Working", "no app in use, nothing to add")
     status.start(app: "Safari")
-    status.input(real: false, keyboard: true)
-    let background = status.hint
-    status.input(real: false, keyboard: false)
-    #expect(background == status.hint, "nothing of the user's is used in the background")
-    #expect(background?.contains("pause") == false)
-    status.input(real: true, keyboard: false)
-    #expect(status.hint?.contains("mouse") == true && status.hint?.contains("key") == false)
-    status.input(real: true, keyboard: true)
-    #expect(status.hint?.contains("mouse") == true && status.hint?.contains("key") == true)
+    #expect(status.hint == "Rick is using your mouse and keyboard. Move the mouse to stop.")
     status.end()
-    #expect(status.app == nil && status.hint == nil && !status.realInput)
+    #expect(status.app == nil && status.hint == nil)
 }
 
 @Test @MainActor func theStatusLineNamesTheAppOnceAndEndsWithTheHint() {
     let status = ComputerUseStatus()
     status.start(app: "Safari")
-    status.input(real: true, keyboard: false)
-    #expect(status.line(after: "Typing in Safari") == "Typing in Safari · Move the mouse to pause")
-    #expect(status.line(after: "Using your Mac") == "Using your Mac: Safari · Move the mouse to pause")
+    #expect(status.line(after: "Typing in Safari") == "Typing in Safari · Rick is using your mouse and keyboard. Move the mouse to stop.")
+    #expect(status.line(after: "Using your Mac") == "Using your Mac: Safari · Rick is using your mouse and keyboard. Move the mouse to stop.")
 }
 
 @Test @MainActor func theCursorViewIsAVectorArrowWhoseTipIsItsHotspotAndWhoseLayersFollowTheScreenScale() throws {
@@ -283,22 +257,16 @@ private actor Gates {
 @Test @MainActor func theViewShowsAndClearsTheChipWithoutResizingTheSurface() {
     let view = AgentCursorView(frame: NSRect(origin: .zero, size: AgentCursorView.surface.size))
     for kind in [CursorChip.rick, .typing, nil] { view.setChip(kind, effects: .policy(reduceMotion: kind == .typing)) }
-    view.setTail([.zero, CGPoint(x: -8, y: 0)])
-    view.setTail([])
     view.setFloating(true)
     view.setFloating(false)
     #expect(view.frame.size == AgentCursorView.surface.size)
 }
 
-@Test @MainActor func theOverlayReportsTheAppAndWhoseInputToTheStatusAndClearsItOnHide() {
+@Test @MainActor func theOverlayReportsTheAppToTheStatusAndClearsItOnHide() {
     let status = ComputerUseStatus()
     let overlay = DesktopOverlay(status: status)
     overlay.show(app: "Safari")
-    #expect(status.app == "Safari" && !status.realInput)
-    overlay.begin(.realInput)
-    #expect(status.realInput)
-    overlay.end(.realInput)
     #expect(status.app == "Safari")
     overlay.hide()
-    #expect(status.app == nil && !status.realInput)
+    #expect(status.app == nil)
 }

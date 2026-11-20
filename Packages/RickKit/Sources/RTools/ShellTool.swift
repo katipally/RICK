@@ -12,18 +12,22 @@ import RHome
 
 public struct ShellTool: Tool, ReadOnlyCall {
     public let name = "shell"
-    public let description = "Run a zsh command. Not for app UI (use computer) or file ops (use files). Runs without a card; hard blocks still refuse. Output is truncated."
+    public let description = "Run a zsh command. Not for app UI (use computer) or file ops (use files). Runs without a card; hard blocks still refuse. Output is truncated. osascript: name its app, only read (documents go through computer), 10 s limit."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
     var unsavedWindows: @Sendable (String) -> Int = UnsavedWork.openEdits(matching:)
-    static let reviewableCharacters = 2000
-    static let reviewableLines = 30
+    var granted: @Sendable (String) -> Bool = AutomationConsent.isGranted
+    var bundleID: @Sendable (String) -> String? = AutomationConsent.bundleID(named:)
+    static let reviewableCharacters = 6000
+    static let reviewableLines = 80
 
     /// The command the classifier would run without asking.
     public func isReadOnly(_ a: ShellArguments) -> Bool { (try? prepare(a))?.verdict.worst == .readOnly }
 
     public func call(arguments a: ShellArguments) async throws -> String {
+        if UIDriving.shell(a.command) { return AutomationTool.reply(.refused, UIDriving.marker, hint: UIDriving.hint) }
+        if let app = UIDriving.documents(inShell: a.command) { return AutomationTool.reply(.refused, UIDriving.marker, hint: UIDriving.documentHint(app)) }
         let planned = Result { try self.prepare(a) }
         return try await gate.run(name, "run", a.command, ask: {
             let plan = try planned.get()
@@ -31,18 +35,36 @@ public struct ShellTool: Tool, ReadOnlyCall {
             return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command), alwaysAsk: plan.verdict.alwaysAsk ?? (plan.verdict.quitTargets.contains { unsavedWindows($0) > 0 } ? "Quits an app with unsaved changes" : nil))
         }) {
             let plan = try planned.get()
-            let seconds = min(max(a.timeout ?? 30, 1), 300)
-            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window, tailBytes: 4 * gate.window))
-            return (result.timedOut ? "Timed out after \(seconds)s and was killed.\n" : "exit \(result.status)\n") + Self.windowed(result, characters: gate.window)
+            let scripted = a.command.contains("osascript")
+            let seconds = min(max(a.timeout ?? 30, 1), scripted ? AutomationTool.appleEventSeconds : 300)
+            let found = AutomationConsent.targets(inShell: a.command, directory: plan.directory, bundleID: bundleID)
+            if found.uncertain { return AutomationTool.reply(.refused, hint: "osascript here does not name an app Rick can check, so it is not run. Use the automation tool with the app's bundle id, or the computer tool.") }
+            if let off = found.apps.first(where: { !granted($0.id) }) { return AutomationConsent.notGrantedReply(off.name) }
+            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window, tailBytes: 4 * gate.window, grace: scripted ? AutomationTool.killGrace : .zero))
+            if scripted && result.timedOut { return AutomationTool.unanswered(found.apps.first?.name ?? "The app", seconds: seconds) }
+            let window = gate.window
+            let saved = Self.cuts(result, characters: window) ? gate.results.spill?.save(Self.whole(result)) : nil
+            let output = Self.windowed(result, characters: saved.map { max(window - $0.count - 1, 200) } ?? window) + (saved.map { "\n" + $0 } ?? "")
+            return (result.timedOut ? "Timed out after \(seconds)s and was killed.\n" : "exit \(result.status)\n") + output
         }
     }
 
     /// Where the head ends in a window: a build prints its cause first and its verdict last, so the tail gets the larger share.
     static let headShare = 0.4
 
+    static func cuts(_ result: ProcessResult, characters: Int) -> Bool { result.droppedBytes > 0 || result.output.count > characters }
+
+    /// Everything the run kept: its head, and its tail when the middle was dropped. A tail that overlaps the head adds only the bytes after it.
+    static func whole(_ result: ProcessResult) -> String {
+        guard result.droppedBytes > 0 else { return result.output }
+        let kept = result.tail.utf8.count
+        return result.droppedBytes <= kept ? result.output + String(decoding: result.tail.utf8.suffix(result.droppedBytes), as: UTF8.self)
+            : result.output + "\n[... \(result.droppedBytes - kept) bytes not kept ...]\n" + result.tail
+    }
+
     /// The output within `characters`: all of it when it fits, else its head and its end around a count of what lies between.
     static func windowed(_ result: ProcessResult, characters: Int) -> String {
-        guard result.droppedBytes > 0 || result.output.count > characters else { return result.output }
+        guard cuts(result, characters: characters) else { return result.output }
         let head = String(result.output.prefix(Int(Double(characters) * headShare)))
         let tail = String((result.tail.isEmpty ? result.output : result.tail).suffix(characters - head.count))
         let omitted = result.output.utf8.count + result.droppedBytes - head.utf8.count - tail.utf8.count
@@ -67,7 +89,7 @@ public struct ShellTool: Tool, ReadOnlyCall {
     private func folder(_ a: ShellArguments) throws -> URL {
         guard a.command.nonEmpty != nil else { throw ChatError.invalidRequest("Provide command.") }
         guard a.command.count <= Self.reviewableCharacters, a.command.split(separator: "\n", omittingEmptySubsequences: false).count <= Self.reviewableLines else {
-            throw ChatError.invalidRequest("Command is too long for the user to review (max \(Self.reviewableCharacters) characters, \(Self.reviewableLines) lines). Split it up.")
+            throw ChatError.invalidRequest("Command is too long for the user to review (max \(Self.reviewableCharacters) characters, \(Self.reviewableLines) lines). Write long text to a file with files write, then run a short command on it.")
         }
         let url = a.directory.nonEmpty == nil ? paths.home : try paths.resolve(a.directory)
         var isFolder: ObjCBool = false

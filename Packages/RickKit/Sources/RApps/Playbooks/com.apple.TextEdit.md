@@ -3,18 +3,23 @@ app: TextEdit
 bundle: com.apple.TextEdit
 words: textedit, plaintext, rtf, txt
 ---
-Routes, in order: the files tool to write a plain file directly, then the automation tool on com.apple.TextEdit, then TextEdit's menus and keys with computer.
+Route: computer, like a person. Fast paths when the exact action exists: the files tool for a plain file, the automation tool on com.apple.TextEdit.
 Goals:
-- New document with text: script `make new document with properties {text:"..."}`. done_when value on the app with the text, or file once saved.
+- New document with text: Cmd-N, then type (set_value fills an empty text area only). Script fallback: `make new document with properties {text:"..."}`. done_when value on the app with the text, or file once saved.
 - Read the front document: script `get text of document 1`.
-- Append text: script `set text of document 1 to (text of document 1) & "..."`.
+- Append text: click the text, Cmd-End, then type.
 - Save to a path: script `save document 1 in POSIX file "/path/name.txt"`. done_when file with the path.
-- Open a file: apps open with the path, or script `open POSIX file "..."`.
-- Plain text mode or fonts: computer menu, then look; format menus are not in the dictionary.
+- Save sheet folder: set the name, Cmd-Shift-G, type the folder path, Return, Save; confirm the file exists.
+- Save As, a new name or place: File menu "Save As..." (hold Option to see it) or Cmd-Shift-Option-S. Cmd-Shift-S is Duplicate and makes a "copy" document.
+- A TextEdit document from text, or any document asked for in TextEdit: do it in TextEdit (Cmd-N, type, Cmd-S, name it), never a hand-written .rtf plus open or osascript. Write an .rtf with the files tool only when the user only needs the file. Never write a .txt and call it a TextEdit document unless plain text was asked.
+- Bold a heading: select its whole line (Cmd-Shift-Right from the line start, or Shift-End), Cmd-B, then read back that full line's font before saying it is bold.
+- Open a file: apps openURL with the path, or script `open POSIX file "..."`.
+- Plain text mode or fonts: computer menu, then get_window_state; format menus are not in the dictionary.
 - Close without saving: script `close document 1 saving no`.
-Scriptable terms (sdef): application element document; document property text (rich text). Standard commands: open, close, save, print, quit, make, count, exists, get, set, delete, duplicate, move.
+Scriptable terms (sdef): document element; text property (rich text).
 Pitfalls:
-- A new untitled document closed with saving yes prompts for a name; always give a path.
+- Close with saving yes prompts for a name; give a path.
 - Rich text saves as .rtf by default; use a .txt path for plain text.
-- Typing with computer into a stale window can hit the wrong document; prefer set text.
-- Check document count before get text; document 1 fails when none is open.
+- Never adopt a restored window (Untitled N) or save over another document; Cmd-N makes a new one.
+- document 1 fails when none is open; count first.
+- automation_not_granted: use computer, never ask the user to grant it.

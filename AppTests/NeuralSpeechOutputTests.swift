@@ -105,11 +105,6 @@ private final class FakeVoice: NeuralVoiceEngine, @unchecked Sendable {
         XCTAssertEqual(voice.loads, 0)
     }
 
-    func testTheLevelIsNotALoudnessWhileNothingPlays() {
-        let (speech, _, _) = output()
-        XCTAssertFalse(speech.levelIsLoudness)
-    }
-
     func testIdleModelIsReleased() async throws {
         let (speech, voice, _) = output(idle: .milliseconds(20))
         _ = await speech.speak("hello")

@@ -128,7 +128,7 @@ public struct DirectMCPTool: Tool, SchemaVariant {
     private let trace: ToolTrace
     private let results: ResultBudget
 
-    /// Nil when the tool's schema cannot be expressed; it stays reachable through the meta-tools.
+    /// Nil when the tool's schema cannot be expressed; it is not offered.
     init?(name: String, server: String, info: MCPToolInfo, registry: MCPRegistry, budget: MCPCallBudget,
           approve: @escaping ApprovalPrompt, trace: ToolTrace, results: ResultBudget = .fallback) {
         guard let parameters = try? MCPSchema.generationSchema(name: name, schema: info.schema) else { return nil }
@@ -157,5 +157,22 @@ extension SkillMCPPlan {
             while !used.insert(name).inserted { name = "\(base)_\(n)"; n += 1 }
             return DirectMCPTool(name: name, server: selection.server, info: selection.info, registry: registry, budget: budget, approve: approve, trace: trace, results: results)
         }
+    }
+}
+
+extension MCPRegistry {
+    /// The tools of `servers` whose name or description holds a word of `query`, as real tools, at most `limit`. A server that cannot list its tools is skipped. O(tools of the servers).
+    public func directTools(matching query: String, servers: [String], limit: Int = 3, budget: MCPCallBudget, approve: @escaping ApprovalPrompt, trace: ToolTrace, results: ResultBudget = .fallback) async -> [DirectMCPTool] {
+        let words = query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        var found: [DirectMCPTool] = []
+        for server in servers {
+            guard let infos = try? await tools(server: server) else { continue }
+            for info in infos where words.isEmpty || words.contains(where: { server.lowercased().contains($0) || info.name.lowercased().contains($0) || info.description.lowercased().contains($0) }) {
+                let name = String("mcp_\(server)_\(info.name)".map { $0.isASCII && ($0.isLetter || $0.isNumber) || $0 == "_" ? $0 : "_" }.prefix(60))
+                if let tool = DirectMCPTool(name: name, server: server, info: info, registry: self, budget: budget, approve: approve, trace: trace, results: results) { found.append(tool) }
+                if found.count == limit { return found }
+            }
+        }
+        return found
     }
 }

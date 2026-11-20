@@ -43,6 +43,34 @@ private struct BrokenAudit: AuditLogging {
 
 @MainActor
 struct ApproverPolicyTests {
+    @Test func aNeverEntryNamesEverythingItsShorterFormCoversButAnAlwaysEntryStaysExact() throws {
+        let trash = ApprovalRequest(tool: "files", action: "trash", summary: "Trash", risk: .destructive, scope: "/Users/a/Desktop")
+        let write = ApprovalRequest(tool: "files", action: "write", summary: "Write", risk: .reversibleWrite, scope: "/Users/a/Desktop")
+        for named in ["files", "files.trash", "files.trash#destructive", "files.trash#destructive@/Users/a/Desktop"] {
+            #expect(RememberedPermission(key: named).names(trash), "\(named)")
+        }
+        for other in ["files.write", "files.trash#system", "files.trash#destructive@/Users/a/Other", "file", "filesx.trash", "mail", ".trash", "files.trash@/Users/a/Desktop"] {
+            #expect(!RememberedPermission(key: other).names(trash), "\(other)")
+        }
+        #expect(RememberedPermission(key: "files.write@/Users/a/Desktop").names(write) && RememberedPermission(key: write.key).names(write))
+        #expect(!RememberedPermission(key: "files.write@/Users/a/Desktop").names(ApprovalRequest(tool: "files", action: "write", summary: "x", risk: .destructive, scope: "/Users/a/Desktop")))
+        let file = try settings(alwaysAllow: ["files.trash"])
+        let approver = Approver(settings: file, presenter: HoldingPresenter(), sessionPass: .declined)
+        #expect(!approver.allowsWithoutCard(trash))
+    }
+
+    @Test func aShortNeverEntryRefusesAScopedDestructiveCallEvenOnAuto() async throws {
+        let file = try settings(mode: .auto)
+        try file.update { $0.neverAllow = ["files.trash#destructive"] }
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
+        let trash = ApprovalRequest(tool: "files", action: "trash", summary: "Trash", risk: .destructive, scope: "/Users/a/Desktop")
+        await #expect(throws: ChatError.self) { try await approver.authorize(trash) }
+        #expect(!approver.allowsWithoutCard(trash) && presenter.asked.isEmpty)
+        let write = ApprovalRequest(tool: "files", action: "write", summary: "Write", risk: .destructive, scope: "/Users/a/Desktop")
+        #expect(approver.allowsWithoutCard(write))
+    }
+
     @Test func theFirstAnswerWinsAndALaterOneIsStale() async throws {
         let audit = AuditStore(database: try .inMemory())
         let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), audit: audit, sessionPass: .declined)

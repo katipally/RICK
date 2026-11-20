@@ -9,6 +9,7 @@ struct SkillsPane: View {
     @Environment(\.notchHost) private var host
     @State private var pendingRemoval: String?
     @State private var learned: [LearnedRoute] = []
+    @State private var archived: [RickSkill] = []
 
     var body: some View {
         SettingsSection("Skills", actionTitle: "Import…", action: chooseSkill) {
@@ -38,16 +39,34 @@ struct SkillsPane: View {
                     do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true); NSWorkspace.shared.open(url) }
                     catch { report.fail(error) }
                 }
-                Button("Refresh") { Task { await core.refreshSkills() } }
+                Button("Refresh") { Task { await core.refreshSkills(); archived = await core.skillLibrary.archived() } }
             }.font(.rickCaption)
             Text("Import a folder containing SKILL.md or select SKILL.md itself. Text references are supported; scripts are not run automatically.").settingsFootnote()
+            archivedSkills
             teach
             learnedRoutes
         }
-        .taskAfterSwap(id: true) { await core.refreshSkills(); learned = core.routes.all() }
+        .taskAfterSwap(id: true) { await core.refreshSkills(); learned = core.routes.all(); archived = await core.skillLibrary.archived() }
         .heldConfirmationDialog("Remove this imported skill?", item: $pendingRemoval) { name in
             Button("Remove \(name)", role: .destructive) { report.perform { try await core.removeSkill(name) } }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private var archivedSkills: some View {
+        if !archived.isEmpty {
+            Text("Archived skills: when Rick learns past \(SkillLibrary.maxLearned), it archives the learned skill it read least recently. Archived skills are not used until restored.").settingsFootnote()
+            ForEach(archived) { skill in
+                SettingsRow("\(skill.name)", footnote: "\(skill.description)") {
+                    Button("Restore") {
+                        report.perform {
+                            try await core.skillLibrary.restore(skill)
+                            await core.refreshSkills()
+                            archived = await core.skillLibrary.archived()
+                        }
+                    }.accessibilityLabel("Restore \(skill.name)")
+                }
+            }
         }
     }
 

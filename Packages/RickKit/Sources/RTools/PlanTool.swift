@@ -22,8 +22,48 @@ public struct PlanChecks: Sendable {
         self.element = element
     }
 
+    /// Reads the check of every finished step again, with what each step's own check was read against. A step with no check, or only a `frontmost` one, shows nothing and is skipped. O(steps) reads.
+    func recheck(_ items: [PlanState.Item]) async -> [PlanState.Reading] {
+        var readings: [PlanState.Reading] = []
+        let actions = items.flatMap(\.actions)
+        for (number, item) in items.enumerated() where item.status == .completed {
+            guard let check = item.check, check.kind != .frontmost else { continue }
+            let seen: (met: Bool?, evidence: String)
+            switch await read(check, since: item.fileStamp, actions: actions) {
+            case .met(let text): seen = (true, text)
+            case .unmet(let text): seen = (false, text)
+            case .unknown(let why): seen = (nil, why)
+            }
+            readings.append(.init(step: number + 1, text: item.step, check: check, met: seen.met, evidence: seen.evidence))
+        }
+        return readings
+    }
+
     private static func modified(_ url: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: url.path)).flatMap { $0[.modificationDate] as? Date }
+    }
+
+    /// What the disk says of the `file` check of each step in `items`: true when it holds, false when it does not, nil for any other step or a check the disk cannot judge. One stat per step.
+    func glance(_ items: [PlanState.Item]) -> [Bool?] {
+        let actions = items.flatMap(\.actions)
+        return items.map { item in
+            guard let check = item.check, check.kind == .file else { return nil }
+            switch file(check, since: item.fileStamp, actions: actions) {
+            case .met: return true
+            case .unmet: return false
+            case .unknown: return nil
+            }
+        }
+    }
+
+    /// A file already there with the time it had when the step began shows nothing, unless a call that worked names its path: a move or rename keeps the time of the file it moves.
+    private func file(_ check: PlanCheck, since stamp: PlanState.FileStamp?, actions: [PlanState.Action]) -> Reading {
+        guard let url = try? paths.resolve(check.target), (try? paths.checkReadable(url)) != nil else { return .unknown("path \(check.target) cannot be checked") }
+        guard let modified = Self.modified(url) else { return .unmet("no file at \(url.path)") }
+        if case .present(let before)? = stamp, modified <= before, !actions.contains(where: { $0.arguments.contains(check.target) || $0.arguments.contains(url.path) }) {
+            return .unknown("\(url.path) was already there and has not changed since this step began, so it shows nothing")
+        }
+        return .met("file exists: \(url.path)")
     }
 
     /// What a `file` check's path is now, for a step that has not started: nil for any other check or a path that cannot be read.
@@ -33,14 +73,10 @@ public struct PlanChecks: Sendable {
     }
 
     /// One read, no input, nothing changed. O(1) per check; an element read walks the app's accessibility tree under the driver's own budget.
-    func read(_ check: PlanCheck?, since stamp: PlanState.FileStamp? = nil) async -> Reading {
+    func read(_ check: PlanCheck?, since stamp: PlanState.FileStamp? = nil, actions: [PlanState.Action] = []) async -> Reading {
         guard let check else { return .unknown("no done_when check") }
         switch check.kind {
-        case .file:
-            guard let url = try? paths.resolve(check.target), (try? paths.checkReadable(url)) != nil else { return .unknown("path \(check.target) cannot be checked") }
-            guard let modified = Self.modified(url) else { return .unmet("no file at \(url.path)") }
-            if case .present(let before)? = stamp, modified <= before { return .unknown("\(url.path) was already there and has not changed since this step began, so it shows nothing") }
-            return .met("file exists: \(url.path)")
+        case .file: return file(check, since: stamp, actions: actions)
         case .frontmost:
             guard !check.app.isEmpty else { return .unknown("no app named") }
             return running(check.app).map { .unknown("\($0) is running, which does not show this step's result") } ?? .unmet("\(check.app) is not running")
@@ -55,24 +91,18 @@ public struct PlanChecks: Sendable {
 }
 
 /// Keeps the turn's plan. It changes nothing outside the chat, so it never asks. A step may carry a `done_when` check: when the model marks the step completed, the host runs the check
-/// and keeps the step open, with what it saw, if it fails. The turn loop reads the same plan to tell the model once if it ends its reply with steps open, and to turn a failed call into a replan.
+/// and keeps the step open, with what it saw, if it fails. The turn loop reads the same plan to send the model its state every round, to nudge it when it ends its reply with steps open or a check that no longer holds, and to turn a failed call into a replan.
 public struct UpdatePlanTool: Tool, PlanCarrying {
     public let name = UpdatePlanArguments.toolName
     let gate: ToolGate
     public var plan = PlanState()
     var checks = PlanChecks()
-    /// The model's context window, which picks how much the description says.
-    var window = Int.max
-
-    public var description: String {
-        window < SystemPrompt.planningFrom ? "Step list for a job of 2+ dependent steps. Send every step each time, one in_progress at most."
-            : "Step list for a goal of 2+ dependent steps. Send every step each time, one in_progress at most. A step may carry done_when (value: app, control label and the text it holds; element: app and label; file: path; frontmost: app is running, never proof); after a step drives an app, give it a value or file check. The host checks it before the step can be completed, and a failed check keeps it open."
-    }
+    public let description = "Step list for a goal of 2+ dependent steps. Send every step each time, one in_progress at most. A step may carry done_when (value: app, control label and the text it holds; element: app and label; file: path; frontmost: app is running, never proof); after a step drives an app, give it a value or file check. The host checks it before the step can be completed, and a failed check keeps it open."
 
     public func call(arguments a: UpdatePlanArguments) async throws -> String {
         try await gate.run(name, "update", "\(a.plan.count) steps", ask: { nil }) {
             guard (1...UpdatePlanArguments.maxSteps).contains(a.plan.count) else { throw ChatError.invalidRequest("Give 1 to \(UpdatePlanArguments.maxSteps) steps.") }
-            let kept = plan.items, byText = Dictionary(kept.map { ($0.step, $0) }, uniquingKeysWith: { first, _ in first })
+            let kept = plan.items, byText = Dictionary(kept.map { ($0.step, $0) }, uniquingKeysWith: { first, _ in first }), done = kept.flatMap(\.actions)
             var items: [PlanState.Item] = [], refused: [String] = []
             for (number, step) in a.plan.enumerated() {
                 // A step keeps its check, actions and failed routes when it is reworded, so a replan cannot shed them.
@@ -92,7 +122,7 @@ public struct UpdatePlanTool: Tool, PlanCarrying {
                             continue
                         }
                     }
-                    switch await checks.read(item.check, since: item.fileStamp) {
+                    switch await checks.read(item.check, since: item.fileStamp, actions: done) {
                     case .met(let seen): item.proof = .checked(seen)
                     case .unknown(let why): item.proof = .unverified(why)
                     case .unmet(let seen):
@@ -135,8 +165,10 @@ public struct UpdatePlanTool: Tool, PlanCarrying {
 }
 
 extension RickTools {
-    /// `update_plan`, built for one turn. Kept out of `make` so `ToolDeferral` can pin it. `state` is the turn's plan, which a caller keeps to read the finished plan; `window` sizes the description.
-    public static func plan(approver: Approver, trace: ToolTrace, taskID: TaskID? = nil, caller: String = "chat", state: PlanState = PlanState(), window: Int = .max, checks: PlanChecks = PlanChecks()) -> any Tool {
-        UpdatePlanTool(gate: ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller), plan: state, checks: checks, window: window)
+    /// `update_plan`, built for one turn. Kept out of `make` so the core set can list it. `state` is the turn's plan, which a caller keeps to read the finished plan.
+    public static func plan(approver: Approver, trace: ToolTrace, taskID: TaskID? = nil, caller: String = "chat", state: PlanState = PlanState(), checks: PlanChecks = PlanChecks()) -> any Tool {
+        state.recheck = { await checks.recheck($0) }
+        state.glance = { checks.glance($0) }
+        return UpdatePlanTool(gate: ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller), plan: state, checks: checks)
     }
 }

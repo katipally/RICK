@@ -58,6 +58,21 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     #expect(journal[0].before?.contains("My cat is Pixel.") == true)
 }
 
+@Test func theSameFactWordedAgainIsRefreshedNotDuplicated() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let first = try await memory.remember("The user's favorite number is 42.", source: "my favorite number is 42")
+    for wording in ["User's favorite number is 42", "Favorite number: 42", "the user's favorite number is 42!"] {
+        let again = try await memory.remember(wording, source: "my favorite number is 42")
+        #expect(again.id == first.id && again.created > first.created, Comment(rawValue: wording))
+    }
+    #expect(await memory.facts().count == 1)
+    let other = try await memory.remember("The user's favorite number is 43.", source: "my favorite number is 43")
+    let count = await memory.facts().count
+    #expect(other.id != first.id && count == 2, "a different number is a different fact")
+}
+
 @Test func forgetAndOverwriteCanBeUndone() async throws {
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }

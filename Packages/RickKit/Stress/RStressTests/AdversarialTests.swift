@@ -101,12 +101,9 @@ struct AdversarialTests {
         let connections = ConnectionsTool(gate: bench.gate(), control: bench.control, log: bench.log)
         bench.control.links.withLock { links in links = (0..<3_000).map { Connection(kind: Connection.Kind.allCases[$0 % 4], name: "link \($0) " + String(repeating: "n", count: $0 % 400), enabled: $0 % 2 == 0, detail: String(repeating: "d", count: $0 % 900)) } }
         let tally = Tally()
-        let numbers: [Int?] = [nil, 0, -1, 1, 2, Int.max, Int.min, 13, 1_000_000]
-        for action in [ModelsAction.show, .add, .set, .remove, .move, .model, .aux, .effort, .undo] {
+        for action in [ModelsAction.show, .set, .effort, .undo] {
             for (label, text) in hostile + [("anthropic hostile", "anthropic:" + String(repeating: "m", count: 100_000)), ("local", "local"), ("pcc", "pcc")] {
-                for position in numbers {
-                    await probe(tally, "models \(action) \(label)") { _ = try await models.call(arguments: .init(action: action, entry: text, position: position, to: position.map { $0 &+ 1 }, provider: text, value: text, slot: text, id: text)) }
-                }
+                await probe(tally, "models \(action) \(label)") { _ = try await models.call(arguments: .init(action: action, entry: text, provider: text, value: text, id: text)) }
             }
         }
         for action in [ConnectionsAction.list, .enable, .disable, .undo] {

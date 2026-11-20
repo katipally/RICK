@@ -26,12 +26,8 @@ struct RickSelfControl: SelfControlling {
             let key = next.dictation.key
             if !key.isEmpty, PushToTalkKey(rawValue: key) == nil { throw Self.unknownKey(key) }
             try core.setDictation { $0 = next.dictation }
-        case .modelChain:
-            try core.setModelChain(next.modelChain.compactMap(ChainEntry.init(setting:)))
-        case .cloudModels:
-            let before = core.settingsFile.value.cloudModels
-            try core.settingsFile.update { $0.cloudModels = next.cloudModels }
-            for provider in CloudProvider.allCases where before[provider.rawValue] != next.cloudModels[provider.rawValue] { core.routeHealth.reset(.cloud(provider)) }
+        case .model:
+            try core.setModel(next.model.flatMap(SelectedModel.init(setting:)))
         }
     }
 
@@ -40,14 +36,12 @@ struct RickSelfControl: SelfControlling {
     }
 
     func providers() async -> [ModelProviderInfo] {
-        CloudProvider.allCases.map { ModelProviderInfo(name: $0.rawValue, configured: core.isConfigured($0), consented: core.hasConsent($0), model: core.cloudModel(for: $0)) }
+        CloudProvider.allCases.map { ModelProviderInfo(name: $0.rawValue, configured: core.isConfigured($0), consented: core.hasConsent($0)) }
     }
 
     nonisolated func canonical(_ field: ModelField, _ text: String) -> String? {
         switch field {
-        case .chainEntry: ChainEntry(setting: text)?.setting
-        case .auxSlot: AuxSlot(rawValue: text)?.rawValue
-        case .auxChoice: text == "same" ? text : HelperChoice(setting: text) == .same ? nil : HelperChoice(setting: text).setting
+        case .selection: SelectedModel(setting: text)?.setting
         case .effort: Effort(rawValue: text)?.rawValue
         case .provider: CloudProvider(rawValue: text)?.rawValue
         }

@@ -15,16 +15,12 @@ public protocol SpeechOutput: AnyObject, Sendable {
     /// Returns once everything queued was said to its end, or at once when nothing is queued. False when it was cut off or this Mac could not speak it.
     func drained() async -> Bool
     func stop()
-    /// Makes what is playing quiet, or silent, while someone may be speaking over it, and brings it back at its level. The queue keeps its place.
-    func duck(_ on: Bool)
     /// Gets the audio ready for speech that is about to be queued, so the first words do not wait for it. Costs nothing if speech does not follow.
     func prewarm()
     /// True from the moment a line is queued until the last one was said or cut off.
     var isSpeaking: Bool { get }
     /// How loud Rick is right now, smoothed, from 0 to 1.
     var level: Float { get }
-    /// True when `level` follows the loudness of what the speakers play, so it can be compared with the microphone. False when it only marks words as they are spoken.
-    var levelIsLoudness: Bool { get }
     /// How many words a second Rick says, so text can be shown as fast as it is heard.
     var wordsPerSecond: Double { get }
     /// Words queued since the output was made, and how many of them were heard: a line counts as heard once it was cut off, and the line playing counts by how much of it has played.
@@ -35,8 +31,6 @@ public protocol SpeechOutput: AnyObject, Sendable {
 public extension SpeechOutput {
     var wordsPerSecond: Double { SpeechPace.typical }
     var wordsSpoken: (queued: Int, heard: Double)? { nil }
-    var levelIsLoudness: Bool { false }
-    func duck(_ on: Bool) {}
     func prewarm() {}
 }
 
@@ -242,7 +236,7 @@ public final class SpokenReplies {
         return (piece.source, max(0, heard - Double(piece.from)) / Double(max(1, piece.words)))
     }
 
-    /// `tick` is how often a held first sentence and a progress note are checked for. `turn` names the task the run being spoken belongs to, for the log lines a latency report joins.
+    /// `tick` is how often a progress note is checked for. `turn` names the task the run being spoken belongs to, for the log lines a latency report joins.
     public init(speech: any SpeechOutput, enabled: @escaping () -> Bool, progress: @escaping () -> Bool = { false }, turn: @escaping () -> String? = { nil },
                 now: @escaping () -> ContinuousClock.Instant = { .now }, tick: Duration = .milliseconds(100)) {
         self.speech = speech; self.enabled = enabled; progressEnabled = progress; self.turn = turn; self.now = now; self.tick = tick
@@ -286,7 +280,7 @@ public final class SpokenReplies {
                 firstToken = (now(), Self.signposter.beginInterval("firstSentence"))
                 if enabled() { speech.prewarm() }
             }
-            enqueue(stream.accept(snapshot: text, at: now()))
+            enqueue(stream.accept(snapshot: text))
         case .toolStarted(let name, _, _, _):
             guard voiceRun == run else { return }
             tool = name
@@ -303,7 +297,7 @@ public final class SpokenReplies {
         voiceRun = nil
         ticker?.cancel()
         guard let reply, !SpokenLanguage.isForeign(reply) else { return cutOff() }
-        enqueue(stream.settle(with: reply, at: now()))
+        enqueue(stream.settle(with: reply))
         endFirstSentenceTiming(queued: false)
     }
 
@@ -330,7 +324,6 @@ public final class SpokenReplies {
 
     private func check() {
         let at = now()
-        enqueue(stream.release(at: at))
         guard progressEnabled(), !isSpeaking, let line = progress.note(label: tool, elapsed: at - started, spokenSoFar: stream.hasSpoken, now: at) else { return }
         enqueue([line], reply: false)
     }

@@ -79,9 +79,11 @@ final class Calls: @unchecked Sendable {
     func cleanUp() { try? FileManager.default.removeItem(at: dir) }
 }
 
-private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, command: String? = nil, args: String? = nil, query: String? = nil) async throws -> String {
-    try await tool.call(arguments: .init(action: action, app: app, command: command, argsJSON: args, query: query))
+private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, command: String? = nil, args: [AppToolOption]? = nil, query: String? = nil) async throws -> String {
+    try await tool.call(arguments: .init(action: action, app: app, command: command, args: args, query: query))
 }
+
+private func opts(_ pairs: (String, String)...) -> [AppToolOption] { pairs.map { AppToolOption(name: $0.0, value: $0.1) } }
 
 @MainActor struct AppToolTests {
     @Test func onlyListHelpAndDiscoverAreReadOnlyCalls() {
@@ -104,10 +106,10 @@ private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, 
         #expect(rig.calls.gates.isEmpty && rig.presenter.asked.isEmpty)
     }
 
-    @Test func runCoercesJSONValuesAndReportsOutput() async throws {
+    @Test func runCoercesTextValuesAndReportsOutput() async throws {
         let rig = ToolRig(); defer { rig.cleanUp() }
         try await rig.install([command(name: "add", risk: .write, args: [AppArg(name: "title", required: true), AppArg(name: "count", type: .integer), AppArg(name: "flag", type: .boolean)], .urlScheme(template: "fakeapp:///add"))])
-        let result = try await call(rig.tool(), .run, app: "Fake App", command: "add", args: #"{"title":"Plan","count":3,"flag":true,"skip":null}"#)
+        let result = try await call(rig.tool(), .run, app: "Fake App", command: "add", args: opts(("title", "Plan"), ("count", "3"), ("flag", "true")))
         #expect(result.hasPrefix("effect: done") && result.hasSuffix("ok"))
         #expect(rig.calls.runs.count == 1 && rig.calls.runs[0].1 == ["title": "Plan", "count": "3", "flag": "true"])
         #expect(rig.calls.gates == [.write])
@@ -116,12 +118,27 @@ private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, 
     @Test func badArgumentsAreRefusedBeforeTheGate() async throws {
         let rig = ToolRig(); defer { rig.cleanUp() }
         try await rig.install([command(name: "add", risk: .write, args: [AppArg(name: "title", required: true)], .urlScheme(template: "fakeapp:///add"))])
-        for args in [nil, "{}", "[1]", #"{"title":{"a":1}}"#, #"{"title":"x","extra":"y"}"#] {
+        let bad: [[AppToolOption]?] = [nil, [], opts(("", "x")), opts(("title", "a"), ("title", "b")), opts(("title", "x"), ("extra", "y"))]
+        for (index, args) in bad.enumerated() {
             let result = try await call(rig.tool(), .run, app: "fake-app", command: "add", args: args)
-            #expect(result.hasPrefix("effect: refused"), "\(args ?? "nil")")
+            #expect(result.hasPrefix("effect: refused"), "case \(index)")
         }
-        #expect(try await call(rig.tool(), .run, app: "fake-app", command: "nope").hasPrefix("effect: failed"))
+        let unknown = try await call(rig.tool(), .run, app: "fake-app", command: "nope")
+        #expect(unknown.hasPrefix("effect: failed") && unknown.contains("Valid commands: add."))
         #expect(rig.calls.gates.isEmpty && rig.calls.runs.isEmpty)
+    }
+
+    @Test func theDescriptionSaysToAskHelpBeforeGuessingACommandName() {
+        let rig = ToolRig(); defer { rig.cleanUp() }
+        #expect(rig.tool().description.contains("Call help with the app, or list, before run"))
+    }
+
+    @Test func theDescriptionListsTheMappedAppsSortedAndStableWhateverTheOrderGiven() {
+        let rig = ToolRig(); defer { rig.cleanUp() }
+        let line = " Maps: Calendar, Chrome, Music, Notes."
+        #expect(AppTool.describing(["Notes", "Music", "Calendar", "Chrome", "Music"]).hasSuffix(line))
+        #expect(AppTool.describing(["Chrome", "Calendar", "Notes", "Music"]) == AppTool.describing(["Notes", "Music", "Calendar", "Chrome"]))
+        #expect(!AppTool.describing([]).contains("Maps:"))
     }
 
     @Test func aCommandTheRunnerWouldRefuseGetsNoCardAndNoRun() async throws {
@@ -130,6 +147,14 @@ private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, 
         let tool = rig.tool(vet: { _, _ in throw AppsError.refused(["unknown scripting term sysoexec"]) })
         let result = try await call(tool, .run, app: "fake-app", command: "evil")
         #expect(result.hasPrefix("effect: refused") && result.contains("sysoexec"))
+        #expect(rig.calls.gates.isEmpty && rig.calls.runs.isEmpty && rig.presenter.asked.isEmpty && rig.audit.rows.isEmpty)
+    }
+
+    @Test func anAppWithoutAGrantGetsNoCardAndNoRunAndTheComputerToolHint() async throws {
+        let rig = ToolRig(); defer { rig.cleanUp() }
+        try await rig.install([command(name: "set", risk: .write, .urlScheme(template: "fakeapp:///s"))])
+        let result = try await call(rig.tool(vet: { _, _ in throw AppsError.automationNotGranted("Fake App") }), .run, app: "fake-app", command: "set")
+        #expect(result.hasPrefix("effect: automation_not_granted\nhint: ") && result.contains("computer tool on Fake App"))
         #expect(rig.calls.gates.isEmpty && rig.calls.runs.isEmpty && rig.presenter.asked.isEmpty && rig.audit.rows.isEmpty)
     }
 
@@ -149,7 +174,8 @@ private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, 
                                command(name: "link", risk: .write, args: [title], .urlScheme(template: "fakeapp:///add?t={title}")),
                                command(name: "script", risk: .write, args: [title], .appleScript(source: "on run argv\ntell application \"Fake App\" to make new note\nend run")),
                                command(name: "cli", risk: .write, args: [title, tag], .cli(executable: "bin/fake", argv: ["add", "--title={title}", "--tag={tag}", "{title}"]))])
-        for (name, args) in [("get", "{}"), ("link", #"{"title":"a b&c"}"#), ("script", #"{"title":"x"}"#), ("cli", #"{"title":"Plan"}"#)] {
+        let runs: [(String, [AppToolOption])] = [("get", []), ("link", opts(("title", "a b&c"))), ("script", opts(("title", "x"))), ("cli", opts(("title", "Plan")))]
+        for (name, args) in runs {
             _ = try await call(rig.tool(), .run, app: "fake-app", command: name, args: args)
         }
         #expect(rig.calls.previews == [nil, "fakeapp:///add?t=a%20b%26c", "on run argv\ntell application \"Fake App\" to make new note\nend run", "fake add --title=Plan Plan"])
@@ -173,6 +199,13 @@ private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, 
         #expect(rig.presenter.asked.isEmpty)
     }
 
+    @Test func aSendCommandIsAuditedAsOutwardAndAsksLikeAnyDestructiveOne() async throws {
+        let rig = ToolRig(); defer { rig.cleanUp() }
+        try await rig.install([command(name: "send", risk: .destructive, .urlScheme(template: "fakeapp:///s"))])
+        #expect(try await call(rig.tool(), .run, app: "fake-app", command: "send").hasPrefix("effect: done"))
+        #expect(rig.calls.gates == [.destructive] && rig.audit.rows.map(\.risk) == [.externalEffect, .externalEffect])
+    }
+
     @Test func aRefusedChangeLeavesNoAuditRow() async throws {
         let rig = ToolRig(); defer { rig.cleanUp() }
         try await rig.install([command(name: "set", risk: .write, .urlScheme(template: "fakeapp:///s"))])
@@ -192,8 +225,8 @@ private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, 
         try await rig.install([command(name: "get", .cli(executable: "fakectl", argv: []))])
         let failed = try await call(rig.tool(result: AppCommandResult(output: "boom", truncated: false, route: .cli, exitStatus: 2)), .run, app: "fake-app", command: "get")
         #expect(failed.hasPrefix("effect: failed\nhint: get exited with status 2.") && failed.hasSuffix("boom"))
-        let denied = try await call(rig.tool(error: .automationDenied("Fake App")), .run, app: "fake-app", command: "get")
-        #expect(denied.hasPrefix("effect: refused") && denied.contains("System Settings"))
+        let off = try await call(rig.tool(error: .automationNotGranted("Fake App")), .run, app: "fake-app", command: "get")
+        #expect(off.hasPrefix("effect: automation_not_granted\nhint: Per-app control of Fake App is off") && off.contains("computer tool on Fake App") && off.contains("Speed up apps"))
         let broken = try await call(rig.tool(error: .failed("Fake App failed: x")), .run, app: "fake-app", command: "get")
         #expect(broken.hasPrefix("effect: failed") && broken.contains("Fake App failed: x"))
     }

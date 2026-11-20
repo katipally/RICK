@@ -46,9 +46,9 @@ struct AppInvocationTests {
 
     @Test func toolJSONCarriesTheOptionsAsText() throws {
         let call = try #require(try parse("notes", "add-note", "--title", "Hi", "--n", "3"))
-        let object = try #require(JSONSerialization.jsonObject(with: Data(call.toolJSON.utf8)) as? [String: String])
-        #expect(object["action"] == "run" && object["app"] == "notes" && object["command"] == "add-note")
-        #expect(try JSONSerialization.jsonObject(with: Data(#require(object["argsJSON"]).utf8)) as? [String: String] == ["title": "Hi", "n": "3"])
+        let object = try #require(JSONSerialization.jsonObject(with: Data(call.toolJSON.utf8)) as? [String: Any])
+        #expect(object["action"] as? String == "run" && object["app"] as? String == "notes" && object["command"] as? String == "add-note")
+        #expect(call.toolJSON.contains(#""args":[{"name":"n","value":"3"},{"name":"title","value":"Hi"}]"#))
         #expect(try parse("list")?.toolJSON == #"{"action":"list"}"#)
         #expect(try parse("notes", "--help")?.toolJSON == #"{"action":"help","app":"notes"}"#)
     }

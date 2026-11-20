@@ -29,6 +29,23 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
         /// Whether a write to the selection sticks, as a native text view's does.
         var keepsSelection = true
         var selected: [NSRange] = []
+        /// A window that keeps its own limits: the largest size it takes, and whether it ignores position and size writes altogether.
+        var sizeCap: CGSize?
+        var ignoresFrame = false
+        /// Position and size writes in the order they came, as `x,y` and `WxH`.
+        var frameWrites: [String] = []
+        /// Frame reads before a size write takes effect, as TextEdit applies one late. A position write in that time loses it.
+        var sizeLagReads = 0
+        var pendingSize: (size: CGSize, reads: Int)?
+        /// Size writes dropped outright before one is taken.
+        var droppedSizeWrites = 0
+        /// Size writes the app cuts short, landing 218 points under the height asked for, as one that clamps while its layout is changing.
+        var shortSizeWrites = 0
+
+        mutating func resize(to size: CGSize) {
+            guard !ignoresFrame, let frame = info.frame else { return }
+            info.frame = CGRect(origin: frame.origin, size: CGSize(width: min(size.width, sizeCap?.width ?? size.width), height: min(size.height, sizeCap?.height ?? size.height)))
+        }
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -60,12 +77,24 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
         state.withLock { $0.selection = selection; $0.fonts = fonts; $0.keepsSelection = keepsSelection; $0.attributes["AXNumberOfCharacters"] = String(fonts.reduce(0) { $0 + $1.length }) }
     }
     var selected: [NSRange] { state.withLock { $0.selected } }
+    func setFrameLimits(sizeCap: CGSize? = nil, ignoresFrame: Bool = false) { state.withLock { $0.sizeCap = sizeCap; $0.ignoresFrame = ignoresFrame } }
+    /// A window that applies a size only after `reads` reads of its frame, and that loses it when a position is written first; the first `dropped` size writes are lost outright.
+    func setSizeLag(reads: Int, dropped: Int = 0, short: Int = 0) { state.withLock { $0.sizeLagReads = reads; $0.droppedSizeWrites = dropped; $0.shortSizeWrites = short } }
+    var frameWrites: [String] { state.withLock { $0.frameWrites } }
     func onPerform(_ hook: @escaping @Sendable (String) -> Void) { state.withLock { $0.onPerform = hook } }
     var performed: [String] { state.withLock { $0.performed } }
     var writes: [String: String] { state.withLock { $0.writes } }
     var info: UINode { state.withLock { $0.info } }
 
-    func node() -> UINode { state.withLock { $0.info } }
+    func node() -> UINode {
+        state.withLock { state in
+            if var pending = state.pendingSize {
+                pending.reads -= 1
+                if pending.reads <= 0 { state.resize(to: pending.size); state.pendingSize = nil } else { state.pendingSize = pending }
+            }
+            return state.info
+        }
+    }
     func actions() -> [String] { state.withLock { $0.actionNames } }
     func help() -> String { state.withLock { $0.helpText } }
     func controlState() -> ControlState { state.withLock { $0.control } }
@@ -91,7 +120,7 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
         state.withLock { state in
             guard state.writeResult == .done else { return state.writeResult }
             state.writes[attribute] = text
-            if attribute == kAXValueAttribute { state.attributes[attribute] = text }
+            if attribute == kAXValueAttribute || attribute == kAXMinimizedAttribute || attribute == "AXFullScreen" { state.attributes[attribute] = text }
             if attribute == kAXSelectedTextAttribute, state.insertsText { state.attributes[kAXValueAttribute, default: ""] += text }
             return .done
         }
@@ -99,6 +128,30 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
 
     func write(_ attribute: String, number: Double) -> ElementOutcome { write(attribute, text: number == number.rounded() ? String(Int(number)) : String(number)) }
     func write(_ attribute: String, flag: Bool) -> ElementOutcome { write(attribute, text: flag ? "1" : "0") }
+
+    func write(_ attribute: String, point: CGPoint) -> ElementOutcome {
+        state.withLock { state in
+            guard state.writeResult == .done else { return state.writeResult }
+            state.writes[attribute] = "\(Int(point.x)),\(Int(point.y))"
+            state.frameWrites.append("\(Int(point.x)),\(Int(point.y))")
+            state.pendingSize = nil
+            if !state.ignoresFrame, let frame = state.info.frame { state.info.frame = CGRect(origin: point, size: frame.size) }
+            return .done
+        }
+    }
+
+    func write(_ attribute: String, size: CGSize) -> ElementOutcome {
+        state.withLock { state in
+            guard state.writeResult == .done else { return state.writeResult }
+            state.writes[attribute] = "\(Int(size.width))x\(Int(size.height))"
+            state.frameWrites.append("\(Int(size.width))x\(Int(size.height))")
+            if state.droppedSizeWrites > 0 { state.droppedSizeWrites -= 1 }
+            else if state.sizeLagReads > 0 { state.pendingSize = (size, state.sizeLagReads) }
+            else if state.shortSizeWrites > 0 { state.shortSizeWrites -= 1; state.resize(to: CGSize(width: size.width, height: size.height - 218)) }
+            else { state.resize(to: size) }
+            return .done
+        }
+    }
     var windowID: Int? { state.withLock { $0.window } }
     func textSelection() -> NSRange? { state.withLock { $0.selection } }
     func fontRuns(in range: NSRange) -> [FontRun]? { state.withLock { $0.fonts } }

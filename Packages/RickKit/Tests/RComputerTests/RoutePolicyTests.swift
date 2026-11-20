@@ -2,32 +2,17 @@ import Foundation
 import Testing
 @testable import RComputer
 
-@Test func routePolicyDecidesFromPermissionIdleTimeAndWhoStartedIt() {
-    let busy = 0.5, quiet = RoutePolicy.idleNeeded
-    let table: [(RoutePolicy.Permission, TimeInterval, Bool, RoutePolicy.Decision)] = [
-        (.ask, busy, false, .ask), (.ask, quiet, false, .ask),
-        (.always, busy, false, .wait), (.always, quiet - 0.01, false, .wait), (.always, quiet, false, .proceed), (.always, .infinity, false, .proceed),
-        (.ask, busy, true, .proceed), (.always, busy, true, .proceed)
-    ]
-    for (permission, idle, user, expected) in table {
-        #expect(RoutePolicy.decide(permission, idle: idle, userInitiated: user) == expected, "\(permission) idle=\(idle) user=\(user)")
-    }
+@Test func everyGestureTakesRealInputAndAccessibilityActsDoNot() {
+    for operation in [ComputerOperation.click, .type, .press_key, .hotkey, .scroll, .drag, .hover] { #expect(RoutePolicy.takesRealInput(operation), "\(operation)") }
+    for operation in [ComputerOperation.set_value, .window, .get_window_state, .launch, .wait] { #expect(!RoutePolicy.takesRealInput(operation), "\(operation)") }
+    #expect(!RoutePolicy.takesRealInput(.menu) && RoutePolicy.takesRealInput(.menu, hasShortcut: true))
 }
 
-@Test @MainActor func routePolicyGateWaitsForQuietAndAsksOnce() async throws {
-    var reads = 0
-    try await RoutePolicy.gate({ .always }, idle: { reads += 1; return reads < 3 ? 0 : 10 }, poll: .milliseconds(1))
-    #expect(reads == 3)
-
+@Test @MainActor func anAllowedAppIsNeverAskedOrWaitedForAndAnAskedOneIsAskedOnce() async throws {
     var asked = 0
-    try await RoutePolicy.gate({ .ask }, idle: { 0 }, ask: { asked += 1 })
+    let clock = ContinuousClock()
+    let took = try await clock.measure { try await RoutePolicy.admit(.always, ask: { asked += 1 }) }
+    #expect(asked == 0 && took < .milliseconds(50), "no wait for the user's hands to be still")
+    try await RoutePolicy.admit(.ask, ask: { asked += 1 })
     #expect(asked == 1)
-
-    try await RoutePolicy.gate({ .ask }, userInitiated: true, idle: { 0 }, ask: { asked += 1 })
-    #expect(asked == 1)
-
-    let waiting = Task { @MainActor in try await RoutePolicy.gate({ .always }, idle: { 0 }, poll: .milliseconds(5)) }
-    try await Task.sleep(for: .milliseconds(30))
-    waiting.cancel()
-    await #expect(throws: CancellationError.self) { try await waiting.value }
 }

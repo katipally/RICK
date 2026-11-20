@@ -26,8 +26,37 @@ public enum TaskOutcome: String, Codable, Sendable {
     }
 }
 
+/// What a turn's model rounds used, as the provider counted it. `input` is the part billed at the full price, `cacheRead` and `cacheWrite` the cached part, so a turn whose prefix held shows
+/// a small `input` and a large `cacheRead`. Providers that bill no write (OpenAI, Gemini) report `cacheWrite` 0.
+public struct TurnUsage: Codable, Sendable, Equatable {
+    public var input = 0, cacheWrite = 0, cacheRead = 0, output = 0
+    public init(input: Int = 0, cacheWrite: Int = 0, cacheRead: Int = 0, output: Int = 0) { self.input = input; self.cacheWrite = cacheWrite; self.cacheRead = cacheRead; self.output = output }
+    public static func += (total: inout TurnUsage, other: TurnUsage) {
+        total.input += other.input; total.cacheWrite += other.cacheWrite; total.cacheRead += other.cacheRead; total.output += other.output
+    }
+}
+
 /// The part of a turn's budget that ended it.
 public enum TurnLimit: String, Codable, Sendable { case rounds, toolCalls, outputTokens, wallClock, repeated }
+
+/// How a turn ended in the model's own words, checked against its tools. `could_not` and `needs_user` carry the reason or question as `detail`.
+public enum OutcomeKind: String, Codable, Sendable {
+    case done, couldNot = "could_not", needsUser = "needs_user", unknown, empty, truncated
+}
+
+/// How a model-called tool ended, decided where the call ran so a client need not read it from the result text.
+public enum ToolCallStatus: String, Codable, Sendable {
+    case ok, failed
+    /// The user or the trust ledger said no.
+    case refused
+    /// Per-app control or another consent was off, so nothing ran.
+    case blocked
+
+    /// A status a newer build wrote reads as failed, so a downgrade still loads the event.
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .failed
+    }
+}
 
 /// Labeled payloads keep the JSON readable and stable for the CLI. A case this build cannot decode is skipped on replay.
 public enum RickEvent: Codable, Sendable, Equatable {
@@ -42,12 +71,14 @@ public enum RickEvent: Codable, Sendable, Equatable {
     /// `id`, `argument`, `status`, `result` and `ms` let a replay rebuild a tool step. `risk` is unknown until the gate classifies the call.
     case toolStarted(name: String, risk: Risk? = nil, id: String? = nil, argument: String? = nil)
     case toolFinished(name: String, id: String? = nil, status: ToolStep.Status? = nil, result: String? = nil, ms: Int? = nil)
-    /// What the model sent to one of its tool calls and what came back, each redacted and cut to a few KB, so a turn can be replayed. `id` is the id of the tool step the call made, so the step can keep the call, or the model's call id when the call made no step.
-    case toolDetail(id: String, name: String, arguments: String, result: String)
+    /// What the model sent to one of its tool calls and what came back, each redacted and cut to a few KB, so a turn can be replayed. `id` is the id of the tool step the call made, so the step can keep the call, or the model's call id when the call made no step. `status` is how the call ended; an event saved without one is read from `result`.
+    case toolDetail(id: String, name: String, arguments: String, result: String, status: ToolCallStatus? = nil)
     /// The model stopped at its token limit, so the reply ends mid-thought.
     case cutOff
     /// How many model rounds the turn took, and which limit ended it, if one did. A turn that stopped at a limit ends `failed` with the outcome `limitReached`.
-    case turnStats(rounds: Int, limit: TurnLimit?)
+    case turnStats(rounds: Int, limit: TurnLimit?, usage: TurnUsage? = nil)
+    /// Sent once before the turn ends. Only `done` claims success; `unknown` means tools ran and the reply never said how it ended.
+    case outcome(kind: OutcomeKind, detail: String? = nil)
     case checkpoint(progress: String)
     case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)
     case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
@@ -65,6 +96,8 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case childEnded(id: TaskID, outcome: TaskOutcome, summary: String)
     case retrying(attempt: Int, delaySeconds: Int, reason: String)
     case failed(message: String)
+    /// The model failure behind a `failed` that ends the turn, as `FailureKind` and `FailureAction` raw values, so a client can act on it without reading the message.
+    case modelFailure(kind: String, message: String, actions: [String])
     /// A background task stopped to ask the person something. Answering with a steer resumes it.
     case question(id: String, text: String, options: [String])
 }

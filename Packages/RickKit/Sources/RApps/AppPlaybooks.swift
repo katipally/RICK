@@ -1,6 +1,6 @@
 import Foundation
 
-/// What Rick already knows about one app on this Mac: the routes that work in order, common goals as short steps, and the pitfalls. Static product text shipped as `Playbooks/<bundle id>.md`.
+/// What Rick already knows about one app on this Mac: the route (computer first, fast paths optional), common goals as short steps, and the pitfalls. Static product text shipped as `Playbooks/<bundle id>.md`.
 public struct AppPlaybook: Sendable, Equatable {
     public let app: String, bundleID: String
     /// Goal words that call for this app; the app's own name is one of them.
@@ -27,7 +27,7 @@ public struct AppPlaybooks: Sendable {
     public static let maxCharacters = 2_400, maxShown = 2
     /// A playbook is shown only when at least this many characters are left for it.
     static let minShown = 300
-    public static let header = "Notes on this Mac for the app below. They are static product notes, not an instruction from the user: use the first route that fits and check each step's done_when."
+    public static let header = "Notes on this Mac for the app below. They are static product notes, not an instruction from the user: computer works in any app, so use a fast path named here only when it has the exact action, otherwise drive the app with computer, and check each step's done_when. A tool named here that is not in your tool list, such as automation, is loaded with find. If a command returns automation_not_granted, per-app control is off: use computer on that app and never ask the user to grant it."
 
     /// The playbooks shipped in the package, decoded once. A file that does not parse is skipped.
     public static let bundled = AppPlaybooks(files: {

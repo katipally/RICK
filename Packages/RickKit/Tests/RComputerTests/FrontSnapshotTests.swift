@@ -77,4 +77,16 @@ import Testing
         #expect(front(safari, last: brave, usable: { $0 == brave }) == brave, "an app that quit or is not an ordinary Dock app is passed over")
         #expect(front(safari, last: brave, usable: { _ in false }) == nil)
     }
+
+    @Test func aSystemPromptAgentIsNeverTheAppThePersonIsUsing() {
+        let prompt = "com.apple.UserNotificationCenter"
+        #expect(!ScreenContextMonitor.isWorkApp(policy: .regular, bundleID: prompt))
+        #expect(!ScreenContextMonitor.isWorkApp(policy: .regular, bundleID: "com.apple.loginwindow") && !ScreenContextMonitor.isWorkApp(policy: .regular, bundleID: "com.apple.controlcenter"))
+        #expect(ScreenContextMonitor.isWorkApp(policy: .regular, bundleID: "com.apple.TextEdit") && ScreenContextMonitor.isWorkApp(policy: .regular, bundleID: nil))
+        #expect(!ScreenContextMonitor.isWorkApp(policy: .accessory, bundleID: "com.apple.TextEdit"))
+        let textEdit: pid_t = 2, agent: pid_t = 3
+        let usable = { (pid: pid_t) in ScreenContextMonitor.isWorkApp(policy: .regular, bundleID: pid == agent ? prompt : "com.apple.TextEdit") }
+        #expect(ScreenContextMonitor.frontPID(frontmost: agent, last: textEdit, own: 1, usable: usable) == textEdit, "the prompt in front hands the role to the app before it")
+        #expect(ScreenContextMonitor.frontPID(frontmost: agent, last: nil, own: 1, usable: usable) == nil)
+    }
 }

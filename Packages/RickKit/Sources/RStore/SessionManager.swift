@@ -189,9 +189,10 @@ public actor SessionManager {
     /// Best-effort close of the live segment on app termination.
     /// `startsFresh` is false when the person asked for nothing new, so the next message goes back to today's day chat instead of branching a side chat.
     public func closeCurrentSegment(startsFresh: Bool = true, now: Date = .now) async throws {
-        guard let segmentID else { return }
-        try await closeSegment(segmentID, reason: .shutdown, at: now)
-        self.segmentID = nil
+        if let segmentID {
+            try await closeSegment(segmentID, reason: .shutdown, at: now)
+            self.segmentID = nil
+        }
         if startsFresh { startFresh = true }
     }
 
@@ -268,10 +269,7 @@ public actor SessionManager {
         guard let segmentID = segment ?? segmentID else { throw ChatError.invalidRequest("no active segment") }
         let id = UUID().uuidString
         try await database.writer.mappedWrite { [attachments] db in
-            let stored = try content.map { block -> ContentBlock in
-                guard case .image(let image) = block, let attachments else { return block }
-                return .image(try attachments.store(image))
-            }
+            let stored = try content.map { try attachments?.stored($0) ?? $0 }
             let json = encodeContent(stored)
             let maxSeq = try Int.fetchOne(db, sql:
                 "SELECT COALESCE(MAX(seq), -1) FROM message WHERE segment_id = ?", arguments: [segmentID]) ?? -1
@@ -283,9 +281,7 @@ public actor SessionManager {
                 kind: kind
             )
             try record.insert(db)
-            for case .image(let image) in stored {
-                if let file = image.file { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
-            }
+            for file in Self.files(in: stored) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
             try db.execute(
                 sql: "UPDATE segment SET message_count = message_count + 1, last_activity_at = ?, preview = CASE WHEN preview = '' AND ? = 'user' THEN ? ELSE preview END WHERE id = ?",
                 arguments: [now, role.rawValue, previewText(json), segmentID])
@@ -295,19 +291,32 @@ public actor SessionManager {
         return id
     }
 
+    /// The files a message's images and the pictures of its replay name.
+    private static func files(in content: [ContentBlock]) -> [String] {
+        content.flatMap { block -> [String] in
+            switch block {
+            case .image(let image): [image.file].compactMap { $0 }
+            case .replay(let replay): replay.pictures.compactMap(\.file)
+            default: []
+            }
+        }
+    }
+
     /// `model` and `provider` correct what a reply records once it is known what answered it.
     public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil, model: String? = nil, provider: String? = nil) async throws {
-        let owner = try await database.writer.mappedWrite { db -> String? in
+        let owner = try await database.writer.mappedWrite { [attachments] db -> String? in
             guard var record = try MessageRecord.fetchOne(db, key: messageID) else { return nil }
             record.status = status.rawValue
-            if let content { record.contentJson = encodeContentStatic(content) }
+            let stored = try content?.map { block -> ContentBlock in
+                guard case .replay = block else { return block }
+                return try attachments?.stored(block) ?? block
+            }
+            if let stored { record.contentJson = encodeContentStatic(stored) }
             if let model { record.model = model }
             if let provider { record.provider = provider }
             try record.update(db)
             // A reply's own pictures count as references too, so deleting its conversation removes their files.
-            for case .image(let image) in content ?? [] {
-                if let file = image.file { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
-            }
+            for file in Self.files(in: stored ?? []) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
             return record.segmentId
         }
         if let owner { await changed(owner, partial: status == .streaming) }
@@ -723,11 +732,20 @@ public actor SessionManager {
     /// memory for its pictures only while it is the one being continued.
     public func modelTranscript(from stored: [StoredMessage]) -> [NeutralMessage] {
         stored.compactMap(\.transcriptMessage).compactMap { message in
-            let content = message.content.compactMap { block -> ContentBlock? in
-                guard case .image(var source) = block, source.file != nil else { return block }
+            // A reply whose picture file is gone loses its replay, so it replays from its text instead of without the picture.
+            func loaded(_ source: ImageSource) -> ImageSource? {
+                guard source.file != nil else { return source }
                 guard let data = attachments?.data(for: source) else { return nil }
+                var source = source
                 source.base64Data = data.base64EncodedString()
-                return .image(source)
+                return source
+            }
+            let content = message.content.compactMap { block -> ContentBlock? in
+                switch block {
+                case .image(let source): loaded(source).map(ContentBlock.image)
+                case .replay(let replay): replay.mappingPictures(loaded).map(ContentBlock.replay)
+                default: block
+                }
             }
             guard !content.isEmpty else { return nil }
             var loaded = NeutralMessage(role: message.role, content: content)

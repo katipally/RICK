@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import RChat
+import RHome
 @testable import RTools
 
 @MainActor
@@ -205,5 +206,6 @@ actor FakeTaskStore: TaskStoring {
     let h = Harness()
     defer { h.cleanUp() }
     let card = CardTool(gate: h.gate, board: WidgetBoard(trace: h.trace))
-    #expect(ToolDeferral.cost(card) <= 480, "\(ToolDeferral.cost(card))")
+    let tokens = RickLimits.Tokens.tokens(characters: Double(card.name.utf8.count + card.description.utf8.count + ToolSchema.bytes(of: card)))
+    #expect(tokens <= 480, "\(tokens)")
 }

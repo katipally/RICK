@@ -21,6 +21,8 @@ public struct AppCommandRunner: Sendable {
     var locate: @Sendable (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
     var open: @Sendable (URL, URL) async throws -> Void = { try await BackgroundOpen.open($0, with: $1) }
 
+    var granted: @Sendable (String) -> Bool = AutomationConsent.isGranted
+
     /// The live scripting dictionary of the app at the URL, never anything stored in the map. Nil when it cannot be read, which refuses every script.
     var terms: @Sendable (URL) async -> ScriptTerms?
 
@@ -29,7 +31,7 @@ public struct AppCommandRunner: Sendable {
         terms = { await SdefTermsCache.shared.terms(of: $0, process: process) }
     }
 
-    /// `timeout` is clamped to 1 s ... 120 s; nil means 30 s. Throws `AppsError`.
+    /// `timeout` is clamped to 1 s ... 120 s; nil means 30 s. An appleScript command for an app Rick may not control is refused before anything is sent: `AppsError.automationNotGranted`. Throws `AppsError`.
     public func run(_ command: AppCommand, args: [String: String], in map: AppMap, timeout: Duration? = nil) async throws -> AppCommandResult {
         let appURL = try await vet(command, in: map)
         let values = try Self.coerce(command, args)
@@ -39,7 +41,7 @@ public struct AppCommandRunner: Sendable {
             let result = try await process.run(ProcessSpec("/usr/bin/osascript", ["-e", source, "--"] + values.map { $0 ?? "" }, timeout: limit, maxBytes: Self.maxOutputBytes))
             if result.timedOut { throw AppsError.timedOut(map.appName) }
             guard result.status == 0 else {
-                if result.output.contains("-1743") || result.output.contains("-1744") { throw AppsError.automationDenied(map.appName) }
+                if result.output.contains("-1743") || result.output.contains("-1744") { throw AppsError.automationNotGranted(map.appName) }
                 throw AppsError.failed("\(map.appName) failed: " + result.output.oneLine.clipped(300))
             }
             return Self.result(result, route: .appleScript)
@@ -70,6 +72,7 @@ public struct AppCommandRunner: Sendable {
         guard let appURL = locate(map.bundleID), AppProbe.info(of: appURL)?.bundleID == map.bundleID else { throw AppsError.notInstalled(map.bundleID) }
         var live = ScriptTerms.none
         if case .appleScript = command.backend {
+            guard granted(map.bundleID) else { throw AppsError.automationNotGranted(map.appName) }
             guard let found = await terms(appURL) else { throw AppsError.refused(["\(map.appName)'s scripting dictionary could not be read, so its script is not run"]) }
             live = found
         }

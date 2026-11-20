@@ -27,6 +27,15 @@ struct SourcesSettingsView: View {
                 SettingsToggle("Suggest routines from my habits",
                                footnote: "When you open the same app or site at about the same time on several weekdays, Rick offers to make it a routine. It reads your browser history, and each offer asks first.",
                                isOn: Binding(get: { settings.habits }, set: { value in report.attempt { try core.setSources { $0.habits = value } } }))
+                SettingsToggle("Learn my writing style from sent messages",
+                               footnote: "Rick reads your sent texts and the subjects of your sent mail, on this Mac, and keeps one short note on how you write: tone, length, greetings and sign-offs. Drafts use it. Needs Messages or Mail on above. A model off this Mac reads them only where Cloud models allows it.",
+                               isOn: Binding(get: { settings.writingStyle }, set: { value in report.attempt { try core.setSources { $0.writingStyle = value } } }))
+                    .disabled(!(settings.isOn(.messages) || settings.isOn(.mail)))
+                if settings.writingStyle {
+                    SettingsRow("Your writing style", footnote: "It is one note in Memory. Edit it there, or delete it and Rick learns again from your latest messages.") {
+                        Button("Open Memory") { Task { await DeepLink.memory(fact: nil).show() } }
+                    }
+                }
                 SettingsRow("Keep source data for", footnote: "Older rows, and people and places not seen since, are deleted.") {
                     SettingsMenu(selection: Binding(get: { settings.retentionDays }, set: { value in report.attempt { try core.setSources { $0.retentionDays = value } } }),
                                  options: [30, 90, 180, 365], title: DataSettingsView.days)

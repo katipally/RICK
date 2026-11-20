@@ -27,7 +27,7 @@ import RHome
 public struct TaskTool: Tool, RepeatTolerant {
     public static let maxBrief = 1500, maxCrew = 4, historyMessages = 6, historyCharacters = 600, contextCharacters = 1200, maxReport = 1500
     public let name = "task"
-    public let description = "Background tasks: start, list, status, steer, stop, result. crew: brief helpers (research, mail, mac, coder) to work in parallel."
+    public let description = "Background tasks: start, list, status, steer, stop, result. Use start for work that takes more than a minute or should continue in the background; do quick things yourself. crew: one brief helper per independent part (research, mail, mac, coder) to work in parallel. Claude Code or Codex only when asked or for a code change in a named repo."
     let gate: ToolGate
     let delegate: any TaskDelegating
     let messages: [NeutralMessage]
@@ -235,16 +235,18 @@ public final class QuestionBox: Sendable {
 
 @Generable public struct AskUserArguments: Sendable {
     @Guide(description: "One short question, up to 300 characters") public var question: String
-    @Guide(description: "Up to 4 short answers to offer", .maximumCount(4)) public var options: [String]?
+    @Guide(description: "Up to four short answers to offer", .maximumCount(4)) public var options: [String]?
 }
 
-/// For a background task that cannot go on without the person. It ends the task's turn; the person's answer resumes it.
-public struct AskUserTool: Tool {
+/// For a turn that cannot go on without the person. It ends the task's turn; the person's answer resumes it.
+public struct AskUserTool: Tool, ParksTurn {
     public static let maxQuestion = 300, maxOptions = 4, maxOption = 60
     public let name = "ask_user"
-    public let description = "Ask the user one question when stuck. End your reply; the answer resumes you."
+    public let description = "Ask the user one question only they can answer, with up to four short choices, one per button, so offer every real option; they can also type their own answer. Call it alone, then end your reply: the answer resumes you."
     let gate: ToolGate
     let box: QuestionBox
+
+    public var parkedQuestion: String? { box.question?.text }
 
     public init(box: QuestionBox, approver: Approver, trace: ToolTrace, taskID: TaskID?, caller: String) {
         gate = ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller)
@@ -266,7 +268,8 @@ public struct AskUserTool: Tool {
         try await gate.run(name, "ask", Page.clip(a.question, 60), ask: { nil }) {
             guard let text = a.question.nonEmpty, text.count <= Self.maxQuestion else { throw ChatError.invalidRequest("Ask with 1 to \(Self.maxQuestion) characters.") }
             var listed = Set<String>()
-            let options = (a.options ?? []).compactMap(\.nonEmpty).map { Page.clip($0, Self.maxOption) }.filter { listed.insert($0).inserted }.prefix(Self.maxOptions)
+            let options = (a.options ?? []).compactMap(\.nonEmpty).map { Page.clip($0, Self.maxOption) }.filter { listed.insert($0).inserted }
+            guard options.count <= Self.maxOptions else { throw ChatError.invalidRequest("Offer at most \(Self.maxOptions) options. Group them, or ask for a narrower choice first, then ask again.") }
             if Self.asksForSecret(text + " " + options.joined(separator: " ")) {
                 throw ChatError.invalidRequest("Never ask for passwords, codes or payment details. Say what is left in your report and ask the user to do it themselves.")
             }

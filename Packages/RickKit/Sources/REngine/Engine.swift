@@ -95,8 +95,6 @@ public struct EngineHost: Sendable {
     public var home: RickHome?
     /// The wall time a long job may use in all, in minutes, when its start names none.
     public var longJobMinutes: @Sendable () async -> Int = { LongJob.defaultMinutes }
-    /// Where a crew helper's own turn runs, by role id, or nil to follow the chat's route.
-    public var crewModel: @Sendable (String) async -> ModelArgument? = { _ in nil }
     /// The model that judges a crew helper's report and combines a crew's, or nil when none can be reached.
     public var crewBackend: @Sendable () async -> LocalBackend? = { nil }
     public var waitProbe = WaitProbe()
@@ -714,7 +712,7 @@ public actor Engine: EngineBackend {
         if role == nil, record.origin == Routine.origin, let routine = if let routine { routine } else { try? await host.routines?.routineID(of: id) } {
             role = AgentProfiles.current.first { $0.routineID == routine }.map { AgentProfiles.namespace(of: $0.id) }
         }
-        var budget = budget
+        var budget = budget, lengthens = false
         var pinned: String?, pinnedNotes: String?
         if record.origin == TaskRecord.backgroundOrigin, let home = host.home {
             let folder = JobFolder(home: home, taskID: id)
@@ -722,6 +720,7 @@ public actor Engine: EngineBackend {
                 pinned = folder.pinned(at: host.now())
                 pinnedNotes = folder.untrustedNotes
                 var limits = budget ?? .standard
+                lengthens = budget == nil
                 limits.wallClock = min(limits.wallClock, .seconds(min(LongJob.turnSeconds, max(Int(chain.remaining(at: host.now())), 1))))
                 budget = limits
                 chain.turns += 1
@@ -746,6 +745,7 @@ public actor Engine: EngineBackend {
         runs[id] = SubAgentContext.detached { Task { [self] in
             var job = TurnJob(taskID: id, source: helper ? .task : TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
                               steer: steer, storedPrompt: storedPrompt, skill: skill, role: role)
+            job.lengthens = lengthens
             job.trust = seed
             job.pinned = pinned
             job.pinnedNotes = pinnedNotes
@@ -948,7 +948,7 @@ public actor Engine: EngineBackend {
                 _ = await runAgent(kind, adapter, recorder, resumed, prompt: work.brief, folder: folder, resume: nil, unattended: false, limit: role.budget.wallClock)
             } else {
                 await recorder.record(.notice(text: TrustSeed(keys: work.trusted, words: work.userWords).line))
-                _ = try await launch(recorder, prompt: work.brief, userWords: work.userWords, history: [], unattended: false, budget: role.turnBudget, model: await host.crewModel(role.id), record: resumed)
+                _ = try await launch(recorder, prompt: work.brief, userWords: work.userWords, history: [], unattended: false, budget: role.turnBudget, record: resumed)
             }
         } catch {
             workers[id] = nil

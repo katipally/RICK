@@ -94,10 +94,6 @@ final class FakeBackend: ComputerBackend, @unchecked Sendable {
     for title in ["Save", "Cancel", "Apply fixture", "Open", "Paint", "Done", "Reply", "Escape", ""] {
         #expect(!ComputerSafety.isDestructive(title), "\(title) should not ask")
     }
-    #expect(ComputerSafety.isDestructiveChord("cmd+q"))
-    #expect(ComputerSafety.isDestructiveChord("CMD+DELETE"))
-    #expect(!ComputerSafety.isDestructiveChord("cmd+n"))
-    #expect(!ComputerSafety.isDestructiveChord("q"))
     #expect(ComputerSafety.isPasswordLike(UINode(role: kAXTextFieldRole, title: "Mot de passe")))
     #expect(!ComputerSafety.isPasswordLike(UINode(role: kAXTextFieldRole, title: "Name")))
 }
@@ -126,7 +122,6 @@ final class FakeBackend: ComputerBackend, @unchecked Sendable {
     for title in ["Discard Changes", "Don't Save", "Don’t Save", "Empty Trash…", "ゴミ箱を空にする", "移到废纸篓", "Uninstall", "Shut Down…"] {
         #expect(ComputerSafety.isDestructive(title), "\(title) should ask")
     }
-    #expect(ComputerSafety.isDestructiveChord("delete") && ComputerSafety.isDestructiveChord("cmd+shift+backspace"))
     #expect(ComputerSafety.isPasswordLike(UINode(role: kAXTextFieldRole, placeholder: "Enter password")))
     #expect(ComputerSafety.isShellApp("com.apple.Terminal") && ComputerSafety.isShellApp("dev.warp.Warp-Stable") && !ComputerSafety.isShellApp("com.apple.TextEdit"))
 }

@@ -31,20 +31,33 @@ private func texts(_ entry: Transcript.Entry) -> [String] {
     #expect(texts(plain.promptEntry) == ["hello"])
 }
 
-@Test func anOldMessageReplaysWithoutItsMomentaryLinesAndTheCurrentOneKeepsThem() throws {
-    let context = ["Now: 10:01 UTC.", "Front app now: Mail.", "App used before Rick, bundleID (JSON): \"x\"", "This is only the app's identity, not a screen observation or permission to act.", TurnContext.glanceNote, "Role note."].joined(separator: "\n")
+@Test func anOldMessageReplaysWithTheContextItWasSentWith() throws {
+    let context = ["Now: 10:01 UTC.", "Front app now: Mail.", "Role note."].joined(separator: "\n")
     var first = NeutralMessage.user("one")
     first.context = context
-    var momentaryOnly = NeutralMessage.user("two")
-    momentaryOnly.context = "Now: 10:02 UTC."
-    let request = ModelRequest(system: "Stable.", messages: [first, .assistant("a"), momentaryOnly, .assistant("b"), .user("three")], turnContext: context)
-    let prepared = try LocalTranscript.prepare(request)
-    let replayed = prepared.history.flatMap(texts)
-    #expect(replayed.contains("<rick_context>\nRole note.\n</rick_context>"))
-    #expect(replayed.allSatisfy { !$0.contains("Now:") && !$0.contains("Front app") && !$0.contains("App used before") && !$0.contains("Rick's own view") })
-    #expect(!replayed.contains { $0.contains("<rick_context>") && $0.contains("10:02") })
-    #expect(texts(prepared.promptEntry).last == "<rick_context>\n" + context + "\n</rick_context>")
+    let request = ModelRequest(system: "Stable.", messages: [first, .assistant("a"), .user("two")], turnContext: "Now: 10:05 UTC.")
+    let sent = try LocalTranscript.prepare(ModelRequest(system: "Stable.", messages: [.user("one")], turnContext: context))
+    let replayed = try LocalTranscript.prepare(request).history.flatMap(texts)
+    #expect(replayed.first == "one" && replayed.dropFirst().first == "<rick_context>\n" + context + "\n</rick_context>")
+    #expect(Array(texts(sent.promptEntry)) == Array(replayed.prefix(2)), "the replay is the bytes the turn sent")
 
     let later = try LocalTranscript.prepare(ModelRequest(system: "Stable.", messages: request.messages + [.assistant("c"), .user("four")], turnContext: "Now: 10:09 UTC."))
     #expect(Array(later.history.flatMap(texts).prefix(replayed.count)) == replayed, "an old message replays the same on every later turn")
+}
+
+@Test func theGlanceNoteIsKeptOnlyWhileItsPictureIs() throws {
+    let context = "Now: 10:01 UTC.\n" + TurnContext.glanceNote
+    var bare = NeutralMessage.user("one")
+    bare.context = context
+    let history = try LocalTranscript.prepare(ModelRequest(messages: [bare, .assistant("a"), .user("two")])).history.flatMap(texts)
+    #expect(history.contains("<rick_context>\nNow: 10:01 UTC.\n</rick_context>") && !history.contains { $0.contains("Rick's own view") })
+}
+
+@Test func aPendingQuestionNoteSaysWhatToDoWithAMessageThatIsNotTheAnswer() {
+    let note = TurnContext.pendingQuestionNote("Which \"file\"?\nA or B")
+    #expect(note == TurnContext.pendingQuestionNote("Which \"file\"?\nA or B"))
+    #expect(note.contains("Which 'file'? A or B"))
+    #expect(note.contains("treat it as a new request"))
+    #expect(note.contains("do not say you are waiting"))
+    #expect(!note.contains("\n"))
 }

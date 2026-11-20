@@ -38,10 +38,33 @@ private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [
     #expect(walk.pending > 0 && walk.note?.contains("PARTIAL TREE") == true)
 }
 
+@Test func aNodeThatRanPastTheWallLimitIsGivenBackAndStopsTheWalk() {
+    let ticks = OSAllocatedUnfairLock(initialState: 0)
+    let base = ContinuousClock.now
+    var budget = TreeBudget(maxElements: 10, timeoutMillis: 100, now: { ticks.withLock { $0 += 1; return base + .milliseconds(60 * $0) } })
+    #expect(budget.admit() && budget.visited == 1)
+    #expect(budget.overran() && budget.stop == .timeout && budget.visited == 0 && budget.pending == 1, "the read of the admitted node took the clock past the limit")
+    #expect(budget.admit() == false)
+}
+
 @Test func theWalkReadsEveryControlOfASmallWindow() {
     let app = FakeComputerElement("AXApplication", "", [window(buttons(12))])
     let walk = TreeWalker.walk(application: app, window: windowID, options: TreeOptions())
     #expect(walk.stop == nil && walk.addressable.count == 12 && walk.scope == .matched)
+}
+
+@Test func aSheetListedOnlyUnderAXSheetsIsWalkedAndOneAmongTheChildrenIsWalkedOnce() {
+    let field = FakeComputerElement("AXTextField", "Name", actions: ["AXConfirm"], frame: CGRect(x: 10, y: 10, width: 100, height: 20))
+    let hidden = FakeComputerElement("AXSheet", "Save", [field])
+    let shown = FakeComputerElement("AXSheet", "Open", [FakeComputerElement("AXButton", "Go", actions: ["AXPress"])])
+    let main = window(buttons(1) + [shown])
+    main.setList("AXSheets", [hidden, shown])
+    let walk = TreeWalker.walk(application: FakeComputerElement("AXApplication", "", [main]), window: windowID, options: TreeOptions())
+    #expect(walk.addressable.map(\.title) == ["b0", "Go", "Name"], "\(walk.addressable.map(\.title))")
+    let sheetRows = Dictionary(uniqueKeysWithValues: walk.addressable.map { ($0.title, $0.inSheet) })
+    #expect(sheetRows == ["b0": false, "Go": true, "Name": true], "\(sheetRows)")
+    let listed = walk.addressable.map { RickComputerDriver.entry($0, snapshot: 1, pixelFrame: nil) }
+    #expect(listed.map { $0["in_sheet"] == .bool(true) } == [false, true, true] && SnapshotRow(listed[1])?.inSheet == true && SnapshotRow(listed[0])?.inSheet == false)
 }
 
 @Test func aWindowTheAppDoesNotClaimIsNotAWalkedTree() {
@@ -50,15 +73,24 @@ private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [
     #expect(walk.scope == .notFound && walk.nodes.isEmpty)
 }
 
-@Test func aReadPublishesTokensAndAClickThroughOneActsOnItsRow() async throws {
+private struct ClickRecorder: RickComputerInput {
+    let tokens: LockedBox<[String]>
+    func click(_ request: ComputerInputRequest) async throws -> JSONValue {
+        tokens.set(tokens.value + [request.target?.resolved?.token ?? ""])
+        return ComputerReply.action("sent", effect: "unverifiable", route: "cgevent")
+    }
+}
+
+@Test func aReadPublishesTokensAndAClickThroughOneReachesTheInputWithItsRow() async throws {
     let items = buttons(3)
-    let driver = makeDriver(items)
+    let tokens = LockedBox<[String]>([])
+    let driver = makeDriver(items, input: ClickRecorder(tokens: tokens))
     let state = try await read(driver)
     let snapshot = try #require(state["structuredContent"]?["snapshot_id"]?.string)
     #expect(state["structuredContent"]?["element_count"]?.integer == 3)
     let reply = try await driver.call("click", ["element_token": .string("\(snapshot):1"), "session": .string("s")])
     #expect(ActionReport(reply).outcome == .sent)
-    #expect(items[1].performed == ["AXPress"] && items[0].performed.isEmpty && items[2].performed.isEmpty)
+    #expect(tokens.value == ["\(snapshot):1"] && items.allSatisfy { $0.performed.isEmpty })
 }
 
 @Test func readingAWindowAgainRetiresTheEarlierTokens() async throws {
@@ -67,7 +99,7 @@ private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [
     let second = try await read(driver)
     #expect(second["structuredContent"]?["invalidated_snapshot_ids"]?.array?.first?.string == first)
     let stale = try await driver.call("click", ["element_token": .string("\(first):0"), "session": .string("s")])
-    #expect(ActionReport(stale).isStale)
+    #expect(ActionReport(stale).code == "stale_element")
 }
 
 @Test func endingASessionDropsItsTokens() async throws {
@@ -75,7 +107,7 @@ private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [
     let token = try #require(try await read(driver)["structuredContent"]?["snapshot_id"]?.string) + ":0"
     _ = try await driver.call("end_session", ["session": .string("s")])
     let gone = try await driver.call("click", ["element_token": .string(token), "session": .string("s")])
-    #expect(ActionReport(gone).isStale)
+    #expect(["stale_element", "invalid_element_token"].contains(ActionReport(gone).code ?? ""))
 }
 
 @Test func aLaterReadOfTheSameViewIsAnsweredAsADiff() async throws {
@@ -113,7 +145,7 @@ private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [
     let driver = makeDriver(buttons(1))
     let reply = try await read(driver, ["window_id": .number(555)])
     let report = ActionReport(reply)
-    #expect(report.outcome == .refused && report.code == "window_id_not_found" && report.next == "call windows")
+    #expect(report.outcome == .refused && report.code == "window_id_not_found" && report.next == "windows" && report.nextStep == "windows")
 }
 
 private func driver(capturing shots: @escaping @Sendable (Int) -> WindowShot, count: OSAllocatedUnfairLock<Int>) -> RickComputerDriver {
@@ -184,6 +216,54 @@ private let screenshotOnly: [String: JSONValue] = ["include_screenshot": .bool(t
     func ids(_ reply: JSONValue) -> [Int] { (reply["structuredContent"]?["windows"]?.array ?? []).compactMap { $0["window_id"]?.integer } }
     #expect(ids(try await driver.call("list_windows", [:])) == [1])
     #expect(ids(try await driver.call("list_windows", ["pid": .number(Double(appPID))])) == [1, 2])
+}
+
+@Test func aWindowlessAppListsNoHelperWindowsAndAMinimizedWindowSaysSo() async throws {
+    let helper = WindowRecord(windowID: 1, pid: appPID, appName: "Fake", title: "", bounds: CGRect(x: 0, y: 0, width: 100, height: 100), layer: 0, zIndex: 2, isOnScreen: false)
+    let minimized = WindowRecord(windowID: 2, pid: appPID, appName: "Fake", title: "Doc", bounds: CGRect(x: 0, y: 0, width: 400, height: 300), layer: 0, zIndex: 1, isOnScreen: false)
+    func listed(_ records: [WindowRecord], _ app: FakeComputerElement) async throws -> [JSONValue] {
+        var host = ComputerHost()
+        host.windows = { records }
+        let driver = RickComputerDriver(ax: FakeComputerAX(apps: [appPID: app]), host: host)
+        return try await driver.call("list_windows", ["pid": .number(Double(appPID))])["structuredContent"]?["windows"]?.array ?? []
+    }
+    #expect(try await listed([helper], FakeComputerElement("AXApplication")).isEmpty, "the app lists no window, so an untitled off-screen one is a helper")
+    let doc = FakeComputerElement("AXWindow", "Doc", window: 2)
+    doc.setAttribute(kAXMinimizedAttribute, "1")
+    let app = FakeComputerElement("AXApplication")
+    app.setList(kAXWindowsAttribute, [doc])
+    let kept = try await listed([helper, minimized], app)
+    #expect(kept.map { $0["window_id"]?.integer } == [2] && kept[0]["minimized"] == .bool(true))
+}
+
+@Test func aListOfOneAppSaysEachWindowsSubroleAndWhetherItIsMainAndFocusedButAnAllAppsListDoesNot() async throws {
+    let orb = WindowRecord(windowID: 1, pid: appPID, appName: "Fake", title: "Siri Waveform Orb", bounds: CGRect(x: 0, y: 0, width: 280, height: 168), layer: 0, zIndex: 3, isOnScreen: true)
+    let doc = WindowRecord(windowID: 2, pid: appPID, appName: "Fake", title: "Untitled", bounds: CGRect(x: 0, y: 0, width: 800, height: 600), layer: 0, zIndex: 1, isOnScreen: true)
+    let orbElement = FakeComputerElement("AXWindow", "Siri Waveform Orb", window: 1), docElement = FakeComputerElement("AXWindow", "Untitled", window: 2)
+    orbElement.setAttribute(kAXSubroleAttribute, "AXSystemDialog")
+    docElement.setAttribute(kAXSubroleAttribute, "AXStandardWindow"); docElement.setAttribute(kAXMainAttribute, "1"); docElement.setAttribute(kAXFocusedAttribute, "1")
+    let app = FakeComputerElement("AXApplication")
+    app.setList(kAXWindowsAttribute, [orbElement, docElement])
+    var host = ComputerHost()
+    host.windows = { [orb, doc] }
+    let driver = RickComputerDriver(ax: FakeComputerAX(apps: [appPID: app]), host: host)
+    let one = try await driver.call("list_windows", ["pid": .number(Double(appPID))])["structuredContent"]?["windows"]?.array ?? []
+    #expect(one.map { $0["subrole"]?.string } == ["AXSystemDialog", "AXStandardWindow"] && one.map { $0["is_main"] } == [.bool(false), .bool(true)] && one.map { $0["is_focused"] } == [.bool(false), .bool(true)])
+    let all = try await driver.call("list_windows", [:])["structuredContent"]?["windows"]?.array ?? []
+    #expect(all.count == 2 && all.allSatisfy { $0["subrole"]?.string == "" && $0["is_main"] == .bool(false) }, "reading three attributes of every window of every app is not worth it")
+}
+
+@Test func theMenuBarOfAnAppWithNoWindowIsReadAsWindowZero() async throws {
+    let file = FakeComputerElement("AXMenuBarItem", "File", actions: ["AXPress"])
+    let app = FakeComputerElement("AXApplication", "", [FakeComputerElement("AXMenuBar", "", [file])])
+    var host = ComputerHost()
+    host.windows = { [] }
+    let driver = RickComputerDriver(ax: FakeComputerAX(apps: [appPID: app]), host: host)
+    let reply = try await read(driver, ["window_id": .number(0), "tree_format": .string("elements")])
+    let rows = try #require(reply["structuredContent"]?["elements"]?.array)
+    #expect(reply["isError"] != .bool(true) && rows.contains { $0["label"]?.string == "File" && $0["element_token"] != nil } && reply["structuredContent"]?["window_id"]?.integer == 0, "\(reply)")
+    let missing = try await read(driver, ["window_id": .number(9)])
+    #expect(ActionReport(missing).code == "window_id_not_found", "a window id that is not 0 is still checked")
 }
 
 // MARK: Text style
@@ -257,4 +337,44 @@ private let heavy = FontRun(font: "Helvetica-Bold", size: 12, length: 14)
     let row = try #require(mixed["structuredContent"]?["elements"]?.array?.first { $0["role"]?.string == "AXTextArea" })
     #expect(row["format"]?.string?.contains("mixed") == true && row["bold"] == nil)
     #expect(SnapshotRow(entry)?.line.hasSuffix("| selection chars 0-14: bold, Helvetica-Bold 12pt") == true)
+}
+
+@Test func anElementWithANonFiniteFrameIsListedWithoutAFrameInsteadOfCrashingTheRead() {
+    let broken = FakeComputerElement("AXButton", "Broken", actions: ["AXPress"], frame: CGRect(x: CGFloat.nan, y: 0, width: .infinity, height: 10))
+    let fine = FakeComputerElement("AXButton", "Fine", actions: ["AXPress"], frame: CGRect(x: 10, y: 20, width: 40, height: 10))
+    let walk = TreeWalker.walk(application: FakeComputerElement("AXApplication", "", [window([broken, fine])]), window: windowID, options: TreeOptions())
+    let pixelFrame = ScreenshotFrame(origin: .zero, scale: 2)
+    let entries = walk.addressable.map { RickComputerDriver.entry($0, snapshot: 1, pixelFrame: pixelFrame) }
+    #expect(entries.count == 2)
+    #expect(entries[0]["frame"] == nil && entries[0]["screenshot_frame"] == nil)
+    #expect(entries[1]["screenshot_frame"]?["x"] == .int(20) && entries[1]["screenshot_frame"]?["w"] == .int(80))
+    #expect(RickComputerDriver.entry(walk.addressable[1], snapshot: 1, pixelFrame: ScreenshotFrame(origin: .zero, scale: .nan))["screenshot_frame"] == nil)
+}
+
+@Test func aWindowFrameThatIsNotFiniteIsDescribedWithoutTrapping() {
+    #expect(WindowFrames.describe(CGRect(x: CGFloat.nan, y: 0, width: 10, height: 10)) == "unknown")
+    #expect(WindowFrames.describe(CGRect(x: 1, y: 2, width: 30, height: 40)) == "1,2 30x40")
+}
+
+@Test func aUrlWithASchemeIsAUrlAndAnythingElseIsAPath() {
+    let pane = "x-apple.systempreferences:com.apple.Battery-Settings.extension"
+    #expect(AppLauncher.url(pane)?.scheme == "x-apple.systempreferences" && AppLauncher.url(pane)?.isFileURL == false)
+    #expect(AppLauncher.url("https://example.com/a")?.scheme == "https" && AppLauncher.url("mailto:a@b.co")?.scheme == "mailto")
+    #expect(AppLauncher.url("/Users/me/a b.txt")?.isFileURL == true && AppLauncher.url("notes.txt")?.isFileURL == true)
+    #expect(AppLauncher.url("http://") == nil)
+}
+
+@Test func launchWithOnlyUrlsAndNoInstalledAppOpensThemWithTheirHandler() async throws {
+    let opened = OSAllocatedUnfairLock(initialState: [URL]())
+    var host = ComputerHost()
+    host.windows = { [] }
+    host.openURL = { url in opened.withLock { $0.append(url) }; return LaunchedApp(pid: appPID, bundleID: "com.apple.systempreferences", name: "System Settings") }
+    let driver = RickComputerDriver(ax: FakeComputerAX(apps: [:]), host: host)
+    let pane = "x-apple.systempreferences:com.apple.Battery-Settings.extension"
+    let reply = try await driver.call("launch_app", ["name": .string("No Such App 9z3q"), "urls": .array([.string(pane)])])
+    #expect(opened.withLock { $0.map(\.absoluteString) } == [pane])
+    #expect(reply["structuredContent"]?["bundle_id"] == .string("com.apple.systempreferences"), "\(reply)")
+    let missing = try await driver.call("launch_app", ["name": .string("No Such App 9z3q")])
+    #expect(missing["structuredContent"]?["error_code"] == .string("app_not_found") || missing["content"]?.array?.first?["text"]?.string?.contains("not installed") == true, "\(missing)")
+    #expect(opened.withLock { $0.count } == 1)
 }

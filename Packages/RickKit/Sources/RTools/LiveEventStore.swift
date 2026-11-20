@@ -2,6 +2,8 @@
 import EventKit
 import Foundation
 import RChat
+import RHome
+import SQLite3
 
 private func accessError(_ what: String, pane: String) -> ChatError {
     .unavailable("\(what) access is off for Rick. Enable it in System Settings > Privacy & Security > \(pane), then ask again.")
@@ -92,10 +94,17 @@ public actor LiveEventStore: EventStoring {
                          allDay: e.isAllDay, location: e.location ?? "", notes: e.notes ?? "", calendar: e.calendar?.title ?? "")
     }
 
-    private func calendar(named name: String?, type: EKEntityType) throws -> EKCalendar {
+    /// With `creating`, a reminders list that does not exist yet is made, in the account that holds the default list.
+    private func calendar(named name: String?, type: EKEntityType, creating: Bool = false) throws -> EKCalendar {
         let all = store.calendars(for: type)
         if let name {
             if let match = all.first(where: { $0.allowsContentModifications && $0.title.caseInsensitiveCompare(name) == .orderedSame }) { return match }
+            if creating, type == .reminder, !all.contains(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame }), let source = store.defaultCalendarForNewReminders()?.source {
+                let list = EKCalendar(for: .reminder, eventStore: store)
+                list.title = name; list.source = source
+                try store.saveCalendar(list, commit: true)
+                return list
+            }
             throw ChatError.invalidRequest("No editable \(type == .event ? "calendar" : "list") named “\(name)”. Available: " + all.filter(\.allowsContentModifications).map(\.title).joined(separator: ", "))
         }
         guard let fallback = type == .event ? store.defaultCalendarForNewEvents : store.defaultCalendarForNewReminders() else {
@@ -122,7 +131,7 @@ public actor LiveEventStore: EventStoring {
     public func addReminder(_ change: ReminderChange) async throws -> ReminderItem {
         try await authorize(.reminder)
         let reminder = EKReminder(eventStore: store)
-        reminder.calendar = try calendar(named: change.list, type: .reminder)
+        reminder.calendar = try calendar(named: change.list, type: .reminder, creating: true)
         try apply(change, to: reminder)
         try store.save(reminder, commit: true)
         return Self.item(reminder, calendar)
@@ -150,6 +159,14 @@ public actor LiveEventStore: EventStoring {
             reminder.alarms?.forEach(reminder.removeAlarm)
             if hasTime { reminder.addAlarm(EKAlarm(absoluteDate: due)) }
         }
+        if let repeats = change.repeats {
+            reminder.recurrenceRules?.forEach(reminder.removeRecurrenceRule)
+            reminder.addRecurrenceRule(EKRecurrenceRule(recurrenceWith: Self.frequency(repeats), interval: 1, end: nil))
+        }
+    }
+
+    private static func frequency(_ repeats: ReminderRepeat) -> EKRecurrenceFrequency {
+        switch repeats { case .daily: .daily; case .weekly: .weekly; case .monthly: .monthly }
     }
 
     private func findReminder(_ id: String) async throws -> EKReminder {
@@ -161,7 +178,8 @@ public actor LiveEventStore: EventStoring {
     private static func item(_ r: EKReminder, _ calendar: Calendar) -> ReminderItem {
         let components = r.dueDateComponents
         return ReminderItem(id: r.calendarItemIdentifier, title: r.title ?? "", due: components.flatMap { calendar.date(from: $0) },
-                            dueHasTime: components?.hour != nil, done: r.isCompleted, notes: r.notes ?? "", list: r.calendar?.title ?? "")
+                            dueHasTime: components?.hour != nil, done: r.isCompleted, notes: r.notes ?? "", list: r.calendar?.title ?? "",
+                            repeats: r.recurrenceRules?.first.flatMap { rule in rule.interval == 1 ? ReminderRepeat.allCases.first { Self.frequency($0) == rule.frequency } : nil })
     }
 }
 
@@ -174,22 +192,76 @@ public actor LiveContacts: ContactSearching {
 
     public func requestAccess() async { _ = try? await store.requestAccess(for: .contacts) }
 
-    private var mine: [String]?
+    private var card: (item: ContactItem?, read: Bool) = (nil, false)
 
-    /// The emails and phone numbers on the person's own card, read once and kept. Empty when Contacts is not allowed, with no prompt, and that is not kept, so allowing it later takes effect.
-    public func myHandles() async -> [String] {
-        if let mine { return mine }
-        guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return [] }
+    private static var keys: [CNKeyDescriptor] { [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactNicknameKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey].map { $0 as CNKeyDescriptor } }
+
+    /// The person's own card, read once and kept. Not kept when Contacts is not allowed, so allowing it later takes effect.
+    private func ownCard() async -> ContactItem? {
+        if card.read { return card.item }
+        guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return nil }
         nonisolated(unsafe) let store = store
-        let keys: [CNKeyDescriptor] = [CNContactPhoneNumbersKey, CNContactEmailAddressesKey].map { $0 as CNKeyDescriptor }
-        let handles: [String] = await withCheckedContinuation { continuation in
+        let item: ContactItem? = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let card = try? store.unifiedMeContactWithKeys(toFetch: keys)
-                continuation.resume(returning: (card?.emailAddresses.map { $0.value as String } ?? []) + (card?.phoneNumbers.map(\.value.stringValue) ?? []))
+                continuation.resume(returning: (try? store.unifiedMeContactWithKeys(toFetch: Self.keys)).map(Self.item))
             }
         }
-        mine = handles
-        return handles
+        card = (item, true)
+        return item
+    }
+
+    /// The emails and phone numbers on the person's own card, then the emails of their system accounts. Empty when none can be read, with no prompt.
+    public func myHandles() async -> [String] {
+        let card = await ownCard().map { $0.emails + $0.phones } ?? []
+        return card + (await accountAddresses()).map(\.address)
+    }
+
+    private static let accountTypes: [String: String] = ["com.apple.account.AppleAccount": "Apple ID", "com.apple.account.Google": "mail account", "com.apple.account.IMAP": "mail account",
+                                                         "com.apple.account.Exchange": "mail account", "com.apple.account.Yahoo": "mail account", "com.apple.account.AOL": "mail account"]
+
+    /// The Apple ID from the legacy iCloud preferences, then the active accounts the Accounts database lists. The Accounts database is protected, so a signed app without Full Disk Access cannot open it and logs that; an unreadable source adds nothing. O(accounts).
+    public func accountAddresses() async -> [OwnAddress] {
+        await Task.detached(priority: .utility) { Self.readAccountAddresses() }.value
+    }
+
+    private static func readAccountAddresses() -> [OwnAddress] {
+        let legacy = (CFPreferencesCopyValue("Accounts" as CFString, "MobileMeAccounts" as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [[String: Any]] ?? [])
+            .compactMap { $0["AccountID"] as? String }.map { OwnAddress($0, source: "Apple ID") }
+        var found = legacy, db: OpaquePointer?, rows: OpaquePointer?
+        let path = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Accounts/Accounts4.sqlite").path
+        let opened = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil)
+        if opened != SQLITE_OK {
+            RickLog.error("Accounts4.sqlite could not be opened (code \(opened)): \(db.map { String(cString: sqlite3_errmsg($0)) } ?? "no handle"). Full Disk Access may be off.")
+        } else {
+            sqlite3_busy_timeout(db, 500)
+            let sql = "SELECT t.ZIDENTIFIER, a.ZUSERNAME FROM ZACCOUNT a JOIN ZACCOUNTTYPE t ON a.ZACCOUNTTYPE = t.Z_PK WHERE a.ZACTIVE = 1 AND a.ZUSERNAME LIKE '%@%' ORDER BY a.Z_PK"
+            let prepared = sqlite3_prepare_v2(db, sql, -1, &rows, nil)
+            if prepared != SQLITE_OK {
+                RickLog.error("Accounts4.sqlite could not be read (code \(prepared)): \(String(cString: sqlite3_errmsg(db))). Full Disk Access may be off.")
+            } else {
+                while sqlite3_step(rows) == SQLITE_ROW {
+                    guard let type = sqlite3_column_text(rows, 0).map({ String(cString: $0) }), let source = accountTypes[type], let name = sqlite3_column_text(rows, 1).map({ String(cString: $0) }) else { continue }
+                    found.append(OwnAddress(name, source: source))
+                }
+            }
+            sqlite3_finalize(rows)
+        }
+        sqlite3_close(db)
+        var seen = Set<String>()
+        return found.filter { $0.address.contains("@") && seen.insert($0.address.lowercased()).inserted }
+    }
+
+    public func me() async throws -> ContactItem? {
+        if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined { _ = try await store.requestAccess(for: .contacts) }
+        guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { throw accessError("Contacts", pane: "Contacts") }
+        return await ownCard()
+    }
+
+    private static func item(_ contact: CNContact) -> ContactItem {
+        let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+        return ContactItem(name: name.isEmpty ? (contact.nickname.isEmpty ? contact.organizationName : contact.nickname) : name,
+                           organization: name.isEmpty ? "" : contact.organizationName,
+                           phones: contact.phoneNumbers.map(\.value.stringValue), emails: contact.emailAddresses.map { $0.value as String })
     }
 
     public func search(_ query: String, limit: Int) async throws -> [ContactItem] {
@@ -199,20 +271,11 @@ public actor LiveContacts: ContactSearching {
         if query.contains("@") { predicate = CNContact.predicateForContacts(matchingEmailAddress: query) }
         else if query.filter(\.isNumber).count >= 5, query.allSatisfy({ $0.isNumber || " +-().".contains($0) }) { predicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: query)) }
         else { predicate = CNContact.predicateForContacts(matchingName: query) }
-        let keys: [CNKeyDescriptor] = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactNicknameKey, CNContactOrganizationNameKey,
-                                       CNContactPhoneNumbersKey, CNContactEmailAddressesKey].map { $0 as CNKeyDescriptor }
         // The fetch blocks on the contacts daemon, so it runs on a dispatch thread; CNContactStore is documented thread-safe for fetches.
         nonisolated(unsafe) let store = store
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result {
-                    try store.unifiedContacts(matching: predicate, keysToFetch: keys).prefix(limit).map { contact in
-                        let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-                        return ContactItem(name: name.isEmpty ? (contact.nickname.isEmpty ? contact.organizationName : contact.nickname) : name,
-                                           organization: name.isEmpty ? "" : contact.organizationName,
-                                           phones: contact.phoneNumbers.map(\.value.stringValue), emails: contact.emailAddresses.map { $0.value as String })
-                    }
-                })
+                continuation.resume(with: Result { try store.unifiedContacts(matching: predicate, keysToFetch: Self.keys).prefix(limit).map(Self.item) })
             }
         }
     }

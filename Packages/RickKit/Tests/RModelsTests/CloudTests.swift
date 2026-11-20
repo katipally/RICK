@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RHome
+import RTestSupport
 import Testing
 @testable import RChat
 @testable import RModels
@@ -173,13 +174,13 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
 @Test func aRateLimitWaitsForTheProvidersRetryAfterThenSucceeds() async throws {
     let pauses = CloudPauses()
     _ = try await claudeFailing(claudeError(429, "rate_limit_error", "slow down", headers: ["retry-after": "30"]), pauses: pauses)
-    #expect(pauses.delays == [.seconds(30)])
+    #expect(isJittered(pauses.delays, from: [.seconds(30)]))
 }
 
 @Test func anOverloadedProviderIsRetriedWithBackoff() async throws {
     let pauses = CloudPauses()
     _ = try await claudeFailing(claudeError(529, "overloaded_error", "Overloaded"), times: 2, pauses: pauses)
-    #expect(pauses.delays == [.seconds(1)])
+    #expect(isJittered(pauses.delays, from: [.seconds(1)]))
 }
 
 @Test func aFailureBeforeTheFirstByteIsSentOnceMoreWithoutTheTurnNoticing() async throws {
@@ -212,10 +213,10 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
 @Test func aFailureRetryingCannotFixOrALongRetryAfterIsLeftToTheTurn() async throws {
     var seen = Seen(), pauses = CloudPauses()
     _ = try await claudeFailing(claudeError(429, "rate_limit_error", "slow", headers: ["retry-after": "30"]), pauses: pauses, seen: seen)
-    #expect(seen.count == 2 && pauses.delays == [.seconds(30)], "the transport did not wait 30 seconds itself")
+    #expect(seen.count == 2 && isJittered(pauses.delays, from: [.seconds(30)]), "the transport did not wait 30 seconds itself")
     seen = Seen(); pauses = CloudPauses()
     _ = try await claudeFailing(StubCloud.Reply(failure: .notConnectedToInternet), pauses: pauses, seen: seen)
-    #expect(seen.count == 2 && pauses.delays == [.seconds(1)], "offline is not retried at once")
+    #expect(seen.count == 2 && isJittered(pauses.delays, from: [.seconds(1)]), "offline is not retried at once")
     seen = Seen(); pauses = CloudPauses()
     _ = try? await claudeFailing(claudeError(400, "invalid_request_error", "bad parameter"), pauses: pauses, seen: seen)
     #expect(seen.count == 1)
@@ -242,7 +243,25 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     let pauses = CloudPauses()
     let midStream = claudeText("par")[..<3] + sse([["type": "error", "error": ["type": "overloaded_error", "message": "Overloaded"]]])
     let outcome = try await claudeFailing(StubCloud.Reply(chunks: Array(midStream)), pauses: pauses)
-    #expect(pauses.delays == [.seconds(1)] && !outcome.added.isEmpty)
+    #expect(isJittered(pauses.delays, from: [.seconds(1)]) && !outcome.added.isEmpty)
+}
+
+@Test func aDataLineThatIsNotJSONFailsTheStreamInsteadOfVanishing() async {
+    let key = freshKey(), pauses = CloudPauses()
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: ["data: <html>gateway error</html>\n\n"] + claudeText("Hi.")) }
+    let model = AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "claude-sonnet-5-5")
+    do { _ = try await runCloud(cloudLoop(model, tools: [], pauses: pauses)); Issue.record("expected a throw") }
+    catch let failure as HTTPFailure { #expect(failure.status == 502 && failure.message.contains("gateway error") && failure.message.contains("1 unreadable data line")) }
+    catch { Issue.record("wrong error \(error)") }
+}
+
+@Test func commentsEventNamesAndBlankDataLinesAreNotLostData() async throws {
+    let key = freshKey()
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: [": keep-alive\n\n", "event: ping\ndata:\n\n", "id: 7\n\n"] + claudeText("Fine.")) }
+    let model = AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "claude-sonnet-5-5")
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(model, tools: [], emitted))
+    #expect(emitted.texts.last == "Fine.")
 }
 
 @Test func aRejectedKeyStopsAtOnceWithTheAuthClassAndNoRetry() async {
@@ -257,7 +276,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     for code in [URLError.Code.networkConnectionLost, .notConnectedToInternet, .timedOut] {
         let pauses = CloudPauses()
         _ = try await claudeFailing(StubCloud.Reply(failure: code), times: [.networkConnectionLost, .timedOut].contains(code) ? 2 : 1, pauses: pauses)
-        #expect(pauses.delays == [.seconds(1)])
+        #expect(isJittered(pauses.delays, from: [.seconds(1)]))
     }
 }
 
@@ -280,7 +299,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     var budget = TurnBudget(); budget.modelStall = .seconds(2)
     let pauses = CloudPauses()
     _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], pauses: pauses, budget: budget))
-    #expect(seen.count == 2 && pauses.delays == [.seconds(1)])
+    #expect(seen.count == 2 && isJittered(pauses.delays, from: [.seconds(1)]))
 }
 
 @Test func keepAlivePingsKeepASlowStreamFromCountingAsAStall() async throws {
@@ -307,7 +326,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     }
     let emitted = CloudEmitted()
     _ = try await runCloud(cloudLoop(geminiModel(session, key: key), tools: [], pauses: pauses, emitted))
-    #expect(pauses.delays == [.seconds(7), .seconds(1)] && emitted.texts.last == "Fine.")
+    #expect(isJittered(pauses.delays, from: [.seconds(7), .seconds(1)]) && emitted.texts.last == "Fine.")
 }
 
 @Test func aRefusalIsAGuardrailNotARetry() async {
@@ -396,15 +415,14 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     #expect(try keychain.read("anthropic") == nil)
 }
 
-// MARK: Consent and routing
+// MARK: Consent and the selected model
 
-private func router(_ preference: RoutePreference, keys: Set<CloudProvider> = [], consent: Set<CloudProvider> = [], online: Bool = true, pcc: Bool = true, privateCloud: Bool = false, health: RouteHealth = RouteHealth()) -> ModelRouter {
-    var router = ModelRouter(chain: [ChainEntry(route: preference), ChainEntry(route: .local)], consent: ConsentLedger(consent, privateCloud: privateCloud), health: health, hasKey: { keys.contains($0) })
+private func router(_ selection: SelectedModel?, keys: Set<CloudProvider> = [], consent: Set<CloudProvider> = [], online: Bool = true, pcc: Bool = true) -> ModelRouter {
+    var router = ModelRouter(selection: selection, consent: ConsentLedger(consent), hasKey: { keys.contains($0) })
     router.online = { online }; router.pccReady = { pcc }
     return router
 }
-private let easy = ModelRouter.Need(tokens: 200, images: false)
-private let huge = ModelRouter.Need(tokens: 50_000, images: false)
+private let claude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
 
 @Test func withoutConsentNothingIsSentAndTheBlockIsSaidPlainly() async throws {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)"), key = freshKey(), seen = Seen()
@@ -412,7 +430,7 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
     defer { try? keychain.delete("anthropic") }
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("leaked")) }
     let consent = ConsentLedger()
-    let backend = try await ModelRouter(preference: .cloud(.anthropic), consent: consent, health: RouteHealth(), keychain: keychain, session: session).backend(.cloud(.anthropic), local: localBackend(), box: FailureBox())
+    let backend = try await ModelRouter(selection: claude, consent: consent, keychain: keychain, session: session).backend(local: DeferredBackend(localBackend()), box: FailureBox())
     var budget = TurnBudget(); budget.rounds = 1
     let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in }
     await #expect(throws: ChatError.self) { try await runCloud(loop) }
@@ -428,108 +446,61 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 @Test func withoutAKeyTheRequestIsNeverBuilt() async throws {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)"), seen = Seen()
     let session = StubCloud.session(key: freshKey()) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("x")) }
-    let backend = try await ModelRouter(preference: .cloud(.google), consent: ConsentLedger([.google]), health: RouteHealth(), keychain: keychain, session: session).backend(.cloud(.google), local: localBackend(), box: FailureBox())
+    let backend = try await ModelRouter(selection: .cloud(.google, id: "gemini-3.8-flash"), consent: ConsentLedger([.google]), keychain: keychain, session: session).backend(local: DeferredBackend(localBackend()), box: FailureBox())
     let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, pause: { _ in }) { _ in }
     do { _ = try await runCloud(loop); Issue.record("expected a throw") }
     catch let error as ChatError { #expect(error.localizedDescription.contains("API key")) }
     #expect(seen.count == 0)
 }
 
-@Test func localOnlyNeverTouchesTheCloudWhateverIsConfigured() {
-    let plan = router(.local, keys: [.anthropic, .google], consent: [.anthropic, .google]).plan(huge, localWindow: 8_192, localSeesImages: false)
-    #expect(plan.targets == [.local] && plan.notice.isEmpty)
+@Test func theBlockerReadsTheSelectedModelAndNothingElse() {
+    #expect(router(nil, keys: [.anthropic], consent: [.anthropic]).blocker() == .noModelSelected)
+    #expect(router(claude, keys: [.anthropic], consent: [.anthropic]).blocker() == nil)
+    #expect(router(claude, keys: [], consent: [.anthropic]).blocker()?.message.contains("API key") == true)
+    #expect(router(claude, keys: [.anthropic], consent: []).blocker()?.kind == .notReady)
+    #expect(router(.pcc, pcc: false).blocker()?.kind == .notReady && router(.pcc, pcc: true).blocker() == nil)
+    #expect(router(claude, keys: [.anthropic], consent: [.anthropic], online: false).blocker()?.message.contains("won’t switch models") == true)
+    #expect(router(.cloud(.google, id: "gemini-3.8-flash"), keys: [.anthropic], consent: [.anthropic, .google]).blocker()?.kind == .notReady, "another provider's key never stands in")
 }
 
-@Test func autoExpandsToEveryKeyedAndConsentedProviderAndNeverToPrivateCloud() {
-    let r = router(.auto, keys: [.anthropic, .google], consent: [.anthropic, .google], privateCloud: true)
-    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic), .cloud(.google), .local])
-    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic), .cloud(.google), .local])
-    let pictured = r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: false).targets
-    #expect(pictured.contains(.cloud(.anthropic)) && !pictured.contains(.local), "a model that cannot see the picture is not left at the end of the chain")
-    #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: true).targets.last == .local)
+@Test func aSelectionKeepsItsOwnModelAndNoOtherProviderOwnsOne() {
+    let r = router(.cloud(.anthropic, id: "claude-haiku-5-5"))
+    #expect(r.modelID(.anthropic) == "claude-haiku-5-5" && r.modelID(.google).isEmpty)
+    #expect(router(.pcc).modelID(.anthropic).isEmpty && router(nil).modelID(.anthropic).isEmpty)
 }
 
-@Test func autoSkipsProvidersWithoutAKeyOrConsentAndLeavesOutThoseTheChainNames() {
-    #expect(router(.auto, keys: [.anthropic], consent: []).plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.local])
-    #expect(router(.auto, privateCloud: true).plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.local])
-    var r = router(.auto, keys: [.anthropic, .google], consent: [.anthropic, .google])
-    r.chain = [ChainEntry(route: .cloud(.google), model: "gemini-4-argon"), ChainEntry(route: .auto)]
-    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).hops == [Hop(.cloud(.google), model: "gemini-4-argon"), Hop(.cloud(.anthropic))])
-}
-
-@Test func aFailingProviderFallsBackToPrivateCloudOnlyWithConsentAndNamingPickedPccNeedsNone() {
-    let off = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic]).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(off.targets == [.cloud(.anthropic), .local])
-    let down = RouteHealth()
-    down.fail(.cloud(.anthropic), for: RouteHealth.untilFixed)
-    let skipped = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], health: down).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(skipped.targets == [.local] && skipped.notice.contains("rejecting or limiting"))
-    #expect(router(.pcc).plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
-}
-
-@Test func aNamedPrivateCloudIsInThePlanWheneverItIsReady() {
-    var r = ModelRouter(chain: [ChainEntry(route: .pcc), ChainEntry(route: .local)], consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
-    r.online = { true }; r.pccReady = { true }
-    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
-    r.pccReady = { false }
-    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.local])
-}
-
-@Test func aProviderWithoutAKeyOrConsentIsSkippedWithAnHonestNotice() {
-    let noKey = router(.cloud(.anthropic), keys: [], consent: [.anthropic], privateCloud: true).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(noKey.targets == [.local] && noKey.notice.contains("no API key") && noKey.notice.contains("Anthropic"))
-    let noConsent = router(.cloud(.google), keys: [.google], consent: [], pcc: false).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK"))
-}
-
-@Test func offlineSkipsProvidersAndKeepsThisMacWhenTheChainNamesIt() {
-    let plan = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], online: false).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(plan.targets == [.local] && plan.notice.contains("offline"))
-}
-
-@Test func aProviderThatRejectedTheKeyStaysOutUntilTheKeyIsReplaced() {
-    let health = RouteHealth()
-    health.fail(.cloud(.anthropic), for: RouteHealth.untilFixed)
-    let r = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], health: health)
-    #expect(!r.plan(easy, localWindow: 8_192, localSeesImages: false).targets.contains(.cloud(.anthropic)))
-    health.reset(.cloud(.anthropic))
-    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets.first == .cloud(.anthropic))
-}
-
-@Test func anExplicitProviderNeverFallsToTheOtherProvider() {
-    let plan = router(.cloud(.anthropic), keys: [.anthropic, .google], consent: [.anthropic, .google], privateCloud: true).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(plan.targets == [.cloud(.anthropic), .local])
-}
-
-@Test func aChainLineRoundTripsAndAnUnknownWordIsDropped() {
-    for text in ["local", "pcc", "auto", "anthropic", "openrouter:meta/llama:free"] { #expect(ChainEntry(setting: text)?.setting == text) }
-    #expect(ChainEntry(setting: "mistral") == nil && ChainEntry(setting: "") == nil && ChainEntry(setting: "pcc:x") == nil)
-}
-
-@Test func theRouteSettingRoundTripsAndAnUnknownValueMeansLocal() {
-    for preference in [RoutePreference.local, .auto, .pcc] + CloudProvider.allCases.map(RoutePreference.cloud) { #expect(RoutePreference(setting: preference.setting) == preference) }
-    #expect(RoutePreference(setting: "mistral") == .local && RoutePreference(setting: "") == .local)
-}
-
-@Test func routeConsentAndModelsSurviveTheSettingsFile() throws {
+@Test func consentAndTheSelectedModelSurviveTheSettingsFile() throws {
     var settings = RickSettings()
-    #expect(settings.modelChain == ["local"] && settings.cloudConsent.isEmpty)
-    settings.modelChain = ["auto"]; settings.cloudConsent = ["anthropic"]; settings.cloudModels = ["google": "gemini-3.8-flash"]
+    #expect(settings.model == nil && settings.cloudConsent.isEmpty)
+    settings.model = "google:gemini-3.8-flash"; settings.cloudConsent = ["anthropic"]
     let back = try RickSettings.decode(settings.encoded())
-    #expect(back.modelChain == ["auto"] && back.cloudConsent == ["anthropic"] && back.cloudModels == ["google": "gemini-3.8-flash"])
-    #expect(try RickSettings.decode(Data("{}".utf8)).modelChain == ["local"])
+    #expect(back.model == "google:gemini-3.8-flash" && back.cloudConsent == ["anthropic"])
+    #expect(try RickSettings.decode(Data("{}".utf8)).model == nil)
 }
 
-// MARK: Fallback at run time
+@Test func aFailureIsTypedByWhatWentWrongAndNamesTheModelItWontSwitchFrom() {
+    let name = claude.name
+    func kind(_ error: Error) -> FailureKind { ErrorClassifier.failure(for: error, model: name).kind }
+    #expect(kind(HTTPFailure(status: 401)) == .auth && kind(HTTPFailure(status: 402)) == .billing && kind(HTTPFailure(status: 429)) == .rateLimited)
+    #expect(kind(HTTPFailure(status: 503)) == .overloaded && kind(HTTPFailure(status: 404)) == .modelNotFound && kind(HTTPFailure(status: 413)) == .contextOverflow)
+    #expect(kind(URLError(.notConnectedToInternet)) == .offline && kind(URLError(.timedOut)) == .stalled && kind(ModelStall(limit: .seconds(90))) == .stalled)
+    #expect(kind(HTTPFailure(status: 400, message: "tools are not supported")) == .capabilityMissing && kind(HTTPFailure(status: 400, message: "bad field")) == .badRequest)
+    let offline = ErrorClassifier.failure(for: URLError(.notConnectedToInternet), model: name)
+    #expect(offline.message.contains(name) && offline.message.contains("won’t switch models") && offline.actions == [.retry])
+    #expect(ErrorClassifier.failure(for: HTTPFailure(status: 401), model: name).actions == [.openSettings])
+    #expect(ErrorClassifier.failure(for: HTTPFailure(status: 413), model: name).actions == [.newChat])
+    #expect(ModelFailure.noModelSelected.actions == [.openSettings] && ModelFailure.emptyReply(model: name).actions == [.retry])
+}
 
-private func routed(key: String, session: URLSession, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), local: EchoModel = EchoModel(), health: RouteHealth = RouteHealth()) async throws -> (RoutedChatModel, Keychain) {
+// MARK: A failure ends the turn
+
+private func routed(key: String, session: URLSession, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), local: EchoModel = EchoModel()) async throws -> (RoutedChatModel, Keychain) {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "anthropic")
-    var r = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: health, keychain: keychain, session: session)
+    var r = ModelRouter(selection: claude, consent: ConsentLedger([.anthropic]), keychain: keychain, session: session)
     r.online = { true }; r.pccReady = { false }
-    let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
-    let made = await RoutedChatModel.make(plan: plan, router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0, tools: tools, trace: trace) }
-    return (made.model, keychain)
+    let made = await RoutedChatModel.make(router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0, tools: tools, trace: trace) }
+    return (made, keychain)
 }
 
 private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent], error: Error?) {
@@ -539,21 +510,19 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     return (events, nil)
 }
 
-@Test func aRejectedKeyFallsBackToTheLocalModelWithANoticeAndMarksTheProviderDown() async throws {
-    let key = freshKey(), health = RouteHealth(), local = EchoModel()
+@Test func aRejectedKeyEndsTheTurnWithThatModelsErrorAndTheLocalModelIsNeverAsked() async throws {
+    let key = freshKey(), local = EchoModel()
     let session = StubCloud.session(key: key) { _, _ in claudeError(401, "authentication_error", "invalid x-api-key") }
-    let (model, keychain) = try await routed(key: key, session: session, local: local, health: health)
+    let (model, keychain) = try await routed(key: key, session: session, local: local)
     defer { try? keychain.delete("anthropic") }
     let result = await drain(model)
-    #expect(result.error == nil && local.log.count == 1)
-    let notices = result.events.compactMap { if case .notice(let text) = $0 { text } else { nil } }
-    #expect(notices.contains { $0.contains("Anthropic") && $0.contains("key was rejected") && $0.contains("on-device") })
-    #expect(result.events.contains { $0 == .textSnapshot("Local says hi.") })
-    #expect(health.isDown(.cloud(.anthropic)))
+    #expect(result.error != nil && local.log.count == 0)
+    #expect(!result.events.contains { $0 == .textSnapshot("Local says hi.") })
+    #expect(!result.events.contains { if case .notice(let text) = $0 { text.contains("fallback") } else { false } })
     await model.finished()
 }
 
-@Test func aTurnThatAlreadyRanAToolIsNeverReplayedOnAnotherModel() async throws {
+@Test func aTurnThatAlreadyRanAToolIsNeverReplayed() async throws {
     let key = freshKey(), seen = Seen(), trace = ToolTrace(), tool = CloudProbe(trace: trace), local = EchoModel()
     let session = StubCloud.session(key: key) { request, body in
         seen.add(request, body)
@@ -565,14 +534,13 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     #expect(tool.ran == ["alpha"] && local.log.count == 0 && result.error != nil)
 }
 
-@Test func aChainThatEndsOnThisMacStillAnswersOfflineWithNoKey() async throws {
+@Test func offlineWithNoKeyTheTurnFailsInsteadOfAnsweringOnThisMac() async throws {
     let local = EchoModel()
-    var r = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger(), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+    var r = ModelRouter(selection: claude, consent: ConsentLedger(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
     r.online = { false }; r.pccReady = { false }
-    let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
-    let made = await RoutedChatModel.make(plan: plan, router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0) }
-    let result = await drain(made.model)
-    #expect(result.error == nil && local.log.count == 1)
+    let made = await RoutedChatModel.make(router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0) }
+    let result = await drain(made)
+    #expect(result.error != nil && local.log.count == 0)
 }
 
 // MARK: Not run by default
@@ -611,19 +579,21 @@ func realGeminiAnswers() async throws {
 }
 
 @Test func aWireThatPingsGetsNinetySecondsOfSilenceOneThatDoesNotGetFiveMinutesAndALocalOneNinety() async throws {
-    let router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic, .openrouter, .openai]), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
-    #expect(try await router.backend(.cloud(.anthropic), local: localBackend(), box: FailureBox()).modelStall == ModelRouter.cloudKeepAliveStall)
-    #expect(try await router.backend(.cloud(.openrouter), local: localBackend(), box: FailureBox()).modelStall == ModelRouter.cloudKeepAliveStall)
-    #expect(try await router.backend(.cloud(.openai), local: localBackend(), box: FailureBox()).modelStall == ModelRouter.cloudModelStall, "Chat Completions says nothing while a model reasons")
+    func stall(_ selection: SelectedModel) async throws -> Duration {
+        let router = ModelRouter(selection: selection, consent: ConsentLedger([.anthropic, .openrouter, .openai]), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+        return try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox()).modelStall
+    }
+    #expect(try await stall(.cloud(.anthropic, id: "claude-sonnet-5-5")) == ModelRouter.cloudKeepAliveStall)
+    #expect(try await stall(.cloud(.openrouter, id: "anthropic/claude-sonnet-5.5")) == ModelRouter.cloudKeepAliveStall)
+    #expect(try await stall(.cloud(.openai, id: "gpt-5.6-terra")) == ModelRouter.cloudModelStall, "Chat Completions says nothing while a model reasons")
     #expect(ModelRouter.cloudKeepAliveStall == .seconds(90) && ModelRouter.cloudModelStall == .seconds(300))
-    #expect(try await router.backend(.local, local: localBackend(), box: FailureBox()).modelStall == .seconds(90))
+    #expect(try await stall(.apple) == .seconds(90))
 }
 
 @Test func theModelArgumentNamesExactlyTheRoutesSettingsKnows() {
     #expect(Set(ModelArgument.providers) == Set(CloudProvider.allCases.map(\.rawValue)))
-    for text in ["auto", "local", "pcc"] + CloudProvider.allCases.map(\.rawValue) {
-        #expect(RoutePreference(setting: ModelArgument(text)!.route).setting == text)
-    }
+    for text in ["apple", "pcc"] + CloudProvider.allCases.map(\.rawValue) { #expect(ModelArgument(text)?.route == text) }
+    for text in ["auto", "local", "mistral", "anthropic:"] { #expect(ModelArgument(text) == nil) }
 }
 
 @Test func aGeminiRoundThatMayNotCallToolsSetsFunctionCallingToNoneBesideTheTools() async throws {

@@ -123,3 +123,48 @@ private func drain(_ events: [ModelStreamEvent]) async -> ChatEngine {
     #expect(await drain([.recorded(.response("a")), .contextTrimmed]).takeReplay() == nil)
     #expect(await drain([.recorded(calls), .recorded(.response("a"))]).takeReplay() == nil, "A call with no result is not a replay")
 }
+
+private let pixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+@Test func aFailedResultAndItsPictureAreRecordedAndReplayedAsTheyWereSent() throws {
+    let source = ImageSource(mediaType: "image/png", base64Data: pixelPNG)
+    let sent = Transcript.Entry.toolOutput(.init(id: "c", toolName: "computer", segments: [Transcript.ToolOutput.result("window state", failed: true), .attachment(.init(content: .image(.init(try LocalTranscript.image(source)))))]))
+    let kept = try #require(TurnLoop.replayed(sent, by: nil, pictures: [source]))
+    #expect(kept == .output(id: "c", tool: "computer", text: "window state", failed: true, pictures: [source]))
+    #expect(TurnLoop.replayed(sent, by: nil) == nil, "A picture without its source cannot be repeated")
+    #expect(TurnLoop.replayed(sent, by: nil, pictures: [ImageSource(mediaType: "image/png", base64Data: String(repeating: "A", count: TurnLoop.replayPictureLimit + 1))]) == nil)
+    let succeeded = Transcript.Entry.toolOutput(.init(id: "c", toolName: "computer", segments: [Transcript.ToolOutput.result("ok", failed: false)]))
+    #expect(TurnLoop.replayed(succeeded, by: nil) == .output(id: "c", tool: "computer", text: "ok"), "A success carries neither flag nor pictures")
+
+    let whole = replay([.calls([Replay.Call(id: "c", name: "computer", arguments: "{}")]), kept])
+    let saved = try JSONDecoder().decode(Replay.self, from: JSONEncoder().encode(whole))
+    #expect(saved == whole, "It survives being saved and read back")
+    let tools: Set = ["computer"], budget = ResultBudget(contextTokens: 200_000)
+    guard case .toolOutput(let seen) = try #require(LocalTranscript.replayed([.replay(saved)], tools: tools, budget: budget, provider: nil))[1] else { Issue.record("Expected the result"); return }
+    #expect(seen.failed && seen.segments.count == 2)
+    guard case .toolOutput(let blind) = try #require(LocalTranscript.replayed([.replay(saved)], tools: tools, budget: budget, provider: nil, sees: false))[1] else { Issue.record("Expected the result"); return }
+    #expect(blind.failed && blind.segments.count == 1, "A model that cannot read pictures gets the text alone")
+}
+
+@Test func aReplayWrittenBeforeFailuresAndPicturesWereKeptStillReads() throws {
+    let old = #"{"entries":[{"calls":{"_0":[{"id":"c","name":"probe","arguments":"{}"}]}},{"output":{"id":"c","tool":"probe","text":"x"}},{"response":{"_0":"hi"}}]}"#
+    let saved = try JSONDecoder().decode(Replay.self, from: Data(old.utf8))
+    #expect(saved.entries == [.calls([Replay.Call(id: "c", name: "probe", arguments: "{}")]), .output(id: "c", tool: "probe", text: "x"), .response("hi")])
+}
+
+@Test func aGeminiSignatureOnACallOrOnTheTextIsKeptAndPutBackOnTheSameEntry() throws {
+    let call = Transcript.ToolCall(id: "c", metadata: [Replay.thoughtSignatureKey: "SIG-CALL"], toolName: "probe", arguments: GeneratedContent(properties: ["query": "a"]))
+    let kept = try #require(TurnLoop.replayed(.toolCalls(.init([call])), by: nil))
+    guard case .calls(let stored) = kept else { Issue.record("Expected the call"); return }
+    #expect(stored[0].thoughtSignature == "SIG-CALL")
+    let text = TurnLoop.replayed(.response(.init(metadata: [Replay.thoughtSignatureKey: "SIG-TEXT"], segments: [.text(.init(content: "Hi"))])), by: nil)
+    #expect(text == .response("Hi", signature: "SIG-TEXT"))
+    #expect(TurnLoop.replayed(.response(.init(segments: [.text(.init(content: "Hi"))])), by: nil) == .response("Hi"))
+
+    let whole = replay([kept, output("x", id: "c"), try #require(text)])
+    let saved = try JSONDecoder().decode(Replay.self, from: JSONEncoder().encode(whole))
+    let entries = try #require(LocalTranscript.replayed([.replay(saved)], tools: ["probe"], budget: ResultBudget(contextTokens: 200_000), provider: nil))
+    guard case .toolCalls(let calls) = entries[0], case .response(let reply) = entries[2] else { Issue.record("Expected the call and the reply"); return }
+    #expect(try calls[0].metadata[Replay.thoughtSignatureKey]?.value(String.self) == "SIG-CALL")
+    #expect(try reply.metadata[Replay.thoughtSignatureKey]?.value(String.self) == "SIG-TEXT")
+}

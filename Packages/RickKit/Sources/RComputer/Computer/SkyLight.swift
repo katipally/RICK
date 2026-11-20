@@ -1,22 +1,11 @@
 import CoreGraphics
 import Darwin
 import Foundation
-import ObjectiveC
 import os
-
-/// How an event reached its process.
-enum EventRoute: Sendable, Equatable {
-    case skyLight
-    case publicAPI
-}
 
 /// Private WindowServer entry points, each resolved once by name. Any of them can be missing on a given system, so every user has a fallback
 /// or a refusal. The pointers are C function addresses that capture nothing, which is why sharing them across threads is safe.
 struct SkyLightSymbols: @unchecked Sendable {
-    typealias PostToPid = @convention(c) (pid_t, UnsafeMutableRawPointer) -> Void
-    typealias SetAuthenticationMessage = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
-    typealias SetWindowLocation = @convention(c) (UnsafeMutableRawPointer, CGPoint) -> Void
-    typealias SetIntegerField = @convention(c) (UnsafeMutableRawPointer, UInt32, Int64) -> Void
     typealias GetIntegerField = @convention(c) (UnsafeMutableRawPointer, UInt32) -> Int64
     typealias MainConnection = @convention(c) () -> UInt32
     typealias WindowOwner = @convention(c) (UInt32, UInt32, UnsafeMutablePointer<UInt32>) -> Int32
@@ -28,20 +17,15 @@ struct SkyLightSymbols: @unchecked Sendable {
     typealias ReleaseKeyFocus = @convention(c) (Int32) -> Int32
     typealias KeyFocusProcess = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32
     typealias ProcessPID = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<pid_t>) -> Int32
-    typealias MessageFactory = @convention(c) (AnyClass, Selector, UnsafeMutableRawPointer, Int32, UInt32) -> UnsafeMutableRawPointer?
+    typealias SetFrontProcess = @convention(c) (UnsafeRawPointer, UInt32, UInt32) -> Int32
+    typealias HardwareCapture = @convention(c) (Int32, UnsafeMutablePointer<UInt32>, Int32, UInt32) -> Unmanaged<CFArray>?
     typealias TapCallback = @convention(c) (UnsafeMutableRawPointer?, UInt32, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
+    typealias SpacesForWindows = @convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFArray>?
+    typealias ActiveSpace = @convention(c) (UInt32) -> UInt64
     typealias CreateTapForPid = @convention(c) (pid_t, UInt32, UInt32, UInt64, TapCallback, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
 
     static let system = SkyLightSymbols()
 
-    /// Deliver an event to one process through the activity-monitor path, which Chromium and Catalyst targets need before they treat it as live input.
-    let postToPid: PostToPid?
-    /// WindowServer gates synthetic keys for Chromium-class targets on this envelope from macOS 14.
-    let setAuthenticationMessage: SetAuthenticationMessage?
-    /// Stamps the point WindowServer hit-tests for a window-addressed event.
-    let setWindowLocation: SetWindowLocation?
-    /// Reaches event fields the public enum does not name (window routing, gesture ids).
-    let setIntegerField: SetIntegerField?
     let getIntegerField: GetIntegerField?
     let mainConnection: MainConnection?
     let windowOwner: WindowOwner?
@@ -50,22 +34,22 @@ struct SkyLightSymbols: @unchecked Sendable {
     /// Delivers a key-window record to one process without activating it or raising a window.
     let postEventRecord: PostEventRecord?
     let frontProcess: FrontProcess?
+    /// Makes one window's process the front without raising its other windows.
+    let setFrontProcess: SetFrontProcess?
+    /// A window's backing store, which is there even when the window is on another Space.
+    let hardwareCapture: HardwareCapture?
     let stealKeyFocus: StealKeyFocus?
     let releaseKeyFocus: ReleaseKeyFocus?
     let keyFocusProcess: KeyFocusProcess?
     let processPID: ProcessPID?
-    let messageFactory: MessageFactory?
     let createTapForPid: CreateTapForPid?
+    /// The Spaces a window is on, and the Space the user is looking at.
+    let spacesForWindows: SpacesForWindows?
+    let activeSpace: ActiveSpace?
 
     private static let path = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
-    static let authenticationClass = "SLSEventAuthenticationMessage"
-    static let authenticationSelector = "messageWithEventRecord:pid:version:"
 
     init(handles: [UnsafeMutableRawPointer] = [dlopen(Self.path, RTLD_LAZY | RTLD_GLOBAL), dlopen(nil, RTLD_NOW)].compactMap { $0 }) {
-        postToPid = Self.resolve(["SLEventPostToPid"], in: handles)
-        setAuthenticationMessage = Self.resolve(["SLEventSetAuthenticationMessage"], in: handles)
-        setWindowLocation = Self.resolve(["CGEventSetWindowLocation"], in: handles)
-        setIntegerField = Self.resolve(["SLEventSetIntegerValueField"], in: handles)
         getIntegerField = Self.resolve(["CGEventGetIntegerValueField"], in: handles)
         mainConnection = Self.resolve(["CGSMainConnectionID"], in: handles)
         windowOwner = Self.resolve(["SLSGetWindowOwner"], in: handles)
@@ -73,12 +57,15 @@ struct SkyLightSymbols: @unchecked Sendable {
         processForPID = Self.resolve(["GetProcessForPID"], in: handles)
         postEventRecord = Self.resolve(["SLPSPostEventRecordTo"], in: handles)
         frontProcess = Self.resolve(["_SLPSGetFrontProcess"], in: handles)
+        setFrontProcess = Self.resolve(["SLPSSetFrontProcessWithOptions"], in: handles)
+        hardwareCapture = Self.resolve(["SLSHWCaptureWindowList", "CGSHWCaptureWindowList"], in: handles)
         stealKeyFocus = Self.resolve(["SLPSStealKeyFocusReturningID"], in: handles)
         releaseKeyFocus = Self.resolve(["SLPSReleaseKeyFocusWithID"], in: handles)
         keyFocusProcess = Self.resolve(["SLPSGetKeyFocusProcess"], in: handles)
         processPID = Self.resolve(["GetProcessPID"], in: handles)
-        messageFactory = Self.resolve(["objc_msgSend"], in: handles)
         createTapForPid = Self.resolve(["CGEventTapCreateForPid"], in: handles)
+        spacesForWindows = Self.resolve(["SLSCopySpacesForWindows"], in: handles)
+        activeSpace = Self.resolve(["SLSGetActiveSpace"], in: handles)
     }
 
     private static func resolve<T>(_ names: [String], in handles: [UnsafeMutableRawPointer]) -> T? {
@@ -90,53 +77,24 @@ struct SkyLightSymbols: @unchecked Sendable {
         return nil
     }
 
-    var canPrimeKeyWindow: Bool {
-        postEventRecord != nil && ((mainConnection != nil && windowOwner != nil && connectionPSN != nil) || processForPID != nil)
-    }
-
     var canGuardKeyFocus: Bool {
         stealKeyFocus != nil && releaseKeyFocus != nil && mainConnection != nil && keyFocusProcess != nil && processPID != nil && createTapForPid != nil
     }
 
-    // MARK: Events
+    /// Every Space, in the mask `SLSCopySpacesForWindows` takes.
+    private static let allSpaces: Int32 = 7
 
-    /// Posts to `pid` alone, through SkyLight when it resolved and through the public per-pid call otherwise. Neither route reaches any other process.
-    /// `authenticated` is for keys only: mouse events with the envelope take a direct Mach path that skips the tap Chromium's window handler listens on.
-    func post(_ event: CGEvent, to pid: pid_t, authenticated: Bool) -> EventRoute {
-        guard let postToPid else {
-            event.postToPid(pid)
-            return .publicAPI
-        }
-        let raw = Self.address(of: event)
-        if authenticated { attachAuthentication(to: raw, pid: pid) }
-        postToPid(pid, raw)
-        return .skyLight
+    /// The Space the user is looking at. Nil where WindowServer cannot say.
+    var currentSpaceID: Int? {
+        guard let activeSpace, let mainConnection else { return nil }
+        return Int(activeSpace(mainConnection()))
     }
 
-    /// `fields` use the raw SkyLight indices; without the SPI the public setter takes the same numbers.
-    func stamp(_ event: CGEvent, fields: [(field: UInt32, value: Int64)], windowLocation: CGPoint?) {
-        let raw = Self.address(of: event)
-        for (field, value) in fields {
-            if let setIntegerField { setIntegerField(raw, field, value) }
-            else if let known = CGEventField(rawValue: field) { event.setIntegerValueField(known, value: value) }
-        }
-        if let windowLocation, let setWindowLocation { setWindowLocation(raw, windowLocation) }
-    }
-
-    private static func address(of event: CGEvent) -> UnsafeMutableRawPointer { Unmanaged.passUnretained(event).toOpaque() }
-
-    /// macOS 14 has the class without the factory selector, and calling an unknown selector raises, so the class is asked first.
-    private func attachAuthentication(to event: UnsafeMutableRawPointer, pid: pid_t) {
-        guard let messageFactory, let setAuthenticationMessage,
-              let envelope = NSClassFromString(Self.authenticationClass), let metaclass = object_getClass(envelope) else { return }
-        let selector = NSSelectorFromString(Self.authenticationSelector)
-        guard class_respondsToSelector(metaclass, selector), let record = Self.eventRecord(of: event) else { return }
-        if let message = messageFactory(envelope, selector, record, pid, 0) { setAuthenticationMessage(event, message) }
-    }
-
-    /// The SLSEventRecord pointer inside a CGEvent. Its slot moved between releases, so the known offsets are tried in turn.
-    private static func eventRecord(of event: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
-        [24, 32, 16].lazy.compactMap { offset in UnsafeRawPointer(event).loadUnaligned(fromByteOffset: offset, as: UnsafeMutableRawPointer?.self) }.first
+    /// The Spaces `window` is on: one for an ordinary window, none for one that is closed, several for one shown on every Space. Nil where WindowServer cannot say.
+    func spaceIDs(of window: Int) -> [Int]? {
+        guard let spacesForWindows, let mainConnection else { return nil }
+        let listed = [NSNumber(value: window)] as CFArray
+        return (spacesForWindows(mainConnection(), Self.allSpaces, listed)?.takeRetainedValue() as? [NSNumber])?.map(\.intValue)
     }
 
     func integerField(_ event: UnsafeMutableRawPointer, _ field: UInt32) -> Int64? { getIntegerField?(event, field) }
@@ -178,6 +136,41 @@ struct SkyLightSymbols: @unchecked Sendable {
         return pid(ofSerialNumber: psn)
     }
 
+    /// `kCPSNoWindows`: the exact window's process comes forward and its other windows stay where they are.
+    static let frontOptions: UInt32 = 0x400
+
+    /// `kCPSUserGenerated`: the request the Dock and Cmd-Tab send. WindowServer orders the window in and switches to its Space, which `kCPSNoWindows` never does.
+    static let userFrontOptions: UInt32 = 0x200
+
+    /// The OSStatus of the request, 0 when WindowServer took it; nil when the SPI is missing. `window` 0 names no window, as when the front goes back to a process.
+    func setFront(_ psn: [UInt8], window: UInt32, options: UInt32 = SkyLightSymbols.frontOptions) -> Int32? {
+        guard let setFrontProcess else { return nil }
+        return psn.withUnsafeBytes { setFrontProcess($0.baseAddress!, window, options) }
+    }
+
+    /// Makes `window` its app's key window with the make-key pair; the last status, nil when the SPI or the process serial number is missing.
+    func makeKey(window: UInt32, pid: pid_t) -> Int32? {
+        guard let psn = serialNumber(window: window, pid: pid) else { return nil }
+        var status: Int32?
+        for kind in WindowServerRecord.makeKeyKinds {
+            status = post(record: WindowServerRecord.makeKey(window: window, kind: kind), to: psn)
+            if status != 0 { break }
+        }
+        return status
+    }
+
+    /// Clip-shape and backing-store-resolution flags of `SLSHWCaptureWindowList`.
+    private static let captureOptions: UInt32 = (1 << 11) | (1 << 8)
+
+    /// One window's pixels without switching Spaces, ordering windows or activating anything. Nil when the SPI is missing or WindowServer returns no image.
+    func captureWindow(_ window: UInt32) -> CGImage? {
+        guard let hardwareCapture, let mainConnection else { return nil }
+        var id = window
+        guard let images = hardwareCapture(Int32(bitPattern: mainConnection()), &id, 1, Self.captureOptions)?.takeRetainedValue() as? [AnyObject],
+              let first = images.first, CFGetTypeID(first) == CGImage.typeID else { return nil }
+        return unsafeDowncast(first, to: CGImage.self)
+    }
+
     /// The process key focus belongs to: the front app, or a non-activating panel or menu that took it.
     func keyFocusPID() -> pid_t? {
         guard let keyFocusProcess else { return nil }
@@ -209,18 +202,9 @@ enum WindowServerRecord {
     private static let lengthOffset = 0x04
     private static let kindOffset = 0x08
     private static let windowOffset = 0x3C
-    private static let markerOffset = 0x8A
     private static let keyMarkerOffset = 0x3A
     private static let keyFillRange = 0x20..<0x30
-    private static let focusKind: UInt8 = 0x0D
     static let makeKeyKinds: [UInt8] = [0x01, 0x02]
-
-    /// `gaining` false is the defocus record.
-    static func focus(window: UInt32, gaining: Bool) -> [UInt8] {
-        var record = base(kind: focusKind, window: window)
-        record[markerOffset] = gaining ? 0x01 : 0x02
-        return record
-    }
 
     static func makeKey(window: UInt32, kind: UInt8) -> [UInt8] {
         var record = base(kind: kind, window: window)
@@ -236,9 +220,4 @@ enum WindowServerRecord {
         withUnsafeBytes(of: window.littleEndian) { record.replaceSubrange(windowOffset..<windowOffset + 4, with: $0) }
         return record
     }
-}
-
-/// WindowServer answers 1002 to every record when the process has no usable connection of its own.
-enum WindowServerHealth {
-    static let invalidConnection: Int32 = 1002
 }

@@ -393,10 +393,17 @@ private struct RecordingLanguageModel: LanguageModel {
     let summaries = asked.filter { $0.first?.hasPrefix("Rewrite the notes") == true }
     let turns = asked.filter { $0.first == "You are Rick." }
     #expect(summaries.count == 1 && turns.count == 2)
-    let summaryAt = try #require(turns[0].firstIndex { $0.hasPrefix("[Earlier in this conversation") })
+    let summaryAt = try #require(turns[0].firstIndex { $0.hasPrefix(ContextCompactor.summaryHeader) })
     // The last two strings of a request are the new message and its context line.
     #expect(Array(turns[1].prefix(turns[0].count - 2)) == Array(turns[0].dropLast(2)), "Everything before the new message is byte-identical, summary included")
     #expect(summaryAt == 1)
+}
+
+@Test func theSummarizerIsAskedForTheFixedFiveSectionTemplate() {
+    let lines = FoundationChatModel.summaryInstructions.split(separator: "\n").map(String.init)
+    #expect(lines.count == 6 && lines[0].hasPrefix("Rewrite the notes as a shorter summary of earlier turns") && lines[0].contains("under exactly these headings"))
+    #expect(lines.dropFirst().map { line in String(line.prefix { $0 != ":" }) } == ["Done", "Open", "Pending", "Key facts", "Do not redo"])
+    #expect(lines[5] == "Do not redo: effects already performed, such as messages sent, items deleted and files written.")
 }
 
 @Test func aMentionReachesTheModelAsTextInTheOrderTyped() throws {

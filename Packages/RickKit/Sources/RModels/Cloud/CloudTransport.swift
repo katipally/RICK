@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RHome
 import os
 
 /// The turn's clock as it was when the session was built, since the session runs the executor outside the turn's task-local scope.
@@ -83,13 +84,25 @@ final class CloudTransport: Hashable, Sendable {
             for try await byte in bytes { body.append(byte); if body.count >= 16_384 { break } }
             throw HTTPFailure(status: http.statusCode, retryAfter: HTTPFailure.retryAfter(in: http), message: Self.scrub(Self.message(in: body) ?? "", key: key), code: Self.code(in: body))
         }
+        var lost = (count: 0, first: "")
         for try await line in SSELines(bytes) {
             firstLine()
             clock.clock?.touch()
-            if line.hasPrefix("data:"), line.dropFirst(5).trimmingCharacters(in: .whitespaces) == "[DONE]" { try await handle(["done": true]); continue }
-            guard line.hasPrefix("data:"), let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any] else { continue }
+            // Comments, `event:` and `id:` lines and blank lines carry no payload.
+            guard line.hasPrefix("data:") else { continue }
+            let body = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if body == "[DONE]" { try await handle(["done": true]); continue }
+            if body.isEmpty { continue }
+            guard let payload = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else {
+                let shown = String(Self.scrub(body, key: key).prefix(200))
+                if lost.count == 0 { lost.first = shown }
+                lost.count += 1
+                RickLog.error("A provider stream line was not a JSON object and was dropped: \(shown)")
+                continue
+            }
             try await handle(payload)
         }
+        if lost.count > 0 { throw HTTPFailure(status: 502, message: "The provider stream held \(lost.count) unreadable data line\(lost.count == 1 ? "" : "s"), so part of the reply was lost. First: \(lost.first)") }
     }
 
     private static func code(in body: Data) -> String? {

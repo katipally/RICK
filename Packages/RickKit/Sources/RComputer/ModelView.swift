@@ -17,15 +17,16 @@ struct ModelView: Sendable, Equatable {
     static func whole(_ capture: CGSize) -> ModelView { ModelView(capture: capture, region: CGRect(origin: .zero, size: capture), size: capture) }
 
     /// The whole capture within `maxPixels`, unless its text would be too small to read and a crop to where the text is would not be: then that crop. `text` is the boxes of the
-    /// capture's recognised text, in capture pixels. A crop never drops text, only the margins around it, padded by a vision patch at the scale of the whole view. O(n log n) for n boxes.
-    static func choose(capture: CGSize, text: [CGRect], maxPixels: Int) -> ModelView {
+    /// capture's recognised text, in capture pixels. A crop never drops text, only the margins around it, padded by a vision patch at the scale of the whole view. `limit` is what the provider takes
+    /// without shrinking the image itself. O(n log n) for n boxes.
+    static func choose(capture: CGSize, text: [CGRect], maxPixels: Int, limit: ImageBudget.Limit) -> ModelView {
         let all = CGRect(origin: .zero, size: capture)
-        let whole = ModelView(capture: capture, region: all, size: ImageBudget.shown(capture, maxPixels: maxPixels))
+        let whole = ModelView(capture: capture, region: all, size: ImageBudget.shown(capture, maxPixels: maxPixels, limit: limit))
         let content = text.reduce(CGRect.null) { $0.union($1) }
         guard !content.isNull, !whole.reads(text) else { return whole }
         let pad = CGFloat(ImageBudget.patch) / whole.scale
         let region = content.insetBy(dx: -pad, dy: -pad).integral.intersection(all)
-        let crop = ModelView(capture: capture, region: region, size: ImageBudget.shown(region.size, maxPixels: maxPixels))
+        let crop = ModelView(capture: capture, region: region, size: ImageBudget.shown(region.size, maxPixels: maxPixels, limit: limit))
         return crop.reads(text) ? crop : whole
     }
 
@@ -59,6 +60,12 @@ struct ModelView: Sendable, Equatable {
         let scaleX = size.width / region.width, scaleY = size.height / region.height
         return CGRect(x: (rect.minX - region.minX) * scaleX, y: (rect.minY - region.minY) * scaleY, width: rect.width * scaleX, height: rect.height * scaleY)
     }
+
+    /// A rect of the shown image as global screen points, `window` being the window's frame now: the whole way from what the model aimed at to where an event is posted.
+    func screenRect(_ rect: CGRect, window: CGRect) -> CGRect { PixelFrame.screenRect(captureRect(rect), capture: capture, window: window) }
+
+    /// A rect of the screen as a rect of the shown image, the inverse of `screenRect`.
+    func shownRect(screen rect: CGRect, window: CGRect) -> CGRect { shownRect(PixelFrame.pixelRect(rect, capture: capture, window: window)) }
 
     func shown(_ text: DesktopText) -> DesktopText {
         let rect = shownRect(text.rect)

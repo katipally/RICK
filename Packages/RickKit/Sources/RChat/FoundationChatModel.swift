@@ -52,6 +52,8 @@ public struct LocalBackend: Sendable {
     public var reasoningAllowed = true
     /// Who answers, for the words of a failure. Nil for the model on this Mac.
     public var provider: String?
+    /// How the person knows the model, for the words of a failure, such as `claude-sonnet-5-5 (Anthropic)`. Nil for the model on this Mac.
+    public var modelName: String?
 
     public init(model: any LanguageModel, contextSize: Int, unavailableReason: String? = nil,
                 generationOptions: GenerationOptions = GenerationOptions(),
@@ -142,7 +144,7 @@ public struct FoundationChatModel: ChatModel {
                     }
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
                     let limit = backend.contextSize - replyBudget - 64
-                    let prepared = try LocalTranscript.prepare(request, limit: limit, replaying: backend.keeper == nil ? Set(tools.map(\.name)) : nil, provider: backend.provider)
+                    let prepared = try LocalTranscript.prepare(request, limit: limit, replaying: backend.keeper == nil ? Set(tools.flatMap { [$0.name] + (($0 as? any ToolLoading)?.loader.loaded.map(\.name) ?? []) }) : nil, provider: backend.provider, sees: backend.supportsImages)
                     let backend = backend, tools = tools, summarizer = summarizer, withholding = summaryWithholds
                     let compactor = ContextCompactor(limit: limit, count: { entries in
                         do { return try await backend.tokenCount(entries, tools) }
@@ -153,21 +155,25 @@ public struct FoundationChatModel: ChatModel {
                             guard hasImages else { throw error }
                             return 0
                         }
-                    }, summarize: { try await Self.summary(of: $0, using: await summarizer?() ?? backend) }, memory: request.folds, summarizedTurns: prepared.foldedTurns, withholding: withholding)
+                    }, summarize: { try await Self.summary(of: $0, using: await summarizer?() ?? backend) }, memory: request.folds, summarizedTurns: prepared.foldedTurns, withholding: withholding, reads: { call in
+                        let loaded = tools.lazy.compactMap { ($0 as? any ToolLoading)?.loader.loaded }.first ?? []
+                        return (tools + loaded).first { $0.name == call.toolName }.map { RepeatTolerance.reads($0, call.arguments) } ?? false
+                    })
                     let options = backend.options(maximumResponseTokens: replyBudget)
-                    var loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID, provider: backend.provider, haltsOnLoop: request.haltsOnLoop) { event in
+                    var loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), lengthens: request.lengthens, context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID, provider: backend.provider, haltsOnLoop: request.haltsOnLoop) { event in
                         continuation.yield(event)
                     }
                     loop.seed = request.trust
                     stage = "generate a response"
                     let outcome = try await loop.run(history: prepared.instructions + prepared.history, prompt: prepared.prompt, promptEntry: prepared.promptEntry)
                     try Task.checkCancellation()
-                    continuation.yield(.turnStats(rounds: outcome.rounds, limit: outcome.limit))
+                    continuation.yield(.outcome(outcome.status))
+                    continuation.yield(.turnStats(rounds: outcome.rounds, limit: outcome.limit, usage: outcome.usage))
                     continuation.yield(.stop(outcome.outputTokens >= replyBudget ? .maxTokens : .endTurn))
                     continuation.finish()
                 } catch is CancellationError { continuation.finish(throwing: CancellationError()) }
                 catch let error as ChatError { continuation.finish(throwing: error) }
-                catch { continuation.finish(throwing: ChatError.explaining(error, stage: stage, provider: backend.provider)) }
+                catch { continuation.finish(throwing: ChatError.explaining(error, stage: stage, provider: backend.provider, model: backend.modelName)) }
             }
             generation.withLock { $0 = task }
             continuation.onTermination = { _ in task.cancel() }
@@ -198,9 +204,18 @@ public struct FoundationChatModel: ChatModel {
 
     /// The model rewrites a digest of the folded conversation; a failure here leaves the digest itself as the summary.
     private static func summary(of digest: String, using backend: LocalBackend) async throws -> String {
-        let session = LanguageModelSession(model: backend.model, instructions: "Rewrite the notes as a shorter summary of the conversation. Keep what the user asked for, what was done, and what is still pending. Reply with the summary only.")
+        let session = LanguageModelSession(model: backend.model, instructions: summaryInstructions)
         return try await session.respond(to: digest, options: backend.options(maximumResponseTokens: 600)).content
     }
+
+    static let summaryInstructions = """
+        Rewrite the notes as a shorter summary of earlier turns, for the assistant that continues the conversation. Reply with the summary only, under exactly these headings. Write "none" under a heading with nothing to report.
+        Done: actions taken, each with its result.
+        Open: what the user still wants.
+        Pending: work in progress and the next steps.
+        Key facts: ids, paths, names, app or window state, and the user's constraints and preferences.
+        Do not redo: effects already performed, such as messages sent, items deleted and files written.
+        """
 
     /// Reasoning tokens count against the response budget, so thinking models get room for both.
     static let reasoningAllowance = 2048
@@ -213,50 +228,30 @@ public struct FoundationChatModel: ChatModel {
 }
 
 extension ChatError {
-    /// A failure as one plain sentence with a next step. Everything raw goes to the log, never to the banner. A tool's error arrives wrapped, so it is unwrapped first.
-    /// `provider` names the service that answered, or is nil for the model on this Mac.
-    static func explaining(_ error: Error, stage: String, provider: String? = nil) -> ChatError {
+    /// A failure as one plain sentence with a next step, kept as a `ModelFailure` for the banner's buttons. Everything raw goes to the log, never to the banner. A tool's error arrives wrapped, so it is unwrapped first.
+    /// `provider` names the service that answered and `model` the model, or are nil for the model on this Mac.
+    static func explaining(_ error: Error, stage: String, provider: String? = nil, model: String? = nil) -> ChatError {
         let call = error as? LanguageModelSession.ToolCallError
         let cause = call?.underlyingError ?? error
         if let chat = cause as? ChatError { return chat }
         RickLog.error("The model could not \(stage): \(cause.localizedDescription)")
-        let name = provider ?? String(localized: "The on-device model", bundle: .module, comment: "Subject of an error sentence when the model runs on this Mac")
-        if cause is ModelStall { return tookTooLong(name) }
+        let name = model ?? provider ?? String(localized: "The on-device model", bundle: .module, comment: "Subject of an error sentence when the model runs on this Mac")
+        func declined(_ failure: ModelFailure) -> ChatError { .modelDeclined(failure.noted().message) }
         let source = call.map { String(localized: "while using \($0.tool.name)", bundle: .module, comment: "Ends an error sentence, naming the tool in use") } ?? String(localized: "for this request", bundle: .module, comment: "Ends an error sentence")
-        if !(cause is LanguageModelError) {
-            switch ErrorClassifier.classify(cause) {
-            case .auth: return .modelDeclined(provider.map { String(localized: "Your \($0) key was rejected. Check it in Settings > Brain.", bundle: .module, comment: "Chat error banner; the argument is a provider name") } ?? String(localized: "Your model key was rejected. Check it in Settings > Brain.", bundle: .module, comment: "Chat error banner"))
-            case .rateLimited: return rateLimited(name)
-            case .billing: return .modelDeclined(String(localized: "\(name) says the account is out of credit. Add credit with the provider, or pick another model in Settings > Brain.", bundle: .module, comment: "Chat error banner; the argument is a provider name"))
-            case .modelNotFound: return .modelDeclined(String(localized: "\(name) does not have the chosen model. Pick another in Settings > Brain.", bundle: .module, comment: "Chat error banner; the argument is a provider name"))
-            case .contextOverflow: return .modelDeclined(String(localized: "This conversation got too long. Start a new chat to continue.", bundle: .module, comment: "Chat error banner"))
-            case .retryable:
-                guard let url = cause as? URLError else { return .modelDeclined(String(localized: "\(name) is having trouble right now. Try again shortly.", bundle: .module, comment: "Chat error banner")) }
-                return url.code == .timedOut ? tookTooLong(name) : .modelDeclined(String(localized: "Rick can’t reach the internet. Check your connection; on-device answers still work.", bundle: .module, comment: "Chat error banner"))
-            default: break
-            }
-        }
+        if let call, [.fatal, .toolPermanent].contains(ErrorClassifier.classify(cause)) { return .toolFailed(tool: call.tool.name, detail: cause.localizedDescription) }
         switch cause as? LanguageModelError {
         case .guardrailViolation?:
-            return .modelDeclined(String(localized: "Apple’s on-device safety system blocked the content \(source). Rephrase the request, or try a different window or topic.", bundle: .module, comment: "Chat error banner; the argument is a short phrase such as \"for this request\""))
+            return declined(ModelFailure(.refused, String(localized: "Apple’s on-device safety system blocked the content \(source). Rephrase the request, or try a different window or topic.", bundle: .module, comment: "Chat error banner; the argument is a short phrase such as \"for this request\""), actions: []))
         case .refusal?:
-            return .modelDeclined(String(localized: "The local model declined to answer \(source). Rephrase the request or try a different topic.", bundle: .module, comment: "Chat error banner; the argument is a short phrase such as \"for this request\""))
-        case .rateLimited?:
-            return rateLimited(name)
-        case .timeout?:
-            return tookTooLong(name)
+            return declined(ModelFailure(.refused, String(localized: "The local model declined to answer \(source). Rephrase the request or try a different topic.", bundle: .module, comment: "Chat error banner; the argument is a short phrase such as \"for this request\""), actions: []))
         case .unsupportedLanguageOrLocale?:
-            return .modelDeclined(String(localized: "The local model doesn’t support this language. Write in a supported language or change the language in System Settings → Apple Intelligence & Siri.", bundle: .module, comment: "Chat error banner"))
+            return declined(ModelFailure(.badRequest, String(localized: "The local model doesn’t support this language. Write in a supported language or change the language in System Settings → Apple Intelligence & Siri.", bundle: .module, comment: "Chat error banner"), actions: [.openSettings]))
         case .contextSizeExceeded?:
             return .contextTooLarge
         default:
-            if let call { return .toolFailed(tool: call.tool.name, detail: cause.localizedDescription) }
-            return .modelDeclined(String(localized: "Something went wrong. Try again, or start a new chat.", bundle: .module, comment: "Chat error banner"))
+            return declined(ErrorClassifier.failure(for: cause, model: name))
         }
     }
-
-    private static func rateLimited(_ name: String) -> ChatError { .modelDeclined(String(localized: "\(name) is rate limiting Rick. Try again in a minute, or switch model in Settings.", bundle: .module, comment: "Chat error banner")) }
-    private static func tookTooLong(_ name: String) -> ChatError { .modelDeclined(String(localized: "\(name) took too long to answer. Try again.", bundle: .module, comment: "Chat error banner")) }
 }
 
 /// Rebuild typed roles and multimodal prompts when continuing or retrying history.
@@ -270,8 +265,8 @@ struct LocalTranscript {
     var foldedTurns = 0
 
     /// `limit` is the context this turn may fill: an earlier fold is reused unless that fold was written for a smaller one.
-    /// `replaying` names the tools this turn declares, or is nil for a model that takes earlier tool use as text only. `provider` is who answers, which decides whose thinking blocks are replayed.
-    static func prepare(_ request: ModelRequest, limit: Int = .max, replaying: Set<String>? = nil, provider: String? = nil) throws -> LocalTranscript {
+    /// `replaying` names the tools this turn declares, or is nil for a model that takes earlier tool use as text only. `provider` is who answers, which decides whose thinking blocks are replayed. `sees` is whether it reads the pictures of earlier tool results.
+    static func prepare(_ request: ModelRequest, limit: Int = .max, replaying: Set<String>? = nil, provider: String? = nil, sees: Bool = true) throws -> LocalTranscript {
         guard let latest = request.messages.last, latest.role == .user else {
             throw ChatError.invalidRequest("A local chat request must end with your message.")
         }
@@ -280,12 +275,14 @@ struct LocalTranscript {
         ]
         var history: [Transcript.Entry] = []
         for message in request.messages.dropLast() {
-            if message.role == .assistant, let tools = replaying, let exact = replayed(message.content, tools: tools, budget: ResultBudget(contextTokens: limit), provider: provider) { history += exact; continue }
+            if message.role == .assistant, let tools = replaying, let exact = replayed(message.content, tools: tools, budget: ResultBudget(contextTokens: limit), provider: provider, sees: sees) { history += exact; continue }
             let segments = try segments(for: message.content)
             switch message.role {
             case .user:
                 guard !segments.isEmpty else { continue }
-                history.append(.prompt(.init(segments: segments + (message.context.flatMap(TurnContext.lasting).map { [contextSegment($0)] } ?? []))))
+                let pictured = message.content.contains { if case .image = $0 { true } else { false } }
+                let context = message.context.flatMap { TurnContext.replayed($0, pictured: pictured) }
+                history.append(.prompt(.init(segments: segments + (context.map { [contextSegment($0)] } ?? []))))
             case .assistant:
                 for entry in try assistantEntries(message.content, replaying: replaying, budget: ResultBudget(contextTokens: limit)) {
                     if case .response(let next) = entry, case .response(let last)? = history.last {
@@ -303,7 +300,8 @@ struct LocalTranscript {
         if let fold = request.folds?.current, limit <= fold.limit {
             let starts = history.indices.filter { if case .prompt = history[$0] { true } else { false } }
             if starts.count >= fold.turns {
-                history = ContextCompactor.summary(fold.summary) + history[(fold.turns < starts.count ? starts[fold.turns] : history.count)...]
+                let cut = fold.turns < starts.count ? starts[fold.turns] : history.count
+                history = ContextCompactor.summary(fold.summary) + ServerBlock.pinned(from: history[..<cut], keeping: history[cut...]) + history[cut...]
                 folded = fold.turns
             }
         }
@@ -329,10 +327,11 @@ struct LocalTranscript {
         for block in content {
             guard case .tool(let step) = block else { pending.append(block); continue }
             if step.status == .running { continue }
-            if let tools, let call = step.call, tools.contains(call.name), (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) is [String: Any], let arguments = try? GeneratedContent(json: call.arguments) {
+            if let tools, let call = step.call, tools.contains(call.name), !isObject(call.arguments) { RickLog.error("The saved \(call.name) call has arguments that are not a JSON object, so it is replayed as a note and the model loses the call and result pair.") }
+            if let tools, let call = step.call, tools.contains(call.name), isObject(call.arguments), let arguments = try? GeneratedContent(json: call.arguments) {
                 try flush()
                 entries.append(.toolCalls(.init([.init(id: step.id, toolName: call.name, arguments: arguments)])))
-                entries.append(.toolOutput(.init(id: step.id, toolName: call.name, segments: [.text(.init(content: budget.cap(call.result)))])))
+                entries.append(.toolOutput(.init(id: step.id, toolName: call.name, segments: [Transcript.ToolOutput.result(budget.cap(call.result), failed: step.status == .failed || step.status == .denied)])))
             } else { pending.append(.text(note(for: step))) }
         }
         try flush()
@@ -341,8 +340,8 @@ struct LocalTranscript {
 
     /// An earlier reply as the model was sent it: its entries as the turn recorded them, with the provider's own call ids, its parallel calls together and its tool results whole.
     /// Nil when the reply has no record, or one that cannot be repeated now: a tool this turn lacks, a result over `budget`, or arguments that are not an object.
-    /// Thinking from another provider is left out, since only its own provider reads it. O(entries).
-    static func replayed(_ content: [ContentBlock], tools: Set<String>, budget: ResultBudget, provider: String?) -> [Transcript.Entry]? {
+    /// Thinking from another provider is left out, since only its own provider reads it, and so are the pictures when the model does not `see` them. A picture that cannot be read back ends the replay. O(entries).
+    static func replayed(_ content: [ContentBlock], tools: Set<String>, budget: ResultBudget, provider: String?, sees: Bool = true) -> [Transcript.Entry]? {
         guard let replay = content.lazy.compactMap({ if case .replay(let replay) = $0 { replay } else { nil } }).first else { return nil }
         func segments(_ text: String) -> [Transcript.Segment] { [.text(.init(content: text))] }
         var entries: [Transcript.Entry] = []
@@ -351,21 +350,37 @@ struct LocalTranscript {
             case .prompt(let text): entries.append(.prompt(.init(segments: segments(text))))
             case .reasoning(let text, let signature, let producer):
                 if producer == provider { entries.append(.reasoning(.init(segments: segments(text), signature: signature.map { Data($0.utf8) }))) }
-            case .response(let text): entries.append(.response(.init(segments: segments(text))))
+            case .response(let text, let signature): entries.append(.response(.init(metadata: signed(signature), segments: segments(text))))
             case .calls(let calls):
                 var kept: [Transcript.ToolCall] = []
                 for call in calls {
-                    guard tools.contains(call.name), (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) is [String: Any], let arguments = try? GeneratedContent(json: call.arguments) else { return nil }
-                    kept.append(.init(id: call.id, toolName: call.name, arguments: arguments))
+                    guard tools.contains(call.name), isObject(call.arguments), let arguments = try? GeneratedContent(json: call.arguments) else {
+                        RickLog.info("The recorded \(call.name) call cannot be repeated (the tool is gone or its arguments are not a JSON object), so the reply replays from its text.")
+                        return nil
+                    }
+                    kept.append(.init(id: call.id, metadata: signed(call.thoughtSignature), toolName: call.name, arguments: arguments))
                 }
                 entries.append(.toolCalls(.init(kept)))
-            case .output(let id, let tool, let text):
+            case .output(let id, let tool, let text, let failed, let pictures):
                 guard budget.cap(text) == text else { return nil }
-                entries.append(.toolOutput(.init(id: id, toolName: tool, segments: segments(text))))
+                var result = [Transcript.ToolOutput.result(text, failed: failed == true)]
+                for picture in sees ? pictures ?? [] : [] {
+                    guard let decoded = try? Self.image(picture) else { return nil }
+                    result.append(.attachment(.init(content: .image(.init(decoded)))))
+                }
+                entries.append(.toolOutput(.init(id: id, toolName: tool, segments: result)))
             }
         }
         return entries
     }
+
+    private static func signed(_ signature: String?) -> [String: any ConvertibleToGeneratedContent] {
+        var metadata: [String: any ConvertibleToGeneratedContent] = [:]
+        if let signature { metadata[Replay.thoughtSignatureKey] = signature }
+        return metadata
+    }
+
+    private static func isObject(_ json: String) -> Bool { (try? JSONSerialization.jsonObject(with: Data(json.utf8))) is [String: Any] }
 
     private static func note(for step: ToolStep) -> String {
         let outcome = switch step.status {
@@ -511,15 +526,22 @@ struct LocalTranscript {
     }
 }
 
-/// What a turn's context says about one moment: the time, the app in front, the picture note. The turn that holds it sends it whole; every later turn replays the message without it,
-/// so an old message is the same bytes on every turn and the model reads one "now", not one per message.
+/// What a turn's context says about one moment: the time, the app in front, the picture note. A later turn replays the message with the context it was sent with, byte for byte,
+/// so the provider's prompt cache reads the earlier turn's whole request instead of rewriting everything after this message. Each message then keeps its own "Now:" line.
 public enum TurnContext {
     public static let glanceNote = "The last image in the user's message is Rick's own view of their front window, taken when they started talking. Use it silently, only for what they asked about: never describe it unasked, and never say they attached or sent it."
-    private static let momentary = ["Now: ", "Front app now:", "App used before Rick", "This is only the app's identity", glanceNote]
 
-    /// `context` without its momentary lines, or nil when none is left. O(lines x prefixes).
-    static func lasting(_ context: String) -> String? {
-        let kept = context.split(separator: "\n", omittingEmptySubsequences: false).filter { line in !momentary.contains { line.hasPrefix($0) } }
-        return kept.isEmpty ? nil : kept.joined(separator: "\n")
+    public static let glanceUnsentNote = "Rick's own view of the front window was not sent because the selected model has no image input."
+
+    /// Rides a chat turn while a question of this chat waits unanswered, so a message that is not the answer is read as a new request and not as a reason to keep waiting.
+    public static func pendingQuestionNote(_ question: String) -> String {
+        let flat = question.split(whereSeparator: \.isNewline).joined(separator: " ").replacingOccurrences(of: "\"", with: "'")
+        return "You asked the user \"\(flat.prefix(300))\" and it is unanswered. If this message answers it, treat it as the answer. If it does not, treat it as a new request: read the current state again and act on it, and do not say you are waiting."
+    }
+
+    /// `context` as it was sent. The glance note goes only when its picture was not kept (a message read back from the store), since the note would point at nothing. O(lines).
+    static func replayed(_ context: String, pictured: Bool) -> String? {
+        let kept = pictured ? context : context.split(separator: "\n", omittingEmptySubsequences: false).filter { $0 != glanceNote }.joined(separator: "\n")
+        return kept.isEmpty ? nil : kept
     }
 }

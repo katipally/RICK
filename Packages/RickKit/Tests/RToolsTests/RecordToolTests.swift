@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import RChat
+import RHome
 @testable import RTools
 
 @MainActor
@@ -18,6 +19,56 @@ struct RecordToolTests {
         let week = try await h.calendarTool.call(arguments: .init(action: .list, start: "this week"))
         #expect(week.contains("Lunch") && week.contains("Standup"))
         #expect(try await h.calendarTool.call(arguments: .init(action: .list, start: "next week")) == "No events in that range.")
+    }
+
+    @Test func freeSlotsStartNoEarlierThanTheNextQuarterHourAndSkipBusyTime() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var holiday = event("e3", "Holiday", "today")
+        holiday.allDay = true; holiday.end = holiday.start.addingTimeInterval(86_400)
+        await h.events.seed(events: [event("e1", "Earlier", "today 9am"), event("e2", "Review", "today 3pm", minutes: 60), holiday])
+        let result = try await h.calendarTool.call(arguments: .init(action: .free))
+        let lines = result.split(separator: "\n").map(String.init)
+        #expect(lines[0].hasPrefix("Now: Wed 2026-10-28 14:30.") && lines[0].contains("30 min"))
+        #expect(Array(lines[1...2]) == ["Wed 2026-10-28 14:30-15:00 (30 min)", "Wed 2026-10-28 16:00-21:00 (300 min)"])
+        #expect(!lines[0...2].joined().contains("09:") && !lines[0...2].joined().contains("08:"))
+    }
+
+    @Test func freeSlotsWithNoEndLookAheadAWeekAndAnExplicitEndIsRespected() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let open = try await h.calendarTool.call(arguments: .init(action: .free, minutes: 60))
+        let days = open.split(separator: "\n").dropFirst().map { $0.prefix(14) }
+        #expect(days.first == "Wed 2026-10-28" && days.last == "Tue 2026-11-03" && Set(days).count == 7)
+        let bounded = try await h.calendarTool.call(arguments: .init(action: .free, start: "today", end: "tomorrow", minutes: 60))
+        #expect(bounded.split(separator: "\n").dropFirst().map { $0.prefix(14) } == ["Wed 2026-10-28", "Thu 2026-10-29"])
+    }
+
+    @Test func freeSlotsLateAtNightWithNoEndOfferTomorrowInsteadOfAnEmptyHeader() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var late = h
+        late.system.now = { testCalendar().date(from: DateComponents(year: 2026, month: 10, day: 28, hour: 22, minute: 18))! }
+        let tool = CalendarTool(gate: late.gate, store: late.events, calendar: late.system.calendar, now: late.system.now)
+        let open = try await tool.call(arguments: .init(action: .free, start: "today"))
+        let lines = open.split(separator: "\n").map(String.init)
+        #expect(lines[0].hasPrefix("Now: Wed 2026-10-28 22:18.") && lines[1] == "Thu 2026-10-29 08:00-21:00 (780 min)" && lines.count == 7)
+        let overToday = try await tool.call(arguments: .init(action: .free, start: "today", end: "today"))
+        #expect(overToday.hasSuffix("None in this range; next free: Thu 2026-10-29 08:00-21:00 (780 min); Fri 2026-10-30 08:00-21:00 (780 min); Sat 2026-10-31 08:00-21:00 (780 min)"))
+    }
+
+    @Test func freeSlotsOfAPassedRangeAreNeverProposed() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var late = h
+        late.system.now = { testCalendar().date(from: DateComponents(year: 2026, month: 10, day: 28, hour: 20, minute: 47))! }
+        let tool = CalendarTool(gate: late.gate, store: late.events, calendar: late.system.calendar, now: late.system.now)
+        let tonight = try await tool.call(arguments: .init(action: .free, start: "today", end: "today", minutes: 30))
+        #expect(tonight.contains("Now: Wed 2026-10-28 20:47.") && tonight.contains("None in this range; next free: Thu 2026-10-29 08:00-21:00"))
+        let tomorrow = try await tool.call(arguments: .init(action: .free, start: "tomorrow", end: "tomorrow", minutes: 60))
+        #expect(tomorrow.split(separator: "\n").dropFirst().map(String.init) == ["Thu 2026-10-29 08:00-21:00 (780 min)"])
+        let yesterday = try await tool.call(arguments: .init(action: .free, start: "2026-10-27", end: "2026-10-27"))
+        #expect(yesterday.contains("None in this range; next free: Thu 2026-10-29"))
     }
 
     @Test func aCappedRangeSaysHowManyMoreThereAre() async throws {
@@ -140,6 +191,37 @@ struct RecordToolTests {
         #expect(h.presenter.asked.map(\.summary) == ["Add reminder “Call mom” due Wed 2026-10-28 18:00", "Add reminder “Pay rent” due Thu 2026-10-29"])
     }
 
+    @Test func aRepeatingReminderGoesToTheStoreWithItsRepeatAndNeedsADueTime() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let said = try await h.remindersTool.call(arguments: .init(action: .create, due: "tomorrow 9am", title: "Water the houseplants", repeats: .weekly))
+        #expect(said == "Created: r1 | [ ] | Water the houseplants | due Thu 2026-10-29 09:00 | repeats weekly | [Reminders]")
+        #expect(await h.events.todos.first?.repeats == .weekly && h.presenter.asked.map(\.summary) == ["Add reminder “Water the houseplants” due Thu 2026-10-29 09:00, repeating weekly"])
+        #expect(try await h.remindersTool.call(arguments: .init(action: .create, title: "Stretch", repeats: .daily)).contains("repeats needs due"))
+        #expect(await h.events.todos.count == 1)
+    }
+
+    @Test func remindersCreateOneReminderPerTitleInTheNamedListWithOneCard() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let said = try await h.remindersTool.call(arguments: .init(action: .create, titles: ["Apples", "Milk", " ", "Rice"], list: "Groceries"))
+        let todos = await h.events.todos
+        #expect(todos.map(\.title) == ["Apples", "Milk", "Rice"] && todos.allSatisfy { $0.list == "Groceries" })
+        #expect(said.hasPrefix("Created 3:\n") && said.components(separatedBy: "\n").count == 4)
+        #expect(h.presenter.asked.map(\.summary) == ["Add 3 reminders (Apples, Milk, Rice) to list “Groceries”"])
+        _ = try await h.remindersTool.call(arguments: .init(action: .create, title: "Eggs", titles: ["Bread"]))
+        #expect(await h.events.todos.map(\.title) == ["Apples", "Milk", "Rice", "Eggs", "Bread"])
+    }
+
+    @Test func remindersCreateNeedsATitleOrTitlesAndCapsABatch() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(try await h.remindersTool.call(arguments: .init(action: .create, titles: [" "])).contains("Provide title"))
+        let many = (0...RemindersTool.maxBatch).map { "item \($0)" }
+        #expect(try await h.remindersTool.call(arguments: .init(action: .create, titles: many)).contains("at most \(RemindersTool.maxBatch)"))
+        #expect(await h.events.todos.isEmpty && h.presenter.asked.isEmpty)
+    }
+
     @Test func remindersCompleteSearchAndDelete() async throws {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
@@ -163,5 +245,48 @@ struct RecordToolTests {
         #expect(try await tool.call(arguments: .init(query: "zed")) == "No matching contacts.")
         #expect(try await tool.call(arguments: .init(query: " ")).contains("query"))
         #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func contactsMeGivesTheUsersOwnCardWithoutAQueryAndSaysWhenThereIsNone() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = ContactsTool(gate: h.gate, store: h.contacts)
+        #expect(try await tool.call(arguments: .init(action: .me)).contains("No \"Me\" card"))
+        await h.contacts.seed(me: ContactItem(name: "Yash Reddy", phones: ["+1 555 0101"], emails: ["yash@example.com", "y@work.com"]))
+        #expect(try await tool.call(arguments: .init(action: .me)) == "Me (the user's own card): Yash Reddy | +1 555 0101\nOwn emails: yash@example.com (Me card), y@work.com (Me card)")
+        #expect(tool.isReadOnly(.init(action: .me)) && h.presenter.asked.isEmpty)
+    }
+
+    @Test func contactsMeFallsBackToTheAppleIDAndLabelsEachSource() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = ContactsTool(gate: h.gate, store: h.contacts)
+        await h.contacts.seed(me: ContactItem(name: "Yash Reddy", phones: ["+1 555 0101"]))
+        await h.contacts.seed(accounts: [OwnAddress("yash@icloud.com", source: "Apple ID"), OwnAddress("yash@work.com", source: "mail account")])
+        #expect(try await tool.call(arguments: .init(action: .me)) == "Me (the user's own card): Yash Reddy | +1 555 0101\nOwn emails: yash@icloud.com (Apple ID), yash@work.com (mail account)")
+        await h.contacts.seed(me: ContactItem(name: "Yash", emails: ["Yash@iCloud.com"]))
+        #expect(try await tool.call(arguments: .init(action: .me)).hasSuffix("Own emails: Yash@iCloud.com (Me card), yash@work.com (mail account)"))
+        await h.contacts.seed(me: nil)
+        let noCard = try await tool.call(arguments: .init(action: .me))
+        #expect(noCard.hasPrefix("No \"Me\" card is set in Contacts.\nOwn emails: yash@icloud.com (Apple ID)"))
+        await h.contacts.seed(accounts: [])
+        #expect(try await tool.call(arguments: .init(action: .me)).contains("Ask the user for their address"))
+    }
+
+    @Test func contactsMeListsTheEmailsTheUserToldRickAsYourProfileOnceAndBetweenTheCardAndTheAccounts() async throws {
+        let h = Harness([.allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let store = MemoryStore(directory: h.root.appending(path: "memory"), embedder: nil)
+        let tool = ContactsTool(gate: h.gate, store: h.contacts, memory: store)
+        #expect(try await tool.call(arguments: .init(action: .me)).contains("no profile email"))
+        let said = "remember my email is yash@home.com"
+        let memory = MemoryTool(gate: h.gate, store: store, userWords: said)
+        _ = try await memory.call(arguments: .init(action: .profile, text: "Email: Yash@Home.com, y@alt.org"))
+        _ = try await memory.call(arguments: .init(action: .profile, text: "Name: Yash"))
+        #expect(try await tool.call(arguments: .init(action: .me)) == "No \"Me\" card is set in Contacts.\nOwn emails: Yash@Home.com (your profile), y@alt.org (your profile)")
+        await h.contacts.seed(me: ContactItem(name: "Yash", emails: ["card@x.com"]))
+        await h.contacts.seed(accounts: [OwnAddress("yash@home.com", source: "Apple ID"), OwnAddress("w@work.com", source: "mail account")])
+        #expect(try await tool.call(arguments: .init(action: .me)).hasSuffix("Own emails: card@x.com (Me card), Yash@Home.com (your profile), y@alt.org (your profile), w@work.com (mail account)"))
+        #expect(try await ContactsTool(gate: h.gate, store: h.contacts).call(arguments: .init(action: .me)).hasSuffix("Own emails: card@x.com (Me card), yash@home.com (Apple ID), w@work.com (mail account)"))
     }
 }

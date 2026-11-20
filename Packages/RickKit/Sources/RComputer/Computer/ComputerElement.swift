@@ -35,11 +35,16 @@ protocol ComputerElement: Sendable {
     func write(_ attribute: String, text: String) -> ElementOutcome
     func write(_ attribute: String, number: Double) -> ElementOutcome
     func write(_ attribute: String, flag: Bool) -> ElementOutcome
+    /// A position (`AXPosition`) or a size (`AXSize`), in screen points.
+    func write(_ attribute: String, point: CGPoint) -> ElementOutcome
+    func write(_ attribute: String, size: CGSize) -> ElementOutcome
     /// `AXSelectedTextRange`, for an element that holds text.
     func textSelection() -> NSRange?
     func select(_ range: NSRange) -> ElementOutcome
     /// The fonts of a range of text, in order, from `AXAttributedStringForRange`.
     func fontRuns(in range: NSRange) -> [FontRun]?
+    /// The innermost element at a screen point, asked of an application element. Nil when nothing is there or the app cannot say.
+    func hit(at point: CGPoint) -> (any ComputerElement)?
     /// CGWindowID of an AXWindow, when the system can say.
     var windowID: Int? { get }
     func isSame(as other: any ComputerElement) -> Bool
@@ -47,6 +52,9 @@ protocol ComputerElement: Sendable {
 
 extension ComputerElement {
     func children() -> [any ComputerElement] { elements(kAXChildrenAttribute) }
+    func hit(at point: CGPoint) -> (any ComputerElement)? { nil }
+    func write(_ attribute: String, point: CGPoint) -> ElementOutcome { .unsupported }
+    func write(_ attribute: String, size: CGSize) -> ElementOutcome { .unsupported }
     func textSelection() -> NSRange? { nil }
     func select(_ range: NSRange) -> ElementOutcome { .unsupported }
     func fontRuns(in range: NSRange) -> [FontRun]? { nil }
@@ -97,6 +105,12 @@ struct AXComputerElement: ComputerElement, @unchecked Sendable {
         return list.map(adopt)
     }
 
+    func hit(at point: CGPoint) -> (any ComputerElement)? {
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &found) == .success, let found else { return nil }
+        return adopt(found)
+    }
+
     func element(_ attribute: String) -> (any ComputerElement)? {
         guard let value = copy(attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return adopt(unsafeDowncast(value, to: AXUIElement.self))
@@ -126,6 +140,16 @@ struct AXComputerElement: ComputerElement, @unchecked Sendable {
 
     func write(_ attribute: String, flag: Bool) -> ElementOutcome {
         Self.outcome(AXUIElementSetAttributeValue(element, attribute as CFString, NSNumber(value: flag)))
+    }
+
+    func write(_ attribute: String, point: CGPoint) -> ElementOutcome {
+        var value = point
+        return AXValueCreate(.cgPoint, &value).map { Self.outcome(AXUIElementSetAttributeValue(element, attribute as CFString, $0)) } ?? .failed(AXError.illegalArgument.rawValue)
+    }
+
+    func write(_ attribute: String, size: CGSize) -> ElementOutcome {
+        var value = size
+        return AXValueCreate(.cgSize, &value).map { Self.outcome(AXUIElementSetAttributeValue(element, attribute as CFString, $0)) } ?? .failed(AXError.illegalArgument.rawValue)
     }
 
     func textSelection() -> NSRange? {

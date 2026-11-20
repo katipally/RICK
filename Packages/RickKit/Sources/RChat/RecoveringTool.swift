@@ -85,6 +85,10 @@ extension RecoveringTool: PlanCarrying where Base: PlanCarrying {
     var plan: PlanState { base.plan }
 }
 
-extension RecoveringTool: ValueCarrying where Base: ValueCarrying {
-    var values: TurnValues { base.values }
+extension RecoveringTool: ToolLoading where Base: ToolLoading {
+    var loader: ToolLoader { base.loader }
+}
+
+extension RecoveringTool: ParksTurn where Base: ParksTurn {
+    var parkedQuestion: String? { base.parkedQuestion }
 }

@@ -21,7 +21,7 @@ private final class TestSite: @unchecked Sendable {
         <button type="button" onclick="alert('boo'); document.getElementById('out').textContent='after alert'">Alert</button>
         <div id="out">nothing yet</div>
         <select id="color" aria-label="Color"><option value="r">Red</option><option value="b">Blue</option></select>
-        <a href="/second?token=SECRET">Second page</a> <a href="/login">Login page</a> <a href="/popup" target="_blank">Popup link</a>
+        <a href="/second?token=SECRET">Second page</a> <a href="/item?id=42">Item page</a> <a href="/login">Login page</a> <a href="/popup" target="_blank">Popup link</a>
         <a href="http://nonexistent.invalid/">Broken</a>
         <form action="/second" method="get"><input name="n"><button type="submit">Send form</button></form>
         </body></html>
@@ -118,7 +118,8 @@ struct RealBrowserTests {
         let page = try await browser.snapshot(fresh: true)
         #expect(page.handoff == nil && !page.cut)
         #expect(page.lines.first == "# Hello Rick" && page.lines.contains("Welcome text."))
-        #expect(page.lines.contains { $0.contains("link \"Second page\" -> ") && !$0.contains("SECRET") && $0.hasSuffix("/second?...") })
+        #expect(page.lines.contains { $0.contains("link \"Second page\" -> ") && !$0.contains("SECRET") && $0.hasSuffix("/second?token=...") })
+        #expect(page.lines.contains { $0.contains("link \"Item page\" -> ") && $0.hasSuffix("/item?id=42") })
         let input = try ref(page.lines, containing: "input:text \"Search\"")
         let go = try ref(page.lines, containing: "button \"Go\"")
 

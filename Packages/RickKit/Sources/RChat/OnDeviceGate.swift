@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-/// Whether a side job (suggestions, spotting, dictation cleanup) may use Apple's on-device model now. It has no say over the model chain the user picked for chat:
+/// Whether a side job (suggestions, spotting, dictation cleanup) may use Apple's on-device model now, when that is the model the person selected. It has no say over which model that is:
 /// it stays closed while the system is short of memory, and after a failure it stays closed for a doubling wait, so a refused model is not asked again every tick.
 public final class OnDeviceGate: Sendable {
     public static let shared = OnDeviceGate(underPressure: { SessionKeeper.shared.isUnderPressure })
@@ -39,4 +39,21 @@ public final class OnDeviceGate: Sendable {
     }
 
     public func succeeded() { state.withLock { $0.failures = 0 } }
+}
+
+/// Where a side job (spotting, memory suggestions, dictation cleanup, meeting summaries) runs: the model the person selected, and nowhere while none is selected.
+/// The app points `use` at it once. A job that gets nil does not run, and nothing else answers in its place.
+public enum SideModel {
+    private static let source = OSAllocatedUnfairLock<@Sendable () async -> LocalBackend?>(initialState: { nil })
+
+    public static func use(_ backend: @escaping @Sendable () async -> LocalBackend?) { source.withLock { $0 = backend } }
+
+    /// The backend a side job may use now, or nil. Apple's on-device model also needs a free session and an open gate; a model elsewhere is asked every time.
+    public static func backend() async -> LocalBackend? {
+        guard let backend = await source.withLock({ $0 })() else { return nil }
+        return backend.provider != nil || AppleSystemModel.status.isAvailable && !FoundationChatModel.isRunning && OnDeviceGate.shared.isOpen ? backend : nil
+    }
+
+    /// Only Apple's on-device model has a gate to close.
+    public static func failed(_ error: Error, on backend: LocalBackend) { if backend.provider == nil { OnDeviceGate.shared.failed(error) } }
 }

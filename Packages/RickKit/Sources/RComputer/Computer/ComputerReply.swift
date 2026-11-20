@@ -44,12 +44,10 @@ enum ComputerReply {
     }
 
     /// An input call: `effect` is a tri-state (`confirmed`, `unverifiable`, `suspected_noop`, `partial`).
-    static func action(_ text: String, effect: String, route: String = "accessibility", delivery: String = "background",
-                       evidence: [String] = [], _ extra: [String: JSONValue] = [:]) -> JSONValue {
+    static func action(_ text: String, effect: String, route: String = "accessibility", evidence: [String] = [], _ extra: [String: JSONValue] = [:]) -> JSONValue {
         var data = extra
         data["effect"] = .string(effect)
         data["route"] = .string(route)
-        data["delivery"] = .object(["mode": .string(delivery)])
         if !evidence.isEmpty { data["evidence"] = .array(evidence.map { .object(["kind": .string($0)]) }) }
         return make(text, data, error: false)
     }

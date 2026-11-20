@@ -5,7 +5,7 @@ import RHome
 
 /// Exit codes of the `rick` command. 130 follows a clean stop after Ctrl-C.
 public enum Exit: Int32, Sendable {
-    case completed = 0, failed = 1, usage = 2, engineDown = 3, denied = 4, needsApproval = 5, budget = 6, stopped = 7, modelUnavailable = 8, timeout = 9
+    case completed = 0, failed = 1, usage = 2, engineDown = 3, denied = 4, needsApproval = 5, budget = 6, stopped = 7, modelUnavailable = 8, timeout = 9, needsUser = 10
     case interrupted = 130
 }
 

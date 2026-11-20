@@ -46,12 +46,12 @@ struct SelfControlCardTests {
     @Test func getShowsARowWhoseControlMatchesTheKindOfTheSetting() async throws {
         let h = Harness(); defer { h.cleanUp() }
         let tool = settings(h, FakeControl(), SelfUndoLog(launch: "t"))
-        for key in ["auto_open_on_answer", "endpoint_ms", "proactive.volume"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
+        for key in ["auto_open_on_answer", "fan_out_limit", "proactive.volume"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
         #expect(cards(h).count == 3)
         let rows = cards(h).map { $0.nodes.first { $0.run != nil } }
         let toggle = try #require(rows[0]), stepper = try #require(rows[1]), pick = try #require(rows[2])
         #expect(toggle.type == .button && toggle.mode == .toggle && toggle.value == 0)
-        #expect(stepper.type == .slider && stepper.mode == .stepper && stepper.min == 500 && stepper.max == 2_000 && stepper.value == Double(RickSettings().endpointMs))
+        #expect(stepper.type == .slider && stepper.mode == .stepper && stepper.min == 1 && stepper.max == 32 && stepper.value == Double(RickSettings().fanOutLimit))
         #expect(pick.type == .choice && pick.mode == .segments && pick.items?.map(\.title) == ["off", "low", "normal", "high"])
         #expect([toggle, stepper, pick].allSatisfy { $0.run == WidgetAction(tool: "settings", args: ["action": "set", "key": .text($0.name ?? "auto_open_on_answer"), "value": "$value"]) || $0.type == .button })
         #expect(cards(h).allSatisfy { $0.isCompact })
@@ -60,7 +60,7 @@ struct SelfControlCardTests {
     @Test func getShowsNoRowForAKeyThePersonAloneMayChangeOrOneWithNoControl() async throws {
         let h = Harness(); defer { h.cleanUp() }
         let tool = settings(h, FakeControl(), SelfUndoLog(launch: "t"))
-        for key in ["app_control", "model_chain", "custom_instructions", "dictation.dictionary"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
+        for key in ["app_control", "model", "custom_instructions", "dictation.dictionary"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
         #expect(cards(h).isEmpty)
     }
 
@@ -68,14 +68,14 @@ struct SelfControlCardTests {
         let h = Harness(); defer { h.cleanUp() }
         let (control, log) = (FakeControl(), SelfUndoLog(launch: "t"))
         let tool = settings(h, control, log)
-        for key in ["auto_open_on_answer", "endpoint_ms", "proactive.volume"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
+        for key in ["auto_open_on_answer", "fan_out_limit", "proactive.volume"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
         try #require(cards(h).count == 3)
         let rows = cards(h).map { WidgetCard(id: "w", tree: $0, fallback: "") }
         let flipped = await tap(h, control, log, try #require(rows[0].run("auto_open_on_answer", value: "1")).action)
-        let nudged = await tap(h, control, log, try #require(rows[1].run("endpoint_ms", value: "1200")).action)
+        let nudged = await tap(h, control, log, try #require(rows[1].run("fan_out_limit", value: "12")).action)
         let picked = await tap(h, control, log, try #require(rows[2].run("proactive.volume", value: "low")).action)
         #expect([flipped, nudged, picked].map(\.step.status) == [.done, .done, .done], "\([flipped, nudged, picked].map(\.step.result))")
-        #expect(control.current.autoOpenOnAnswer && control.current.endpointMs == 1_200 && control.current.proactive.volume.rawValue == "low")
+        #expect(control.current.autoOpenOnAnswer && control.current.fanOutLimit == 12 && control.current.proactive.volume.rawValue == "low")
         #expect(flipped.card?.tree.nodes.contains { $0.action == "undo" } == true)
     }
 
@@ -99,9 +99,9 @@ struct SelfControlCardTests {
     @Test func aModelChainChangeShowsANoticeWithUndoAfterTheConfirm() async throws {
         let h = Harness([.allowOnce]); defer { h.cleanUp() }
         let (control, log) = (FakeControl(), SelfUndoLog(launch: "t"))
-        _ = try await ModelsTool(gate: h.gate, control: control, log: log).call(arguments: .init(action: .add, entry: "anthropic"))
+        _ = try await ModelsTool(gate: h.gate, control: control, log: log).call(arguments: .init(action: .set, entry: "anthropic:claude-sonnet-5-5"))
         let card = try #require(cards(h).first)
-        #expect(card.root.text?.hasPrefix("model_chain:") == true)
+        #expect(card.root.text?.hasPrefix("model:") == true)
         let undo = try undoAction(card)
         #expect(undo.tool == "models")
         #expect(h.presenter.asked.count == 1)
@@ -109,7 +109,7 @@ struct SelfControlCardTests {
 
     @Test func aDeniedChainChangeShowsNoCard() async throws {
         let h = Harness([.deny]); defer { h.cleanUp() }
-        _ = try await ModelsTool(gate: h.gate, control: FakeControl(), log: SelfUndoLog(launch: "t")).call(arguments: .init(action: .add, entry: "anthropic"))
+        _ = try await ModelsTool(gate: h.gate, control: FakeControl(), log: SelfUndoLog(launch: "t")).call(arguments: .init(action: .set, entry: "anthropic:claude-sonnet-5-5"))
         #expect(cards(h).isEmpty)
     }
 
@@ -203,10 +203,10 @@ struct SelfControlCardTests {
         let (control, log) = (FakeControl(), SelfUndoLog(launch: "t"))
         let live = sources(h, control)
         let tool = settings(h, control, log)
-        for key in ["endpoint_ms", "proactive.volume"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
+        for key in ["fan_out_limit", "proactive.volume"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
         let (stepper, pick) = (cards(h)[0], cards(h)[1])
-        control.edit { $0.endpointMs = 1_700; $0.proactive.volume = .high }
-        #expect(await shown(stepper, live).value == 1_700)
+        control.edit { $0.fanOutLimit = 20; $0.proactive.volume = .high }
+        #expect(await shown(stepper, live).value == 20)
         #expect(await shown(pick, live).value == 3, "a pick shows its place in the list")
         #expect(await shown(pick, live).items?.map(\.title) == ["off", "low", "normal", "high"])
     }
@@ -214,7 +214,7 @@ struct SelfControlCardTests {
     @Test func aSettingSourceReadsNothingForAKeyThePersonAloneChangesOrOneThatIsNotASettingOrBeforeTheAppHandsOverItsControl() async throws {
         let h = Harness(); defer { h.cleanUp() }
         let live = sources(h, FakeControl())
-        for key in ["app_control", "model_chain", "no_such_key", "api_key", "auto_open_on_answer.x"] { #expect(await live.read(WidgetSource(.setting, target: key)) == nil, "\(key)") }
+        for key in ["app_control", "model", "no_such_key", "api_key", "auto_open_on_answer.x"] { #expect(await live.read(WidgetSource(.setting, target: key)) == nil, "\(key)") }
         #expect(await live.read(WidgetSource(.setting, target: "auto_open_on_answer"))?.value == 0)
         #expect(await CardSources(h.system, tasks: nil, grant: { _ in .granted }).read(WidgetSource(.setting, target: "auto_open_on_answer")) == nil)
     }

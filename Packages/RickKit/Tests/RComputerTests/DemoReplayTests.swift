@@ -59,7 +59,7 @@ private let tokenA = "s00000001:1", tokenB = "s00000001:2"
 
 @Test func keysAndUnnamedClicksBecomeStepsOrHandoffs() {
     let procedure = DemoProcedure(from: [
-        DemoStep(id: 1, kind: .key(app: "Notes", combo: "⇧⌘S")), DemoStep(id: 2, kind: .key(app: "Notes", combo: "Return")), DemoStep(id: 3, kind: .key(app: "Notes", combo: "⌘`")),
+        DemoStep(id: 1, kind: .key(app: "Notes", combo: "⇧⌘S")), DemoStep(id: 2, kind: .key(app: "Notes", combo: "Return")), DemoStep(id: 3, kind: .key(app: "Notes", combo: "⌘€")),
         DemoStep(id: 4, kind: .click(app: "Notes", role: "button", title: "")), DemoStep(id: 5, kind: .menu(app: "Notes", path: ["File", "Save"])),
     ])
     #expect(procedure.steps[0] == .key(app: "Notes", chord: "shift+cmd+s") && procedure.steps[1] == .key(app: "Notes", chord: "return"))
@@ -86,6 +86,10 @@ private let tokenA = "s00000001:1", tokenB = "s00000001:2"
 
 // MARK: Replay
 
+private func verdict(_ effect: String, _ summary: String) -> String {
+    ActionVerdict.text(effect: effect, route: "accessibility", summary: summary, hint: nil, next: nil, code: effect == "refused" ? "refused" : nil)
+}
+
 /// A stand-in for the computer tool: records every action and answers from a script.
 @MainActor private final class Tool {
     var sent: [ComputerAction] = []
@@ -98,12 +102,12 @@ private let tokenA = "s00000001:1", tokenB = "s00000001:2"
     func run(_ action: ComputerAction) throws -> String {
         sent.append(action)
         try onAct(action)
-        guard let op = action.operation else { return "" }
-        if op == .look { return (["Notes window 1, snapshot s00000001. A token is snapshot:row."] + window).joined(separator: "\n") }
-        return answers[op] ?? "Done: \(op.rawValue). effect=verified route=ax delivery=background verified=true retry=unsafe"
+        let op = action.action
+        if op == .get_window_state { return (["Notes window 1, snapshot s00000001. A token is snapshot:row."] + window).joined(separator: "\n") }
+        return answers[op] ?? verdict("confirmed", "Done: \(op.rawValue)")
     }
 
-    var acts: [ComputerOperation] { sent.compactMap(\.operation).filter { $0 != .look } }
+    var acts: [ComputerOperation] { sent.map(\.action).filter { $0 != .get_window_state } }
 }
 
 private let notes = [SnapshotRow(token: tokenA, role: "AXButton", label: "New Note").line, SnapshotRow(token: tokenB, role: "AXTextField", label: "Title").line]
@@ -112,31 +116,46 @@ private let notes = [SnapshotRow(token: tokenA, role: "AXButton", label: "New No
     try await DemoReplay(run: { try tool.run($0) }).play(DemoProcedure(steps: steps), named: "demo-notes")
 }
 
+@MainActor @Test func aControlNotOnScreenYetIsWaitedForWithAWholeReadEachTime() async throws {
+    let tool = Tool(window: [])
+    var reads = 0
+    tool.onAct = { action in
+        guard action.action == .get_window_state else { return }
+        reads += 1
+        if reads == 3 { tool.window = notes }
+    }
+    var replay = DemoReplay(run: { try tool.run($0) })
+    replay.pause = { _ in }
+    let reply = try await replay.play(DemoProcedure(steps: [.click(app: "Notes", role: "button", title: "New Note")]), named: "demo-notes")
+    #expect(reads == 3 && tool.sent.filter { $0.action == .get_window_state }.allSatisfy { $0.page == 1 }, "\(reply)")
+    #expect(tool.sent.last?.element_token == tokenA, "\(reply)")
+}
+
 @MainActor @Test func everyStepRunsInOrderThroughTheToolWithTheControlFoundByName() async throws {
     let tool = Tool(window: notes)
     let reply = try await replay([.open(app: "Notes"), .click(app: "Notes", role: "button", title: "New Note"), .type(app: "Notes", field: "Title", text: "Groceries"), .key(app: "Notes", chord: "cmd+s")], tool: tool)
-    #expect(tool.acts == [.launch, .click, .type, .key])
-    #expect(tool.sent.first { $0.operation == .click }?.target == tokenA && tool.sent.first { $0.operation == .type }?.target == tokenB)
-    #expect(tool.sent.filter { $0.operation == .click || $0.operation == .type }.allSatisfy { !$0.aimed }, "never aimed by pixels")
-    #expect(tool.sent.first { $0.operation == .type }?.text == "Groceries")
-    #expect(reply.hasPrefix("Done: replayed all 4 steps") && reply.contains("effect=verified"))
+    #expect(tool.acts == [.launch, .click, .type, .hotkey])
+    #expect(tool.sent.first { $0.action == .click }?.element_token == tokenA && tool.sent.first { $0.action == .type }?.element_token == tokenB)
+    #expect(tool.sent.filter { $0.action == .click || $0.action == .type }.allSatisfy { !$0.aimed }, "never aimed by pixels")
+    #expect(tool.sent.first { $0.action == .type }?.text == "Groceries")
+    #expect(reply.contains("Done: replayed all 4 steps") && ActionVerdict.parse(reply)?["effect"] == .string("confirmed"))
 }
 
 @MainActor @Test func aStepThatChangedNothingStopsTheReplayBeforeTheNextStep() async throws {
-    let tool = Tool(window: notes, answers: [.click: "Done: click \"New Note\". effect=suspected_noop route=cgevent delivery=background verified=false retry=unsafe"])
+    let tool = Tool(window: notes, answers: [.click: verdict("suspected_noop", "Done: click \"New Note\"")])
     let reply = try await replay([.click(app: "Notes", role: "button", title: "New Note"), .type(app: "Notes", field: "Title", text: "x"), .key(app: "Notes", chord: "return")], tool: tool)
     #expect(tool.acts == [.click], "nothing after the failed step ran")
-    #expect(reply.hasPrefix("NOT performed") && reply.contains("stopped at step 1 of 3") && reply.contains("Nothing after it ran"))
+    #expect(reply.contains("NOT performed") && reply.contains("stopped at step 1 of 3") && reply.contains("Nothing after it ran"))
 }
 
 @MainActor @Test func aRefusalFromTheToolStopsTheReplay() async throws {
-    let tool = Tool(window: notes, answers: [.menu: "NOT performed: Rick's control of apps is switched off. effect=refused. Next: ask the user."])
+    let tool = Tool(window: notes, answers: [.menu: verdict("refused", "NOT performed: Rick's control of apps is switched off")])
     let reply = try await replay([.open(app: "Notes"), .menu(app: "Notes", path: ["File", "New"]), .key(app: "Notes", chord: "tab")], tool: tool)
     #expect(tool.acts == [.launch, .menu] && reply.contains("stopped at step 2 of 3") && reply.contains("switched off"))
 }
 
-@MainActor @Test func aRefusalBehindALeadLineStillStopsAndTellsTheModelNotToImprovise() async throws {
-    let tool = Tool(window: notes, answers: [.click: "WARNING: the app came to the front.\nNOT performed: The element is outside window 4, so nothing was sent. effect=refused. Next: look again."])
+@MainActor @Test func aRefusalWithAnyWordingStillStopsAndTellsTheModelNotToImprovise() async throws {
+    let tool = Tool(window: notes, answers: [.click: verdict("refused", "NOT performed: The element is outside window 4, so nothing was sent")])
     let reply = try await replay([.click(app: "Notes", role: "button", title: "New Note"), .key(app: "Notes", chord: "return")], tool: tool)
     #expect(tool.acts == [.click] && reply.contains("stopped at step 1 of 2") && reply.contains("outside window 4") && reply.contains("do not improvise"))
     #expect(DemoSkillDrafter.draft(from: []).instructions.contains("do not improvise"))
@@ -161,9 +180,9 @@ private let notes = [SnapshotRow(token: tokenA, role: "AXButton", label: "New No
 }
 
 @MainActor @Test func aLastStepThatCannotBeJudgedIsReportedAsUnconfirmed() async throws {
-    let tool = Tool(window: notes, answers: [.key: "Done: press cmd+s. effect=unverified route=cgevent delivery=background verified=unknown retry=unsafe"])
+    let tool = Tool(window: notes, answers: [.hotkey: verdict("unverifiable", "Done: press cmd+s")])
     let reply = try await replay([.key(app: "Notes", chord: "cmd+s")], tool: tool)
-    #expect(reply.hasPrefix("Done: replayed all 1 steps") && reply.contains("effect=unverified"))
+    #expect(reply.contains("Done: replayed all 1 steps") && ActionVerdict.parse(reply)?["effect"] == .string("unverifiable"))
 }
 
 @MainActor @Test func cancellingStopsBetweenStepsAndNothingMoreRuns() async {
@@ -181,7 +200,7 @@ private let notes = [SnapshotRow(token: tokenA, role: "AXButton", label: "New No
     let task = Task { @MainActor in
         try await replay([.click(app: "Notes", role: "button", title: "New Note")], tool: tool)
     }
-    tool.onAct = { action in if action.operation == .look { task.cancel() } }
+    tool.onAct = { action in if action.action == .get_window_state { task.cancel() } }
     do { _ = try await task.value; Issue.record("a cancelled replay must not finish") } catch { #expect(error is CancellationError) }
     #expect(tool.acts.isEmpty, "the click never ran")
 }
@@ -195,9 +214,9 @@ private let notes = [SnapshotRow(token: tokenA, role: "AXButton", label: "New No
 @MainActor @Test func theReplayOperationReachesTheControlAndIsRefusedForAnUnknownSkill() async throws {
     let control = AppControl(client: UnreachableDriver(), consent: AppConsent(approveAction: { _ in true }, approveSensitive: { _ in true }, controlOn: { true }, sensitiveIDs: { [] }),
                              budget: ComputerBudget(), trace: ToolTrace())
-    let text = try await control.execute(ComputerAction(operation: .replay, target: "nothing-saved"))
-    #expect(text.hasPrefix("NOT performed: No recorded procedure") && text.contains("effect=refused"))
-    #expect(ComputerOperation.replay.isRead == false && ComputerAction(operation: .replay).isObservation == false, "a read-only turn cannot replay")
+    let text = try await control.execute(ComputerAction(action: .replay, text: "nothing-saved"))
+    #expect(text.contains("NOT performed: No recorded procedure") && ActionVerdict.parse(text)?["effect"] == .string("refused"))
+    #expect(ComputerOperation.replay.isRead == false && ComputerAction(action: .replay).isObservation == false, "a read-only turn cannot replay")
 }
 
 private struct UnreachableDriver: DesktopDriverCalling {

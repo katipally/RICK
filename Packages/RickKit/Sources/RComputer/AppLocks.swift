@@ -27,8 +27,8 @@ import Foundation
     var waiting: Int { waiters.count }
     var holding: Int { held.count + (exclusiveHeld ? 1 : 0) }
 
-    func acquire(pid: pid_t) async throws -> Lease { try await wait(.pid(pid)) }
-    func acquireExclusive() async throws -> Lease { try await wait(.exclusive) }
+    func acquire(pid: pid_t) async throws -> Lease { try await ComputerPhase.measure("computer.lock") { try await wait(.pid(pid)) } }
+    func acquireExclusive() async throws -> Lease { try await ComputerPhase.measure("computer.lock", "exclusive") { try await wait(.exclusive) } }
 
     private func wait(_ kind: Kind) async throws -> Lease {
         try Task.checkCancellation()

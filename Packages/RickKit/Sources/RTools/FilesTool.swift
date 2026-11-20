@@ -1,14 +1,17 @@
 import Foundation
 import FoundationModels
 import RChat
+import os
 
-@Generable public enum FileAction: String, Sendable { case search, list, read, write, move, trash, reveal }
+@Generable public enum FileAction: String, Sendable { case search, list, read, write, patch, move, trash, reveal }
 
 @Generable public struct FilesArguments: Sendable {
     public var action: FileAction
     @Guide(description: "File or folder. ~ and relative paths start at home. search: optional folder to search in") public var path: String?
     @Guide(description: "move: destination") public var dest: String?
     @Guide(description: "write: full file text") public var text: String?
+    @Guide(description: "patch: the text to replace, copied from a read; it must match one place") public var old_text: String?
+    @Guide(description: "patch: the replacement text") public var new_text: String?
     @Guide(description: "search: file name words, e.g. resume pdf") public var query: String?
     @Guide(description: "Page offset from a more-available hint") public var offset: Int?
 }
@@ -23,6 +26,8 @@ struct FilePaths: Sendable {
     var extraWritable: [URL] = [URL(fileURLWithPath: "/private/tmp"), URL(fileURLWithPath: "/Volumes")]
     /// The user's latest message. A folder or file whose path is written in it is part of the workspace for this turn.
     var userWords = ""
+    /// Folders inside `protected` that a read may still reach, such as where a large tool result is saved.
+    var readable: [URL] = []
     var workFolder: URL { home.appending(path: "Rick") }
     static let secretFolders = [".ssh", ".gnupg", ".aws", ".netrc", ".npmrc", ".docker", ".kube", ".config/gh", ".config/gcloud", "Library/Keychains", "Library/Safari", "Library/Cookies", ".rick/browser"]
         + ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Dev", "Google/Chrome Canary", "Chromium", "Microsoft Edge", "BraveSoftware", "Arc", "Vivaldi", "com.operasoftware.Opera", "Opera Software", "Firefox"].map { "Library/Application Support/" + $0 }
@@ -53,7 +58,7 @@ struct FilePaths: Sendable {
     func inAgentFolder(_ url: URL) -> Bool { agentFolder.map { Self.canonical(url).path != Self.canonical($0).path && inside(url, $0) } ?? false }
 
     func checkReadable(_ url: URL) throws {
-        if isSecret(url) || isProtected(url) { throw ChatError.invalidRequest("Rick does not read credential folders or its own settings.") }
+        if isSecret(url) || isProtected(url) && !readable.contains(where: { inside(url, $0) }) { throw ChatError.invalidRequest("Rick does not read credential folders or its own settings.") }
     }
 
     /// Shell startup files, launch agents and other dotfiles can run code later, so changing them is a system change.
@@ -114,7 +119,7 @@ struct FilePaths: Sendable {
 
 public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "files"
-    public let description = "Find, read and manage files; use it, not shell, for file work. write, move and trash run without a card. Trash never deletes."
+    public let description = "Find, read and manage files; use it, not shell, for file work. patch for small edits to a file you read, write for new or whole files. write, patch, move and trash run without a card. Trash never deletes."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
@@ -128,6 +133,10 @@ public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
     /// The words of a PDF, Office or rich text file; tests swap in the in-process reader, since the helper is only in the app.
     var extract: @Sendable (URL) async throws -> ExtractedText = { try await ContentExtractor.extract($0, limit: ContentExtractor.documentLimit) }
     static let writeLimit = 200_000
+    static let patchLimit = 2_000_000
+    private struct Stamp: Equatable { var size: Int; var modified: Date }
+    /// What `read` saw of each file, so a patch can refuse a file that changed since. Rick's own writes and patches refresh it.
+    private let stamps = OSAllocatedUnfairLock(initialState: [String: Stamp]())
 
     public func call(arguments a: FilesArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, a.path ?? a.query ?? "", ask: { try approval(a) }, scope: { scope(a) }) {
@@ -143,7 +152,16 @@ public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
                 try await gate.journal(name, (replaced ? "Overwrite " : "Create ") + url.path, .restoreFile(path: url.path, backup: replaced), backup: replaced ? url : nil)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data(text.utf8).write(to: url, options: .atomic)
+                remember(url)
                 return "Wrote \(text.utf8.count) bytes to \(url.path)"
+            case .patch:
+                let url = try paths.resolve(a.path)
+                try paths.checkChangeable(url)
+                let text = try patched(url, a)
+                try await gate.journal(name, "Patch " + url.path, .restoreFile(path: url.path, backup: true), backup: url)
+                try Data(text.utf8).write(to: url, options: .atomic)
+                remember(url)
+                return "Patched \(url.path)"
             case .move:
                 let (source, target) = try moveTargets(a)
                 try await gate.journal(name, "Move \(source.path) to \(target.path)", .moveBack(from: source.path, to: target.path))
@@ -178,7 +196,7 @@ public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
         guard let url = try? paths.resolve(a.path ?? "~") else { return nil }
         switch a.action {
         case .search, .list: return url.path
-        case .read, .write, .trash, .reveal: return url.deletingLastPathComponent().path
+        case .read, .write, .patch, .trash, .reveal: return url.deletingLastPathComponent().path
         case .move:
             guard let (source, target) = try? moveTargets(a) else { return nil }
             let ends = [source, target].map { $0.deletingLastPathComponent().pathComponents }
@@ -192,12 +210,18 @@ public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
         case .search, .list, .read, .reveal:
             guard gate.askReads, !paths.inWorkspace((try? paths.resolve(a.path ?? "~")) ?? paths.home) else { return nil }
             return Ask("Read files outside your workspace: \(a.action.rawValue) \(a.path ?? a.query ?? "your home folder")", .read)
-        case .write:
+        case .write, .patch:
             let url = try paths.resolve(a.path)
             try paths.checkChangeable(url)
-            let text = try writable(a)
             let existing = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
-            let summary = "Write \(text.count) characters to \(url.path)" + (existing.map { " (replaces existing \($0) bytes)" } ?? " (new file)") + "\n\n" + Page.clip(text, 300)
+            let summary: String
+            if a.action == .patch {
+                _ = try patched(url, a)
+                summary = "Patch \(url.path): replace \(a.old_text?.count ?? 0) characters with \(a.new_text?.count ?? 0)\n\n" + Page.clip(a.new_text ?? "", 300)
+            } else {
+                let text = try writable(a)
+                summary = "Write \(text.count) characters to \(url.path)" + (existing.map { " (replaces existing \($0) bytes)" } ?? " (new file)") + "\n\n" + Page.clip(text, 300)
+            }
             let kind = paths.changeClass(url)
             // Overwriting is only a reversible write while the journal can keep the old bytes.
             guard let existing, kind.risk == .reversibleWrite, gate.undo.map({ existing > $0.maxFileBytes }) ?? true else { return Ask(summary, kind.risk, workspace: kind.workspace) }
@@ -218,6 +242,46 @@ public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
         guard let text = a.text else { throw ChatError.invalidRequest("Provide text.") }
         guard text.utf8.count <= Self.writeLimit else { throw ChatError.invalidRequest("Text is over \(Self.writeLimit / 1000) KB. Write it in parts.") }
         return text
+    }
+
+    /// The whole file with `old_text` replaced by `new_text`. `old_text` must sit in exactly one place: exact first, else ignoring how runs of spaces, tabs and line endings differ. O(file size).
+    private func patched(_ url: URL, _ a: FilesArguments) throws -> String {
+        guard let old = a.old_text, !old.isEmpty else { throw ChatError.invalidRequest("Provide old_text.") }
+        guard let new = a.new_text else { throw ChatError.invalidRequest("Provide new_text.") }
+        guard new.utf8.count <= Self.writeLimit else { throw ChatError.invalidRequest("new_text is over \(Self.writeLimit / 1000) KB. Patch in parts.") }
+        guard FileManager.default.fileExists(atPath: url.path) else { throw ChatError.invalidRequest("Not found: \(url.path). Use write to create a file.") }
+        if let seen = stamps.withLock({ $0[url.path] }), seen != stamp(url) { throw ChatError.invalidRequest("\(url.lastPathComponent) changed since you read it. Read it again, then patch.") }
+        guard let data = try? Data(contentsOf: url), data.count <= Self.patchLimit, let text = String(data: data, encoding: .utf8) else {
+            throw ChatError.invalidRequest("Only UTF-8 text files up to \(Self.patchLimit / 1_000_000) MB can be patched.")
+        }
+        let whole = text as NSString
+        var spans: [NSRange] = [], from = 0, insert = new
+        while spans.count < 2, from < whole.length {
+            let hit = whole.range(of: old, options: .literal, range: NSRange(location: from, length: whole.length - from))
+            guard hit.location != NSNotFound else { break }
+            spans.append(hit); from = hit.location + 1
+        }
+        if spans.isEmpty {
+            let words = old.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
+            if !words.isEmpty, let loose = try? NSRegularExpression(pattern: words.joined(separator: #"\s+"#)) {
+                spans = loose.matches(in: text, range: NSRange(location: 0, length: whole.length)).map(\.range)
+                insert = new.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard spans.count == 1 else {
+            throw ChatError.invalidRequest(spans.isEmpty ? "old_text was not found; nothing changed. Read the file and copy the text exactly." : "old_text matches more than one place; nothing changed. Include more surrounding lines so it matches one.")
+        }
+        return whole.replacingCharacters(in: spans[0], with: insert)
+    }
+
+    private func stamp(_ url: URL) -> Stamp? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return Stamp(size: attributes[.size] as? Int ?? 0, modified: attributes[.modificationDate] as? Date ?? .distantPast)
+    }
+
+    private func remember(_ url: URL) {
+        let now = stamp(url)
+        stamps.withLock { $0[url.path] = now }
     }
 
     private func moveTargets(_ a: FilesArguments) throws -> (URL, URL) {
@@ -275,6 +339,7 @@ public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
         while text == nil, trim < 3, !window.isEmpty { window = window.dropLast(); trim += 1; text = String(data: window, encoding: .utf8) }
         guard let text else { throw ChatError.invalidRequest("Not UTF-8 text (\(Self.size(total))).") }
         let end = start + window.count
+        remember(url)
         let header = "\(url.path) bytes \(start)-\(end) of \(total)\n"
         return header + text + (end < total ? "\n[more available: \(total - end) bytes left. Call again with offset=\(end)]" : "")
     }

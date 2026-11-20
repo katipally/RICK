@@ -58,7 +58,7 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
     }
 
     /// The skill list for the system prompt. It depends only on the skills and the window, never on the turn, so the cached prefix holds.
-    /// Built-ins first, then installed skills, each sorted by name, so an import cannot crowd a built-in out; entries that do not fit in `min(2400, contextTokens / 10)` characters (about 24 full lines, or a tenth of a small window) are left to find_tools.
+    /// Built-ins first, then installed skills, each sorted by name, so an import cannot crowd a built-in out; entries that do not fit in `min(2400, contextTokens / 10)` characters (about 24 full lines, or a tenth of a small window) are left to `find`.
     /// `describing` false lists names only, for a window too small to spend a line on each skill. O(n log n) for the sort, O(n) to build.
     public static func index(of skills: [RickSkill], contextTokens: Int, describing: Bool) -> String {
         let budget = min(2_400, contextTokens / 10)
@@ -70,7 +70,7 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
         }
         guard !entries.isEmpty else { return "" }
         let head = "Skills: call read_skill(name) before doing work one covers.\n"
-        let more = entries.count < skills.count ? "\n+\(skills.count - entries.count) more skills; find_tools lists them." : ""
+        let more = entries.count < skills.count ? "\n+\(skills.count - entries.count) more skills; find lists them." : ""
         return head + entries.joined(separator: describing ? "\n" : ", ") + more
     }
 
@@ -208,7 +208,7 @@ public actor SkillLibrary {
         return try safeRead(root: root, relativePath: relativePath)
     }
 
-    private func safeRead(root: URL, relativePath: String) throws -> String {
+    func safeRead(root: URL, relativePath: String) throws -> String {
         guard !relativePath.hasPrefix("/"), !relativePath.split(separator: "/").contains("..") else {
             throw ChatError.invalidRequest("Skill references must stay inside their skill folder.")
         }
@@ -268,9 +268,10 @@ public struct SkillReadTool: Tool, SchemaVariant, ReadOnlyCall {
         return try await trace.run(name, "\(arguments.name)/\(path)", summary: { "\($0.count) characters" }) {
             guard enabled.contains(arguments.name) else { throw ChatError.invalidRequest("This skill is disabled or unavailable.") }
             let text = try await library.read(name: arguments.name, relativePath: path)
+            await library.markRead(arguments.name)
             guard path == "SKILL.md", let registry, let needed = dependencies[arguments.name], !needed.isEmpty else { return text }
             let plan = await registry.prepare(needed)
-            return text + "\n\nThis skill uses MCP servers \(needed.map(\.server).joined(separator: ", ")). Find their tools with find_mcp_tools."
+            return text + "\n\nThis skill uses MCP servers \(needed.map(\.server).joined(separator: ", ")). Search for their tools; find connects a server."
                 + (plan.unavailableLine.map { "\n" + $0 } ?? "")
         }
     }

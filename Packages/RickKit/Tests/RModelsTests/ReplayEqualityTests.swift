@@ -54,13 +54,13 @@ private func bytes(_ value: Any) throws -> Data { try JSONSerialization.data(wit
 private struct Conversation {
     let seen: Seen
     let chat: FoundationChatModel
-    init(script: [[String]]) {
+    init(script: [[String]], tools: [any Tool] = [ReplayProbe()]) {
         let key = freshKey(), seen = Seen()
         self.seen = seen
         let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: script[min(seen.count - 1, script.count - 1)]) }
         var backend = LocalBackend(model: claudeModel(session, key: key, ttl: .hour), contextSize: 200_000, tokenCount: { _, _ in 0 })
         backend.provider = "Anthropic"
-        chat = FoundationChatModel(backend: backend, tools: [ReplayProbe()], trace: ToolTrace())
+        chat = FoundationChatModel(backend: backend, tools: tools, trace: ToolTrace())
     }
 
     func run(_ messages: [NeutralMessage], context: String) async -> Reply {
@@ -79,8 +79,8 @@ private struct Conversation {
 }
 
 private let firstWords = "Look up a and b"
-private let firstContext = "It is Sunday 10:00.\nThe screen shows Mail."
-private let secondContext = "It is Sunday 10:05."
+private let firstContext = "Now: Sunday 10:00.\nFront app now: Mail."
+private let secondContext = "Now: Sunday 10:05."
 
 private func twoTurns() async throws -> Conversation {
     let conversation = Conversation(script: [
@@ -93,6 +93,16 @@ private func twoTurns() async throws -> Conversation {
     first.context = firstContext
     _ = await conversation.run([first, try Conversation.saved(reply), .user("Thanks, now c")], context: secondContext)
     return conversation
+}
+
+private let screenshot = ImageSource(mediaType: "image/png", base64Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+
+/// A tool whose result is a window state with a screenshot, which is what the computer tool answers.
+private final class ShotProbe: Tool, @unchecked Sendable {
+    typealias Arguments = ReplayQuery
+    let name = "probe"
+    let description = "Looks at a window."
+    func call(arguments: ReplayQuery) async throws -> PictureResult { PictureResult("window state", images: [screenshot]) }
 }
 
 @Suite(.serialized) struct ReplayEqualityTests {
@@ -132,5 +142,27 @@ private func twoTurns() async throws -> Conversation {
         let requests = conversation.seen.requests, live = try #require(requests[1].body["messages"] as? [[String: Any]]), next = try #require(body["messages"] as? [[String: Any]])
         #expect(try bytes(next[live.count - 1]) == bytes(live[live.count - 1]), "The 1h mark sits on the block the previous request ended on, which is already cached; a mark on the reply after it is a miss that discards the earlier hits")
         #expect(marks.map(\.ttl) == ["1h", "1h", "1h", nil], "A longer lifetime always comes before a shorter one")
+    }
+
+    @Test func aToolResultWithAScreenshotIsReplayedAsTheSameBlocksItWasSentLive() async throws {
+        let conversation = Conversation(script: [
+            claudeRound(thinking: "Look.", signature: "SIG1", calls: [("toolu_01A", "probe", #"{"query":"a"}"#)]),
+            claudeRound(thinking: "Now answer.", signature: "SIG2", text: "It is open."),
+            claudeRound(thinking: "Next.", signature: "SIG3", text: "Second answer."),
+        ], tools: [ShotProbe()])
+        var first = NeutralMessage.user("Look at the window")
+        let reply = await conversation.run([first], context: firstContext)
+        first.context = firstContext
+        let replay = try #require(reply.replay)
+        #expect(replay.pictures == [screenshot], "The record keeps the screenshot, not a note about it")
+        _ = await conversation.run([first, try Conversation.saved(reply), .user("Thanks")], context: secondContext)
+
+        let requests = conversation.seen.requests
+        try #require(requests.count == 3)
+        let live = try #require(requests[1].body["messages"] as? [[String: Any]]), next = try #require(requests[2].body["messages"] as? [[String: Any]])
+        #expect(try bytes(Array(next.prefix(live.count))) == bytes(live), "The replay sends the screenshot block it sent the first time")
+        let result = try #require((next[2]["content"] as? [[String: Any]])?.first), blocks = try #require(result["content"] as? [[String: Any]])
+        #expect(blocks.map { $0["type"] as? String } == ["text", "image"])
+        #expect((blocks[1]["source"] as? [String: Any])?["media_type"] as? String != nil)
     }
 }

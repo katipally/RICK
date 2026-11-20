@@ -5,8 +5,8 @@ import RModels
 import XCTest
 
 final class OnboardingPolicyTests: XCTestCase {
-    private func shows(_ settings: RickSettings = RickSettings(), hasKey: Bool = false, hasSessions: Bool = false) -> Bool {
-        OnboardingPolicy.shouldShow(settings: settings, hasKey: hasKey, hasSessions: hasSessions)
+    private func shows(_ settings: RickSettings = RickSettings()) -> Bool {
+        OnboardingPolicy.shouldShow(settings: settings)
     }
 
     func testFreshInstallShowsSetup() {
@@ -19,34 +19,22 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertFalse(shows(settings))
     }
 
-    func testSavedChatsMeanTheyAlreadyUseRick() {
-        XCTAssertFalse(shows(hasSessions: true))
+    func testAnySelectedModelSkipsSetupAndAKeyOrConsentAloneDoesNot() {
+        for model in ["apple", "pcc", "anthropic:claude-sonnet-5-5"] {
+            var settings = RickSettings()
+            settings.model = model
+            XCTAssertFalse(shows(settings), model)
+        }
+        var consented = RickSettings()
+        consented.cloudConsent = ["anthropic", ConsentLedger.privateCloudKey]
+        XCTAssertTrue(shows(consented), "agreeing to a provider is not choosing a model")
     }
 
-    func testAProviderSkipsSetupWhateverWayItWasConfigured() {
-        XCTAssertFalse(shows(hasKey: true), "a key in the Keychain")
-        for route in ["auto", "pcc", "anthropic"] {
-            var settings = RickSettings()
-            settings.modelChain = [route]
-            XCTAssertFalse(shows(settings), route)
-        }
-        for agreed in ["anthropic", ConsentLedger.privateCloudKey] {
-            var settings = RickSettings()
-            settings.cloudConsent = [agreed]
-            XCTAssertFalse(shows(settings), agreed)
-        }
-    }
-
-    func testAnyNonLocalLineInTheChainCountsAsAProvider() {
+    func testClosingSetupWithNoModelDoesNotBringItBackAndLeavesTheModelNil() {
         var settings = RickSettings()
-        settings.modelChain = ["local", "openai:gpt-5.6-sol"]
+        settings.onboardingCompleted = true
         XCTAssertFalse(shows(settings))
-    }
-
-    func testTheLocalRouteAloneIsStillAFreshInstall() {
-        var settings = RickSettings()
-        settings.modelChain = ["local"]
-        XCTAssertTrue(shows(settings))
+        XCTAssertNil(settings.model)
     }
 
     func testCompletionSurvivesTheSettingsFile() throws {
@@ -63,6 +51,6 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertEqual(Set(rows.map(\.title)).count, rows.count)
         XCTAssertEqual(Set(rows.map(\.settings)).count, rows.count)
         XCTAssertTrue(rows.allSatisfy { $0.settings.scheme == "x-apple.systempreferences" })
-        XCTAssertFalse(SystemAccess.automation.canPrompt, "Automation is asked only when Rick first sends")
+        XCTAssertTrue(SystemAccess.computerUse.promptShowsOnce, "Computer use is Accessibility and Screen Recording, whose prompts show once")
     }
 }

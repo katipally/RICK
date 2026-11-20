@@ -310,7 +310,7 @@ struct Elapsed: View {
 enum InboxText {
     static var resumeBlocked: String { String(localized: "Resuming a chat task needs the chat to be idle. Wait for Rick to finish its reply.") }
 
-    /// A tool's id as a person reads it: "call_mcp_tool" is "Call mcp tool", "mcp" is "MCP".
+    /// A tool's id as a person reads it: "read_skill" is "Read skill", "mcp" is "MCP".
     static func toolTitle(_ id: String) -> String {
         if id == "mcp" { return "MCP" }
         let words = id.split(separator: "_").joined(separator: " ")

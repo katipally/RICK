@@ -1,4 +1,5 @@
 import Foundation
+import RTools
 
 /// What a generated app CLI is: a typed command map. Nothing in it is ever executed as code; each command names one vetted channel.
 public struct AppMap: Codable, Sendable, Equatable {
@@ -153,7 +154,7 @@ public enum AppRoute: String, Codable, Sendable { case appleScript, urlScheme, c
 
 public enum AppsError: Error, LocalizedError, Equatable {
     case notInstalled(String), disabled(String), invalidArgument(String), refused([String])
-    case automationDenied(String), timedOut(String), failed(String), noValidCommands([String])
+    case automationNotGranted(String), timedOut(String), failed(String), noValidCommands([String])
     case badModelReply(String), invalidMap(String), notFound(String), ambiguous(String, [String])
 
     public var errorDescription: String? {
@@ -162,7 +163,7 @@ public enum AppsError: Error, LocalizedError, Equatable {
         case .disabled(let name): "Command \(name) is turned off."
         case .invalidArgument(let detail): detail
         case .refused(let problems): "Refused: " + problems.joined(separator: "; ")
-        case .automationDenied(let app): "Rick is not allowed to control \(app). Allow Rick in System Settings > Privacy & Security > Automation for \(app), then try again."
+        case .automationNotGranted(let app): AutomationConsent.notGrantedHint(app)
         case .timedOut(let app): "\(app) did not answer in time."
         case .failed(let detail): detail
         case .noValidCommands(let issues): "No valid commands were left. " + issues.prefix(8).joined(separator: "; ")

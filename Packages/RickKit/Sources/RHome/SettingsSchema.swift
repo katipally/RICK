@@ -65,7 +65,7 @@ public struct SettingSpec: Sendable, Equatable {
     }
 
     /// How a write reaches the running app. `plain` is a file write followed by the hook every settings change runs; the others go through the setter that checks or applies more.
-    public enum Route: Sendable, Equatable { case plain, voice, dictation, modelChain, cloudModels }
+    public enum Route: Sendable, Equatable { case plain, voice, dictation, model }
 
     /// The snake_case path as `settings.json` spells it, `proactive.quiet_hours` for a nested one.
     public let key: String
@@ -174,15 +174,13 @@ public enum SettingsSchema {
         SettingSpec("approval_mode", .choice(["askOnce", "auto"]), "Whether approvals are asked or skipped.", gate: .locked),
         SettingSpec("voice_enabled", .bool, "Hold-to-talk voice.", route: .voice),
         SettingSpec("voice_key", .text(maxLength: 16), "Push-to-talk key: option, rightOption, control or fn.", route: .voice),
+        SettingSpec("voice_tap_to_type", .bool, "A tap of the talk key opens the notch to type."),
         SettingSpec("auto_open_on_answer", .bool, "A closed notch opens itself when an answer or approval needs to be seen."),
         SettingSpec("browser_use_real_profile", .bool, "The chat browser may start from a copy of your browser logins.", gate: .confirmOn),
         SettingSpec("browser_consent", .list(maxCount: 20), "Browsers whose logins may be copied.", gate: .locked),
         SettingSpec("browser_extension", .list(maxCount: 20), "Browsers Rick may drive through its extension.", gate: .locked),
-        SettingSpec("model_chain", .list(maxCount: 20), "Where replies are generated, in order.", gate: .tool("models"), route: .modelChain),
+        SettingSpec("model", .text(maxLength: 200), "The one model Rick answers with: apple, pcc or provider:model.", gate: .tool("models"), route: .model),
         SettingSpec("cloud_consent", .list(maxCount: 20), "Providers allowed to receive your data.", gate: .locked),
-        SettingSpec("cloud_models", .map, "Model id per cloud provider.", gate: .tool("models"), route: .cloudModels),
-        SettingSpec("aux_models", .map, "Where side jobs run, by slot.", gate: .tool("models")),
-        SettingSpec("crew_models", .map, "Where each crew helper role runs.", gate: .locked),
         SettingSpec("fan_out_limit", .int(1...32), "Most background tasks and crew helpers working at once."),
         SettingSpec("long_job_minutes", .int(1...1_440), "Wall time a long job may use, in minutes."),
         SettingSpec("cloud_base_urls", .map, "Server address per cloud provider.", gate: .locked),
@@ -194,14 +192,9 @@ public enum SettingsSchema {
         SettingSpec("cancel_window", .bool, "Rick waits a few seconds, with a Cancel, before an allowed outward action.", gate: .confirm),
         SettingSpec("front_context", .bool, "Chat turns carry the front app, window and selected text.", gate: .confirmOn),
         SettingSpec("search_inside_files", .bool, "File search also finds words inside documents."),
-        SettingSpec("hands_free_enabled", .bool, "Start listening with a tap of the push-to-talk key."),
-        SettingSpec("hands_free_trigger", .choice(["tap"]), "How hands-free starts."),
-        SettingSpec("endpoint_ms", .int(500...2_000), "Silence that ends a spoken message, in milliseconds."),
-        SettingSpec("conversation_window_seconds", .int(3...15), "How long Rick waits for you to start talking after opening the microphone."),
         SettingSpec("spoken_progress", .bool, "Rick says what a long task is doing."),
         SettingSpec("speak_task_results", .bool, "A finished background task's result is read aloud."),
         SettingSpec("notify_task_updates", .bool, "A task that ends, fails or needs you posts a notification."),
-        SettingSpec("barge_in_enabled", .bool, "Speaking over Rick cuts it off."),
         SettingSpec("cursor_companion", .bool, "A small companion follows the cursor while Rick works."),
         SettingSpec("speak_proactive", .bool, "A suggestion Rick shows on its own is also read aloud."),
         SettingSpec("onboarding_completed", .bool, "First-run setup is done.", gate: .locked),
@@ -228,6 +221,7 @@ public enum SettingsSchema {
         SettingSpec("sources.enabled", .list(maxCount: 20), "Personal sources that are on.", gate: .tool("connections")),
         SettingSpec("sources.graph", .bool, "Link up people, places and topics from the sources that are on.", gate: .confirmOn),
         SettingSpec("sources.habits", .bool, "Offer a routine when an app opens at the same time most weekdays.", gate: .confirmOn),
+        SettingSpec("sources.writing_style", .bool, "Learn how you write from your sent Messages and Mail, for drafts.", gate: .confirmOn),
         SettingSpec("sources.retention_days", .int(7...730), "Source rows not seen for this many days are dropped.", gate: .confirm),
         SettingSpec("sources.cloud", .map, "What a model off this Mac may read, per source.", gate: .locked),
         SettingSpec("dictation.enabled", .bool, "System-wide dictation with a held key.", gate: .confirmOn, route: .dictation),

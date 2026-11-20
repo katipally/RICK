@@ -33,5 +33,25 @@ import Testing
     try budget.spend(); try budget.spend()
     #expect(budget.exhausted)
     #expect(throws: ChatError.self) { try budget.spend() }
-    #expect(ComputerBudget(calls: 10, time: .zero).exhausted)
+}
+
+@Test @MainActor func theComputerClockStartsAtTheFirstSpendAndTheBudgetFitsInsideTheTurn() throws {
+    let idle = ComputerBudget(calls: 10, time: .zero)
+    #expect(!idle.exhausted && !idle.expired, "time before the first computer call is not charged")
+    try idle.spend()
+    #expect(idle.expired && idle.exhausted)
+    #expect(throws: ChatError.self) { try idle.spend() }
+    #expect(ComputerBudget.callLimit == 150 && ComputerBudget.timeLimit == .seconds(30 * 60))
+    var turn = TurnBudget.standard
+    turn.lengthen()
+    #expect(ComputerBudget.timeLimit < turn.wallClock && ComputerBudget.callLimit * 2 <= turn.toolCalls && ComputerBudget.callLimit * 2 <= turn.rounds)
+    #expect(WorkerRole.mac.budget.toolCalls < ComputerBudget.callLimit && WorkerRole.mac.budget.wallClock < ComputerBudget.timeLimit)
+}
+
+@Test @MainActor func anExhaustedBudgetTellsTheModelToReportWhatIsDoneVerifiedAndLeft() throws {
+    let budget = ComputerBudget(calls: 1)
+    try budget.spend()
+    do { try budget.spend(); Issue.record("The second call must be refused") } catch {
+        #expect(error.localizedDescription.contains("1 calls") && error.localizedDescription.contains("Report what is done, what you verified and what is left"))
+    }
 }

@@ -240,7 +240,7 @@ private extension Duration {
     let accent = TypedKey.resolve("é", keymap: USLayout.keymap)
     #expect(accent.code == 0 && accent.text == "é" && !accent.shift && !accent.isLetter)
     #expect(TypedKey.resolve("\n", keymap: USLayout.keymap).code == 36 && TypedKey.resolve("\r\n", keymap: nil).code == 36 && TypedKey.resolve("\t", keymap: nil).code == 48)
-    #expect(TypedKey.resolve("a", keymap: nil).text == "a", "per-process delivery sends text")
+    #expect(TypedKey.resolve("a", keymap: nil).text == "a", "burst typing sends text")
 }
 
 @Test func theSystemLayoutBuildsAKeymapWithoutPostingAnything() async throws {

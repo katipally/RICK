@@ -25,13 +25,11 @@ final class FileControl: SelfControlling, @unchecked Sendable {
         }
     }
     let links = OSAllocatedUnfairLock(initialState: [Connection]())
-    func providers() async -> [ModelProviderInfo] { [ModelProviderInfo(name: "anthropic", configured: true, consented: true, model: "claude-sonnet-5-5")] }
+    func providers() async -> [ModelProviderInfo] { [ModelProviderInfo(name: "anthropic", configured: true, consented: true)] }
     func canonical(_ field: ModelField, _ text: String) -> String? {
         let provider = String(text.prefix { $0 != ":" })
         return switch field {
-        case .chainEntry: ["local", "pcc", "auto"].contains(text) || provider == "anthropic" ? text : nil
-        case .auxSlot: ["fast", "vision", "voice"].contains(text) ? text : nil
-        case .auxChoice: ["same", "local", "pcc"].contains(text) || provider == "anthropic" ? text : nil
+        case .selection: ["apple", "pcc"].contains(text) || provider == "anthropic" ? text : nil
         case .effort: ["default", "off", "low", "medium", "high"].contains(text) ? text : nil
         case .provider: provider == "anthropic" ? text : nil
         }

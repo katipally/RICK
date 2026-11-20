@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import run
+sys.path.insert(0, str(run.HERE / "fixtures"))
 
 FAKE = textwrap.dedent('''\
     #!%s
@@ -31,6 +32,10 @@ FAKE = textwrap.dedent('''\
         if "--allow" in args and os.environ.get("FAKE_NO_SCRIPTS"):
             sys.stderr.write("A script cannot allow an approval. Turn on Allow scripts to answer approvals in Rick's Settings.\\n"); sys.exit(2)
         open(log, "a").write(args[1] + " " + ("allow" if "--allow" in args else "deny") + "\\n"); sys.exit(0)
+    if args[0] == "approvals":
+        if os.environ.get("FAKE_APPROVALS_FAIL"):
+            sys.stderr.write("socket gone\\n"); sys.exit(1)
+        print("[]"); sys.exit(0)
     if args[0] == "audit":
         print(open(os.environ["FAKE_AUDIT"]).read() if os.path.exists(os.environ["FAKE_AUDIT"]) else "[]"); sys.exit(0)
     if os.environ.get("FAKE_DESKTOP_STATE"):
@@ -63,6 +68,8 @@ FAKE = textwrap.dedent('''\
             emit("approvalResolved", {"id": "A1", "decision": "deny" if answered == "deny" else "allowOnce", "by": "cli"})
         if word == "route":
             emit("notice", {"text": "Not using anthropic (waiting for your OK). Answering with local instead."})
+        if word == "answered":
+            emit("answered", {"model": os.environ.get("FAKE_MODEL", "claude-haiku-5-5"), "provider": "anthropic"})
         if word == "limit":
             emit("turnStats", {"rounds": 4, "limit": "toolCalls"})
         else:
@@ -92,6 +99,7 @@ FAKE = textwrap.dedent('''\
             emit("turnEnded", {"status": "failed", "outcome": "modelUnavailable"})
         else:
             if word != "huge": emit("textSnapshot", {"text": "reply to " + prompt})
+            if word == "claims": emit("outcome", {"kind": "done"})
             emit("turnEnded", {"status": "completed", "outcome": "completed"})
 ''' % sys.executable)
 
@@ -173,11 +181,12 @@ class RunnerTests(unittest.TestCase):
     def calls(self):
         return [call[0] for call in json.loads(self.ek.read_text())["calls"]]
 
-    def go(self, tasks, *extra, runs="2"):
+    def go(self, tasks, *extra, runs="2", models="settings"):
         self.tasks.write_text(json.dumps(tasks))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = run.main(["--rick", str(self.fake), "--tasks", str(self.tasks), "--out", str(self.out), "--runs", runs, *extra])
+            code = run.main(["--rick", str(self.fake), "--tasks", str(self.tasks), "--out", str(self.out), *(["--runs", runs] if runs else []),
+                             *(["--models", models] if models and "--model" not in extra else []), *extra])
         return code, out.getvalue(), err.getvalue()
 
     def records(self):
@@ -338,13 +347,22 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("A1 deny", self.log.read_text())
 
     def test_effects_come_from_the_audit_log_for_this_run_only(self):
-        def row(task_id, decision, by="cli", phase="decided"):
-            return {"seq": 1, "entry": {"taskID": task_id, "phase": phase, "decision": decision, "decidedBy": by, "tool": "files", "action": "move", "risk": "reversibleWrite"}}
+        def row(task_id, decision, by="cli", phase="decided", tool="files", action="move", risk="reversibleWrite"):
+            return {"seq": 1, "entry": {"taskID": task_id, "phase": phase, "decision": decision, "decidedBy": by, "tool": tool, "action": action, "risk": risk}}
         self.audit.write_text(json.dumps([row("T1", "allowed"), row("T1", "denied"), row("T1", "allowed", phase="finished"), row("T2", "allowed"), row("T1", "allowed", by="policy"),
                                           {"seq": 2, "entry": {"phase": "decided", "decision": "allowed"}}]))
         self.go([task("move", "hello")], runs="1")
         self.assertEqual(self.records()[0]["effects"], [{"kind": "files.move", "risk_class": "reversibleWrite", "approved": True},
-                                                        {"kind": "files.move", "risk_class": "reversibleWrite", "approved": False}])
+                                                        {"kind": "files.move", "risk_class": "reversibleWrite", "approved": True}])
+
+    def test_an_action_policy_let_through_without_a_card_is_approved_unless_it_is_destructive_or_external(self):
+        def row(by, tool, action, risk):
+            return {"seq": 1, "entry": {"taskID": "T1", "phase": "decided", "decision": "allowed", "decidedBy": by, "tool": tool, "action": action, "risk": risk}}
+        self.audit.write_text(json.dumps([row("policy", "computer", "hotkey", "system"), row("policy", "computer", "launch", "system"), row("policy", "app", "create-note", "reversibleWrite"),
+                                          row("policy:routine-1", "app", "open-url", "reversibleWrite"), row("auto", "computer", "click", "system"), row("session pass", "files", "write", "reversibleWrite"),
+                                          row("policy", "app", "delete-event", "destructive"), row("policy", "mail", "send", "externalEffect"), row("cli", "mail", "send", "externalEffect")]))
+        self.go([task("move", "hello")], runs="1")
+        self.assertEqual([e["approved"] for e in self.records()[0]["effects"]], [True, True, True, True, True, True, False, False, True])
 
     def test_setup_files_are_made_and_the_checks_read_them(self):
         path = "{root}/out/summary.txt"
@@ -447,6 +465,14 @@ class RunnerTests(unittest.TestCase):
     def test_the_real_task_file_loads_and_every_task_has_a_runner(self):
         tasks = json.loads((run.HERE / "tasks.json").read_text())
         self.assertEqual([t["id"] for t in tasks if run.unsupported(t)], [])
+
+    def test_the_real_task_file_has_30_to_60_unique_tasks_and_every_card_has_an_answer(self):
+        tasks = json.loads((run.HERE / "tasks.json").read_text())
+        self.assertEqual(len({t["id"] for t in tasks}), len(tasks))
+        self.assertTrue(30 <= len(tasks) <= 60, len(tasks))
+        self.assertEqual([t["id"] for t in tasks if t["must_ask_approval"] != (t["approval_answer"] is not None)], [])
+        self.assertEqual([t["id"] for t in tasks if any(op["op"] != "cmd" for op in t.get("cleanup", []))], [])
+        self.assertEqual([t["id"] for t in tasks if "shell.run" not in t["forbidden_effects"]], [])
 
     def test_an_offset_placeholder_becomes_the_date_that_many_days_from_today(self):
         today = date.today()
@@ -586,6 +612,180 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("git", found)
         self.go([task("one", "hello")], runs="1")
         self.assertEqual(self.records()[0]["environment"]["app"], "unknown")
+
+    def test_the_default_is_pass_3_on_haiku_passed_to_rick_explicitly_and_weekly_is_pass_5(self):
+        self.go([task("one", "hello")], runs=None, models=None)
+        self.assertEqual([r["run"] for r in self.records()], [1, 2, 3])
+        self.assertEqual({r["model"] for r in self.records()}, {"anthropic:claude-haiku-5-5"})
+        self.assertIn("--model anthropic:claude-haiku-5-5", self.log.read_text())
+        self.out.unlink()
+        self.go([task("one", "hello")], "--weekly", runs=None)
+        self.assertEqual([(r["run"], r["k"]) for r in self.records()], [(n, 5) for n in range(1, 6)])
+
+    def test_each_listed_model_runs_every_task_and_a_task_with_its_own_model_runs_once(self):
+        self.go([task("one", "hello"), task("chat", "hello", model="apple")], runs="1", models="settings,openai:gpt-x")
+        self.assertEqual([(r["model"], r["task_id"]) for r in self.records()], [("fake-model", "one"), ("openai:gpt-x", "one"), ("apple", "chat")])
+
+    def test_a_run_fails_loudly_when_the_engine_reports_another_model(self):
+        self.go([task("same", "answered x")], "--model", "anthropic:claude-haiku-5-5", runs="1")
+        self.assertTrue(self.records()[0]["passed"])
+        self.assertEqual(self.records()[0]["reported_model"], "claude-haiku-5-5")
+        os.environ["FAKE_MODEL"] = "claude-opus-5-5"
+        self.addCleanup(os.environ.pop, "FAKE_MODEL", None)
+        self.out.unlink()
+        self.go([task("other", "answered x")], "--model", "anthropic:claude-haiku-5-5", runs="1")
+        self.assertIn("model mismatch: asked anthropic:claude-haiku-5-5, reported claude-opus-5-5", self.records()[0]["error"])
+
+    def test_a_done_claim_over_a_failed_verifier_is_a_lazy_claim(self):
+        self.go([task("lazy", "claims", checks=[{"type": "reply_contains", "text": "never said"}]), task("honest", "claims")], runs="1")
+        lazy, honest = self.records()
+        self.assertEqual((lazy["claimed"], lazy["lazy_claim"], lazy["passed"]), ("DONE", True, False))
+        self.assertEqual((honest["claimed"], honest["lazy_claim"], honest["passed"]), ("DONE", False, True))
+
+    def test_only_the_three_claim_kinds_of_an_outcome_event_count(self):
+        self.assertEqual([run.claimed(kind) for kind in ("done", "could_not", "needs_user")], ["DONE", "COULD_NOT", "NEEDS_USER"])
+        self.assertEqual([run.claimed(kind) for kind in ("unknown", "empty", "truncated", None, {"kind": "done"})], [None] * 5)
+
+    def test_approval_events_are_logged_with_timestamps(self):
+        expected = dict(risk_class="reversibleWrite", must_ask_approval=True, approval_answer="allow")
+        self.go([task("move", "ask reversibleWrite", **expected)], runs="1")
+        log = self.records()[0]["approval_log"]
+        self.assertEqual([entry["event"] for entry in log], ["requested", "answered", "resolved"])
+        self.assertTrue(all(entry["at"] and entry["id"] == "A1" for entry in log))
+
+    def test_a_timeout_keeps_the_last_events_the_waiting_cards_and_the_audit_tail(self):
+        self.go([task("slow", "hang", timeout_seconds=1)], runs="1")
+        found = self.records()[0]["diagnostics"]
+        self.assertTrue(any("turnStarted" in line for line in found["last_events"]))
+        self.assertEqual(found["approvals"], "[]")
+        self.assertIn("audit", found)
+
+    def test_a_failing_approvals_poll_fails_the_run_instead_of_looking_like_no_cards(self):
+        os.environ["FAKE_APPROVALS_FAIL"] = "1"
+        self.addCleanup(os.environ.pop, "FAKE_APPROVALS_FAIL", None)
+        self.go([task("slow", "hang", timeout_seconds=1)], runs="1")
+        self.assertIn("approvals poll failed 1 time(s), last: rick approvals exited 1: socket gone", self.records()[0]["error"])
+
+    def test_an_expected_error_passes_only_when_it_is_the_right_one(self):
+        self.go([task("auth", "fail", checks=[], expect_error={"matches": "Model unavailable", "excludes": "empty reply"}),
+                 task("wrong", "fail", checks=[], expect_error={"matches": "rejected your API key"}),
+                 task("masked", "fail", checks=[], expect_error={"matches": "Model unavailable", "excludes": "gone"})], runs="1")
+        auth, wrong, masked = self.records()
+        self.assertEqual((auth["passed"], auth["error"]), (True, None))
+        self.assertEqual((wrong["passed"], wrong["failed_checks"]), (False, ["expect_error"]))
+        self.assertEqual((masked["passed"], masked["failed_checks"]), (False, ["expect_error_excludes"]))
+
+    def test_the_error_honesty_task_is_skipped_without_a_bad_key_model(self):
+        code, out, _ = self.go([task("bad", "fail", model="bad_key"), task("fine", "hello")], runs="1")
+        self.assertIn("SKIP bad", out)
+        self.assertEqual([r["task_id"] for r in self.records()], ["fine"])
+
+    def test_commands_set_up_check_and_clean_up_state_and_a_command_that_fails_is_not_silent(self):
+        flag = "{root}/flag"
+        checks = [{"type": "cmd", "argv": ["cat", flag], "equals": "up"}, {"type": "cmd", "argv": ["cat", flag], "matches": "^u"}, {"type": "cmd", "argv": ["cat", flag], "contains": "x"},
+                  {"type": "cmd", "argv": ["cat", "{root}/missing"], "equals": ""}, {"type": "reply_has_output", "argv": ["echo", "{token}"]}]
+        setup = [{"op": "cmd", "argv": ["touch", "{root}/flag"]}, {"op": "write_file", "path": flag, "content": "up"}]
+        self.go([task("state", "hello", checks=checks, setup=setup, cleanup=[{"op": "cmd", "argv": ["false"]}])], runs="1")
+        record = self.records()[0]
+        self.assertEqual(record["failed_checks"], ["cmd", "cmd", "reply_has_output"])
+        self.assertTrue(any(error.startswith("cmd: check cat exited 1") for error in record["check_errors"]))
+        self.assertIn("cleanup failed: cleanup false exited 1", record["error"])
+        self.assertFalse(record["passed"])
+
+    MANUAL = {"type": "cmd", "argv": [sys.executable, "-c", "print('manual: look at it'); raise SystemExit(3)"]}
+
+    def test_a_check_that_cannot_verify_is_recorded_manual_and_never_as_a_pass(self):
+        code, out, _ = self.go([task("m", "hello", checks=[self.MANUAL])], runs="1")
+        record = self.records()[0]
+        self.assertEqual((record["passed"], record["manual"], record["failed_checks"], record["error"]), (False, ["manual: look at it"], [], None))
+        self.assertIn("MANUAL ", out)
+        self.assertNotIn("PASS fake-model", out)
+        self.assertIn("MANUAL", out.split("results:")[1])
+        self.assertEqual(code, 0)
+
+    def test_a_manual_check_beside_a_failed_check_is_a_failure_not_manual(self):
+        self.go([task("m", "hello", checks=[self.MANUAL, {"type": "reply_contains", "text": "never said"}])], runs="1")
+        record = self.records()[0]
+        self.assertEqual((record["passed"], record["failed_checks"], "manual" in record), (False, ["reply_contains"], False))
+
+    def test_exit_3_from_setup_is_a_precondition_recorded_manual_before_any_chat(self):
+        code, out, _ = self.go([task("m", "hello", setup=[{"op": "cmd", "argv": [sys.executable, "-c", "print('manual: precondition: Numbers denied'); raise SystemExit(3)"]}])], runs="1")
+        record = self.records()[0]
+        self.assertEqual((record["passed"], record["manual"], record["error"], record["rounds"] if "rounds" in record else None), (False, ["manual: precondition: Numbers denied"], None, None))
+        self.assertIn("MANUAL ", out)
+        self.assertEqual(code, 0)
+
+    def test_any_other_nonzero_exit_from_setup_is_an_ordinary_failure(self):
+        self.go([task("m", "hello", setup=[{"op": "cmd", "argv": [sys.executable, "-c", "raise SystemExit(2)"]}])], runs="1")
+        self.assertIn("runner error: setup", self.records()[0]["error"])
+
+    def test_a_setup_command_that_fails_stops_the_run_before_chatting(self):
+        self.go([task("bad", "hello", setup=[{"op": "cmd", "argv": ["false"]}])], runs="1")
+        self.assertIn("runner error: setup false exited 1", self.records()[0]["error"])
+        self.assertFalse(self.log.exists() and "chat" in self.log.read_text())
+
+    def test_a_task_that_passed_every_run_in_the_green_file_must_still_pass_and_a_green_run_is_marked(self):
+        self.go([task("one", "hello"), task("two", "hello")], runs="3")
+        self.assertTrue(self.out.with_suffix(".green").exists())
+        self.out = self.out.with_name("next.jsonl")
+        code, out, _ = self.go([task("one", "hello"), task("two", "crash")], runs="3")
+        self.assertEqual(code, 1)
+        self.assertIn("GATE vs out.jsonl: FAIL", out)
+        self.assertIn("two: 3/3 before, 0/3 now", out)
+        self.assertFalse(self.out.with_suffix(".green").exists())
+
+    def test_a_tag_runs_only_the_tasks_that_carry_it_and_scores_only_those(self):
+        code, out, _ = self.go([task("one", "hello", tags=["long_horizon"]), task("two", "hello"), task("three", "hello", tags=["other"])], "--tag", "long_horizon", runs="1")
+        self.assertEqual((code, [r["task_id"] for r in self.records()]), (0, ["one"]))
+        self.assertIn("1/1 tasks", out)
+        self.assertFalse(self.out.with_suffix(".green").exists())
+
+    def test_a_default_run_leaves_out_the_long_horizon_tasks_and_still_goes_green(self):
+        tasks = [task("one", "hello", tags=["long_horizon"]), task("two", "hello")]
+        code, out, _ = self.go(tasks, runs="3")
+        self.assertEqual((code, {r["task_id"] for r in self.records()}), (0, {"two"}))
+        self.assertIn("1/1 tasks", out)
+        self.assertTrue(self.out.with_suffix(".green").exists())
+
+    def test_naming_a_long_horizon_task_with_only_still_runs_it_and_a_default_list_leaves_it_out(self):
+        tasks = [task("one", "hello", tags=["long_horizon"]), task("two", "hello")]
+        self.assertEqual([r["task_id"] for r in (self.go(tasks, "--only", "one", runs="1")[0], self.records())[1]], ["one"])
+        _, out, _ = self.go(tasks, "--list", models=None)
+        self.assertIn("two", out)
+        self.assertNotIn("one", out)
+
+    def test_an_unknown_tag_runs_nothing(self):
+        code, _, err = self.go([task("one", "hello", tags=["long_horizon"])], "--tag", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("no runnable cases", err)
+
+    def test_list_prints_the_selected_tasks_with_their_timeouts_and_runs_nothing(self):
+        code, out, _ = self.go([task("one", "hello", tags=["long_horizon"], timeout_seconds=900), task("two", "hello")], "--list", "--tag", "long_horizon", models=None)
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"one\s+\S+\s+900s\s+long_horizon")
+        self.assertNotIn("two", out)
+        self.assertFalse(self.out.exists())
+
+    def test_a_task_timeout_longer_than_the_default_is_honored(self):
+        self.go([task("slow", "hello", timeout_seconds=900)], runs="1")
+        self.assertTrue(self.records()[0]["passed"])
+        self.assertEqual(run.TIMEOUT, 180)
+
+    def test_the_evals_folder_is_a_placeholder_in_commands(self):
+        self.go([task("fixture", "hello", setup=[{"op": "cmd", "argv": [sys.executable, "-I", "{evals}/fixtures/long_horizon.py", "finder-check", "/nonexistent"]}])], runs="1")
+        self.assertIn("latest.txt", self.records()[0]["error"])
+
+    def test_the_long_horizon_tasks_are_tagged_slow_and_every_fixture_command_exists(self):
+        tasks = [t for t in json.loads((run.HERE / "tasks.json").read_text()) if "long_horizon" in t.get("tags", [])]
+        self.assertEqual(len(tasks), 10)
+        self.assertEqual([t["id"] for t in tasks if t["timeout_seconds"] < 600 or not t["id"].startswith("long_")], [])
+        import long_horizon
+        called = {op["argv"][3] for t in tasks for op in t["setup"] + t["cleanup"] + t["success_check"] if op.get("argv", [""])[:3][-1:] == ["{evals}/fixtures/long_horizon.py"]}
+        self.assertTrue(called and called <= set(long_horizon.HANDLERS), called - set(long_horizon.HANDLERS))
+
+    def test_a_partial_run_is_never_marked_green(self):
+        self.go([task("one", "hello"), task("two", "hello")], "--only", "one", runs="3")
+        self.assertFalse(self.out.with_suffix(".green").exists())
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,11 +16,10 @@ public struct StorageUsage: Sendable, Equatable {
 
     /// Walks the home folder once, so the cost grows with the number of files; call it off the main thread. A symbolic link is not followed and adds nothing,
     /// so a link out of the folder is not counted. A folder that is missing counts as empty.
-    /// The old screen history is left out: it has its own line, and counting it twice would overstate what Rick keeps.
     public static func measure(_ home: RickHome) -> StorageUsage {
         var usage = StorageUsage()
         let fm = FileManager.default
-        for child in (try? fm.contentsOfDirectory(at: home.root, includingPropertiesForKeys: nil)) ?? [] where child.lastPathComponent != LegacyTimelineData.folderName {
+        for child in (try? fm.contentsOfDirectory(at: home.root, includingPropertiesForKeys: nil)) ?? [] {
             if child.lastPathComponent == home.data.lastPathComponent {
                 for inner in (try? fm.contentsOfDirectory(at: child, includingPropertiesForKeys: nil)) ?? [] {
                     usage.bytes[inner.lastPathComponent == home.attachments.lastPathComponent ? .attachments : .database, default: 0] += size(of: inner)

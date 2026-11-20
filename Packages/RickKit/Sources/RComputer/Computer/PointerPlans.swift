@@ -5,78 +5,24 @@ import Foundation
 struct PointerStep: Equatable, Sendable {
     enum Kind: Equatable, Sendable { case move, down, up, drag }
     var kind: Kind
-    /// Screen points, top-left origin. Also the window location stamped on the event.
+    /// Screen points, top-left origin.
     var point: CGPoint
-    /// Field 0: gesture phase. Move 2, primer down 1, primer up 2, the gesture itself 3.
-    var phase: Int64
-    /// Field 1.
     var clickState: Int64
-    /// Whether it is a primer, which Chromium counts as user activation without hitting any element.
-    var primer = false
-    /// Field 7: 3 is a touch, which clicks and primers use; 0 is a plain mouse, which a drag's own events use.
-    var subtype: Int64 = 3
-    /// Field 3: 0 is the left button, 1 the right.
+    /// 0 is the left button, 1 the right.
     var button: Int64 = 0
     var delayAfter: Duration = .zero
 }
 
 enum PointerPlans {
-    /// Where the off-screen primer goes: no window, so no element is hit.
-    static let primerPoint = CGPoint(x: -1, y: -1)
-    static let moveSettle = Duration.milliseconds(15)
-    /// Long enough for Chromium to register the primer click before the real one.
-    static let primerSettle = Duration.milliseconds(100)
-    static let doubleClickGap = Duration.milliseconds(80)
-    /// A drag source (a table row, Chromium pointer capture) arms its tracking in this time.
-    static let dragArm = Duration.milliseconds(30)
-    /// Time the target gets to take the last drag before the release.
-    static let dropSettle = Duration.milliseconds(50)
-    static let releaseSettle = Duration.milliseconds(100)
-    static let maxClickPairs = 2
-    static let maxDragSteps = 200
-
-    private static let primers = [
-        PointerStep(kind: .down, point: primerPoint, phase: 1, clickState: 1, primer: true, delayAfter: .milliseconds(1)),
-        PointerStep(kind: .up, point: primerPoint, phase: 2, clickState: 1, primer: true, delayAfter: primerSettle)
-    ]
-
-    /// The background click recipe: a stamped move to prime hit-testing, an off-screen click that satisfies Chromium's user-activation gate, then the real
-    /// down and up pairs. Every event is posted once. `primed` false is for the real pointer, which needs neither primer and must not be sent off-screen.
-    /// O(count).
-    static func click(at point: CGPoint, count: Int, primed: Bool = true) -> [PointerStep] {
-        let pairs = min(max(count, 1), maxClickPairs)
-        var steps = [PointerStep(kind: .move, point: point, phase: 2, clickState: 0, delayAfter: moveSettle)]
-        if primed { steps += primers }
-        for pair in 1...pairs {
-            steps.append(PointerStep(kind: .down, point: point, phase: 3, clickState: Int64(pair), delayAfter: .milliseconds(1)))
-            steps.append(PointerStep(kind: .up, point: point, phase: 3, clickState: Int64(pair), delayAfter: pair < pairs ? doubleClickGap : .zero))
-        }
-        return steps
-    }
+    static let maxClickPairs = 3
 
     /// The real pointer's clicks, with the pointer already on `point`: each press is held for its own time and the next press follows its gap. O(count).
-    static func realClick(at point: CGPoint, count: Int, timing: ClickTiming) -> [PointerStep] {
+    static func realClick(at point: CGPoint, count: Int, timing: ClickTiming, button: Int64 = 0) -> [PointerStep] {
         let pairs = min(max(count, 1), maxClickPairs, timing.holds.count)
         return (0..<pairs).flatMap { index in
-            [PointerStep(kind: .down, point: point, phase: 3, clickState: Int64(index + 1), delayAfter: timing.holds[index]),
-             PointerStep(kind: .up, point: point, phase: 3, clickState: Int64(index + 1), delayAfter: index + 1 < pairs ? timing.gaps[index] : .zero)]
+            [PointerStep(kind: .down, point: point, clickState: Int64(index + 1), button: button, delayAfter: timing.holds[index]),
+             PointerStep(kind: .up, point: point, clickState: Int64(index + 1), button: button, delayAfter: index + 1 < pairs ? timing.gaps[index] : .zero)]
         }
-    }
-
-    /// The same priming (unless not `primed`), then one down, `steps` linearly interpolated drags and one up. O(steps).
-    static func drag(from start: CGPoint, to end: CGPoint, steps: Int, duration: Duration, primed: Bool = true) -> [PointerStep] {
-        let count = min(max(steps, 1), maxDragSteps)
-        let stepDelay = duration / count
-        var plan = [PointerStep(kind: .move, point: start, phase: 2, clickState: 0, delayAfter: moveSettle)]
-        if primed { plan += primers }
-        plan.append(PointerStep(kind: .down, point: start, phase: 3, clickState: 1, subtype: 0, delayAfter: dragArm))
-        for index in 1...count {
-            let t = CGFloat(index) / CGFloat(count)
-            let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-            plan.append(PointerStep(kind: .drag, point: point, phase: 3, clickState: 1, subtype: 0, delayAfter: index == count ? max(stepDelay, dropSettle) : stepDelay))
-        }
-        plan.append(PointerStep(kind: .up, point: end, phase: 3, clickState: 1, subtype: 0, delayAfter: releaseSettle))
-        return plan
     }
 
     /// Wheel lines per notch on each axis. macOS reveals content above on a positive vertical delta and to the left on a positive horizontal
@@ -123,7 +69,21 @@ struct PixelFrame: Equatable, Sendable {
 
     /// Screenshot pixels (top-left origin) to screen points.
     func screenPoint(x: Double, y: Double) -> CGPoint {
-        CGPoint(x: bounds.minX + CGFloat(x) * bounds.width / pixelSize.width, y: bounds.minY + CGFloat(y) * bounds.height / pixelSize.height)
+        Self.screenRect(CGRect(x: x, y: y, width: 0, height: 0), capture: pixelSize, window: bounds).origin
+    }
+
+    /// The one map between a window capture's pixels and global screen points. A capture holds the window's frame and nothing else, so each axis is linear: points per pixel is
+    /// the frame over the image, whatever density the display the window is on has. No display scale enters, and a window across two displays maps the same as one on either.
+    /// Window frames and event locations are both global points with the origin at the top left of the main display, so the result is what an event is posted at.
+    static func screenRect(_ pixels: CGRect, capture: CGSize, window: CGRect) -> CGRect {
+        let scaleX = window.width / capture.width, scaleY = window.height / capture.height
+        return CGRect(x: window.minX + pixels.minX * scaleX, y: window.minY + pixels.minY * scaleY, width: pixels.width * scaleX, height: pixels.height * scaleY)
+    }
+
+    /// The inverse of `screenRect`.
+    static func pixelRect(_ screen: CGRect, capture: CGSize, window: CGRect) -> CGRect {
+        let scaleX = capture.width / window.width, scaleY = capture.height / window.height
+        return CGRect(x: (screen.minX - window.minX) * scaleX, y: (screen.minY - window.minY) * scaleY, width: screen.width * scaleX, height: screen.height * scaleY)
     }
 
     func contains(_ point: CGPoint) -> Bool { bounds.contains(point) }

@@ -1,0 +1,139 @@
+{
+  "appName": "Calendar",
+  "appVersion": "",
+  "bundleID": "com.apple.iCal",
+  "generatedAt": "2026-11-17T00:00:00Z",
+  "groups": [
+    {
+      "commands": [
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set out_1 to \"\"\n    tell application id \"com.apple.iCal\"\n        repeat with c_1 in calendars\n            set out_1 to out_1 & (name of c_1) & tab & (writable of c_1) & linefeed\n        end repeat\n    end tell\n    return out_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "list-calendars",
+          "risk": "read",
+          "summary": "Names of every calendar, and whether each can be changed."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "from",
+              "required": true,
+              "summary": "Local time, YYYY-MM-DD or YYYY-MM-DDTHH:MM, no zone",
+              "type": "date"
+            },
+            {
+              "choices": [],
+              "name": "to",
+              "required": true,
+              "summary": "Local end, exclusive; pass the next day's date to cover a whole day",
+              "type": "date"
+            },
+            {
+              "choices": [],
+              "name": "calendar",
+              "required": false,
+              "summary": "Exact calendar name; every calendar when empty",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set dates_1 to {}\n    repeat with k_1 from 1 to 2\n        set t_1 to item k_1 of argv\n        if not ({10, 16, 19} contains (length of t_1)) then error \"Use local time as YYYY-MM-DD or YYYY-MM-DDTHH:MM, with no zone.\"\n        set clock_1 to \"00:00:00\"\n        if (length of t_1) > 10 then set clock_1 to text 12 thru -1 of t_1\n        if (length of clock_1) is 5 then set clock_1 to clock_1 & \":00\"\n        set x_1 to date ((text 1 thru 10 of t_1) & \" \" & clock_1)\n        set dates_1 to dates_1 & {x_1}\n    end repeat\n    set from_1 to item 1 of dates_1\n    set to_1 to item 2 of dates_1\n    set out_1 to \"\"\n    set total_1 to 0\n    tell application id \"com.apple.iCal\"\n        if (item 3 of argv) is \"\" then\n            set cals_1 to every calendar\n        else\n            set cals_1 to every calendar whose name is (item 3 of argv)\n        end if\n        repeat with c_1 in cals_1\n            repeat with e_1 in (every event of c_1 whose start date is greater than or equal to from_1 and start date is less than to_1)\n                set total_1 to total_1 + 1\n                if total_1 is less than or equal to 50 then set out_1 to out_1 & (uid of e_1) & tab & (summary of e_1) & tab & ((start date of e_1) as string) & tab & ((end date of e_1) as string) & tab & (name of c_1) & linefeed\n            end repeat\n        end repeat\n    end tell\n    if total_1 > 50 then set out_1 to out_1 & \"(\" & (total_1 - 50) & \" more)\" & linefeed\n    return out_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "events",
+          "risk": "read",
+          "summary": "Events starting from the first time up to, not including, the second. Rows are id, title, start, end, calendar; first 50. A repeating event shows only on its first date."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "title",
+              "required": true,
+              "summary": "Event title",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "start",
+              "required": true,
+              "summary": "Local time, YYYY-MM-DD or YYYY-MM-DDTHH:MM, no zone",
+              "type": "date"
+            },
+            {
+              "choices": [],
+              "name": "end",
+              "required": true,
+              "summary": "Local time, YYYY-MM-DD or YYYY-MM-DDTHH:MM, no zone",
+              "type": "date"
+            },
+            {
+              "choices": [],
+              "name": "calendar",
+              "required": false,
+              "summary": "Exact calendar name; the first changeable calendar when empty",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "location",
+              "required": false,
+              "summary": "Where it happens",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "notes",
+              "required": false,
+              "summary": "Notes for the event",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set dates_1 to {}\n    repeat with k_1 from 2 to 3\n        set t_1 to item k_1 of argv\n        if not ({10, 16, 19} contains (length of t_1)) then error \"Use local time as YYYY-MM-DD or YYYY-MM-DDTHH:MM, with no zone.\"\n        set clock_1 to \"00:00:00\"\n        if (length of t_1) > 10 then set clock_1 to text 12 thru -1 of t_1\n        if (length of clock_1) is 5 then set clock_1 to clock_1 & \":00\"\n        set x_1 to date ((text 1 thru 10 of t_1) & \" \" & clock_1)\n        set dates_1 to dates_1 & {x_1}\n    end repeat\n    tell application id \"com.apple.iCal\"\n        if (item 4 of argv) is \"\" then\n            set cal_1 to first calendar whose writable is true\n        else\n            set cal_1 to first calendar whose name is (item 4 of argv)\n        end if\n        tell cal_1 to set ev_1 to make new event with properties {summary:item 1 of argv, start date:item 1 of dates_1, end date:item 2 of dates_1, location:item 5 of argv, description:item 6 of argv}\n        return uid of ev_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "create-event",
+          "risk": "write",
+          "summary": "Add an event to a calendar, or to the first changeable one. Returns the event id."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "id",
+              "required": true,
+              "summary": "Event id from events or create-event",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.iCal\"\n        repeat with c_1 in calendars\n            set hits_1 to (every event of c_1 whose uid is (item 1 of argv))\n            if (count of hits_1) > 0 then\n                delete item 1 of hits_1\n                return \"Deleted.\"\n            end if\n        end repeat\n    end tell\n    error \"No event has that id.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "delete-event",
+          "risk": "destructive",
+          "summary": "Delete an event by the id from events. A repeating event goes with its whole series. Always asks the user first."
+        }
+      ],
+      "name": "events",
+      "summary": "Calendars and events."
+    }
+  ],
+  "schemaVersion": 1,
+  "summary": "See and change calendar events.",
+  "useWhen": [
+    "what is on my calendar",
+    "schedule a meeting",
+    "add an event",
+    "cancel an event"
+  ]
+}

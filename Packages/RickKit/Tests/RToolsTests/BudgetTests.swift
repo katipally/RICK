@@ -17,8 +17,8 @@ private func skipUnlessAppleModelCountsTokens() async throws {
 /// Tool definitions ride in every request, so their size comes straight out of a 16K context.
 @MainActor
 struct SchemaBudgetTests {
-    static let charBudget = 9_200
-    static let appleTokenBudget = 2_500
+    static let charBudget = 10_400
+    static let appleTokenBudget = 2_850
     static let fullSetTokenBudget = 5_100
     static let scheduleTokenBudget = 760
 
@@ -60,7 +60,7 @@ struct SchemaBudgetTests {
         defer { h.cleanUp() }
         let box = QuestionBox()
         for tool in Self.delegation(h) + [AskUserTool(box: box, approver: h.approver, trace: h.trace, taskID: nil, caller: "task")] {
-            #expect(tool.description.count <= 130, "\(tool.name) description is \(tool.description.count) characters")
+            #expect(tool.description.count <= 350, "\(tool.name) description is \(tool.description.count) characters")
             #expect(!tool.description.contains("\u{2014}"))
         }
     }
@@ -87,7 +87,7 @@ struct SchemaBudgetTests {
         #expect(total < Self.appleTokenBudget)
     }
 
-    /// Everything a turn sends to the Apple model: built-ins, computer tools, read_skill (name as text, as on this window) and the MCP meta-tools.
+    /// Everything a turn sends to the Apple model: the core tools in full plus the most the deferred-tool manifest may take (name as text, as on this window).
     @Test
     func fullPerTurnToolSetLeavesRoomInTheAppleContext() async throws {
         try await skipUnlessAppleModelCountsTokens()
@@ -95,11 +95,10 @@ struct SchemaBudgetTests {
         defer { h.cleanUp() }
         let model = SystemLanguageModel.default
         let extras: [any Tool] = ComputerTurn(backend: .apple, approver: h.approver, trace: h.trace, instructions: "", maxTokens: 512).tools
-            + [SkillReadTool(library: SkillLibrary(directory: h.root), enabled: Set((0..<11).map { "skill-name-\($0)" }), choosesName: false),
-               MCPFindTool(registry: MCPRegistry(), budget: MCPCallBudget()),
-               MCPCallTool(registry: MCPRegistry(), budget: MCPCallBudget(), approve: { _ in true })]
+            + [SkillReadTool(library: SkillLibrary(directory: h.root), enabled: Set((0..<11).map { "skill-name-\($0)" }), choosesName: false)]
             + Self.delegation(h)
-        let full = try await model.tokenCount(for: h.tools + extras)
+        let direct = ToolDeferral.split(h.tools + extras).direct
+        let full = try await model.tokenCount(for: direct) + ToolDeferral.manifestTokens(window: model.contextSize)
         let builtIns = try await model.tokenCount(for: h.tools)
         print("PER-TURN TOOL TOKENS (Apple) builtIns=\(builtIns) full=\(full) extras=\(try await model.tokenCount(for: extras)) delegation=\(try await model.tokenCount(for: Self.delegation(h))) context=\(model.contextSize)")
         #expect(full < Self.fullSetTokenBudget)

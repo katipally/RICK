@@ -1,4 +1,5 @@
 import Foundation
+import RChat
 import RHome
 import RMeetings
 import RSources
@@ -19,7 +20,7 @@ enum SourcesLive {
         }
         // The service reads settings from its own threads, so it gets a locked copy and nothing here hops to the main actor.
         let settings = OSAllocatedUnfairLock(initialState: core.settingsFile.value)
-        let (events, contacts) = (core.toolSystem.events, core.toolSystem.contacts)
+        let (events, contacts, memory) = (core.toolSystem.events, core.toolSystem.contacts, core.toolSystem.memory)
         var environment = SourcesEnvironment()
         environment.contactsAllowed = { SystemAccess.contacts.status == .allowed }
         environment.contact = { query in
@@ -36,6 +37,11 @@ enum SourcesLive {
         environment.meetings = { since in
             guard let meetings else { return [] }
             return ((try? await meetings.meetings(limit: 100)) ?? []).filter { $0.started >= since }.map { SourceMoment(title: $0.title, start: $0.started, end: $0.ended ?? $0.started) }
+        }
+        environment.modelLeavesMac = { await SideModel.backend().map { $0.provider != nil } }
+        environment.learnWritingStyle = { [core] samples in
+            try await WritingStyle.learn(samples, into: memory)
+            await MainActor.run { core.memoryChanges += 1 }
         }
         let service = SourcesService(database: database, environment: environment, settings: { settings.withLock { $0 } })
         core.onSourcesChange = { [unowned core, weak service] in

@@ -15,15 +15,17 @@ import RHome
     @Guide(description: "Page offset from a more-available hint") public var offset: Int?
 }
 
-/// Rung 1 of the ladder: reach an app through its scripting verbs or URL scheme, with no UI and no focus change.
+/// Reaches an app through its scripting verbs or URL scheme, with no UI and no focus change.
 public struct AutomationTool: Tool, ReadOnlyCall {
     public let name = "automation"
-    public let description = "Try before UI: script runs AppleScript in an app, dictionary lists its verbs, openURL opens its URL scheme. Asks unless read-only."
+    public let description = "An optional shortcut, never required: script runs AppleScript in an app, dictionary lists its verbs, openURL opens its URL scheme. Asks unless read-only. effect automation_not_granted: use computer on that app."
     let gate: ToolGate
     let process: any ProcessRunning
     var locate: @Sendable (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
     var open: @Sendable (URL) async throws -> Void = { try await BackgroundOpen.open($0) }
     var unsavedWindows: @Sendable (String) -> Int = UnsavedWork.windows
+    var granted: @Sendable (String) -> Bool = AutomationConsent.isGranted
+    var hasSheet: @Sendable (String) async -> Bool = OpenSheets.exist(bundleID:)
 
     /// script is left out: whether it only reads takes the app's dictionary, which a synchronous check cannot reach.
     public func isReadOnly(_ a: AutomationArguments) -> Bool { a.action == .dictionary }
@@ -32,8 +34,10 @@ public struct AutomationTool: Tool, ReadOnlyCall {
         switch a.action {
         case .script:
             guard let app = a.app.nonEmpty, let script = a.script.nonEmpty else { return Self.reply(.refused, hint: "Provide app and script.") }
-            if let reason = ScriptFilter.violation(script, app: app) { return Self.reply(.refused, hint: reason) }
+            if let reason = ScriptFilter.violation(script, app: app) { return Self.reply(.refused, reason == UIDriving.hint ? UIDriving.marker : "", hint: reason) }
             if let reason = Hardline.violation(tool: name, text: script) { return Self.reply(.refused, hint: "Blocked: Rick never does this (\(reason)). Nothing was changed.") }
+            guard granted(app) else { return AutomationConsent.notGrantedReply(app) }
+            if await hasSheet(app) { return Self.reply(.refused, hint: "\(app) has a sheet or dialog open, so it would not answer a script. " + UIDriving.documentHint(app)) }
             return try await gate.run(name, "script", app, ask: {
                 let always = await alwaysAsk(script, app: app)
                 return await readsOnly(script, app: app) && always == nil ? nil : Ask("Run AppleScript in \(app):\n" + Page.clip(script, 600), .system, alwaysAsk: always)
@@ -55,7 +59,15 @@ public struct AutomationTool: Tool, ReadOnlyCall {
 
     static let blockedSchemes: Set<String> = ["file", "javascript", "data", "vbscript"]
 
-    enum Effect: String { case done, refused, failed }
+    enum Effect: String { case done, refused, failed, appUnresponsive = "app_unresponsive" }
+
+    /// An AppleEvent wait longer than this means the app is blocked, usually by a sheet or dialog, and waiting longer only wedges it further.
+    static let appleEventSeconds = 10
+    static let killGrace = Duration.seconds(2)
+
+    static func unanswered(_ app: String, seconds: Int) -> String {
+        reply(.appUnresponsive, hint: "\(app) did not answer AppleEvents in \(seconds) s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use the computer tool to read its window, or tell the user.")
+    }
 
     static func reply(_ effect: Effect, _ body: String = "", hint: String? = nil) -> String {
         (["effect: \(effect.rawValue)"] + (hint.map { ["hint: \($0)"] } ?? []) + (body.isEmpty ? [] : [body])).joined(separator: "\n")
@@ -81,13 +93,11 @@ public struct AutomationTool: Tool, ReadOnlyCall {
 
     private func runScript(_ script: String, app: String) async throws -> String {
         ComputerTrace.focus("AutomationTool osascript (no activate)", detail: app)
-        let wrapped = "tell application id \"\(app)\"\n\(script)\nend tell"
-        guard let result = try await attempt(ProcessSpec("/usr/bin/osascript", ["-e", wrapped], timeout: .seconds(30))) else { return Self.reply(.failed, hint: "Could not start osascript.") }
-        if result.timedOut { return Self.reply(.failed, hint: "\(app) did not answer in 30 s.") }
+        let wrapped = "tell application id \"\(app)\"\nwith timeout of \(Self.appleEventSeconds) seconds\n\(script)\nend timeout\nend tell"
+        guard let result = try await attempt(ProcessSpec("/usr/bin/osascript", ["-e", wrapped], timeout: .seconds(Self.appleEventSeconds + 3), grace: Self.killGrace)) else { return Self.reply(.failed, hint: "Could not start osascript.") }
+        if result.timedOut || result.output.contains("-1712") { return Self.unanswered(app, seconds: Self.appleEventSeconds) }
         guard result.status == 0 else {
-            if result.output.contains("-1743") || result.output.contains("-1744") {
-                return Self.reply(.refused, hint: "Rick is not allowed to control \(app). Enable it in System Settings > Privacy & Security > Automation, then try again.")
-            }
+            if result.output.contains("-1743") || result.output.contains("-1744") { return AutomationConsent.notGrantedReply(app) }
             return Self.reply(.failed, hint: Page.clip(result.output.nonEmpty ?? "exit \(result.status)", 300))
         }
         return Self.reply(.done, Page.text(result.output.trimmingCharacters(in: .whitespacesAndNewlines), offset: nil, limit: gate.window))
@@ -111,6 +121,44 @@ public struct AutomationTool: Tool, ReadOnlyCall {
     }
 }
 
+/// UI driving through a script or a shell: it moves the user's real pointer and keyboard, which only the computer tool may do.
+enum UIDriving {
+    static let marker = "refused: use_computer_tool"
+    static let hint = "UI clicks and keystrokes go through the computer tool (it takes the user's mouse and keyboard). Use computer menu/click/type/press_key instead."
+
+    /// System Events with a UI verb, in AppleScript or JXA. `lowercased` text.
+    static func scripting(_ lowercased: String) -> Bool {
+        lowercased.contains(/system\s*events/) && lowercased.contains(/\b(click|keystroke|key\s*code|perform\s*action|ui\s*elements?|menu\s*bar\s*items?|set\s+frontmost|frontmost\s*=\s*true)/)
+    }
+
+    static func documentHint(_ app: String) -> String {
+        "Use the computer tool for documents in \(app). To save into a folder, use the Save sheet: name field, then cmd+shift+G, type the folder path, Return, Save; then check the file exists."
+    }
+
+    /// `lowercased` osascript text that opens, creates, saves, closes or formats a document: AppleScript or JXA. Reads such as `count documents` or `name of window 1` do not match.
+    private static func documentScripting(_ lowercased: String) -> Bool {
+        lowercased.contains(/\b(?:save|close)\s+\(?(?:the\s+|front\s+|every\s+|all\s+)*(?:document|window|docs?)\b|\bsave\b[^\n]*\bin\s+(?:posix\s+)?(?:file|alias)\b|\bmake\s+new\s+(?:document|window)\b|\bopen\s+\(?\s*(?:posix\s+file|file|alias|document)\b|\bset\s+(?:(?!\bto\b)[\w ])+\bof\s+(?:the\s+|front\s+)?(?:document|text|paragraph|word|character)\b|\.(?:save|close)\s*\(|\.document\s*\(/)
+    }
+
+    nonisolated(unsafe) private static let openingFile = /(?:^|[;&|(`\n]|\bsudo|\bxargs|\/)\s*open\s+(?:-[a-z]+\s+)*-a\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?!-|\w+:\/\/)\S/.ignoresCase()
+
+    nonisolated(unsafe) private static let namedApp = /\b(?:application|app)(?:\s+(?:id\s+)?|\()\\?"([^"\\]+)/.ignoresCase()
+
+    /// The app a shell command opens, saves, closes or formats a document in (`that app` when it names none), or nil when it does no such thing. O(length).
+    static func documents(inShell command: String) -> String? {
+        if let match = command.firstMatch(of: openingFile) { return String(match.1 ?? match.2 ?? match.3 ?? "that app") }
+        let text = command.lowercased()
+        guard text.contains("osascript"), documentScripting(text) else { return nil }
+        return command.firstMatch(of: namedApp).map { String($0.1) } ?? "that app"
+    }
+
+    /// An osascript command that drives the UI, or a mouse CLI in command position. O(length).
+    static func shell(_ command: String) -> Bool {
+        let text = command.lowercased()
+        return text.contains(/(?:^|[;&|(`\n]|\bsudo|\bxargs|\/)\s*(?:cliclick|xdotool)\b/) || text.contains("osascript") && scripting(text)
+    }
+}
+
 /// What makes a script UI driving or a way around the guard. Best effort: the first line of defence is that the user sees and approves the script.
 /// Everything is decided on `AppleScriptLexer` tokens, so a quote inside a comment or a comment inside a quote cannot hide code.
 public enum ScriptFilter {
@@ -121,10 +169,11 @@ public enum ScriptFilter {
 
     public static func violation(_ script: String, app: String) -> String? {
         let raw = (script + " " + app).lowercased()
+        if UIDriving.scripting(raw) { return UIDriving.hint }
         if raw.contains("system events") || raw.contains("systemevents") { return "System Events is UI scripting. Use an app's own verbs (dictionary), or computer." }
         guard let stripped = code(script) else { return "The script has an unterminated quote or comment, a \u{AB}raw code\u{BB}, a |name| escape or a stray symbol, so it cannot be checked. Write plain AppleScript." }
         if stripped.contains(/\b(activate|reopen|frontmost)\b/) { return "activate, reopen and frontmost bring the app forward. Script it in the background." }
-        if stripped.contains(/\b(keystroke|click|ui\s+elements?|perform\s+action|key\s+(code|down|up))\b/) { return "Keystrokes and clicks are UI driving. Use computer." }
+        if stripped.contains(/\b(keystroke|click|ui\s+elements?|perform\s+action|key\s+(code|down|up))\b/) { return UIDriving.hint }
         if stripped.contains(/\b(do\s+shell\s+script|run\s+script|load\s+script)\b/) { return "Nested scripts and shell escapes are not allowed. Use shell for shell work." }
         if stripped.contains(fileAccess) { return "File access, paths, frameworks and the current application are not allowed in a script. Use files for file work." }
         return nil

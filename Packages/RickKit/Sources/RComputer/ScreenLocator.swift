@@ -58,7 +58,7 @@ public enum ScreenLocator {
         }
         if permissions.screenRecording, let match = await ocrMatch(needle, cursor: cursor) { return match }
         let covered = hidden.isEmpty ? "" : " Matches that are not drawn on: \(hidden.joined(separator: "; "))."
-        throw ChatError.invalidRequest("No visible element or text matching '\(label.brief(40))' on any display.\(covered) Use the label as it is written on screen, a token from computer look, or at: cursor or screen.")
+        throw ChatError.invalidRequest("No visible element or text matching '\(label.brief(40))' on any display.\(covered) Use the label as it is written on screen, a token from computer get_window_state, or at: cursor or screen.")
     }
 
     /// The control of `app` with this role (any when empty) and title, read fresh, so a moved, resized or re-scaled window never leaves a stale frame. The best title match, then the frontmost window.
@@ -70,7 +70,7 @@ public enum ScreenLocator {
         let windows = WindowCatalog.all(onScreenOnly: true, desktopElements: true).filter { $0.pid != own && $0.bounds.width > 0 && $0.bounds.height > 0 }
         var owners: [pid_t: String] = [:]
         for window in windows where window.appName.folded == appName && !SensitiveApps.covers(bundleID: NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier ?? "", name: window.appName) { owners[window.pid] = window.appName }
-        let wanted = role.folded.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "ax", with: "", options: .anchored)
+        let wanted = roleKey(role)
         let displays = ActiveDisplays.bounds()
         let hits = await withTaskGroup(of: [Hit].self) { group in
             for (pid, name) in owners { group.addTask { (try? await bounded(accessibilitySeconds + 0.2) { walk(pid, name: name, needle: needle) }) ?? [] } }
@@ -85,6 +85,33 @@ public enum ScreenLocator {
         guard let best = shown.max(by: { ($0.quality, $0.rank) < ($1.quality, $1.rank) }) else { return nil }
         return ElementSighting(frame: best.frame, value: best.value, focused: best.focused)
     }
+
+    /// Whether `app` has a control with this role (any when empty) and title in its windows or menus, drawn or not: the items of a closed menu count. False when the app is not running. True when it cannot be told, for want of
+    /// accessibility access, in a sensitive app, or from a tree too big to read whole, so a control is never called made up on a guess. O(nodes read), time-bounded, one walk per process of the app.
+    public static func exists(app: String, role: String, title: String) async -> Bool {
+        let needle = title.folded, name = app.folded, wanted = roleKey(role)
+        guard !needle.isEmpty, ComputerPermissions.current.accessibility else { return true }
+        let running = NSWorkspace.shared.runningApplications.filter { $0.localizedName?.folded == name && !$0.isTerminated }
+        if running.contains(where: { SensitiveApps.covers(bundleID: $0.bundleIdentifier ?? "", name: $0.localizedName ?? app) }) { return true }
+        let answers = await withTaskGroup(of: Bool.self) { group in
+            for pid in running.map(\.processIdentifier) { group.addTask { (try? await bounded(accessibilitySeconds + 0.2) { holds(pid, role: wanted, needle: needle) }) ?? true } }
+            return await group.reduce(into: [Bool]()) { $0.append($1) }
+        }
+        return answers.contains(true)
+    }
+
+    /// Runs off the main thread. True when a node matches, or when the walk ran out of budget before it could say.
+    private static func holds(_ pid: pid_t, role wanted: String, needle: String) -> Bool {
+        var budget = WalkBudget(seconds: accessibilitySeconds, maxNodes: walkNodes)
+        var found = false
+        ElementSearch.walk(SystemComputerBackend().root(pid: pid), budget: &budget) { _, _, node in
+            guard !found, !node.isSecure, best([node.title, node.desc, node.value], for: needle) != nil else { return }
+            found = wanted.isEmpty || words(node.role).folded.replacingOccurrences(of: " ", with: "") == wanted
+        }
+        return found || budget.exhausted
+    }
+
+    private static func roleKey(_ role: String) -> String { role.folded.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "ax", with: "", options: .anchored) }
 
     /// What shows at a screen point: the accessibility label there when an app answers, and the front window's app and title.
     /// O(windows) and one accessibility call, time-bounded. Nil when the point is over nothing known.

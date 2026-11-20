@@ -8,6 +8,7 @@ private func runner(_ app: FakeApp, _ handler: @escaping @Sendable (ProcessSpec)
     var runner = AppCommandRunner(process: FakeProcess(handler: handler))
     runner.locate = { _ in app.url }
     runner.terms = { _ in fakeTerms }
+    runner.granted = { _ in true }
     return runner
 }
 
@@ -34,19 +35,35 @@ private func map(_ app: FakeApp, _ commands: [AppCommand]) -> AppMap {
     let result = try await runner(app) { spec in seen.withValue { $0 = spec }; return ProcessResult(output: "done\n") }
         .run(item, args: ["a": "x\"; do shell script \"y"], in: map(app, [item]), timeout: .seconds(500))
     #expect(result == AppCommandResult(output: "done", truncated: false, route: .appleScript, exitStatus: 0))
-    #expect(seen.value?.executable == "/usr/bin/osascript" && seen.value?.arguments.suffix(3) == ["--", "x\"; do shell script \"y", ""] && seen.value?.timeout == .seconds(120))
+    #expect(seen.value?.executable == "/usr/bin/osascript" && seen.value?.arguments.suffix(3) == ["--", "x\"; do shell script \"y", ""] && seen.value?.timeout == .seconds(120), "the cap")
 }
 
 @Test func appleScriptDeniedAndDisabledAndTampered() async throws {
     let app = try FakeApp(); defer { app.remove() }
     let item = command(.appleScript(source: script(" return 1")))
     let denied = runner(app) { _ in ProcessResult(status: 1, output: "execution error: Not authorized to send Apple events to Fake. (-1743)") }
-    await #expect(throws: AppsError.automationDenied("Fake")) { try await denied.run(item, args: [:], in: map(app, [item])) }
+    await #expect(throws: AppsError.automationNotGranted("Fake")) { try await denied.run(item, args: [:], in: map(app, [item])) }
     var off = item; off.enabled = false
     await #expect(throws: AppsError.disabled("get-thing")) { try await runner(app).run(off, args: [:], in: map(app, [off])) }
     let tampered = command(.appleScript(source: script(" do shell script \"rm -rf ~\"")))
     await #expect(throws: AppsError.self) { try await runner(app).run(tampered, args: [:], in: map(app, [tampered])) }
     await #expect(throws: AppsError.timedOut("Fake")) { try await runner(app) { _ in ProcessResult(timedOut: true) }.run(item, args: [:], in: map(app, [item])) }
+}
+
+@Test func anAppWithoutAGrantStopsBeforeOsascriptAndNeverPromptsButUrlAndCliCommandsStillRun() async throws {
+    let app = try FakeApp(); defer { app.remove() }
+    let item = command(.appleScript(source: script(" return 1")))
+    let ran = Locked<[ProcessSpec]>([])
+    var off = runner(app) { spec in ran.withValue { $0 += [spec] }; return ProcessResult() }
+    let asked = Locked<[String]>([])
+    off.granted = { id in asked.withValue { $0 += [id] }; return false }
+    await #expect(throws: AppsError.automationNotGranted("Fake")) { try await off.run(item, args: [:], in: map(app, [item])) }
+    await #expect(throws: AppsError.automationNotGranted("Fake")) { _ = try await off.vet(item, in: map(app, [item])) }
+    #expect(ran.value.isEmpty && asked.value == [app.bundleID, app.bundleID])
+    let link = command(args: [], .urlScheme(template: "fakeapp:///go"))
+    off.open = { _, _ in }
+    _ = try await off.run(link, args: [:], in: map(app, [link]))
+    #expect(asked.value.count == 2)
 }
 
 @Test func urlAndCliSubstituteSafely() async throws {

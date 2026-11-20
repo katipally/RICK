@@ -90,7 +90,7 @@ struct Commands {
             }
             throw Failure(exit: .engineDown, message: "Rick.app started but its engine did not answer within \(env.launchWait.components.seconds) s. Run: rick doctor")
         } catch ClientError.disconnected {
-            throw Failure(exit: .engineDown, message: "The engine refused this client. The rick command and Rick.app must be signed by the same team. Run: rick doctor")
+            throw Failure(exit: .engineDown, message: "The engine refused this client. The running Rick build is unsigned or ad-hoc signed, so it refuses every CLI connection (a signed build refuses a rick command from another team the same way). Sign Rick.app and the rick command with your team, or use a signed build. Run: rick doctor")
         }
     }
 
@@ -106,12 +106,26 @@ struct Commands {
     private func follow(_ record: TaskRecord, on client: EngineClient, since: UInt64) async -> Exit {
         if output == .human { env.err("task \(record.id) origin=\(record.origin)" + (record.conversation.map { " session=\($0)" } ?? "") + "\n") }
         let summary = await Follower(client: client, env: env, output: output, noWait: args.flags.contains("no-wait"), unattended: args.flags.contains("unattended"), taskID: record.id).run(since: since)
-        if output == .json { try? print(Summary(task_id: summary.taskID, session: record.conversation, status: summary.status.rawValue, result: summary.text, steps: summary.steps, rounds: summary.rounds, limit: summary.limit?.rawValue, approvals: summary.approvals, exit: Int(summary.exit.rawValue))) }
+        if output == .json { try? print(Summary(task_id: summary.taskID, session: record.conversation, status: summary.status.rawValue, result: summary.text, steps: summary.steps, rounds: summary.rounds, usage: .init(summary.usage), limit: summary.limit?.rawValue, outcome: summary.verdict?.rawValue, outcome_detail: summary.verdictDetail, approvals: summary.approvals, error: .init(summary), exit: Int(summary.exit.rawValue))) }
         return summary.exit
     }
 
     private struct Sessions: Encodable { let conversations: [ConversationInfo], tasks: [TaskRecord] }
-    private struct Summary: Encodable { let task_id: String, session: String?, status: String, result: String, steps: Int, rounds: Int, limit: String?, approvals: [String], exit: Int }
+    /// What the turn's model requests used, with the cached part apart, so a run shows whether its prompt cache held.
+    private struct Usage: Encodable {
+        let input: Int, cache_write: Int, cache_read: Int, output: Int
+        init(_ used: TurnUsage) { (input, cache_write, cache_read, output) = (used.input, used.cacheWrite, used.cacheRead, used.output) }
+    }
+    /// Why a run failed. `kind` is a model failure kind such as `modelNotFound`, or `failed` for any other failure; `action` is what to do next (`retry`, `openSettings`, `newChat`), if anything.
+    private struct RunError: Encodable {
+        let kind: String, message: String, action: String?
+        init?(_ summary: RunSummary) {
+            if let typed = summary.modelFailure { (kind, message, action) = typed }
+            else if let failure = summary.failure { (kind, message, action) = ("failed", failure, nil) }
+            else { return nil }
+        }
+    }
+    private struct Summary: Encodable { let task_id: String, session: String?, status: String, result: String, steps: Int, rounds: Int, usage: Usage, limit: String?, outcome: String?, outcome_detail: String?, approvals: [String], error: RunError?, exit: Int }
 
     private func prompt(_ rest: [String]) async throws -> String {
         var text = rest.joined(separator: " ")

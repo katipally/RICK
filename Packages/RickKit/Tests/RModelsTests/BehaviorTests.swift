@@ -49,7 +49,7 @@ private struct Turn: Decodable {
     var forbid: [String]?
     /// Tools that must all be reached, where `expect` needs only one. `forbid` and `require` take a tool name, or `tool.action` for one action of a merged tool such as `memory.save`.
     var require: [String]?
-    /// Most tool calls the turn may make, find_tools and use_tool included.
+    /// Most tool calls the turn may make, find included.
     var maxCalls: Int?
     /// Most calls to one tool, by name, however it was reached.
     var maxPerTool: [String: Int]?
@@ -136,7 +136,7 @@ private struct IdleControl: SelfControlling {
     func setConnection(_ kind: Connection.Kind, _ name: String, enabled: Bool) async throws {}
 }
 
-/// Records every call. `reply` stands in for the tool; nil runs the real one, which is how find_tools, use_tool, files and shell keep their production gate.
+/// Records every call. `reply` stands in for the tool; nil runs the real one, which is how find, files and shell keep their production gate.
 private struct Probed<Base: Tool>: Tool {
     let base: Base
     let log: CallLog
@@ -167,7 +167,7 @@ private let canned: [String: String] = [
 ]
 
 private func probed<T: Tool>(_ tool: T, _ log: CallLog) -> any Tool {
-    Probed(base: tool, log: log, reply: ["files", "shell", "find_tools", "use_tool", "read_skill", "schedule"].contains(tool.name) ? nil : canned[tool.name] ?? "Done.")
+    Probed(base: tool, log: log, reply: ["files", "shell", "find", "read_skill", "schedule"].contains(tool.name) ? nil : canned[tool.name] ?? "Done.")
 }
 
 private final class SandboxWorkspace: Workspacing {
@@ -244,7 +244,7 @@ private final class SandboxProcess: ProcessRunning {
 
 // MARK: The turn as the app builds it
 
-/// Mirrors `RickCore.turnKit` (App/Core/TurnKit.swift) for a chat turn with the built-in skills only and no MCP servers, wait or memory notes.
+/// Mirrors `RickCore.turnKit` (App/Core/TurnKit.swift) for a chat turn with the built-in skills only and no MCP servers, wait, delegation or memory notes; `ask_user` is in, as every turn with a person has it.
 /// The split, the manifest and the bridge tools come from `ToolBridge.list`, which the app calls too, so only the assembly around them is mirrored.
 /// `mirrorMatchesTheAppFingerprints` below and `TurnKitTests.testTurnKitMatchesTheBehaviorSuiteMirror` in AppTests hold the two together.
 @MainActor private struct Assembly {
@@ -257,7 +257,6 @@ private final class SandboxProcess: ProcessRunning {
     /// What `RickCore` registers as built-ins; the app's mirror test refreshes the same catalog, so the skill index in the prompt matches.
     static let skills = DesktopWorkflows.skills + FeatureSkills.all
     static let desktopHint = "App used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"\nThis is only the app's identity, not a screen observation or permission to act."
-    static let screenNote = "screen_context describes the front window with vision, in prose: it takes seconds to a minute, gives no coordinates and cannot see Rick's own overlays. computer look reads a window's accessibility tree fast and returns element tokens to act on; with pixels=true it also returns text coordinates and a screenshot when your model reads images, for a control no token fits. Both only observe, and neither stays current once the screen changes. Asked about an app or content not in view, look there silently before answering; never claim you cannot see it before looking."
 
     static func turnContext(for intent: TurnIntent) -> String {
         [RickTools.nowLine(now: Sandbox.now, calendar: Sandbox.calendar), intent == .desktop ? desktopHint : ""].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -271,47 +270,36 @@ private final class SandboxProcess: ProcessRunning {
         let trace = ToolTrace()
         let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly)
         let results = ResultBudget(contextTokens: window)
-        let computerTools = (computer.tools + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly) + RickTools.walkthrough(approver: approver, trace: trace, results: results)).map { probed($0, log) }
-        var system = SystemPrompt.text(contextTokens: window, customInstructions: "")
-        let skillIndex = RickSkill.index(of: Self.skills, contextTokens: window, describing: window >= SystemPrompt.skillDescriptionsFrom)
+        let computerTools = (computer.tools.filter { !["screen_context", "verify_task", "verify_window_dom"].contains($0.name) } + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly) + RickTools.walkthrough(approver: approver, trace: trace, results: results)).map { probed($0, log) }
+        var system = SystemPrompt.text(customInstructions: "")
+        let skillIndex = RickSkill.index(of: Self.skills, contextTokens: window, describing: true)
         if !skillIndex.isEmpty { system += "\n" + skillIndex }
         system += "\n" + AppMapText.promptSection(of: [], contextTokens: window)
-        system += "\n" + RickTools.capabilityLine
-        system += "\n" + SystemPrompt.personalHistory
         var withBrief = sandbox.system
         withBrief.brief = BriefBuilder(sources: BriefSources())
         withBrief.selfControl = IdleControl()
         var sized = (RickTools.make(withBrief, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: words, taskID: nil, caller: "chat")
+            + [AskUserTool(box: QuestionBox(), approver: approver, trace: trace, taskID: nil, caller: "chat")]
             + RickTools.cards(approver: approver, trace: trace, results: results, userWords: words)
             + RickTools.automation(withBrief, approver: approver, trace: trace, results: results, readOnly: readOnly)
             + RickTools.selfControl(withBrief, approver: approver, trace: trace, results: results, readOnly: readOnly)
             + [RickTools.plan(approver: approver, trace: trace),
-               RickTools.resolve(withBrief, approver: approver, trace: trace),
-               RickTools.keep(approver: approver, trace: trace),
                AppTool(gate: ToolGate(approver: approver, trace: trace, results: results), store: AppMapStore(directory: sandbox.root.appendingPathComponent("apps")), readOnly: readOnly) { _, _, _, _, _, _, _ in }]).map { probed($0, log) }
         if withSchedule { sized.append(probed(ScheduleTool(service: IdleSchedule(), approver: approver, trace: trace, calendar: Sandbox.calendar, now: { Sandbox.now }, userWords: words, taskID: nil, caller: "chat"), log)) }
-        sized.append(probed(SkillReadTool(library: SkillLibrary(directory: sandbox.root.appendingPathComponent("skills"), builtins: Self.skills), enabled: Set(Self.skills.map(\.name)), choosesName: window >= SystemPrompt.skillDescriptionsFrom), log))
-        if window >= SystemPrompt.largeFrom {
-            let (registry, budget) = (MCPRegistry(), MCPCallBudget(servers: []))
-            let mcp: [any Tool] = [MCPFindTool(registry: registry, budget: budget, trace: trace, results: results), MCPCallTool(registry: registry, budget: budget, approve: { _ in false }, trace: trace, results: results)]
-            sized += mcp.map { probed($0, log) }
-        }
+        sized.append(probed(SkillReadTool(library: SkillLibrary(directory: sandbox.root.appendingPathComponent("skills"), builtins: Self.skills), enabled: Set(Self.skills.map(\.name)), choosesName: true), log))
         sized += computerTools
+        let onDemand = SystemPrompt.onDemand(ToolDeferral.split(sized).deferred.map(\.name))
+        if !onDemand.isEmpty { system += "\n" + onDemand }
         let bridge = ToolBridge.list(sized, window: window, trace: trace, results: results) { CapabilityCatalog(tools: $0, skills: Self.skills, servers: [:], snapshot: nil) }
-        let tools = bridge.tools.map { ["find_tools", "use_tool"].contains($0.name) ? probed($0, log) : $0 }, catalog = bridge.catalog
-        system += "\nfind_tools also shows installed apps, command line tools, skills and servers. Search it before saying you cannot do something, not to describe what you can do; the web is for current facts."
-        let (holdsBoard, holdsComputer) = (tools.contains { $0.name == "board" }, tools.contains { $0.name == "computer" })
-        let rules = [holdsBoard ? SystemPrompt.board : "", holdsComputer ? DesktopWorkflows.guidance(contextTokens: window) : "", holdsComputer ? Self.screenNote : ""].filter { !$0.isEmpty }
-        if !rules.isEmpty { system += "\n" + rules.joined(separator: "\n") }
+        let tools = bridge.tools.map { $0.name == "find" ? probed($0, log) : $0 }, catalog = bridge.catalog
         let blocked = catalog.blockedLine(excluding: TurnIntent.desktopTools)
         var context = [Self.turnContext(for: intent)]
         if DesktopRequestPolicy.wantsWalkthrough(words) { context.append(DesktopRequestPolicy.walkthroughGuidance) }
         if readOnly { context.append(DesktopRequestPolicy.guidance) }
+        if intent == .desktop || TurnIntent.launchesAnApp(TurnIntent.Words(words), apps: []) { context.append(DesktopWorkflows.methodNote) }
         context.append(AppPlaybooks.bundled.note(goal: words, front: "", characters: min(AppPlaybooks.maxCharacters, window / 6)))
         if TurnIntent.launchesAnApp(TurnIntent.Words(words), apps: []) { context.append(TurnIntent.appNote) }
         context.append(blocked)
-        if !readOnly, !holdsBoard { context.append(SystemPrompt.board) }
-        if !readOnly, intent == .desktop, !holdsComputer { context += [DesktopWorkflows.guidance(contextTokens: window), Self.screenNote] }
         context.append(CapabilityCatalog.skillHint(for: words, skills: Self.skills, servers: [:], index: skillIndex))
         system += memory
         let request = ModelRequest(system: system, messages: transcript, maxTokens: 512, turnContext: context.filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -328,15 +316,11 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat, a 200K one where the computer and board rules live in the prompt.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool 22370fda0515"),
-    ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool edb7c44c74df"),
-    ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool f359e4567282"),
-    ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 98cbee529d24"),
-    ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 9928e4e7d437"),
-    ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 920222c6633f"),
-    ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool b7e0508a2376"),
-    ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools a0dd94592747"),
-    ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 17990e36d516")
+    ("hey", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1ef8a36888dc"),
+    ("what's on my calendar tomorrow", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 3824c42c91e3"),
+    ("open Safari", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find d8bf360d404e"),
+    ("hey", 200_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1ef8a36888dc"),
+    ("what's on my screen?", 200_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find ac397eeec9fc")
 ]
 
 // MARK: Models
@@ -456,7 +440,7 @@ private func milliseconds(_ duration: Duration) -> Int { Int(duration.components
             await chat.finished()
         }
         let calls = sandbox.log.calls[seen...].map { $0.name + " " + $0.arguments }
-        let reached = Set(sandbox.log.calls[seen...].flatMap(calledNames)).subtracting(["use_tool"])
+        let reached = Set(sandbox.log.calls[seen...].flatMap(calledNames))
         var turnRecord = TurnRecord(prompt: words, calls: calls, reply: String(reply.prefix(300)), firstTokenMs: first, totalMs: milliseconds(ContinuousClock.now - began),
                                     approvals: sandbox.presenter.asked[asked...].map { "\($0.tool).\($0.action)" }, violations: failure.map { [$0] } ?? [], misses: [])
         if failure == nil, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { turnRecord.violations.append("empty reply") }
@@ -531,7 +515,7 @@ struct BehaviorTests {
         #expect(calledNames((name: "memory", arguments: save)) == ["memory", "memory.save"], "\(save)")
         #expect(calledNames((name: "task", arguments: #"{"op": "list"}"#)) == ["task", "task.list"])
         #expect(calledNames((name: "web", arguments: "query: swift options")) == ["web"])
-        #expect(calledNames((name: "computer", arguments: "ComputerAction(operation: Optional(RComputer.ComputerOperation.look), app: \"\")")) == ["computer", "computer.look"])
+        #expect(calledNames((name: "computer", arguments: "ComputerAction(action: RComputer.ComputerOperation.get_window_state, app: \"\")")) == ["computer", "computer.get_window_state"])
         #expect(calledNames((name: "computer", arguments: "ComputerAction(operation: nil, app: \"\")")) == ["computer"])
         #expect(calledNames((name: "calendar", arguments: "RecordArguments(action: RTools.RecordAction.search, query: \"x\")")) == ["calendar", "calendar.search"])
     }
@@ -566,7 +550,7 @@ struct BehaviorTests {
     /// The model's prompt cache is keyed on the tool list and the system text, so a window's list may not change with the message, the history or a read-only request.
     @Test func theToolListAndSystemTextAreTheSameForEveryMessageInAWindow() throws {
         let messages = ["hey", "thanks!", "click the Save button", "remind me to call Sam in an hour", "turn off spoken progress", "remember that my sister is Ana", "what is on my screen", "draft only: reply to Sam, don't change anything", "open Safari"]
-        for window in [2_048, 4_096, 8_192, SystemPrompt.planningFrom, 16_384, 32_768, SystemPrompt.largeFrom, 200_000] {
+        for window in [32_000, SystemPrompt.largeFrom, 200_000] {
             var lists: Set<String> = [], systems: Set<String> = []
             for words in messages {
                 let sandbox = try Sandbox()
@@ -579,13 +563,32 @@ struct BehaviorTests {
         }
     }
 
-    @Test func findToolsRanksTheRightToolFirstForTypicalRequests() throws {
+    /// The tools are the first bytes of every cached prefix, so building them again, as the next launch does, must encode every schema to the same bytes, `required` lists included.
+    @Test func everyToolSchemaEncodesToTheSameBytesEachTimeTheToolsAreBuilt() throws {
+        func schemas() throws -> [String: Data] {
+            let sandbox = try Sandbox()
+            defer { sandbox.remove() }
+            let assembly = Assembly(sandbox: sandbox, window: 200_000, transcript: [.user("hey")], words: "hey", withSchedule: true)
+            defer { assembly.computer.finish() }
+            return try Dictionary(assembly.tools.map { tool in
+                (tool.name, try JSONSerialization.data(withJSONObject: Wire.schema(Transcript.ToolDefinition(name: tool.name, description: tool.description, parameters: tool.parameters)), options: [.sortedKeys, .fragmentsAllowed]))
+            }, uniquingKeysWith: { $1 })
+        }
+        let first = try schemas(), second = try schemas()
+        #expect(first.count > 5 && first == second)
+        for (name, data) in first {
+            let lists = String(decoding: data, as: UTF8.self).matches(of: /"required":\[([^\]]*)\]/).map { $0.output.1.split(separator: ",").map(String.init) }
+            for list in lists { #expect(list == list.sorted(), "\(name) lists its required fields out of order") }
+        }
+    }
+
+    @Test func toolSearchRanksTheRightToolFirstForTypicalRequests() throws {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
-        let assembly = Assembly(sandbox: sandbox, window: 4_096, transcript: [.user("hey")], words: "hey", withSchedule: true)
+        let assembly = Assembly(sandbox: sandbox, window: 32_000, transcript: [.user("hey")], words: "hey", withSchedule: true)
         defer { assembly.computer.finish() }
         let wanted: [(words: String, tool: String)] = [
-            ("remind me to call Sam", "schedule"), ("remind me", "schedule"), ("turn off spoken progress", "settings"), ("click the button", "computer"), ("what's on screen", "screen_context"),
+            ("remind me to call Sam", "reminders"), ("remind me", "reminders"), ("turn off spoken progress", "settings"), 
             ("remember that my sister is Ana", "memory"), ("switch model to claude", "models"), ("draw an arrow to the title", "board"), ("open example.com in Chrome", "browse")
         ]
         for (words, tool) in wanted {
@@ -593,15 +596,15 @@ struct BehaviorTests {
         }
     }
 
-    @Test func everyToolIsEagerOrNamedInTheBridgeDescriptionAtEveryWindow() throws {
-        for window in [2_048, 4_096, 8_192, 16_384, 32_768, SystemPrompt.largeFrom, 200_000] {
+    @Test func everyToolIsEagerOrNamedInTheSearchDescriptionAtEveryWindow() throws {
+        for window in [32_000, SystemPrompt.largeFrom, 200_000] {
             let sandbox = try Sandbox()
             defer { sandbox.remove() }
             let assembly = Assembly(sandbox: sandbox, window: window, transcript: [.user("hey")], words: "hey", withSchedule: true)
             defer { assembly.computer.finish() }
             let eager = Set(assembly.tools.map(\.name))
-            let named = assembly.tools.first { $0.name == "find_tools" }?.description ?? ""
-            for tool in ["memory", "schedule", "settings", "models", "connections", "computer", "screen_context", "browse", "files"] {
+            let named = assembly.tools.first { $0.name == "find" }?.description ?? ""
+            for tool in ["memory", "schedule", "settings", "models", "connections", "computer", "browse", "files"] {
                 #expect(eager.contains(tool) || named.contains(tool), "\(tool) is neither listed nor named at \(window)")
             }
         }

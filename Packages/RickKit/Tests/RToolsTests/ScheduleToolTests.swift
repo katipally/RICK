@@ -385,7 +385,6 @@ struct ScheduleToolTests {
         defer { h.cleanUp() }
         let schedule = tool(h, FakeScheduling())
         #expect(schedule.description.count <= 130 && !schedule.description.contains("\u{2014}"))
-        print("SCHEDULE TOOL COST", ToolDeferral.cost(schedule), "chars", schedule.description.count)
     }
 
     // MARK: the routine card

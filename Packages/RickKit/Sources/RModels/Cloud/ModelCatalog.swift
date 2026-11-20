@@ -19,17 +19,13 @@ enum ModelCatalog {
         .openrouter: ["anthropic/claude-sonnet-5.5", "openai/gpt-6.1-sol", "google/gemini-3.8-flash", "deepseek/deepseek-v4-pro"],
     ]
 
-    /// What a provider uses until the person picks a model: its mid tier, which answers faster and costs far less than the flagship. The flagship stays in the list.
-    /// MiniMax has no tier between M3 and its Flash, and M2.7 is an older generation that cannot read images, so Flash is the middle. OpenRouter's list is not ordered by size and already opens on Sonnet.
-    static let defaults: [CloudProvider: String] = [
-        .anthropic: "claude-sonnet-5-5", .google: "gemini-3.8-flash", .openai: "gpt-5.6-terra", .minimax: "MiniMax-M3.1-Flash", .openrouter: "anthropic/claude-sonnet-5.5",
-    ]
-
     struct Traits: Sendable {
         /// The thinking levels worth offering, with `default` first; empty when nothing applies.
         var efforts: [Effort]
         /// Whether the model reads images, or nil when only the provider's own listing can say.
         var images: Bool? = true
+        /// Whether the model calls tools, or nil when only the provider's own listing can say.
+        var tools: Bool? = true
         /// `reasoning_effort` that stands for `Effort.off` on Chat Completions. The first GPT-5 models stop at `minimal`; later ones have `none`.
         var offValue = "none"
         /// `reasoning_effort` that Chat Completions requires on a request carrying tools, which is sent whatever the person chose.
@@ -56,7 +52,7 @@ enum ModelCatalog {
     /// Traits of `id` under `provider`; O(rows). The id is read in lower case.
     static func traits(_ provider: CloudProvider, _ id: String) -> Traits {
         let id = id.lowercased()
-        return rows.first { $0.provider == provider && $0.fits(id) }?.traits ?? Traits(efforts: [], images: false)
+        return rows.first { $0.provider == provider && $0.fits(id) }?.traits ?? Traits(efforts: [], images: false, tools: nil)
     }
 
     /// OpenAI's reasoning line: `o1`, `o3-mini`, `o4`.
@@ -98,7 +94,7 @@ enum ModelCatalog {
         Row(.google, Traits(efforts: onOnly)),
 
         // Whether a model behind these reads images is for the provider's listing to say.
-        Row(.openrouter, Traits(efforts: all, images: nil)),
-        Row(.custom, Traits(efforts: all, images: nil)),
+        Row(.openrouter, Traits(efforts: all, images: nil, tools: nil)),
+        Row(.custom, Traits(efforts: all, images: nil, tools: nil)),
     ]
 }

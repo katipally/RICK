@@ -17,12 +17,14 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var neverAllow: [String] = []
     /// Bundle IDs of apps Rick asks about on every computer-use action, in addition to its built-in list of password managers, banks, brokerages and crypto apps. Never remembered.
     public var sensitiveApps: [String] = []
-    /// `auto` (the default) never prompts in an attended turn, including for computer use, so Settings says plainly what it risks. `askOnce` prompts for an action that is not remembered.
-    public var approvalMode = ApprovalMode.auto
+    /// `askOnce` (the default) prompts for an action that is not remembered. `auto` never prompts in an attended turn, including for computer use, so Settings says plainly what it risks.
+    public var approvalMode = ApprovalMode.askOnce
     /// Hold-to-talk. The microphone and speech prompts wait for the first use, and Accessibility is only needed for the key to work outside Rick.
     public var voiceEnabled = true
     /// `PushToTalkKey` raw value; an unknown one selects Option.
     public var voiceKey = "option"
+    /// A tap of the talk key, with no other key pressed, opens the notch to type instead of doing nothing.
+    public var voiceTapToType = false
     /// A closed notch opens by itself when an answer, an error or an approval needs to be seen.
     public var autoOpenOnAnswer = false
     /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
@@ -31,18 +33,10 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var browserConsent: [String]?
     /// Browsers by extension key (`chrome`, `edge`, `brave`) whose own window Rick may drive through its extension.
     public var browserExtension: [String] = []
-    /// Where a reply may be generated, tried in order: `local`, `pcc`, `auto` (every provider with a key and consent), or a provider's name with an optional model such as `anthropic:claude-sonnet-5-5`.
-    /// An entry that names none of these is ignored, so nothing leaves this Mac unasked.
-    public var modelChain = ["local"]
+    /// The one model Rick answers with: `apple`, `pcc`, or `provider:model` such as `anthropic:claude-sonnet-5-5`. Nil until the person picks one, and nothing picks or replaces it for them.
+    public var model: String?
     /// Providers the user agreed may receive their messages, files and screenshots. Sending to a provider needs its entry here.
     public var cloudConsent: [String] = []
-    /// Model id per cloud provider; a provider without an entry uses its default.
-    public var cloudModels: [String: String] = [:]
-    /// Where a kind of side job runs, by slot (`fast` for summaries, reviews and crew judging, `vision` for reading screens and pictures, `voice` for spoken turns): `same` as the chat, `local`, `pcc`, or a provider with an optional model such as `anthropic:claude-sonnet-5-5`.
-    /// A slot without an entry, or with anything else, means `same`.
-    public var auxModels: [String: String] = [:]
-    /// Where a crew helper's own turn runs, by role (`research`, `mail`, `mac`, `coder`), in the form of an `auxModels` value. A role without an entry follows the `fast` slot.
-    public var crewModels: [String: String] = [:]
     /// The most background tasks, crew helpers and routine runs working at once, clamped to 1...32. The rest wait for a slot.
     public var fanOutLimit = 4
     /// Wall time a long job may use in all, in minutes, clamped to 1...1440, unless its start names another.
@@ -66,22 +60,12 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var frontContext = true
     /// File search also finds words inside documents.
     public var searchInsideFiles = true
-    /// Starts listening without holding the key: a tap of the push-to-talk key.
-    public var handsFreeEnabled = false
-    /// The only supported value is `tap`, a tap of the push-to-talk key.
-    public var handsFreeTrigger = "tap"
-    /// Silence that ends a spoken message, clamped to 500...2000.
-    public var endpointMs = 850
-    /// How long Rick waits for you to start talking once it opens the microphone itself, clamped to 3...15.
-    public var conversationWindowSeconds = 8
     /// Rick says what a long task is doing while it works.
     public var spokenProgress = true
     /// A finished background task's result is read aloud.
     public var speakTaskResults = true
     /// A background task that ends, fails or needs you posts a notification while the notch is closed.
     public var notifyTaskUpdates = true
-    /// Speaking over Rick cuts it off and starts listening.
-    public var bargeInEnabled = false
     /// A small companion follows the cursor while Rick listens and works.
     public var cursorCompanion = true
     /// A suggestion Rick shows on its own is also read aloud.
@@ -115,10 +99,10 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, neverAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, modelChain, cloudConsent, cloudModels, auxModels, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, handsFreeEnabled, handsFreeTrigger, endpointMs, conversationWindowSeconds, spokenProgress, speakTaskResults, notifyTaskUpdates, bargeInEnabled, cursorCompanion, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, meetingsRetentionDays
+        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, neverAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, cursorCompanion, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
-        case crewModels, fanOutLimit, longJobMinutes
+        case fanOutLimit, longJobMinutes
     case proactive
         case sources
         case dictation
@@ -129,10 +113,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     /// The top-level keys of `settings.json`, snake_case, for a check that every one has a row in `SettingsSchema`.
     public static var keyNames: [String] { CodingKeys.allCases.map { IgnoredKeys.snakeCased($0.rawValue) } }
 
-    /// Read only to carry an older file forward; never written.
-    private enum LegacyKeys: String, CodingKey { case route, fallbackToLocal, helperModel, imageRoute }
     /// Switches that no longer exist; a rewrite drops them.
-    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode", "model", "computerRealPointer", "contextTokens", "semanticSearch", "contentFolders", "indexOnBattery", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "shellSandbox", "spotlightIndex", "sandboxEnabled", "sandboxImage", "sandboxMaxVms", "sandboxKeepVms", "sandboxLumeUrl", "sandboxSharedFolder", "localReplyTokens", "modelIdleMinutes", "wakeWordEnabled", "naturalVoice", "timelineEnabled", "timelinePaused", "timelineRetentionDays", "timelineExcludedApps", "timelineRedactEmails", "timelinePowerProfile", "timelineCloudAccess", "timelineSiteIcons", "timelineDigest", "timelineCaptions", "route", "fallbackToLocal", "helperModel", "imageRoute"]
+    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode", "computerRealPointer", "contextTokens", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "localReplyTokens", "modelIdleMinutes", "naturalVoice", "timelineEnabled", "timelinePaused", "timelineRetentionDays", "timelineExcludedApps", "timelineRedactEmails", "timelinePowerProfile", "timelineCloudAccess", "timelineSiteIcons", "timelineDigest", "timelineCaptions", "route", "fallbackToLocal", "helperModel", "imageRoute", "modelChain", "cloudModels", "auxModels", "crewModels"]
 
     public init() {}
 
@@ -153,16 +135,13 @@ public struct RickSettings: Codable, Sendable, Equatable {
         c.fillRaw(&approvalMode, .approvalMode)
         try c.fill(&voiceEnabled, .voiceEnabled)
         try c.fill(&voiceKey, .voiceKey)
+        try c.fill(&voiceTapToType, .voiceTapToType)
         try c.fill(&autoOpenOnAnswer, .autoOpenOnAnswer)
         try c.fill(&browserUseRealProfile, .browserUseRealProfile)
         try c.fill(&browserConsent, .browserConsent)
         try c.fill(&browserExtension, .browserExtension)
-        try c.fill(&modelChain, .modelChain)
-        if !c.contains(.modelChain) { try migrateRouting(from: decoder.container(keyedBy: LegacyKeys.self)) }
+        try c.fill(&model, .model)
         try c.fill(&cloudConsent, .cloudConsent)
-        try c.fill(&cloudModels, .cloudModels)
-        try c.fill(&auxModels, .auxModels)
-        try c.fill(&crewModels, .crewModels)
         try c.fill(&fanOutLimit, .fanOutLimit)
         fanOutLimit = min(max(fanOutLimit, 1), 32)
         try c.fill(&longJobMinutes, .longJobMinutes)
@@ -176,16 +155,9 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&cancelWindow, .cancelWindow)
         try c.fill(&frontContext, .frontContext)
         try c.fill(&searchInsideFiles, .searchInsideFiles)
-        try c.fill(&handsFreeEnabled, .handsFreeEnabled)
-        try c.fill(&handsFreeTrigger, .handsFreeTrigger)
-        try c.fill(&endpointMs, .endpointMs)
-        endpointMs = min(max(endpointMs, 500), 2000)
-        try c.fill(&conversationWindowSeconds, .conversationWindowSeconds)
-        conversationWindowSeconds = min(max(conversationWindowSeconds, 3), 15)
         try c.fill(&spokenProgress, .spokenProgress)
         try c.fill(&speakTaskResults, .speakTaskResults)
         try c.fill(&notifyTaskUpdates, .notifyTaskUpdates)
-        try c.fill(&bargeInEnabled, .bargeInEnabled)
         try c.fill(&cursorCompanion, .cursorCompanion)
         try c.fill(&speakProactive, .speakProactive)
         try c.fill(&onboardingCompleted, .onboardingCompleted)
@@ -204,19 +176,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&meetingsEnabled, .meetingsEnabled)
         try c.fill(&meetingsRetentionDays, .meetingsRetentionDays)
         meetingsRetentionDays = min(max(meetingsRetentionDays, 1), 365)
-    }
-
-    /// A file from before the chain held one `route`, a switch for local as the last resort, and a choice each for side jobs and images.
-    private mutating func migrateRouting(from old: KeyedDecodingContainer<LegacyKeys>) throws {
-        let route = try old.decodeIfPresent(String.self, forKey: .route) ?? "local"
-        let keepsLocal = try old.decodeIfPresent(Bool.self, forKey: .fallbackToLocal) ?? true
-        modelChain = route == "local" ? ["local"] : [route] + (keepsLocal ? ["local"] : [])
-        if let helper = try old.decodeIfPresent(String.self, forKey: .helperModel), helper != "same" { auxModels["fast"] = helper }
-        switch try old.decodeIfPresent(String.self, forKey: .imageRoute) ?? "same" {
-        case "same": break
-        case "apple": auxModels["vision"] = "local"
-        case let provider: auxModels["vision"] = provider
-        }
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {

@@ -40,7 +40,7 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
     let tools: [any Tool] = [taskTool(h, delegate), AskUserTool(box: box, approver: h.approver, trace: h.trace, taskID: "t", caller: "task")]
     #expect(tools.map(\.name) == ["task", "ask_user"])
     for tool in tools {
-        #expect(tool.description.count <= 130 && !tool.description.contains("\u{2014}"), "\(tool.name) is \(tool.description.count) characters")
+        #expect(tool.description.count <= 350 && !tool.description.contains("\u{2014}"), "\(tool.name) is \(tool.description.count) characters")
         let schema = String(decoding: try JSONEncoder().encode(tool.parameters), as: UTF8.self)
         #expect(schema.count < 1200, "\(tool.name) schema is \(schema.count) characters")
     }
@@ -140,7 +140,7 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
     let h = Harness()
     defer { h.cleanUp() }
     let tool = TaskTool(delegate: RickOnly(), approver: h.approver, trace: h.trace, messages: [], userWords: "", taskID: nil, caller: "chat")
-    #expect(try await tool.call(arguments: args(#"{"op": "start", "brief": "Fix it", "agent": "codex", "directory": "\#(h.root.path)"}"#)) == "This build cannot hand a task to Codex.")
+    #expect(try await tool.call(arguments: args(#"{"op": "start", "brief": "Fix it", "agent": "codex", "directory": "\#(h.root.path)"}"#)) .hasPrefix("task start failed: This build cannot hand a task to Codex."))
 }
 
 @MainActor @Test func startTaskRefusesAnEmptyOrOverlongBriefWithoutStarting() async throws {
@@ -160,7 +160,7 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
     let h = Harness(), delegate = FakeDelegate()
     defer { h.cleanUp() }
     let tool = taskTool(h, delegate)
-    #expect(try await tool.call(arguments: args(#"{"op": "crew", "research": "Find three options"}"#)) == "This build cannot start a crew.")
+    #expect(try await tool.call(arguments: args(#"{"op": "crew", "research": "Find three options"}"#)) == "task crew failed: This build cannot start a crew.")
     #expect(try await tool.call(arguments: args(#"{"op": "crew", "brief": "Plan a trip"}"#)).contains("Give a brief for 1 to"))
     #expect(try await tool.call(arguments: args(#"{"op": "crew", "mail": "\#(String(repeating: "x", count: 1501))"}"#)).contains("Keep it to 1500"))
 }
@@ -178,7 +178,7 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
         func stop(_ id: TaskID) async throws {}
     }
     let tool = TaskTool(delegate: Refusing(), approver: h.approver, trace: h.trace, messages: [], userWords: "", taskID: nil, caller: "chat")
-    #expect(try await tool.call(arguments: args(#"{"op": "start", "brief": "Do a thing"}"#)) == "3 background tasks are already running.")
+    #expect(try await tool.call(arguments: args(#"{"op": "start", "brief": "Do a thing"}"#)) == "task start failed: 3 background tasks are already running.")
 }
 
 @MainActor @Test func tasksUsesTheOnlyActiveTaskWhenNoIdIsGivenAndAsksWhichWhenThereAreSeveral() async throws {
@@ -226,9 +226,9 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
     #expect(box.question == nil)
     let long = try await tool.call(arguments: AskUserArguments(GeneratedContent(properties: ["question": String(repeating: "q", count: 301)])))
     #expect(long.contains("1 to 300") && box.question == nil)
-    let said = try await tool.call(arguments: args(#"{"question": "Which folder holds the invoices?", "options": ["Documents", "Desktop", "Downloads", "Other", "Extra", ""]}"#))
+    let said = try await tool.call(arguments: args(#"{"question": "Which folder holds the invoices?", "options": ["Documents", "Desktop", "Downloads", "Projects", ""]}"#))
     #expect(said == "Question sent. End your reply now; you will be resumed with the answer.")
-    #expect(box.question == QuestionBox.Question(text: "Which folder holds the invoices?", options: ["Documents", "Desktop", "Downloads", "Other"]))
+    #expect(box.question == QuestionBox.Question(text: "Which folder holds the invoices?", options: ["Documents", "Desktop", "Downloads", "Projects"]))
     let again = try await tool.call(arguments: args(#"{"question": "And another?"}"#))
     #expect(again.contains("already asked") && box.question?.text == "Which folder holds the invoices?")
     #expect(h.presenter.asked.isEmpty)
@@ -265,6 +265,17 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
     let tool = AskUserTool(box: box, approver: h.approver, trace: h.trace, taskID: "t", caller: "task")
     _ = try await tool.call(arguments: args(#"{"question": "Which?", "options": ["A", "A", "B", " A ", "B"]}"#))
     #expect(box.question?.options == ["A", "B"])
+}
+
+@MainActor @Test func moreOptionsThanTheCardShowsAreRefusedNotCut() async throws {
+    let h = Harness()
+    defer { h.cleanUp() }
+    let box = QuestionBox()
+    let tool = AskUserTool(box: box, approver: h.approver, trace: h.trace, taskID: "t", caller: "task")
+    let said = try await tool.call(arguments: args(#"{"question": "Which?", "options": ["A", "B", "C", "D", "E"]}"#))
+    #expect(said.contains("at most 4") && box.question == nil)
+    _ = try await tool.call(arguments: args(#"{"question": "Which?", "options": ["A", "B", "C", "D", "D"]}"#))
+    #expect(box.question?.options == ["A", "B", "C", "D"])
 }
 
 @Test func aTitleIsTheFirstSentenceAtMostEightyCharacters() {

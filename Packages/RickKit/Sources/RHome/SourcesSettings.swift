@@ -11,6 +11,8 @@ public struct SourcesSettings: Codable, Sendable, Equatable {
     public var graph = false
     /// Rick may offer a routine when the same app or site opens at the same time on most weekdays.
     public var habits = false
+    /// Rick may read the person's sent Messages and Mail once and keep a short note on how they write, which drafts use. Off until the person turns it on.
+    public var writingStyle = false
     /// Rows, people and places not seen for this many days are dropped, clamped to 7...730.
     public var retentionDays = 90
     /// Per origin (`PersonalOrigin` raw value): a missing entry means `ask`.
@@ -23,12 +25,13 @@ public struct SourcesSettings: Codable, Sendable, Equatable {
         try c.fill(&enabled, .enabled)
         try c.fill(&graph, .graph)
         try c.fill(&habits, .habits)
+        try c.fill(&writingStyle, .writingStyle)
         try c.fill(&retentionDays, .retentionDays)
         retentionDays = min(max(retentionDays, 7), 730)
         try c.fill(&cloud, .cloud)
     }
 
-    private enum CodingKeys: String, CodingKey { case enabled, graph, habits, retentionDays, cloud }
+    private enum CodingKeys: String, CodingKey { case enabled, graph, habits, writingStyle, retentionDays, cloud }
 
     public func isOn(_ source: PersonalSource) -> Bool { enabled.contains(source.rawValue) }
     public var anyOn: Bool { !enabled.isEmpty }

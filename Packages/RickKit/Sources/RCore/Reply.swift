@@ -261,10 +261,19 @@ public struct Reply: Sendable, Equatable {
                   let next = try? card.applying(patch, fallback: fallback) else { return }
             parts[index] = .widget(next)
         case .answered(_, let provider): self.provider = provider
-        case .toolDetail(let id, let name, let arguments, let result):
+        case .toolDetail(let id, let name, let arguments, let result, let status):
+            let call = ToolStep.Call(name: name, arguments: arguments, result: result)
+            let status = status ?? Self.status(of: call)
             guard let index = parts.lastIndex(where: { if case .tool(let step) = $0 { step.id == id } else { false } }),
-                  case .tool(var step) = parts[index] else { return }
-            step.call = ToolStep.Call(name: name, arguments: arguments, result: result)
+                  case .tool(var step) = parts[index] else {
+                guard var step = Self.untraced(id: id, call, status) else { return }
+                step.call = call
+                committed = seen
+                parts.append(.tool(step))
+                return
+            }
+            step.call = call
+            if step.status == .done, status == .blocked { (step.status, step.result) = (.denied, Self.blockedWords) }
             parts[index] = .tool(step)
         case .cutOff: if end == nil { finish(.cutOff) }
         case .failed(let message): if end == nil { finish(.failed(message)) }
@@ -294,6 +303,37 @@ public struct Reply: Sendable, Equatable {
             step.status = status; step.result = result; step.duration = duration
             parts[index] = .tool(step)
         }
+    }
+
+    private static let notGranted = "effect: automation_not_granted"
+    private static var blockedWords: String { String(localized: "blocked: per-app control off", bundle: .module, comment: "Why a tool step did not run, shown on its row") }
+
+    /// How a call ended when its event carries no status, as events saved before it was recorded do: read from the shapes its result text took then.
+    private static func status(of call: ToolStep.Call) -> ToolCallStatus {
+        let first = call.result.prefix { !$0.isNewline }
+        return first.hasPrefix(notGranted) ? .blocked : first.hasPrefix(call.name + " failed") ? .failed : .ok
+    }
+
+    /// A call refused or failed before its tool traced a step, such as per-app control being off, has no row of its own. Its recorded status still says so, so the person sees Rick tried.
+    private static func untraced(id: String, _ call: ToolStep.Call, _ status: ToolCallStatus) -> ToolStep? {
+        let argument = Self.argumentLabel(call.arguments)
+        let first = call.result.prefix { !$0.isNewline }
+        let reason = first.components(separatedBy: " Tell the user").first ?? String(first)
+        let words = first.hasPrefix(call.name + " failed") ? String(reason.dropFirst(call.name.count + 1)) : reason
+        switch status {
+        case .ok: return nil
+        case .blocked: return ToolStep(id: id, name: call.name, argument: argument, status: .denied, result: blockedWords)
+        case .refused: return ToolStep(id: id, name: call.name, argument: argument, status: .denied, result: words)
+        case .failed: return ToolStep(id: id, name: call.name, argument: argument, status: .failed, result: words)
+        }
+    }
+
+    /// The words a traced row would show for a call: its action, app and target, read from the arguments JSON.
+    private static func argumentLabel(_ json: String) -> String {
+        guard let fields = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return "" }
+        let words = ["action", "app", "command", "to", "query", "id"].compactMap { (fields[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let line = words.joined(separator: " ")
+        return line.count > 160 ? String(line.prefix(160)) + "…" : line
     }
 
     private static var didNotFinish: String { String(localized: "Did not finish", bundle: .module, comment: "Why a reply or a tool step ended without finishing") }

@@ -41,7 +41,7 @@ private func ncReply(_ path: String) async throws -> String {
 @Test @MainActor func aBuildWithoutATeamRefusesEveryoneAndSaysSo() async throws {
     // swift test runs unsigned, so the same-team policy has no team to match. A signed build needs the real check.
     let policy = await PeerPolicy.sameTeam(identifiers: ["com.rick.app", "com.rick.cli"])
-    if PeerPolicy.ownTeam() == nil { #expect(policy.description.hasPrefix("unsigned build")) } else { #expect(policy.description.hasPrefix("team ")) }
+    if PeerPolicy.ownTeam() == nil { #expect(policy.description == PeerPolicy.unsignedBuild && policy.description.contains("unsigned or ad-hoc") && policy.description.contains("signed build")) } else { #expect(policy.description.hasPrefix("team ")) }
     let rig = try Rig(policy: PeerPolicy.ownTeam() == nil ? policy : .denyAll)
     await #expect(throws: ClientError.self) { try await EngineClient.connect(path: rig.path, name: "test") }
     await rig.stop()

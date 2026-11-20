@@ -17,12 +17,15 @@ struct TreeBudget: Sendable {
     private(set) var visited = 0
     private(set) var pending = 0
     private(set) var stop: WalkStop?
+    /// Nodes of the budget held for siblings not yet reached (see `SiblingShares`).
+    private(set) var held = 0
 
     init(maxElements: Int, timeoutMillis: Int, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.maxElements = maxElements; self.timeoutMillis = timeoutMillis; self.now = now
     }
 
-    /// False means the node must not be visited: a limit ran out, and the node counts as discovered but pending.
+    /// False means the node must not be visited and counts as discovered but pending. A limit that ran out also sets `stop`, which ends the walk;
+    /// a refusal with `stop` unset only means the rest of the budget is held for later siblings, so the walk goes on to them.
     mutating func admit() -> Bool {
         let begin = started ?? now()
         started = begin
@@ -30,12 +33,33 @@ struct TreeBudget: Sendable {
             if visited >= maxElements { stop = .nodeBudget }
             else if begin.duration(to: now()) >= .milliseconds(timeoutMillis) { stop = .timeout }
         }
-        guard stop == nil else { pending += 1; return false }
+        guard stop == nil, visited < maxElements - held else { pending += 1; return false }
         visited += 1
         return true
     }
 
+    /// Holds nodes for `children` siblings before the first is walked, so an early deep subtree cannot take the whole budget. O(1).
+    mutating func reserve(children: Int) -> SiblingShares {
+        let free = max(maxElements - visited - held, 0)
+        let share = SiblingShares(held: children == 0 || children > SiblingShares.maxChildren ? 0 : min(children * SiblingShares.maxPerSibling, free / 2), children: children)
+        held += share.held
+        return share
+    }
+
+    /// Gives back a sibling's share as the walk reaches it. O(1).
+    mutating func release(_ count: Int) { held = max(held - count, 0) }
+
+    /// Ends a walk whose queue ran dry with nodes refused for held shares: the tree is partial even though no limit tripped.
+    mutating func finish() { if stop == nil, pending > 0 { stop = .nodeBudget } }
+
     mutating func discovered(_ count: Int) { pending += count }
+
+    /// Whether the wall limit ran out while the node just admitted was being read. `admit` only looks between nodes and one node costs several accessibility calls, each of which
+    /// can wait out the messaging timeout in a stuck app, so the walk checks again before the rest of a node's reads. The node is given back as pending.
+    mutating func overran() -> Bool {
+        if stop == nil, let begin = started, begin.duration(to: now()) >= .milliseconds(timeoutMillis) { stop = .timeout; visited -= 1; pending += 1 }
+        return stop != nil
+    }
 
     var elapsedMillis: Int { started.map { Int($0.duration(to: now()) / .milliseconds(1)) } ?? 0 }
 
@@ -49,6 +73,18 @@ struct TreeBudget: Sendable {
         let remedy = stop == .nodeBudget ? "retry with a larger max_elements" : "retry with a larger timeout_ms (e.g. 5000)"
         return "PARTIAL TREE: \(why) after \(visited) node(s) (\(pending) discovered but not visited). Every element listed is real; elements after the cut are missing. If the element you need is absent, \(remedy) or narrow with query / max_depth."
     }
+}
+
+/// How many nodes of the budget a node's children hold before the first is walked, so a deep early child (a chat sidebar) cannot leave the children after it
+/// (the composer) with nothing. Lists and tables, past `maxChildren`, keep depth-first order so their first rows still show their cells.
+/// The shares add up to `held`, which is at most half of what is free, and each is returned as its sibling is reached, so an unused share is never lost to later nodes.
+struct SiblingShares: Sendable, Equatable {
+    static let maxChildren = 16
+    static let maxPerSibling = 24
+    let held: Int
+    let children: Int
+
+    func of(_ position: Int) -> Int { children == 0 ? 0 : held / children + (position < held % children ? 1 : 0) }
 }
 
 /// What a requested CGWindowID turned out to be.
@@ -130,6 +166,8 @@ struct WalkedNode: Sendable {
     /// The index of the nearest addressable ancestor.
     let parentIndex: Int?
     let inWebContent: Bool
+    /// Inside an AXSheet subtree, which is the sheet's own controls and not the window it covers.
+    let inSheet: Bool
     let element: any ComputerElement
     /// The font of a native text field's selection or text.
     var style: TextStyle?
@@ -167,6 +205,8 @@ enum TreeWalker {
         let depth: Int
         let parent: Int?
         let web: Bool
+        let sheet: Bool
+        var share = 0
     }
 
     /// Depth-first in document order with an explicit stack: O(nodes read) time, O(depth + width) space, no recursion to overflow.
@@ -197,15 +237,26 @@ enum TreeWalker {
         var nodes: [WalkedNode] = []
         var lines: [(depth: Int, text: String)] = []
         var next = 0
-        var stack = order.reversed().map { Pending(element: roots[$0], depth: 0, parent: nil, web: false) }
+        var stack = order.reversed().map { Pending(element: roots[$0], depth: 0, parent: nil, web: false, sheet: false) }
         while let item = stack.popLast() {
+            budget.release(item.share)
             guard item.depth <= options.maxDepth else { continue }
-            guard budget.admit() else { budget.discovered(stack.count); break }
+            guard budget.admit() else {
+                guard budget.stop != nil else { continue }
+                budget.discovered(stack.count)
+                break
+            }
             let info = item.element.node()
+            guard !budget.overran() else { budget.discovered(stack.count); break }
             let role = info.role.isEmpty ? "AXUnknown" : info.role
             let web = item.web || isWebContentRole(role)
+            let sheet = item.sheet || role == "AXSheet"
             func descend(depth: Int, parent: Int?) {
-                stack.append(contentsOf: item.element.children().reversed().map { Pending(element: $0, depth: depth, parent: parent, web: web) })
+                let direct = item.element.children()
+                // A window's sheet is its child on most apps; the rest list it only under AXSheets, and its controls would be unreadable.
+                let children = role == "AXWindow" ? direct + item.element.elements("AXSheets").filter { sheet in !direct.contains { $0.isSame(as: sheet) } } : direct
+                let shares = budget.reserve(children: children.count)
+                stack.append(contentsOf: children.enumerated().reversed().map { Pending(element: $1, depth: depth, parent: parent, web: web, sheet: sheet, share: shares.of($0)) })
             }
             if layoutRoles.contains(role) { descend(depth: item.depth, parent: item.parent); continue }
 
@@ -228,7 +279,7 @@ enum TreeWalker {
             shown.role = role
             var walked = WalkedNode(index: index, node: shown, title: title, value: value, description: description, actions: actions,
                                     help: addressable ? item.element.help() : "", control: control(of: item.element, addressable: addressable, secure: info.isSecure),
-                                    depth: item.depth, parentIndex: item.parent, inWebContent: web, element: item.element)
+                                    depth: item.depth, parentIndex: item.parent, inWebContent: web, inSheet: sheet, element: item.element)
             if addressable, !web, !info.isSecure, styledRoles.contains(role) { walked.style = item.element.textStyle() }
             var text = line(walked)
             if role == "AXMenuBar", options.collapseMenus { text += " " + collapsedMenuNote }
@@ -239,6 +290,7 @@ enum TreeWalker {
             descend(depth: item.depth + 1, parent: index ?? item.parent)
         }
 
+        budget.finish()
         let rendered = render(prune(lines))
         result.nodes = nodes
         result.markdown = options.query.map { filter(rendered, query: $0) } ?? rendered
@@ -318,9 +370,9 @@ enum TreeWalker {
         line.split(separator: "\"", omittingEmptySubsequences: false).enumerated().contains { $0.offset % 2 == 1 && $0.element.contains(text) }
     }
 
-    /// The rows containing `query`, case-insensitively, each with its ancestor chain. Indices are not renumbered.
+    /// The rows containing `query`, or any of its `|` separated alternatives, case-insensitively, each with its ancestor chain. Indices are not renumbered.
     static func filter(_ markdown: String, query: String) -> String {
-        let needle = query.lowercased()
+        let needles = query.lowercased().split(separator: "|").map(String.init)
         var ancestor: [String] = [], emitted: [String?] = [], out: [String] = []
         for part in markdown.split(separator: "\n") {
             let line = String(part)
@@ -328,7 +380,8 @@ enum TreeWalker {
             while ancestor.count <= depth { ancestor.append(""); emitted.append(nil) }
             for level in (depth + 1)..<emitted.count { emitted[level] = nil }
             ancestor[depth] = line
-            guard line.lowercased().contains(needle) else { continue }
+            let lowered = line.lowercased()
+            guard needles.isEmpty || needles.contains(where: { lowered.contains($0) }) else { continue }
             for level in 0..<depth where !ancestor[level].isEmpty && emitted[level] != ancestor[level] {
                 emitted[level] = ancestor[level]
                 out.append(ancestor[level])

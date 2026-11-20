@@ -7,11 +7,16 @@ import RTools
 
 @Generable public enum AppToolAction: String, Sendable { case list, help, run, discover, connect }
 
+@Generable public struct AppToolOption: Sendable {
+    @Guide(description: "An option name from help, such as title") public var name: String
+    @Guide(description: "Its value as text. Numbers and true/false are written as text too") public var value: String
+}
+
 @Generable public struct AppToolArguments: Sendable {
     public var action: AppToolAction
     @Guide(description: "help, run, connect: the app's name or bundle id") public var app: String?
     @Guide(description: "help, run: a command name from list or help") public var command: String?
-    @Guide(description: "run: JSON object of option values, such as {\"title\":\"Plan\"}. Omit when the command takes none") public var argsJSON: String?
+    @Guide(description: "run: the command's option values, one entry per option. Omit when the command takes none") public var args: [AppToolOption]?
     @Guide(description: "discover: the app names or topic words the goal needs, such as presentation keynote slides") public var query: String?
 }
 
@@ -21,10 +26,11 @@ public struct AppToolHooks: Sendable {
     public init(connect: (@Sendable (URL) async throws -> AppMap)? = nil) { self.connect = connect }
 }
 
-/// Typed commands for installed apps. Try before driving an app's UI with `computer`.
+/// Typed commands for installed apps. A map is an optional shortcut, never a gate: when a command is unavailable, `computer` works on any app.
 public struct AppTool: Tool, ReadOnlyCall {
     public let name = "app"
-    public let description = "App CLIs: list installed ones, help for one app or command, run a command (best route into an app, quiet and fast), discover apps on this Mac that could help but are not connected, connect one after the user agrees. Commands run without a card; connect asks."
+    public let description: String
+    private static let summary = "App CLIs: list installed ones, help for one app or command, run a command (a quiet, fast shortcut when a map has it; never required, computer works on any app), discover apps on this Mac that could help but are not connected, connect one after the user agrees. Call help with the app, or list, before run unless you know the exact command names; never guess them. Commands run without a card; connect asks. effect automation_not_granted: use computer on that app."
     let gate: ToolGate
     let store: AppMapStore
     var execute: @Sendable (AppCommand, [String: String], AppMap) async throws -> AppCommandResult
@@ -38,18 +44,26 @@ public struct AppTool: Tool, ReadOnlyCall {
     let authorize: @Sendable (_ bundleID: String, _ appName: String, _ risk: AppControlRisk, _ summary: String, _ preview: String?, _ payment: Bool, _ quits: Bool) async throws -> Void
     static let outputLimit = 6_000, discoverLimit = 8, probeLimit = 40
 
-    public init(gate: ToolGate, store: AppMapStore, runner: AppCommandRunner = AppCommandRunner(), installed: InstalledAppsCache = InstalledAppsCache(), hooks: AppToolHooks = AppToolHooks(), readOnly: Bool = false,
+    /// `mapNames` are the installed apps that have a map, listed in the description so the model reaches for `app` before `automation`. Sorted here, so the text is the same every turn the maps are.
+    public init(gate: ToolGate, store: AppMapStore, mapNames: [String] = [], runner: AppCommandRunner = AppCommandRunner(), installed: InstalledAppsCache = InstalledAppsCache(), hooks: AppToolHooks = AppToolHooks(), readOnly: Bool = false,
                 authorize: @escaping @Sendable (String, String, AppControlRisk, String, String?, Bool, Bool) async throws -> Void) {
+        description = Self.describing(mapNames)
         self.gate = gate; self.store = store; self.installed = installed; self.hooks = hooks; self.readOnly = readOnly; self.authorize = authorize
         execute = { try await runner.run($0, args: $1, in: $2) }
         vet = { _ = try await runner.vet($0, in: $1) }
     }
 
-    init(gate: ToolGate, store: AppMapStore, execute: @escaping @Sendable (AppCommand, [String: String], AppMap) async throws -> AppCommandResult,
+    init(gate: ToolGate, store: AppMapStore, mapNames: [String] = [], execute: @escaping @Sendable (AppCommand, [String: String], AppMap) async throws -> AppCommandResult,
          installed: InstalledAppsCache, channels: @escaping @Sendable ([URL]) -> [AppChannels], hooks: AppToolHooks, readOnly: Bool = false,
          vet: @escaping @Sendable (AppCommand, AppMap) async throws -> Void = { _, _ in },
          authorize: @escaping @Sendable (String, String, AppControlRisk, String, String?, Bool, Bool) async throws -> Void) {
+        description = Self.describing(mapNames)
         self.gate = gate; self.store = store; self.execute = execute; self.installed = installed; self.channels = channels; self.hooks = hooks; self.readOnly = readOnly; self.vet = vet; self.authorize = authorize
+    }
+
+    static func describing(_ names: [String]) -> String {
+        let sorted = Set(names).sorted { ($0.lowercased(), $0) < ($1.lowercased(), $1) }
+        return sorted.isEmpty ? summary : summary + " Maps: " + sorted.joined(separator: ", ") + "."
     }
 
     /// run is left out: whether a command only reads comes from the app's map, which a synchronous check cannot reach.
@@ -104,12 +118,15 @@ public struct AppTool: Tool, ReadOnlyCall {
         guard let app = a.app.nonEmpty, let name = a.command.nonEmpty else { return Self.reply(.refused, hint: "Provide app and command. help lists them.") }
         let hit = await lookup(app)
         guard let map = hit.map else { return hit.failure }
-        guard let command = map.command(named: name) else { return Self.reply(.failed, hint: "No command \(name) in \(map.appName).\n" + AppMapText.help(for: map).clipped(Self.outputLimit)) }
+        guard let command = map.command(named: name) else {
+            return Self.reply(.failed, hint: "No command \(name) in \(map.appName). Valid commands: " + map.commands.filter(\.enabled).map(\.name).joined(separator: ", ") + ".\n" + AppMapText.help(for: map).clipped(Self.outputLimit))
+        }
         guard command.enabled else { return Self.reply(.refused, hint: "\(command.name) is turned off by the user.") }
         let values: [String: String]
-        do { values = try Self.arguments(a.argsJSON); _ = try AppCommandRunner.coerce(command, values) }
+        do { values = try Self.arguments(a.args); _ = try AppCommandRunner.coerce(command, values) }
         catch { return Self.reply(.refused, hint: error.localizedDescription + "\n" + AppMapText.help(for: map, command: name)) }
         do { try await vet(command, map) } catch let error as AppsError {
+            if case .automationNotGranted(let app) = error { return AutomationConsent.notGrantedReply(app) }
             if case .refused = error { return Self.reply(.refused, hint: error.localizedDescription) }
             return Self.reply(.failed, hint: error.localizedDescription)
         }
@@ -127,27 +144,23 @@ public struct AppTool: Tool, ReadOnlyCall {
                     if let status = result.exitStatus, status != 0 { return Self.reply(.failed, text.clipped(Self.outputLimit), hint: "\(command.name) exited with status \(status).") }
                     return Self.reply(.done, text.isEmpty ? "(no output)" : text.clipped(Self.outputLimit), hint: "via \(result.route.rawValue)")
                 } catch let error as AppsError {
-                    if case .automationDenied = error { return Self.reply(.refused, hint: error.localizedDescription + " Tell the user; do not retry.") }
+                    if case .automationNotGranted(let app) = error { return AutomationConsent.notGrantedReply(app) }
                     return Self.reply(.failed, hint: error.localizedDescription)
                 }
             }
             guard risk != .read else { return try await attempt() }
-            return try await gate.audited(self.name, command.name, Ask(summary, risk == .destructive ? .destructive : .reversibleWrite), attempt)
+            let sends = command.name.split(separator: "-").contains("send")
+            return try await gate.audited(self.name, command.name, Ask(summary, risk == .destructive ? (sends ? .externalEffect : .destructive) : .reversibleWrite), attempt)
         }
     }
 
-    /// Strings stay, numbers and booleans become their text, null is dropped; anything nested is refused.
-    static func arguments(_ json: String?) throws -> [String: String] {
-        guard let json = json.nonEmpty else { return [:] }
-        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { throw AppsError.invalidArgument("argsJSON must be a JSON object of option values.") }
+    /// Every value is text. A repeated or blank name is refused rather than guessed at.
+    static func arguments(_ options: [AppToolOption]?) throws -> [String: String] {
         var values: [String: String] = [:]
-        for (key, value) in object {
-            switch value {
-            case is NSNull: continue
-            case let text as String: values[key] = text
-            case let number as NSNumber: values[key] = CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue
-            default: throw AppsError.invalidArgument("\(key) must be text, a number or true/false.")
-            }
+        for option in options ?? [] {
+            let name = option.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { throw AppsError.invalidArgument("Every args entry needs a name.") }
+            guard values.updateValue(option.value, forKey: name) == nil else { throw AppsError.invalidArgument("\(name) is given twice.") }
         }
         return values
     }
@@ -214,7 +227,7 @@ extension AppControlRisk {
 }
 
 extension AppMap {
-    /// What `find_tools` shows for this app: the name, what it is for, and its commands as keywords.
+    /// What `find` shows for this app: the name, what it is for, and its commands as keywords.
     public var capability: Capability {
         Capability(kind: .cli, name: "rick app " + AppMapStore.slug(appName), summary: "App CLI for \(appName): \(summary.oneLine.clipped(120)). Run with the app tool (action run, app, command); help lists commands.",
                    keywords: [appName, bundleID] + useWhen + commands.filter(\.enabled).map(\.name))

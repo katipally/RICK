@@ -47,6 +47,13 @@ enum ComputerSafety {
 
     static func isDestructive(_ texts: String...) -> Bool { isDestructive(texts) }
 
+    private static let trashTitles = Set(["Trash", FileManager.default.displayName(atPath: NSHomeDirectory() + "/.Trash")])
+
+    /// A drop on the Trash: its Dock item, or a Finder window that shows it.
+    static func isTrashDrop(subrole: String, bundleID: String, windowTitle: String) -> Bool {
+        subrole == "AXTrashDockItem" || (bundleID == "com.apple.finder" && trashTitles.contains(windowTitle))
+    }
+
     static func isDestructive(_ texts: [String]) -> Bool {
         matches(texts, stems: stems, words: words, phrases: phrases, scripts: scriptStems)
     }
@@ -85,15 +92,23 @@ enum ComputerSafety {
         return passwordWords.contains { folded.contains($0.folded) }
     }
 
-    /// Chords that end work or discard files. A bare delete key removes the selected item in most list views.
-    static func isDestructiveChord(_ chord: String) -> Bool {
-        let parts = Set(chord.uppercased().split(separator: "+").map(String.init))
-        return !parts.isDisjoint(with: ["DELETE", "BACKSPACE", "FORWARDDELETE"]) || isQuitChord(chord)
+    private static let addressFieldNames = ["address and search", "address_and_search", "address bar", "location bar", "urlbar", "smart search"]
+
+    /// The field a browser takes a web address in, which no page field is called.
+    static func isAddressField(_ node: UINode) -> Bool {
+        let folded = [node.title, node.desc, node.identifier].joined(separator: " ").folded
+        return addressFieldNames.contains { folded.contains($0) }
     }
 
     static func isQuitChord(_ chord: String) -> Bool {
         let parts = Set(chord.uppercased().split(separator: "+").map(String.init))
         return parts.contains("Q") && (parts.contains("CMD") || parts.contains("COMMAND"))
+    }
+
+    /// A chord held with Command or Control is a shortcut and types nothing into a field. Paste is the exception: it puts the clipboard into the focus.
+    static func isShortcut(_ chord: String) -> Bool {
+        let parts = chord.uppercased().split(separator: "+").map(String.init)
+        return !Set(parts).isDisjoint(with: ["CMD", "COMMAND", "CTRL", "CONTROL"]) && parts.last != "V"
     }
 
     /// Return, Enter and Space activate the focused or default button.
@@ -114,23 +129,37 @@ enum ComputerSafety {
     }
 }
 
-/// Calls and time for one chat turn, shared by the accessibility and visual tools.
+/// Calls and time for one chat turn, shared by the accessibility and visual tools. The turn spends one call per act, so `callLimit` covers a long multi-app goal.
+/// The clock starts at the first spend, so time the model spends before it touches the computer is not charged to the computer. The limit stays inside the working time a long turn gets (`TurnBudget.lengthen`).
 @MainActor
 public final class ComputerBudget {
-    public static let callLimit = 60
-    public static let timeLimit = Duration.seconds(600)
+    public static let callLimit = 150
+    public static let timeLimit = Duration.seconds(30 * 60)
     private var remaining: Int
-    private let deadline: ContinuousClock.Instant
+    private let window: Duration
+    private let calls: Int
+    private var deadline: ContinuousClock.Instant?
 
-    public init(calls: Int = callLimit, time: Duration = timeLimit) { remaining = calls; deadline = .now + time }
+    public init(calls: Int = callLimit, time: Duration = timeLimit) { remaining = calls; self.calls = calls; window = time }
 
-    var expired: Bool { ContinuousClock.now >= deadline }
+    var expired: Bool { deadline.map { ContinuousClock.now >= $0 } ?? false }
     var exhausted: Bool { remaining <= 0 || expired }
+
+    static let warnShare = 0.8
+    private var warned = false
+
+    /// A note to add to a reply, once, when `warnShare` of the calls or of the time is used.
+    func warning() -> String? {
+        guard !warned, let deadline, Double(calls - remaining) >= Self.warnShare * Double(calls) || ContinuousClock.now >= deadline - window * (1 - Self.warnShare) else { return nil }
+        warned = true
+        return "Computer budget \(Int(Self.warnShare * 100))% used: finish the current part, then report what is done, verified and left."
+    }
 
     func spend() throws {
         guard !exhausted else {
-            throw ChatError.invalidRequest("Computer use reached its limit for this turn (\(Self.callLimit) calls or 10 minutes). Report progress to the user.")
+            throw ChatError.invalidRequest("Computer use reached its limit for this turn (\(calls) calls or \(window.components.seconds / 60) minutes of use). Report what is done, what you verified and what is left.")
         }
+        deadline = deadline ?? .now + window
         remaining -= 1
     }
 }

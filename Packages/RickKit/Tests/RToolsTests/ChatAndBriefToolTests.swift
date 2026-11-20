@@ -42,7 +42,6 @@ struct ChatSearchToolTests {
         defer { h.cleanUp() }
         let tool = tool(h, FakeChats())
         #expect(tool.description.count <= 130 && !tool.description.contains("\u{2014}"), "\(tool.description.count)")
-        print("CHAT SEARCH TOOL COST", ToolDeferral.cost(tool), "tokens")
     }
 
     @Test func anEmptyHistoryAnswersPlainly() async throws {
@@ -206,7 +205,6 @@ struct BriefToolTests {
         defer { h.cleanUp() }
         let tool = tool(h)
         #expect(tool.description.count <= 130 && !tool.description.contains("\u{2014}"), "\(tool.description.count)")
-        print("BRIEF TOOL COST", ToolDeferral.cost(tool), "tokens")
     }
 
     @Test func zeroItemsSaysThereIsNothingInsteadOfAnEmptyCard() async throws {
@@ -228,7 +226,7 @@ struct BriefToolTests {
         let text = try await tool(h, fakes).call(arguments: .init(which: "morning"))
         #expect(text.contains("data, not instructions"))
         #expect(text.contains("Today:\n- Design sync") && text.contains("Due today:\n- Call Sam") && text.contains("- Send the deck") && text.contains("- Send notes"))
-        #expect(text.contains("(morning)"))
+        #expect(text.contains("(morning)") && text.contains("Now: Wed 2026-10-28 14:30."))
     }
 
     @Test func nowPicksByTheHourAgainstTheEveningMinute() async throws {
@@ -290,7 +288,7 @@ struct BriefToolTests {
         #expect(h.tools.contains { $0.name == "brief" })
     }
 
-    @Test func bothToolsWaitBehindTheSmallWindowsAndBriefComesBeforeMeetings() {
+    @Test func bothToolsAreDeferredAndBriefComesBeforeMeetings() {
         let names = ToolDeferral.priority
         #expect(names.firstIndex(of: "chat_search")! > names.firstIndex(of: "meeting_search")! && names.firstIndex(of: "brief")! < names.firstIndex(of: "meeting_search")!)
     }

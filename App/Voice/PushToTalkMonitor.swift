@@ -29,7 +29,7 @@ struct KeyConflict: LocalizedError {
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
 /// The microphone opens on the bare press so the first words are kept, and it is let go, with what it heard thrown away unheard, the moment the press turns out to be a tap or a shortcut.
 /// Any other key or a mouse click during the hold abandons it, so Option+letter shortcuts keep working.
-/// A release before `holdDelay` with no other key is a tap, reported through `onTap` even while a session is already running.
+/// A release before `holdDelay` with no other key is a tap: it never listens, and calls `onTap`.
 /// The global monitor needs Accessibility; without it the gesture works only while Rick is frontmost.
 @MainActor
 final class PushToTalkMonitor {
@@ -42,16 +42,17 @@ final class PushToTalkMonitor {
     private let heldModifiers: () -> NSEvent.ModifierFlags
     private let pollInterval: Duration
     private(set) var key = PushToTalkKey.option
-    var onTap: (() -> Void)?
     /// The bare press of an idle session, before the hold is decided, so what the reply needs, the speech output and the memory, can warm up meanwhile.
     var onPress: (() -> Void)?
+    /// A clean tap: the key went down and up before the hold was decided, and no other key, click or modifier came between.
+    var onTap: (() -> Void)?
     private var monitors: [Any] = []
     private var holding = false
     private var listeningByHold = false
     private var holdTask: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
 
-    init(voice: VoiceController, holdDelay: Duration = .milliseconds(350), pollInterval: Duration = .milliseconds(100),
+    init(voice: VoiceController, holdDelay: Duration = .milliseconds(200), pollInterval: Duration = .milliseconds(100),
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }) {
         self.voice = voice; self.holdDelay = holdDelay; self.pollInterval = pollInterval
@@ -85,32 +86,31 @@ final class PushToTalkMonitor {
     }
 
     private func press() {
-        let idle = voice.phase == .idle || voice.phase == .notice
-        guard !holding, idle || onTap != nil else { return }
+        guard !holding, voice.phase == .idle || voice.phase == .notice else { return }
         holding = true
-        if idle { voice.listenAhead(); onPress?() }
+        voice.listenAhead()
+        onPress?()
         holdTask = Task { [weak self, holdDelay, sleep] in
             try? await sleep(holdDelay)
             guard let self, !Task.isCancelled, holding else { return }
-            guard idle else { holding = false; return }
             listeningByHold = true
             voice.begin(source: .hold)
             watchForMissedRelease()
         }
     }
 
-    private func release() { end(send: true) }
+    private func release() {
+        let tapped = holding && !listeningByHold
+        end(send: true)
+        if tapped { onTap?() }
+    }
     private func abandon() { end(send: false) }
 
     private func end(send: Bool) {
         holdTask?.cancel(); watchdog?.cancel()
-        let (wasListening, wasHolding) = (listeningByHold, holding)
+        let wasListening = listeningByHold
         (holding, listeningByHold) = (false, false)
-        guard wasListening else {
-            voice.discardAhead()
-            if send, wasHolding { onTap?() }
-            return
-        }
+        guard wasListening else { return voice.discardAhead() }
         if send { voice.finish() } else { voice.cancel() }
     }
 

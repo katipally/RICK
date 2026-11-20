@@ -10,26 +10,26 @@ private let small = ImageBudget.maxPixels(contextSize: 8_192)
 private func area(_ size: CGSize) -> Int { Int(size.width) * Int(size.height) }
 
 @Test func aWideWindowKeepsItsHeightWithinTheAreaBudgetAndTheProviderEdge() {
-    let size = ImageBudget.shown(CGSize(width: 5_000, height: 1_400), maxPixels: budget)
+    let size = ImageBudget.shown(CGSize(width: 5_000, height: 1_400), maxPixels: budget, limit: .general)
     #expect(area(size) <= budget && max(size.width, size.height) <= CGFloat(ImageBudget.maxEdge))
     #expect(size.height > 358, "the old 1280 px long edge left 358 px of height: \(size)")
     #expect(abs(size.width / size.height - 5_000.0 / 1_400.0) < 0.05, "the aspect ratio is kept")
-    #expect(ImageBudget.shown(CGSize(width: 400, height: 300), maxPixels: budget) == CGSize(width: 400, height: 300), "a small window is never enlarged")
+    #expect(ImageBudget.shown(CGSize(width: 400, height: 300), maxPixels: budget, limit: .general) == CGSize(width: 400, height: 300), "a small window is never enlarged")
 }
 
 @Test func aWindowThatIsReadableWholeIsNotCropped() {
     let capture = CGSize(width: 2_880, height: 1_800)
     let text = [CGRect(x: 100, y: 100, width: 600, height: 28), CGRect(x: 100, y: 200, width: 600, height: 28)]
-    let view = ModelView.choose(capture: capture, text: text, maxPixels: budget)
+    let view = ModelView.choose(capture: capture, text: text, maxPixels: budget, limit: .general)
     #expect(!view.isCropped && view.region == CGRect(origin: .zero, size: capture))
-    #expect(ModelView.choose(capture: capture, text: [], maxPixels: small).isCropped == false, "without text there is nothing to crop to")
+    #expect(ModelView.choose(capture: capture, text: [], maxPixels: small, limit: .general).isCropped == false, "without text there is nothing to crop to")
 }
 
 @Test func aVeryWideWindowWithTextInAStripIsCroppedToTheStripWithoutDroppingText() {
     let capture = CGSize(width: 9_000, height: 1_200)
     let text = (0..<12).map { CGRect(x: 3_600, y: 80 + 85 * CGFloat($0), width: 1_800, height: 36) }
-    let whole = ModelView(capture: capture, region: CGRect(origin: .zero, size: capture), size: ImageBudget.shown(capture, maxPixels: small))
-    let view = ModelView.choose(capture: capture, text: text, maxPixels: small)
+    let whole = ModelView(capture: capture, region: CGRect(origin: .zero, size: capture), size: ImageBudget.shown(capture, maxPixels: small, limit: .general))
+    let view = ModelView.choose(capture: capture, text: text, maxPixels: small, limit: .general)
     #expect(view.isCropped)
     #expect(text.allSatisfy { view.region.contains($0) }, "\(view.region)")
     #expect(view.region.minX > 0 && view.region.maxX < capture.width)
@@ -40,7 +40,7 @@ private func area(_ size: CGSize) -> Int { Int(size.width) * Int(size.height) }
 @Test func aCropThatStillCannotBeReadIsNotWorthTheLostContext() {
     let capture = CGSize(width: 9_000, height: 1_200)
     let text = [CGRect(x: 100, y: 100, width: 8_000, height: 6), CGRect(x: 100, y: 900, width: 8_000, height: 6)]
-    #expect(!ModelView.choose(capture: capture, text: text, maxPixels: small).isCropped)
+    #expect(!ModelView.choose(capture: capture, text: text, maxPixels: small, limit: .general).isCropped)
 }
 
 @Test func aPixelOfTheShownImageMapsBackOntoTheCaptureAndTheOtherWay() {
@@ -63,11 +63,11 @@ private func area(_ size: CGSize) -> Int { Int(size.width) * Int(size.height) }
 
 @Test func anActIsConvertedFromTheShownImageToTheCaptureOnlyWhenAimed() {
     let view = ModelView(capture: CGSize(width: 2_000, height: 1_000), region: CGRect(x: 500, y: 100, width: 1_000, height: 500), size: CGSize(width: 500, height: 250))
-    let click = AppControl.inCapture(ComputerAction(operation: .click, app: "a", x: 10, y: 20), view: view)
+    let click = AppControl.inCapture(ComputerAction(action: .click, app: "a", x: 10, y: 20), view: view)
     #expect(click.x == 520 && click.y == 140)
-    let drag = AppControl.inCapture(ComputerAction(operation: .drag, app: "a", x: 10, y: 20, endX: 100, endY: 50), view: view)
-    #expect(drag.endX == 700 && drag.endY == 200)
-    let token = ComputerAction(operation: .click, app: "a", target: "s00000001:3")
+    let drag = AppControl.inCapture(ComputerAction(action: .drag, app: "a", x: 10, y: 20, end_x: 100, end_y: 50), view: view)
+    #expect(drag.end_x == 700 && drag.end_y == 200)
+    let token = ComputerAction(action: .click, app: "a", element_token: "s00000001:3")
     #expect(AppControl.inCapture(token, view: view).x == nil)
     #expect(AppControl.inCapture(click, view: nil).x == 520, "with no view the act is left as it is")
 }

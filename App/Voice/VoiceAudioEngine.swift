@@ -30,14 +30,13 @@ struct AudioHooks: @unchecked Sendable {
 }
 
 /// The hardware behind `VoiceAudioEngine`, so tests need none. Starting can take a second with voice processing, so it is awaited.
-/// `schedule`, `cancelScheduled` and `setVolume` return at once and keep their order relative to `start` and `stop`.
+/// `schedule` and `cancelScheduled` return at once and keep their order relative to `start` and `stop`.
 protocol AudioGraph: Sendable {
     /// Builds a fresh graph and starts it. Returns the format `hooks.input` receives, or nil without input.
     func start(voiceProcessing: Bool, hooks: AudioHooks) async throws -> AVAudioFormat?
     func stop() async
     func schedule(_ buffer: AVAudioPCMBuffer, token: UInt64)
     func cancelScheduled()
-    func setVolume(_ volume: Float)
 }
 
 /// The microphone tap's subscribers. The tap copies the list under a short lock and runs each handler outside it, and allocates nothing.
@@ -90,7 +89,6 @@ final class VoiceAudioEngine {
     /// The meter reads this many decibels below full scale as 0 and the top of this range as 1, which is where speech sits.
     private static let floorDecibels: Float = -50
     private static let rangeDecibels: Float = 40
-    private static let duckedVolume: Float = 0.2
     /// Voice processing that has the system reconfigure this often within the window is given up for the basic gate.
     private static let churnLimit = 4
     private static let churnWindow = Duration.seconds(10)
@@ -124,7 +122,6 @@ final class VoiceAudioEngine {
 
     @ObservationIgnored private let graph: any AudioGraph
     @ObservationIgnored private let idleGrace: Duration
-    @ObservationIgnored private let listensWhileSpeaking: () -> Bool
     @ObservationIgnored private let fanOut = InputFanOut()
     @ObservationIgnored private var needs: [Int: VoiceNeed] = [:]
     @ObservationIgnored private var subscribers: [Int: Subscriber] = [:]
@@ -151,22 +148,17 @@ final class VoiceAudioEngine {
     @ObservationIgnored private var changeCount = 0
     @ObservationIgnored private var changes: [ContinuousClock.Instant] = []
     @ObservationIgnored private var voiceProcessingUnstable = false
-    @ObservationIgnored private var volume: Float = 1
 
-    /// `listensWhileSpeaking` says whether the microphone must be on while Rick speaks (speaking over Rick), so speech starts on the engine that will also listen.
-    init(graph: (any AudioGraph)? = nil, idleGrace: Duration = VoiceAudioEngine.warmWindow, listensWhileSpeaking: @escaping () -> Bool = { false }) {
+    init(graph: (any AudioGraph)? = nil, idleGrace: Duration = VoiceAudioEngine.warmWindow) {
         self.graph = graph ?? AudioHardware(playbackFormat: Self.playbackFormat)
         self.idleGrace = idleGrace
-        self.listensWhileSpeaking = listensWhileSpeaking
     }
 
     // MARK: Leases
 
-    /// Holds the engine for speech, with the microphone too when speaking over Rick is on.
-    func acquireSpeaking() -> AudioLease { register(listensWhileSpeaking() ? [.output, .input] : .output) }
+    func acquireSpeaking() -> AudioLease { register(.output) }
 
     /// Starts the engine for speech that is about to be queued and lets go at once, so it stays up for the idle grace and no longer.
-    /// It opens the microphone only when speaking over Rick needs it, as speech itself would.
     func prewarm() { acquireSpeaking().release() }
 
     /// Holds the engine and the microphone and sends each mono buffer to the handler `make` returns. `make` runs again, off the audio thread, if the input format changes.
@@ -208,12 +200,6 @@ final class VoiceAudioEngine {
         inflight = []
         level = 0
         if running != nil { graph.cancelScheduled() }
-    }
-
-    /// Drops the speakers to a fifth of their volume while someone may be speaking over Rick, and brings them back.
-    func duck(_ on: Bool) {
-        volume = on ? Self.duckedVolume : 1
-        if running != nil { graph.setVolume(volume) }
     }
 
     func buffer(of samples: [Float]) -> AVAudioPCMBuffer? {
@@ -348,7 +334,6 @@ final class VoiceAudioEngine {
 
     private func resume() {
         failure = nil
-        if volume != 1 { graph.setVolume(volume) }
         for index in inflight.indices {
             nextToken += 1
             inflight[index].token = nextToken

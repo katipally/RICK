@@ -16,10 +16,25 @@ protocol NeuralVoiceEngine: Sendable {
 actor PhononEngine: NeuralVoiceEngine {
     private let pack: URL
     private var loading: Task<PocketTtsSmallManager, any Error>?
+    private var warmed = false
 
     init(pack: URL) { self.pack = pack }
 
-    func load() async throws { _ = try await loaded() }
+    func load() async throws {
+        let manager = try await loaded()
+        guard !warmed else { return }
+        warmed = true
+        // The first utterance after a load pays for the voice prefill and the first predictions, so a throwaway one runs on key down instead of in front of the reply.
+        Task { await Self.warm(manager) }
+    }
+
+    private static func warm(_ manager: PocketTtsSmallManager) async {
+        guard let session = try? await manager.makeSession(voice: NeuralVoiceModel.voice) else { return }
+        session.enqueue("Okay.")
+        session.finish()
+        do { for try await _ in session.frames { break } } catch {}
+        await session.cancel()
+    }
 
     func speak(_ text: String, emit: @MainActor @Sendable ([Float]) throws -> Void) async throws {
         let session = try await loaded().makeSession(voice: NeuralVoiceModel.voice)
@@ -40,6 +55,7 @@ actor PhononEngine: NeuralVoiceEngine {
     func unload() {
         loading?.cancel()
         loading = nil
+        warmed = false
     }
 
     private func loaded() async throws -> PocketTtsSmallManager {
@@ -63,8 +79,8 @@ actor PhononEngine: NeuralVoiceEngine {
 @MainActor
 private final class Playback {
     struct Unplayable: Error {}
-    /// Audio held back before the first sound so a slow step between pieces does not leave a gap.
-    private static let lead = PocketTtsConstants.audioSampleRate / 4
+    /// Audio held back before the first sound so a slow step between pieces does not leave a gap. Not measured.
+    private static let lead = PocketTtsConstants.audioSampleRate / 10
     /// How much audio may wait unplayed before the next line is made, which bounds the memory a long reply holds.
     private static let ahead = PocketTtsConstants.audioSampleRate * 4
 
@@ -191,7 +207,6 @@ final class NeuralSpeechOutput: SpeechOutput {
 
     var isSpeaking: Bool { run != nil }
     var level: Float { playback?.level ?? 0 }
-    var levelIsLoudness: Bool { playback != nil }
     var wordsPerSecond: Double { pace.wordsPerSecond }
     var wordsSpoken: (queued: Int, heard: Double)? { (queuedWords, heardWords + heardInPlayback) }
 
@@ -255,8 +270,6 @@ final class NeuralSpeechOutput: SpeechOutput {
         Task { [engine] in try? await engine.load() }
     }
 
-    func duck(_ on: Bool) { audio.duck(on) }
-
     func stop() {
         run?.cancel()
         run = nil
@@ -266,7 +279,6 @@ final class NeuralSpeechOutput: SpeechOutput {
         heardWords = Double(queuedWords)
         playback?.stop()
         playback = nil
-        duck(false)
     }
 
     /// Cuts off any speech and frees the model now.

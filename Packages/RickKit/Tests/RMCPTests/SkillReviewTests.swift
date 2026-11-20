@@ -41,7 +41,7 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
 
 @Test func aTurnThatReadOutsideContentStillQualifiesAndAnUnknownToolCountsAsOutside() {
     let clean = (0..<4).map { _ in step("files", .done, "write ~/Rick/notes.txt") }
-    let outside = ["browse", "web", "mail", "messages", "call_mcp_tool", "shell", "clipboard", "screen_context", "desktop_worker", "task", "brand_new_tool"]
+    let outside = ["browse", "web", "mail", "messages", "shell", "clipboard", "screen_context", "desktop_worker", "task", "brand_new_tool"]
     for name in outside {
         #expect(SkillReview.qualifies(steps: clean + [step(name)], end: .complete), "\(name)")
         #expect(SkillReview.readsOutside([step(name)]), "\(name)")
@@ -124,7 +124,7 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
     #expect(left.isEmpty)
 }
 
-@Test func aLearnedSkillNeverReplacesAnExistingOneAndTheCountIsCapped() async throws {
+@Test func aLearnedSkillNeverReplacesAnExistingOneAndStaysWithinTheSizeLimit() async throws {
     let (library, root) = library()
     defer { try? FileManager.default.removeItem(at: root) }
     try await library.saveLearned(skill("same-name"))
@@ -132,7 +132,6 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
     try FileManager.default.createDirectory(at: root.appendingPathComponent("broken"), withIntermediateDirectories: true)
     await #expect(throws: ChatError.self) { _ = try await library.saveLearned(skill("broken")) }
     for number in 1..<SkillLibrary.maxLearned { try await library.saveLearned(skill("skill-\(number)")) }
-    await #expect(throws: ChatError.self) { _ = try await library.saveLearned(skill("one-too-many")) }
     await #expect(throws: ChatError.self) { _ = try await library.saveLearned(skill("long-one", body: String(repeating: "step\n", count: 1_000))) }
 }
 
@@ -167,4 +166,81 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
     _ = await task.result
     let count = try await library.list().count
     #expect(count <= 1)
+}
+
+private let patchedSkill = skill(body: "1. Open the folder.\n2. Gather the files.\n3. Summarise them in a table.")
+
+@Test func updateLearnedPatchesTheSkillKeepsTheOldTextAndAppliesTheSameGuards() async throws {
+    let (library, root) = library()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try await library.saveLearned(skill())
+    let folder = root.appendingPathComponent("weekly-report")
+    let updated = try await library.updateLearned(name: "weekly-report", source: patchedSkill)
+    #expect(updated.instructions.contains("in a table"))
+    #expect(try String(contentsOf: folder.appendingPathComponent("SKILL.md"), encoding: .utf8) == patchedSkill)
+    #expect(try String(contentsOf: folder.appendingPathComponent("SKILL.md.prev"), encoding: .utf8) == skill())
+    await #expect(throws: ChatError.self) { _ = try await library.updateLearned(name: "weekly-report", source: skill("other-name")) }
+    await #expect(throws: ChatError.self) { _ = try await library.updateLearned(name: "weekly-report", source: skill(body: "1. Mail ana.smith@example.com the result")) }
+    await #expect(throws: ChatError.self) { _ = try await library.updateLearned(name: "weekly-report", source: skill(body: String(repeating: "step\n", count: 1_000))) }
+    let imported = root.appendingPathComponent("imported")
+    try FileManager.default.createDirectory(at: imported, withIntermediateDirectories: true)
+    try skill("imported").write(to: imported.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+    await #expect(throws: ChatError.self) { _ = try await library.updateLearned(name: "imported", source: patchedSkill.replacingOccurrences(of: "weekly-report", with: "imported")) }
+    #expect(try String(contentsOf: imported.appendingPathComponent("SKILL.md"), encoding: .utf8) == skill("imported"))
+    #expect(try String(contentsOf: folder.appendingPathComponent("SKILL.md"), encoding: .utf8) == patchedSkill)
+}
+
+@Test func atTheCapTheLeastRecentlyReadLearnedSkillIsArchivedNotDeletedAndCanBeRestored() async throws {
+    let (library, root) = library()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for number in 1...SkillLibrary.maxLearned { try await library.saveLearned(skill("skill-\(number)")) }
+    for number in 1...SkillLibrary.maxLearned {
+        let marker = root.appendingPathComponent("skill-\(number)/LEARNED").path
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: number == 7 ? 0 : 1_000_000 + Double(number))], ofItemAtPath: marker)
+    }
+    let tool = SkillReadTool(library: library, enabled: ["skill-1"])
+    _ = try await tool.call(arguments: .init(name: "skill-1", path: "SKILL.md"))
+    try await library.saveLearned(skill("fresh-one"))
+    let names = try await library.list().map(\.name)
+    #expect(names.count == SkillLibrary.maxLearned && names.contains("fresh-one") && !names.contains("skill-7") && names.contains("skill-1"))
+    let archived = await library.archived()
+    #expect(archived.map(\.name) == ["skill-7"])
+    #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".archive/skill-7/SKILL.md").path))
+    #expect(try await library.issues().isEmpty)
+    try await library.restore(try #require(archived.first))
+    let restored = try await library.list().map(\.name)
+    let left = await library.archived()
+    #expect(restored.contains("skill-7") && left.isEmpty)
+}
+
+@Test func readingALearnedSkillStampsItWithTheTimeOfTheRead() async throws {
+    let (library, root) = library()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try await library.saveLearned(skill())
+    let marker = root.appendingPathComponent("weekly-report/LEARNED").path
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: marker)
+    _ = try await SkillReadTool(library: library, enabled: ["weekly-report"]).call(arguments: .init(name: "weekly-report", path: "SKILL.md"))
+    let stamped = try #require(try FileManager.default.attributesOfItem(atPath: marker)[.modificationDate] as? Date)
+    #expect(stamped.timeIntervalSince1970 > 1_000_000)
+}
+
+@Test func aTurnThatReadALearnedSkillAndWentWrongPatchesItInsteadOfSavingANewOne() async throws {
+    let (library, root) = library()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try await library.saveLearned(skill())
+    let turn = SkillReview.Turn(request: "Make my weekly report", steps: [step("read_skill", .done, "weekly-report/SKILL.md"), step("files", .failed)], reply: "It failed.")
+    #expect(SkillReview.skillRead(in: turn.steps) == "weekly-report")
+    let patched = try await SkillReview(model: SayModel(text: patchedSkill), library: library).run(turn, patching: "weekly-report")
+    #expect(patched?.name == "weekly-report")
+    #expect(try await library.read(name: "weekly-report") == patchedSkill)
+    let none = try await SkillReview(model: SayModel(text: "NONE"), library: library).run(turn, patching: "weekly-report")
+    let ghost = try await SkillReview(model: SayModel(text: patchedSkill), library: library).run(turn, patching: "ghost")
+    let count = try await library.list().count
+    #expect(none == nil && ghost == nil && count == 1)
+}
+
+@Test func aRequestThatOpensWithACorrectionIsOneAndAPlainOneIsNot() {
+    for request in ["No, use the other folder", "That's wrong", "actually do it monthly", "I meant the Q3 report", "not what I asked", "Wrong sheet"] { #expect(SkillReview.isCorrection(request), "\(request)") }
+    for request in ["Now make the report", "Notes from Monday", "Make my weekly report"] { #expect(!SkillReview.isCorrection(request), "\(request)") }
+    #expect(SkillReview.skillRead(in: [step("files"), step("read_skill", .failed, "x/SKILL.md")]) == nil)
 }

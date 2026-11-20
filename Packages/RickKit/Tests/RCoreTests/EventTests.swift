@@ -110,6 +110,54 @@ import RCore
         #expect(decoded == reply.blocks)
     }
 
+    @Test func aCallRefusedBeforeItsToolTracedAStepStillGetsARow() {
+        var reply = Reply()
+        reply.apply(.toolDetail(id: "c1", name: "mail", arguments: #"{"action":"inbox"}"#, result: "effect: automation_not_granted\nhint: Per-app control of Mail is off."))
+        reply.apply(.toolDetail(id: "c2", name: "files", arguments: #"{"action":"read","path":"a"}"#, result: "files failed: No such file. Tell the user what went wrong or try a different approach."))
+        reply.apply(.toolDetail(id: "c3", name: "files", arguments: "{}", result: "fine"))
+        let steps = reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }
+        #expect(steps.map(\.status) == [.denied, .failed])
+        #expect(steps[0].name == "mail" && steps[0].argument == "inbox" && steps[0].result == "blocked: per-app control off" && steps[0].call?.name == "mail")
+        #expect(steps[1].argument == "read" && steps[1].result == "failed: No such file.")
+    }
+
+    @Test func aCallsStatusDecidesItsRowWhateverItsResultSays() {
+        var reply = Reply()
+        reply.apply(.toolDetail(id: "c1", name: "mail", arguments: #"{"action":"send"}"#, result: "Declined by the user. Nothing was changed.", status: .refused))
+        reply.apply(.toolDetail(id: "c2", name: "files", arguments: #"{"action":"read"}"#, result: "Not run: no such folder", status: .failed))
+        reply.apply(.toolDetail(id: "c3", name: "app", arguments: #"{"action":"run"}"#, result: "Nothing ran.", status: .blocked))
+        reply.apply(.toolDetail(id: "c4", name: "files", arguments: "{}", result: "files failed: looks like one but the call went fine", status: .ok))
+        let steps = reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }
+        #expect(steps.map(\.status) == [.denied, .failed, .denied])
+        #expect(steps.map(\.result) == ["Declined by the user. Nothing was changed.", "Not run: no such folder", "blocked: per-app control off"])
+    }
+
+    @Test func aToolDetailWithoutAStatusStillDecodesAndAnUnknownStatusReadsAsFailed() throws {
+        let old = #"{"toolDetail":{"id":"s1","name":"files","arguments":"{}","result":"fine"}}"#
+        #expect(try JSONDecoder().decode(RickEvent.self, from: Data(old.utf8)) == .toolDetail(id: "s1", name: "files", arguments: "{}", result: "fine"))
+        let future = #"{"toolDetail":{"id":"s1","name":"files","arguments":"{}","result":"x","status":"timed_out"}}"#
+        #expect(try JSONDecoder().decode(RickEvent.self, from: Data(future.utf8)) == .toolDetail(id: "s1", name: "files", arguments: "{}", result: "x", status: .failed))
+        let event = RickEvent.toolDetail(id: "s1", name: "files", arguments: "{}", result: "x", status: .blocked)
+        #expect(try JSONDecoder().decode(RickEvent.self, from: JSONEncoder().encode(event)) == event)
+    }
+
+    @Test func aTracedStepWhoseResultSaysControlIsOffShowsAsBlockedNotDone() {
+        var reply = Reply()
+        reply.apply(.toolStarted(name: "app", id: "s1", argument: "run notes"))
+        reply.apply(.toolFinished(name: "app", id: "s1", status: .done, result: "effect: automation_not_granted", ms: 5))
+        reply.apply(.toolDetail(id: "s1", name: "app", arguments: "{}", result: "effect: automation_not_granted\nhint: off", status: .blocked))
+        guard case .tool(let step) = reply.parts[0] else { Issue.record("expected a step"); return }
+        #expect(reply.parts.count == 1 && step.status == .denied && step.result == "blocked: per-app control off")
+    }
+
+    @Test func aRefusedCallTextAfterItKeepsItsOrder() {
+        var reply = Reply()
+        reply.apply(.textSnapshot(text: "Checking."))
+        reply.apply(.toolDetail(id: "c1", name: "mail", arguments: "{}", result: "effect: automation_not_granted"))
+        reply.apply(.textSnapshot(text: "Checking. Using the screen."))
+        #expect(reply.parts.count == 3 && reply.text == "Checking. Using the screen.")
+    }
+
     @Test func aStepSavedBeforeCallsWereKeptStillLoadsWithoutOne() throws {
         let old = #"{"id":"s1","name":"files","argument":"read a.txt","status":"done","result":"2 lines"}"#
         let step = try JSONDecoder().decode(ToolStep.self, from: Data(old.utf8))

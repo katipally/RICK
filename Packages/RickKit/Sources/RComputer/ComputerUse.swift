@@ -5,25 +5,23 @@ import RChat
 public final class ComputerUseSession {
     private let backend: any ComputerBackend
     private let trace: ToolTrace
-    private let budget: ComputerBudget
     private var busy = false
     private var stopped = false
 
     public func finish() { stopped = true }
 
-    public convenience init(budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace()) {
-        self.init(backend: SystemComputerBackend(), budget: budget, trace: trace)
+    public convenience init(trace: ToolTrace = ToolTrace()) {
+        self.init(backend: SystemComputerBackend(), trace: trace)
     }
 
-    init(backend: any ComputerBackend, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace()) {
-        self.backend = backend; self.budget = budget; self.trace = trace
+    init(backend: any ComputerBackend, trace: ToolTrace = ToolTrace()) {
+        self.backend = backend; self.trace = trace
     }
 
     func verifyTask(_ args: TaskVerificationArguments) async throws -> TaskVerificationReceipt {
         try Task.checkCancellation()
         guard !stopped, !busy else { throw SoftFailure("Computer session is stopped or busy.") }
         guard backend.permissions.accessibility else { throw SoftFailure(ComputerPermissions.accessibilityMessage) }
-        try budget.spend()
         busy = true
         defer { busy = false }
         guard let app = backend.apps().first(where: { $0.bundleID == args.bundleID }) else {

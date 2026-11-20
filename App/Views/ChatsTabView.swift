@@ -1,3 +1,4 @@
+import RChat
 import SwiftUI
 
 /// The three parts of the Chats list. Tasks carries a count of what needs the person.
@@ -30,6 +31,7 @@ struct ChatsTabView: View {
     var onNewChat: () -> Void
     @State private var report = SettingsReport()
     @Environment(\.rickContentHidden) private var hidden
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The pass before this one was out of sight: the tab or the panel was hidden, so a mode that changes as it comes back swaps at once.
     @State private var wasHidden = true
 
@@ -48,9 +50,10 @@ struct ChatsTabView: View {
         }
     }
 
-    /// The bar's height and the gap under it are what `NotchViewModel.chatsBarReserve` adds to the panel.
+    /// The bar and the gap under it are what `NotchViewModel.chatsBarHeight` adds to the panel. It stays mounted while folded away so ⌘N keeps working.
     private var live: some View {
-        VStack(spacing: RickSpacing.sm) {
+        let shown = vm.showsChatsBar
+        return VStack(spacing: 0) {
             HStack(spacing: RickSpacing.sm) {
                 Button { vm.select(.chats, landing: .list) } label: {
                     Label("Chats", systemImage: "chevron.left").lineLimit(1)
@@ -61,10 +64,17 @@ struct ChatsTabView: View {
                 NewChatButton(busy: chat.phase != .idle, action: onNewChat).disabled(chat.phase != .idle)
             }
             .frame(height: RickSize.iconAction)
-            if !core.canChat && chat.messages.isEmpty {
-                RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: "\(core.modelStatus.title)",
-                    message: "\(core.modelStatus.detail)",
-                    actionTitle: "Apple Intelligence", action: { vm.select(.settings) })
+            .frame(height: shown ? RickSize.iconAction : 0, alignment: .top)
+            .padding(.bottom, shown ? RickSpacing.sm : 0)
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : -RickSpacing.sm)
+            .allowsHitTesting(shown)
+            .accessibilityHidden(!shown)
+            .rickAnimation(.snap, value: shown)
+            if let blocker = core.modelBlocker, chat.messages.isEmpty {
+                RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: blocker.kind == .noModelSelected ? "Choose a model" : "Model not ready",
+                    message: "\(blocker.message)",
+                    actionTitle: "Open Settings", action: { vm.select(.settings) })
                     .onAppear { vm.homeBodyHeight = NotchMetrics.greetingHeight; vm.homeBodyWidth = nil; homeUI.followLatest() }
             } else {
                 HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: scrollToLatestTick, isResizing: vm.isTransitioning)

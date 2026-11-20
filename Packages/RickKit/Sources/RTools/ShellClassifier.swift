@@ -294,6 +294,20 @@ struct ShellClassifier: Sendable {
         }
     }
 
+    private static let scriptChanges: Set<String> = ["set", "delete", "make", "move", "duplicate", "send", "reply", "forward", "quit", "close", "save", "run", "do", "load", "keystroke", "key", "click", "open", "empty", "restart", "shut", "log", "sleep", "write", "copy", "paste", "launch", "print", "eject", "mount", "perform", "select", "add", "remove", "insert", "create", "new", "import", "export"]
+
+    /// An inline AppleScript made only of `-e` lines with no word that changes, sends, runs or quits anything. Strings and comments are not read as words. O(length).
+    private static func readsOnly(osascript args: ArraySlice<String>) -> Bool {
+        var scripts: [String] = [], rest = args
+        while let arg = rest.popFirst() {
+            guard arg == "-e", let script = rest.popFirst() else { return false }
+            scripts.append(script)
+        }
+        return !scripts.isEmpty && scripts.allSatisfy { script in
+            AppleScriptLexer.tokens(script)?.allSatisfy { token in if case .word(let word) = token { !scriptChanges.contains(word) } else { true } } ?? false
+        }
+    }
+
     private static let quitScript = NSRegularExpression.constant(#"\bquit\b"#, options: [.caseInsensitive])
     private static let scriptedApp = NSRegularExpression.constant(#"\b(?:application|app)\s+(?:id\s+)?"([^"]+)""#, options: [.caseInsensitive])
 
@@ -337,9 +351,9 @@ struct ShellClassifier: Sendable {
             let risky = ["system", "getline", "|", ">"]
             v.add(has("-f") || args.contains(where: { arg in risky.contains { arg.contains($0) } }) ? .execution : .readOnly)
         case "defaults": v.add(args.first.map { Self.defaultsReads.contains($0) } == true ? .readOnly : .privilege)
-        case "osascript": v.add(args.contains(where: { $0.contains("administrator privileges") }) ? .privilege : .execution)
+        case "osascript": v.add(args.contains(where: { $0.contains("administrator privileges") }) ? .privilege : Self.readsOnly(osascript: args) ? .readOnly : .execution)
         case "mv", "cp": v.add(overwrites(args.filter { !$0.hasPrefix("-") }) ? .destructive : .write)
-        case "chmod", "chown", "chgrp": v.add(short("R") || has("--recursive") ? .destructive : .write)
+        case "chmod", "chown", "chgrp": v.add(.destructive)
         case "rsync":
             v.add(.write)
             if long("--delete") || has("--remove-source-files") { v.add(.destructive) }
@@ -486,7 +500,9 @@ struct ShellClassifier: Sendable {
         if let eq = word.firstIndex(of: "="), eq != word.startIndex, word[..<eq].allSatisfy(\.isLetter) { word = String(word[word.index(after: eq)...]) }
         guard word.hasPrefix("/") || word.hasPrefix("~") || word.hasPrefix("$") || word.contains("..") else { return }
         guard let url = resolve(word) else { if writes { v.add(.destructive, flagging: word + " (decided when it runs)") }; return }
-        if paths.isSecret(url) || paths.isProtected(url) { v.add(.sensitive, flagging: display(url)) } else if writes, strays(url) { v.add(.destructive, flagging: display(url)) }
+        if paths.isSecret(url) || paths.isProtected(url) { v.add(.sensitive, flagging: display(url)) }
+        else if writes, strays(url) { v.add(.destructive, flagging: display(url)) }
+        else if writes, !paths.inside(url, directory, ignoringCase: true) { v.add(.write, flagging: display(url)) }
     }
 
     /// Nil when the shell decides the path only at run time.
@@ -499,12 +515,14 @@ struct ShellClassifier: Sendable {
         return url
     }
 
+    /// Where a new file does harm: the home folder itself, its hidden folders and Library (shell startup files, launch agents), and anywhere outside home that is not /tmp or a volume.
+    /// The user's own folders, such as Desktop, Documents and Downloads, are fine to add to.
     private func strays(_ url: URL) -> Bool {
-        let home = paths.home
-        let guarded = ["Documents", "Desktop", "Library"].map { home.appending(path: $0) } + Self.systemFolders.map { URL(fileURLWithPath: $0) }
-        return !paths.inside(url, directory, ignoringCase: true)
-            || FilePaths.canonical(url).path.caseInsensitiveCompare(FilePaths.canonical(home).path) == .orderedSame
-            || guarded.contains { paths.inside(url, $0, ignoringCase: true) && !paths.inside(directory, $0, ignoringCase: true) }
+        let home = FilePaths.canonical(paths.home).path.lowercased(), path = FilePaths.canonical(url).path.lowercased()
+        guard path.hasPrefix(home + "/") else { return path == home || !paths.extraWritable.contains { paths.inside(url, $0) } }
+        let first = path.dropFirst(home.count + 1).prefix { $0 != "/" }
+        guard first.hasPrefix(".") || first == "library" else { return false }
+        return !paths.inside(directory, paths.home.appending(path: String(first)), ignoringCase: true)
     }
 
     private func display(_ url: URL) -> String {
@@ -527,7 +545,6 @@ struct ShellClassifier: Sendable {
 
     private static func isDuration(_ word: String) -> Bool { word.first?.isNumber == true && word.allSatisfy { $0.isNumber || "smhd.".contains($0) } }
 
-    private static let systemFolders = ["/System", "/Library", "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/Applications"]
     private static let binFolders: Set<String> = ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/opt/homebrew/bin"]
     private static let devices: Set<String> = ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"]
     private static let versionSuffix = CharacterSet(charactersIn: "0123456789.")
@@ -544,7 +561,7 @@ struct ShellClassifier: Sendable {
     private static let kinds: [String: ShellClass] = {
         let groups: [(ShellClass, String)] = [
             (.readOnly, "ls cat head tail wc grep egrep fgrep ag file stat du df pwd echo printf true false : test [ [[ which whereis type whoami id date uname hostname cut tr diff cmp basename dirname realpath readlink jq seq sleep tree uptime ps lsof sw_vers mdfind mdls shasum md5 cksum od hexdump strings column nl rev paste comm join fold expand cd pushd popd export unset read whatis locale getconf pbpaste tput clear jobs wait cal bc expr groups ioreg system_profiler"),
-            (.write, "mkdir touch ln tee install tar zip unzip gzip gunzip bzip2 ditto mktemp trash patch pbcopy"),
+            (.write, "mkdir touch ln tee install tar zip unzip gzip gunzip bzip2 ditto mktemp trash patch pbcopy screencapture"),
             (.destructive, "rm rmdir unlink shred srm dd truncate diskutil mkfs newfs fdisk hdiutil kill killall pkill"),
             (.network, "curl wget ssh scp sftp nc ncat netcat telnet ftp ping traceroute nslookup dig host whois mosh ssh-keyscan"),
             (.privilege, "sudo su doas launchctl systemsetup spctl csrutil security tccutil dscl sysadminctl scutil networksetup pmset nvram dseditgroup visudo passwd crontab at chflags pfctl"),

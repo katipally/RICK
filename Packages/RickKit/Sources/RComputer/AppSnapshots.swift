@@ -16,12 +16,14 @@ struct SnapshotRow: Sendable, Equatable {
     let parent: Int?
     /// The font of a text field's selection or text, when the app reports it.
     let format: String
+    /// The row is a control of a sheet, which takes the input before the window it covers.
+    let inSheet: Bool
 
     var snapshot: String { String(token.prefix { $0 != ":" }) }
 
-    init(token: String, role: String, label: String, value: String = "", frame: CGRect? = nil, enabled: Bool = true, focused: Bool = false, index: Int = 0, parent: Int? = nil, format: String = "") {
+    init(token: String, role: String, label: String, value: String = "", frame: CGRect? = nil, enabled: Bool = true, focused: Bool = false, index: Int = 0, parent: Int? = nil, format: String = "", inSheet: Bool = false) {
         self.token = token; self.role = role; self.label = label; self.value = value; self.frame = frame
-        self.enabled = enabled; self.focused = focused; self.index = index; self.parent = parent; self.format = format
+        self.enabled = enabled; self.focused = focused; self.index = index; self.parent = parent; self.format = format; self.inSheet = inSheet
     }
 
     init?(_ json: JSONValue) {
@@ -30,7 +32,7 @@ struct SnapshotRow: Sendable, Equatable {
         switch json["value"] { case .string(let text)?: value = text; case .number(let number)?: value = String(number); default: value = "" }
         self.init(token: token, role: json["role"]?.string ?? "", label: json["label"]?.string ?? json["title"]?.string ?? json["description"]?.string ?? "",
                   value: value, frame: DriverReplies.frame(json["frame"]), enabled: json["enabled"] != .bool(false), focused: json["focused"] == .bool(true),
-                  index: json["element_index"]?.integer ?? 0, parent: json["parent_index"]?.integer, format: json["format"]?.string ?? "")
+                  index: json["element_index"]?.integer ?? 0, parent: json["parent_index"]?.integer, format: json["format"]?.string ?? "", inSheet: json["in_sheet"] == .bool(true))
     }
 
     static func isToken(_ text: String) -> Bool {
@@ -40,18 +42,21 @@ struct SnapshotRow: Sendable, Equatable {
     }
 
     func retokenized(_ snapshot: String) -> SnapshotRow {
-        SnapshotRow(token: "\(snapshot):\(index)", role: role, label: label, value: value, frame: frame, enabled: enabled, focused: focused, index: index, parent: parent, format: format)
+        SnapshotRow(token: "\(snapshot):\(index)", role: role, label: label, value: value, frame: frame, enabled: enabled, focused: focused, index: index, parent: parent, format: format, inSheet: inSheet)
     }
 
     /// Most characters of the focused row's value a read shows; other rows are cut at 40.
     private static let focusedValueLimit = 4000
 
-    /// `token | role | label | value | flags`, the shape the model reads. A secure or password-like row never shows its value.
-    var line: String {
+    /// `token | role | label | value | flags`, the shape the model reads. A secure or password-like row never shows its value. `box` is where the row is in the image the model is shown, and goes after the role.
+    var line: String { line(box: nil) }
+
+    func line(box: String?) -> String {
         let hidden = role.localizedCaseInsensitiveContains("secure") || ComputerSafety.isPasswordLike(text: label)
         let kind = role.hasPrefix("AX") ? role.dropFirst(2).lowercased() : role.lowercased()
         let flags = [enabled ? nil : "disabled", focused ? "focused" : nil, hidden ? "secure" : nil].compactMap { $0 }.joined(separator: " ")
         var parts = [token, kind, label.brief(60), hidden ? "" : value.brief(focused ? Self.focusedValueLimit : 40), flags, format]
+        if let box { parts.insert(box, at: 2) }
         while parts.last?.isEmpty == true { parts.removeLast() }
         return parts.joined(separator: " | ")
     }
@@ -65,8 +70,8 @@ struct RowDiff: Equatable {
     var removed: Set<Int> = []
     var reindexed = false
 
-    /// O(lines).
-    init(text: String, snapshot: String) {
+    /// `sheet` holds the indices of the rows the driver reports as a sheet's own, since the markdown does not say. O(lines).
+    init(text: String, snapshot: String, sheet: Set<Int> = []) {
         for raw in text.split(separator: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("reindexed") { reindexed = true; continue }
@@ -85,7 +90,7 @@ struct RowDiff: Equatable {
             let label = quoted()
             var value = ""
             if rest.hasPrefix("= ") { rest = rest.dropFirst(2); value = quoted() }
-            let row = SnapshotRow(token: "\(snapshot):\(index)", role: role, label: label, value: value, index: index)
+            let row = SnapshotRow(token: "\(snapshot):\(index)", role: role, label: label, value: value, index: index, inSheet: sheet.contains(index))
             if marker == "+" { added.append(row) } else { changed.append(row) }
         }
     }
@@ -105,8 +110,12 @@ func rematch(old: SnapshotRow, in fresh: [SnapshotRow]) -> Rematch {
 
 /// The parameters of a read. `since: "latest"` only diffs against a read with the same ones.
 struct ReadView: Equatable, Sendable {
+    /// Rows and characters of one page of a read, and of the whole reply a read may take. All unmeasured.
+    static let defaultRows = 150
+    static let rowCharacters = 9_000
+    static let readCharacters = 12_000
     var query = ""
-    var rows = 60
+    var rows = defaultRows
 }
 
 struct LookSnapshot: Sendable {
@@ -124,7 +133,7 @@ struct LookSnapshot: Sendable {
         let kept = rows.compactMap { row -> SnapshotRow? in
             guard !diff.removed.contains(row.index) else { return nil }
             guard let new = changed[row.index] else { return row.retokenized(id) }
-            return SnapshotRow(token: "\(id):\(row.index)", role: new.role, label: new.label.isEmpty ? row.label : new.label, value: new.value, frame: row.frame, enabled: row.enabled, focused: row.focused, index: row.index, parent: row.parent)
+            return SnapshotRow(token: "\(id):\(row.index)", role: new.role, label: new.label.isEmpty ? row.label : new.label, value: new.value, frame: row.frame, enabled: row.enabled, focused: row.focused, index: row.index, parent: row.parent, inSheet: row.inSheet || new.inSheet)
         }
         return LookSnapshot(id: id, window: window, rows: kept + diff.added, partial: partial)
     }
@@ -133,8 +142,6 @@ struct LookSnapshot: Sendable {
 struct Capture: Sendable, Equatable {
     let id: String
     let size: CGSize
-    /// What the window looked like in this screenshot, to compare with a later one.
-    var signature: PixelSignature?
     /// The window's bounds when it was taken; a pixel act aimed from this is refused once they differ.
     var bounds: CGRect?
 }
@@ -146,10 +153,14 @@ struct PidState: Sendable {
     var current: [Int: String] = [:]
     /// The title each window had when last used, which finds it again under a new id.
     var titles: [Int: String] = [:]
+    /// Windows Rick minimized, oldest first, so a restore with no window named brings back the one it meant.
+    var minimized: [Int] = []
     var view: [Int: ReadView] = [:]
     var capture: [Int: Capture] = [:]
     /// What the model was last shown of each window, which is what the x and y it aims with are in.
     var seen: [Int: ModelView] = [:]
+    /// The numbered elements read from the pixels of each window's current capture, which a token with their set id names.
+    var perception: [Int: PerceptionSet] = [:]
     /// Snapshot to the snapshot a diff read made from it with every unchanged row at the same index.
     private(set) var successor: [String: String] = [:]
 
@@ -165,6 +176,12 @@ struct PidState: Sendable {
 
     mutating func promote(_ old: String, to new: String) { successor[old] = new }
 
+    /// Drops what was read of `window`, so no token, pixel or mark of it outlives its being the target.
+    mutating func forget(window: Int) {
+        recent.removeAll { $0.window == window }
+        current[window] = nil; view[window] = nil; capture[window] = nil; seen[window] = nil; perception[window] = nil
+    }
+
     /// A row from an older snapshot, as it is in the current one, when diff reads carried it over. O(chain).
     func renewed(_ row: SnapshotRow, window: Int) -> SnapshotRow? {
         guard let now = current[window] else { return nil }
@@ -174,6 +191,15 @@ struct PidState: Sendable {
         guard id == now, let carried = find("\(id):\(row.index)")?.row, carried.role == row.role, carried.label.folded == row.label.folded else { return nil }
         return carried
     }
+
+    /// The set a perception token belongs to, and the window it was read from.
+    func perceived(_ token: String) -> (window: Int, set: PerceptionSet)? {
+        let snapshot = String(token.prefix { $0 != ":" })
+        return perception.first { $0.value.id == snapshot }.map { ($0.key, $0.value) }
+    }
+
+    /// The label a row or a vision element was shown with.
+    func label(of token: String) -> String? { find(token)?.row.label ?? perceived(token)?.set.rows.first { $0.token == token }?.label }
 
     func find(_ token: String) -> (look: LookSnapshot, row: SnapshotRow)? {
         for look in recent.reversed() {
@@ -194,7 +220,11 @@ struct WindowRead: Sendable {
     let image: CGImage?
     /// `diff` or `no_change` for a diff read; any other value means the driver fell back to a full read.
     let sinceStatus: String?
+    /// The driver cut the tree walk short or could not read all of it.
+    let degraded: Bool
     let diff: String
+    /// The indices of the rows of a diff read that are a sheet's own.
+    let sheetRows: Set<Int>
     /// The snapshot a diff read compared with.
     let base: String?
 
@@ -206,7 +236,9 @@ struct WindowRead: Sendable {
         rows = (data["elements"]?.array ?? []).compactMap(SnapshotRow.init)
         truncated = data["truncated"] == .bool(true)
         sinceStatus = data["since_status"]?.string
+        degraded = data["degraded"] == .bool(true)
         diff = data["tree_diff"]?.string ?? ""
+        sheetRows = Set((data["sheet_rows"]?.array ?? []).compactMap(\.integer))
         base = data["since"]?.string
         var decoded: CGImage?
         if let id = data["capture_id"]?.string, let local = LocalShots.take(id) {
@@ -217,6 +249,6 @@ struct WindowRead: Sendable {
             decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
         image = decoded
-        capture = data["capture_id"]?.string.flatMap { id in decoded.map { Capture(id: id, size: CGSize(width: $0.width, height: $0.height), signature: PixelSignature($0)) } }
+        capture = data["capture_id"]?.string.flatMap { id in decoded.map { Capture(id: id, size: CGSize(width: $0.width, height: $0.height)) } }
     }
 }

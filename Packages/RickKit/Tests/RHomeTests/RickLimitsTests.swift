@@ -5,18 +5,17 @@ import Testing
 @Test func contextSharesScaleWithTheWindow() {
     let window = RickLimits.Context.defaultWindow
     #expect(window == 8_192)
-    #expect(RickLimits.Context.tools(window: window) == 1_024)
     #expect(RickLimits.Context.results(window: window) == 3_584)
     #expect(RickLimits.Context.mentions(window: window) == 7_168)
     #expect(RickLimits.Context.replyCeiling(window: window) == 2_048)
     #expect(RickLimits.Context.appToolOutput(window: window) == 2_000)
     #expect(RickLimits.Context.appToolOutput(window: 4_000) == 1_000)
-    #expect(RickLimits.Context.tools(window: 0) == 0 && RickLimits.Context.results(window: 0) == 0)
+    #expect(RickLimits.Context.results(window: 0) == 0)
 }
 
 @Test func tokenSharesLeaveRoomForThePromptAndEachConversionUndoesTheOther() {
     for window in [1_000, 8_192, 200_000, 1_000_000] {
-        #expect(RickLimits.Context.tools(window: window) + RickLimits.Context.replyCeiling(window: window) < window)
+        #expect(RickLimits.Context.replyCeiling(window: window) < window)
     }
     #expect(RickLimits.Tokens.charactersPerToken > 0)
     #expect(RickLimits.Tokens.tokens(characters: RickLimits.Tokens.characters(tokens: 1_234)) == 1_234)

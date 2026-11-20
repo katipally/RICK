@@ -3,7 +3,7 @@ import os
 import RChat
 
 /// One per turn. Every tool call goes through `run`: it is traced, classified, approved when it
-/// changes something, audited, and counted. Failures come back as short results so the model can
+/// changes something, audited, and counted. Failures come back as results that say they failed, so the model can
 /// recover; only cancellation propagates.
 public final class ToolGate: Sendable {
     /// The limit when no turn is running, as for a single call from `rick tools call`. Inside a turn the limit is the turn budget's.
@@ -103,6 +103,9 @@ public final class ToolGate: Sendable {
         Self.note?.card = (tree, WidgetCard.fallback(fallback, for: tree))
     }
 
+    /// Tells the person, beside the tool steps, what the running call is waiting for.
+    public func notify(_ text: String) { trace.report(child: .notice(text: text)) }
+
     /// Keeps what is needed to reverse the change about to happen. Throws when it cannot, so the change does not happen.
     func journal(_ tool: String, _ summary: String, _ recipe: UndoEntry.Recipe, backup: URL? = nil) async throws {
         guard let undo else { return }
@@ -126,6 +129,7 @@ public final class ToolGate: Sendable {
              scope: () -> String? = { nil },
              reads: Bool = true,
              _ body: () async throws -> String) async throws -> String {
+        var bodyRisk: Risk?
         do {
             return try await trace.run(tool, [action, detail].filter { !$0.isEmpty }.joined(separator: " "), summary: { $0 }) {
                 try Task.checkCancellation()
@@ -136,8 +140,8 @@ public final class ToolGate: Sendable {
                 if asked == nil, askReads, reads, Self.grantHeld.contains(tool) { asked = Ask("Read your \(tool) data: \(action) \(detail)", .read) }
                 guard let asked else {
                     let note = Note()
-                    let result = try await Self.$note.withValue(note, operation: { try await body() })
-                    return results.cap(result) + shown(note)
+                    let result = try await Self.$note.withValue(note, operation: { bodyRisk = .read; return try await body() })
+                    return results.spilling(result) + shown(note)
                 }
                 if readOnly, asked.risk != .read { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
                 for destination in asked.destinations { try await sentinel(destination, via: tool) }
@@ -145,20 +149,23 @@ public final class ToolGate: Sendable {
                                                                                  inWorkspace: asked.workspace && undo != nil, scope: scope(), askEveryTime: asked.askEveryTime, alwaysAsk: asked.alwaysAsk != nil, taskID: taskID, caller: caller, shownRisk: asked.shownRisk))
                 let note = Note()
                 let result: String
-                do { result = try await Self.$note.withValue(note, operation: { try await body() }) }
+                do { result = try await Self.$note.withValue(note, operation: { bodyRisk = asked.risk; return try await body() }) }
                 catch {
                     await approver.finish(authorization, error: error.localizedDescription, undo: note.value)
                     throw error
                 }
                 await approver.finish(authorization, error: nil, undo: note.value ?? (asked.risk.isHighStakes ? "none" : nil))
-                return results.cap(result) + (note.value.map { "\n[Undo with id \($0)]" } ?? "") + shown(note)
+                return results.spilling(result) + (note.value.map { "\n[Undo with id \($0)]" } ?? "") + shown(note)
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             let declined: Bool = if case ChatError.declined = error { true } else { false }
-            ToolTrace.CallScope.current?.fail(strikes: !declined)
-            return Page.clip(error.localizedDescription, 400)
+            ToolTrace.CallScope.current?.fail(strikes: !declined, refused: declined)
+            let reason = Page.clip(error.localizedDescription, 400)
+            if declined { return reason }
+            guard let bodyRisk else { return "Not run: \(reason)" }
+            return "\(tool) \(action) failed: \(reason)" + (bodyRisk == .read ? "" : "\nThe effects may be unknown. Re-read the current state before retrying.")
         }
     }
 }

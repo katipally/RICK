@@ -44,6 +44,8 @@ struct AppPlaybooksTests {
             #expect(note.isEmpty || note.hasSuffix("playbook."))
         }
         #expect(long.note(goal: "mail", front: "", characters: 2_400).hasPrefix(AppPlaybooks.header))
+        #expect(AppPlaybooks.header.contains("is loaded with find") && AppPlaybooks.header.contains("automation_not_granted"))
+        #expect(AppPlaybooks.header.contains("otherwise drive the app with computer") && !AppPlaybooks.header.contains("first route that fits"))
     }
 
     @Test func aMalformedFileIsSkipped() {
@@ -61,7 +63,58 @@ struct AppPlaybooksTests {
             #expect(file.lastPathComponent == parsed.bundleID + ".md")
             #expect(parsed.text.split { $0.isWhitespace }.count <= 350, "\(file.lastPathComponent)")
             #expect(!source.contains("\u{2014}") && !source.contains("\u{2013}"), "\(file.lastPathComponent)")
+            #expect(parsed.text.contains("computer"), "\(file.lastPathComponent)")
         }
+    }
+
+    @Test func browsersAndWorkAppsTeachComputerFirstWithRealShortcuts() {
+        let books = AppPlaybooks.bundled
+        for (front, keys) in [("Brave Browser", ["Cmd-L", "Cmd-T", "Cmd-W", "Cmd-Option-Right", "perceive"]), ("Microsoft Edge", ["Cmd-L"]), ("Arc", ["Cmd-T"]), ("Google Chrome", ["Cmd-L", "Cmd-Option-Right"]),
+                              ("Slack", ["Cmd-K", "contenteditable", "explicit user intent"]), ("Notion", ["Cmd-K", "contenteditable"]),
+                              ("Microsoft Excel", ["Name Box", "Ctrl-G", "formula bar"]), ("Microsoft Word", ["Cmd-N", "Cmd-B", "Cmd-A"])] {
+            let text = books.matching(goal: "", front: front).first?.text ?? ""
+            #expect(text.hasPrefix("Route: computer"), "\(front)")
+            for key in keys { #expect(text.contains(key), "\(front) \(key)") }
+        }
+    }
+
+    @Test func excelAndWordSayTheGridIsACanvasAndShowOneTypePerValueOrABatch() {
+        for front in ["Microsoft Excel", "Microsoft Word"] {
+            let text = AppPlaybooks.bundled.matching(goal: "", front: front).first?.text ?? ""
+            #expect(text.contains("canvas") && text.contains("steps [type") && text.contains("press_key return"), "\(front)")
+        }
+        let excel = AppPlaybooks.bundled.matching(goal: "", front: "Microsoft Excel").first?.text ?? ""
+        #expect(excel.contains("press_key return, type \"7\"") && excel.contains("a backslash-n is typed literally") && excel.contains("then read the cells back") && excel.contains("never one character per call") && excel.contains("Ctrl-G or the Name Box"))
+    }
+
+    @Test func theNotesPlaybookTeachesRepairInsteadOfDuplicatesAndNamesRealCommands() throws {
+        let text = AppPlaybooks.bundled.matching(goal: "", front: "Notes").first?.text ?? ""
+        for key in ["update-note", "delete-note", "append-to-note", "Recently Deleted", "find-notes before create-note", "Never create a second note"] { #expect(text.contains(key), "\(key)") }
+        let map = try #require(AppMapStore.bundled.first { $0.bundleID == "com.apple.Notes" })
+        for name in ["update-note", "delete-note", "append-to-note", "create-note", "find-notes", "read-note"] { #expect(map.command(named: name) != nil && text.contains(name), "\(name)") }
+    }
+
+    @Test func theNotesPlaybookFormatsSelectedLinesThroughTheFormatMenuAndReadsBack() {
+        let text = AppPlaybooks.bundled.matching(goal: "", front: "Notes").first?.text ?? ""
+        for key in ["create-note first", "\"Format > Title\"", "\"Format > Bulleted List\"", "Never select all", "Read the body back", "cmd+b or Format > Font > Bold", "cmd+shift+7", "Typing \"- \" makes a dashed list"] { #expect(text.contains(key), "\(key)") }
+    }
+
+    @Test func theTextEditPlaybookNamesSaveAsNotDuplicateAndBoldsTheWholeHeadingLine() {
+        let text = AppPlaybooks.bundled.matching(goal: "", front: "TextEdit").first?.text ?? ""
+        for key in ["\"Save As...\"", "Cmd-Shift-Option-S", "Cmd-Shift-S is Duplicate", "Cmd-N, type, Cmd-S", ".rtf with the files tool only when the user only needs the file", "never a hand-written .rtf plus open or osascript", "Never write a .txt", "select its whole line", "read back that full line's font", "Cmd-Shift-G, type the folder path, Return, Save; confirm the file exists", "Never adopt a restored window (Untitled N) or save over another document"] { #expect(text.contains(key), "\(key)") }
+    }
+
+    @Test func everyBrowserPlaybookChecksWindowsBeforeOpeningOneAndCleansUpItsExtras() {
+        for front in ["Safari", "Brave Browser", "Google Chrome", "Microsoft Edge", "Arc"] {
+            let text = AppPlaybooks.bundled.matching(goal: "", front: front).first?.text ?? ""
+            #expect(text.contains("check what windows exist; launch with urls already opens one. Close any extra window or tab you created before finishing, and report side effects."), "\(front)")
+        }
+    }
+
+    @Test func theNotionPlaybookDoesNotPromiseTheTitleReturnOrMarkdownShortcuts() {
+        let text = AppPlaybooks.bundled.matching(goal: "", front: "Notion").first?.text ?? ""
+        for key in ["Return or Down", "\"/heading 1\"", "\"/to-do\"", "real keys", "Read after each block", "Never delete or move pages", "test draft", "only on the user's ask"] { #expect(text.contains(key), "\(key)") }
+        #expect(!text.contains("Typing in blocks triggers") && !text.contains("type the title, Return, then"))
     }
 
     @Test func bundledPlaybooksAreFoundForTheCommonApps() {

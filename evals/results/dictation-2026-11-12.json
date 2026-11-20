@@ -1,0 +1,193 @@
+{
+  "date": "2026-11-12",
+  "locale": "en-US",
+  "postprocess": {
+    "error": 0,
+    "fail": 0,
+    "pass": 21,
+    "pending": 0,
+    "rows": [
+      {
+        "expected": "deploy to Kubernetes tonight",
+        "got": "deploy to Kubernetes tonight",
+        "id": "corrector-01",
+        "kind": "corrector",
+        "status": "pass"
+      },
+      {
+        "expected": "the Postgres migration failed",
+        "got": "the Postgres migration failed",
+        "id": "corrector-02",
+        "kind": "corrector",
+        "status": "pass"
+      },
+      {
+        "expected": "update the ReadMe file",
+        "got": "update the ReadMe file",
+        "id": "corrector-03",
+        "kind": "corrector",
+        "status": "pass"
+      },
+      {
+        "expected": "the rock is heavy",
+        "got": "the rock is heavy",
+        "id": "corrector-04",
+        "kind": "corrector",
+        "status": "pass"
+      },
+      {
+        "expected": "ask Yashwanth and sirsha",
+        "got": "ask Yashwanth and sirsha",
+        "id": "corrector-05",
+        "kind": "corrector",
+        "status": "pass"
+      },
+      {
+        "expected": "nothing changes here",
+        "got": "nothing changes here",
+        "id": "corrector-06",
+        "kind": "corrector",
+        "status": "pass"
+      },
+      {
+        "expected": "send it to rick@example.com",
+        "got": "send it to rick@example.com",
+        "id": "shortcut-01",
+        "kind": "shortcuts",
+        "status": "pass"
+      },
+      {
+        "expected": "be right back",
+        "got": "be right back",
+        "id": "shortcut-02",
+        "kind": "shortcuts",
+        "status": "pass"
+      },
+      {
+        "expected": "hello world",
+        "got": "hello world",
+        "id": "spacing-01",
+        "kind": "spacing",
+        "status": "pass"
+      },
+      {
+        "expected": "leading and trailing",
+        "got": "leading and trailing",
+        "id": "spacing-02",
+        "kind": "spacing",
+        "status": "pass"
+      },
+      {
+        "expected": "wait, what?",
+        "got": "wait, what?",
+        "id": "spacing-03",
+        "kind": "spacing",
+        "status": "pass"
+      },
+      {
+        "expected": "hello, world.",
+        "got": "hello, world.",
+        "id": "punct-01",
+        "kind": "spoken_punctuation",
+        "status": "pass"
+      },
+      {
+        "expected": "first line\nsecond line",
+        "got": "first line\nsecond line",
+        "id": "punct-02",
+        "kind": "spoken_punctuation",
+        "status": "pass"
+      },
+      {
+        "expected": "are you coming?",
+        "got": "are you coming?",
+        "id": "punct-03",
+        "kind": "spoken_punctuation",
+        "status": "pass"
+      },
+      {
+        "expected": "first paragraph\n\nsecond paragraph",
+        "got": "first paragraph\n\nsecond paragraph",
+        "id": "punct-04",
+        "kind": "spoken_punctuation",
+        "status": "pass"
+      },
+      {
+        "expected": "the period of time was long",
+        "got": "the period of time was long",
+        "id": "punct-05",
+        "kind": "spoken_punctuation",
+        "status": "pass"
+      },
+      {
+        "expected": "wait - really",
+        "got": "wait - really",
+        "id": "punct-06",
+        "kind": "spoken_punctuation",
+        "status": "pass"
+      },
+      {
+        "expected": "rick@example.com (home) is rick@example.com",
+        "got": "rick@example.com (home) is rick@example.com",
+        "id": "shortcut-03",
+        "kind": "shortcuts",
+        "status": "pass"
+      },
+      {
+        "expected": "Hello there",
+        "got": "Hello there",
+        "id": "spacing-04",
+        "kind": "spacing",
+        "status": "pass"
+      },
+      {
+        "expected": " Next step ",
+        "got": " Next step ",
+        "id": "spacing-05",
+        "kind": "spacing",
+        "status": "pass"
+      },
+      {
+        "expected": " tomorrow",
+        "got": " tomorrow",
+        "id": "spacing-06",
+        "kind": "spacing",
+        "status": "pass"
+      }
+    ]
+  },
+  "runs": 1,
+  "stt": {
+    "by_category": {},
+    "rows": [
+      {
+        "base": {
+          "skipped": "skip: Speech permission missing (helper aborted by TCC; run from an app that has the permission)"
+        },
+        "category": "plain",
+        "id": "plain-01",
+        "voice": "Samantha"
+      }
+    ],
+    "scored": 0,
+    "skipped": [
+      "skip: Speech permission missing (helper aborted by TCC; run from an app that has the permission)"
+    ],
+    "vocab": {
+      "cases": 0,
+      "hit_base": null,
+      "hit_vocab": null,
+      "wer_base": null,
+      "wer_delta": null,
+      "wer_vocab": null
+    },
+    "wer_mean": null,
+    "wer_pooled": null
+  },
+  "voices": [
+    "Samantha",
+    "Daniel",
+    "Karen"
+  ],
+  "voices_missing": []
+}

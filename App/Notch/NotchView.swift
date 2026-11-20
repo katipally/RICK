@@ -400,7 +400,7 @@ struct NotchView: View {
 
     private var header: some View {
         RickTabs(NotchViewModel.Tab.allCases.map { RickTabItem($0, $0.label, systemImage: $0.symbol) },
-                 selection: Binding(get: { vm.selectedTab }, set: { if $0 != vm.selectedTab { vm.select($0, landing: .list) } }),
+                 selection: Binding(get: { vm.selectedTab }, set: { if $0 != vm.selectedTab || $0 == .chats { vm.select($0, landing: .list) } }),
                  style: .header, gapAfter: .routines, gapWidth: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
             .frame(width: max(0, layoutSize.width - 2 * NotchMetrics.bodyInset))
             .padding(.top, RickSpacing.hair)

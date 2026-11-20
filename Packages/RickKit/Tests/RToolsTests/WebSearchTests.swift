@@ -87,7 +87,7 @@ struct WebSearchTests {
         h.fetcher.serve("<html>layout changed</html>", for: lite)
         h.fetcher.serve("nope", status: 503, for: wiki)
         let result = try await search(h)
-        #expect(result == "Search failed (DuckDuckGo: bot check; DuckDuckGo Lite: page format may have changed; Wikipedia: no answer). Try again in a few minutes, or fetch a specific site.")
+        #expect(result == "web search failed: Search failed (DuckDuckGo: bot check; DuckDuckGo Lite: page format may have changed; Wikipedia: no answer). Try again in a few minutes, or fetch a specific site.")
         let again = try await search(h, "later")
         #expect(again.contains("DuckDuckGo: paused after a failure") && !again.contains("\n"))
     }
@@ -140,7 +140,7 @@ struct WebSearchTests {
         let h = Harness()
         defer { h.cleanUp() }
         for host in [html, lite, wiki] { h.fetcher.fail(HostUnreachableError("TLS"), for: host) }
-        #expect(try await search(h) == "Search failed (DuckDuckGo: connection failed; DuckDuckGo Lite: connection failed; Wikipedia: connection failed). Try again in a few minutes, or fetch a specific site.")
+        #expect(try await search(h) == "web search failed: Search failed (DuckDuckGo: connection failed; DuckDuckGo Lite: connection failed; Wikipedia: connection failed). Try again in a few minutes, or fetch a specific site.")
     }
 
     @Test func offlineAbortsWithoutTryingOtherProviders() async throws {
@@ -148,7 +148,7 @@ struct WebSearchTests {
         defer { h.cleanUp() }
         h.fetcher.serve(ddgLiteLive, for: lite)
         h.fetcher.fail(ChatError.unavailable("No internet connection."), for: html)
-        #expect(try await search(h) == "No internet connection.")
+        #expect(try await search(h).hasSuffix("failed: No internet connection."))
         #expect(hosts(h) == [html])
     }
 
@@ -157,7 +157,7 @@ struct WebSearchTests {
         defer { h.cleanUp() }
         h.fetcher.serve(ddgLiteLive, for: lite)
         h.fetcher.fail(ChatError.invalidRequest("That address is not on the public web."), for: html)
-        #expect(try await search(h) == "That address is not on the public web.")
+        #expect(try await search(h).hasSuffix("failed: That address is not on the public web."))
         #expect(hosts(h) == [html])
     }
 

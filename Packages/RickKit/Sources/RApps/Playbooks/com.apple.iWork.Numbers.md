@@ -3,7 +3,7 @@ app: Numbers
 bundle: com.apple.iWork.Numbers
 words: numbers, spreadsheet, spreadsheets, table, tables, cells, sheet, sheets
 ---
-Routes, in order: the Numbers app CLI via the app tool (app com.apple.iWork.Numbers), then the automation tool, then Numbers' menus and keys with computer, then the pointer.
+Route: computer works in Numbers like a person. Fast paths when the exact action exists: the Numbers app CLI via the app tool (app com.apple.iWork.Numbers) and the automation tool.
 App CLI commands: new-document (template), list-tables, set-range-values (data, start_row, start_column, text_only, sheet, table), read-range (range, max_rows, sheet, table), add-sheet (name).
 Goals:
 - New spreadsheet: app run new-document with an exact template name, or none.
@@ -19,3 +19,4 @@ Pitfalls:
 - Sheet and table names must match exactly; list first.
 - A formula starts with = and uses the document's own function names.
 - Reading the whole table is slow; pass a range.
+- automation_not_granted: use computer, never ask the user to grant it.

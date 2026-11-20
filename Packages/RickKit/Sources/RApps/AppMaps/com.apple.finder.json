@@ -72,7 +72,7 @@
           "enabled": true,
           "name": "list-folder",
           "risk": "read",
-          "summary": "Names of the items in a folder, folders marked with a trailing colon-free name only; first 200."
+          "summary": "Names of the items in a folder, one per line; first 200."
         },
         {
           "args": [

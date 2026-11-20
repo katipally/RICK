@@ -11,7 +11,7 @@ final class FakeAudioGraph: AudioGraph, @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var recorded = (starts: [Start](), stops: 0, scheduled: [(token: UInt64, frames: Int)](), cancels: 0, volumes: [Float]())
+    private var recorded = (starts: [Start](), stops: 0, scheduled: [(token: UInt64, frames: Int)](), cancels: 0)
     private var hooks: AudioHooks?
     private var autoPlay = false
     private var voiceProcessingFails = false
@@ -24,7 +24,6 @@ final class FakeAudioGraph: AudioGraph, @unchecked Sendable {
     var stops: Int { lock.withLock { recorded.stops } }
     var scheduled: [(token: UInt64, frames: Int)] { lock.withLock { recorded.scheduled } }
     var cancels: Int { lock.withLock { recorded.cancels } }
-    var volumes: [Float] { lock.withLock { recorded.volumes } }
     func failVoiceProcessing() { lock.withLock { voiceProcessingFails = true } }
     func removeMicrophone() { lock.withLock { inputMissing = true } }
     func failEverything() { lock.withLock { allFail = true } }
@@ -56,7 +55,6 @@ final class FakeAudioGraph: AudioGraph, @unchecked Sendable {
     }
 
     func cancelScheduled() { lock.withLock { recorded.cancels += 1 } }
-    func setVolume(_ volume: Float) { lock.withLock { recorded.volumes.append(volume) } }
 
     func hear(_ samples: Int = 480) {
         guard let tap = lock.withLock({ hooks?.input }), let buffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(samples)) else { return }
@@ -74,9 +72,9 @@ final class VoiceAudioEngineTests: XCTestCase {
     private let grace = Duration.milliseconds(40)
     private var graph = FakeAudioGraph()
 
-    private func makeEngine(listens: Bool = false) -> VoiceAudioEngine {
+    private func makeEngine() -> VoiceAudioEngine {
         graph = FakeAudioGraph()
-        return VoiceAudioEngine(graph: graph, idleGrace: grace, listensWhileSpeaking: { listens })
+        return VoiceAudioEngine(graph: graph, idleGrace: grace)
     }
 
     private func buffer(frames: Int = 2400) -> AVAudioPCMBuffer {
@@ -195,14 +193,6 @@ final class VoiceAudioEngineTests: XCTestCase {
         speech.release()
     }
 
-    func testSpeakingWhileSpeakingOverRickIsOnIsStartedWithTheMicrophone() async {
-        let engine = makeEngine(listens: true)
-        let lease = engine.acquireSpeaking()
-        await engine.settled()
-        XCTAssertEqual(graph.starts, [.init(voiceProcessing: true, input: true)])
-        lease.release()
-    }
-
     func testAChangeOfDeviceRebuildsTheEngineAndWhatWasQueuedStillPlays() async {
         let engine = makeEngine()
         let lease = engine.acquireSpeaking()
@@ -289,19 +279,6 @@ final class VoiceAudioEngineTests: XCTestCase {
         lease.release()
     }
 
-    func testTheDuckSurvivesARebuild() async {
-        let engine = makeEngine()
-        let lease = engine.acquireSpeaking()
-        await engine.settled()
-        engine.duck(true)
-        XCTAssertEqual(graph.volumes, [0.2])
-        graph.reconfigure()
-        await eventually { graph.starts.count == 2 && graph.volumes == [0.2, 0.2] }
-        engine.duck(false)
-        XCTAssertEqual(graph.volumes.last, 1)
-        lease.release()
-    }
-
     func testTheRealEngineStartsPlaysWhatItIsGivenAndStopsWhenReleased() async throws {
         let engine = VoiceAudioEngine(idleGrace: .milliseconds(50))
         let lease = engine.acquireSpeaking()
@@ -362,13 +339,6 @@ final class VoiceAudioEngineTests: XCTestCase {
         engine.prewarm()
         await eventually("stops after the grace") { graph.stops == 1 && !engine.isRunning }
         XCTAssertEqual(graph.starts.count, 1)
-    }
-
-    func testPrewarmOpensTheMicrophoneOnlyWhenSpeakingOverRickNeedsIt() async {
-        let engine = makeEngine(listens: true)
-        engine.prewarm()
-        await engine.settled()
-        XCTAssertEqual(graph.starts, [.init(voiceProcessing: true, input: true)], "speech will listen, so the engine starts as it would for speech")
     }
 
     func testTheEngineStaysWarmForTenSecondsByDefault() async {

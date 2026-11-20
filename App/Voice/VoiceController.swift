@@ -40,12 +40,8 @@ final class VoiceController {
     @ObservationIgnored private var capture: Capture?
     /// A session ended without sending, by Esc, silence or a failure.
     @ObservationIgnored var onCancel: (() -> Void)?
-    @ObservationIgnored private var endpointer: Endpointer?
-    @ObservationIgnored private var endpointTask: Task<Void, Never>?
     @ObservationIgnored private let makeCapture: () -> Capture?
     @ObservationIgnored private let interrupt: () -> Void
-    /// A session opened by sound alone has not interrupted the reply yet: it does once the transcript holds a word, so noise and engine restarts never do.
-    @ObservationIgnored private var interruptsOnWords = false
     @ObservationIgnored private let makeEngine: () -> any TranscriberEngine
     @ObservationIgnored private let send: (String) -> Bool
     @ObservationIgnored private let dictionary: () -> [String]
@@ -54,7 +50,7 @@ final class VoiceController {
 
     /// `stopLimit` is how long finishing waits on the engine; the words streamed so far are sent when it runs out. `dictionary` is the person's spellings, applied to what was heard.
     init(makeEngine: @escaping () -> any TranscriberEngine, dictionary: @escaping () -> [String] = { [] },
-         send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, interrupt: @escaping () -> Void = {}, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .seconds(2)) {
+         send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, interrupt: @escaping () -> Void = {}, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .milliseconds(1_500)) {
         self.makeEngine = makeEngine; self.dictionary = dictionary; self.send = send; makeCapture = capture; self.interrupt = interrupt
         self.noticeDuration = noticeDuration; self.stopLimit = stopLimit
     }
@@ -89,16 +85,12 @@ final class VoiceController {
         Task { await engine.discard() }
     }
 
-    /// With `endpointing` the session ends by itself: it sends when the transcript has stayed quiet long enough, and closes silently when nothing is said.
-    /// `confirmed` is false when only sound started it: the reply keeps going until words are heard.
-    func begin(source: Source = .click, endpointing: Endpointer? = nil, confirmed: Bool = true) {
+    func begin(source: Source = .click) {
         guard phase == .idle || phase == .notice else { return discardAhead() }
         noticeTask?.cancel()
         self.source = source
-        endpointer = endpointing
         displayID = Self.displayUnderMouse()
-        interruptsOnWords = !confirmed
-        if confirmed { interrupt() }
+        interrupt()
         capture = makeCapture()
         (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
         queued.removeAll()
@@ -114,24 +106,6 @@ final class VoiceController {
             }
             if let self, !Task.isCancelled, phase == .preparing || phase == .listening { fail(String(localized: "Voice input stopped unexpectedly.")) }
         }
-        if endpointing != nil {
-            endpointTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: Self.endpointPoll)
-                    guard let self, !Task.isCancelled else { return }
-                    checkEndpoint()
-                }
-            }
-        }
-    }
-
-    private func checkEndpoint() {
-        guard phase == .listening, let endpointer else { return }
-        switch endpointer.verdict() {
-        case .listening: break
-        case .endOfTurn, .tooLong: finish()
-        case .noSpeech: cancel()
-        }
     }
 
     /// Sends what was heard. Releasing before the microphone is live just cancels, unless it was already listening ahead of the hold and the speech model is ready: then what it kept is sent.
@@ -142,7 +116,6 @@ final class VoiceController {
         default: return
         }
         phase = .finishing
-        endpointTask?.cancel()
         queued.removeAll()
         session?.cancel()
         let engine = engine
@@ -171,20 +144,14 @@ final class VoiceController {
         guard phase == .preparing || phase == .listening else { return }
         switch event {
         case .preparing(let fraction): modelProgress = fraction
-        case .listening: modelProgress = nil; phase = .listening; endpointer?.feed(transcript)
-        case .partial(let text): partial = text; endpointer?.feed(transcript); interruptIfWords(text)
-        case .final(let text): finalized = text; partial = ""; endpointer?.feed(transcript); interruptIfWords(text)
+        case .listening: modelProgress = nil; phase = .listening
+        case .partial(let text): partial = text
+        case .final(let text): finalized = text; partial = ""
         case .bands(let value):
             queued.append((max(Self.now, (queued.last?.due ?? 0) + BandAnalyzer.playoutSpacing), value))
             if queued.count > Self.queueLimit { queued.removeFirst() }
         case .failed(let message, let action): fail(message, action: action)
         }
-    }
-
-    private func interruptIfWords(_ text: String) {
-        guard interruptsOnWords, text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-        interruptsOnWords = false
-        interrupt()
     }
 
     private func fail(_ message: String, action: NoticeAction? = nil) {
@@ -198,7 +165,6 @@ final class VoiceController {
     }
 
     private func stopEngine() {
-        endpointTask?.cancel()
         takeCapture()?.abandoned()
         onCancel?()
         session?.cancel()
@@ -223,7 +189,6 @@ final class VoiceController {
     }
 
     private func reset() {
-        endpointTask?.cancel()
         noticeTask?.cancel()
         (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
         queued.removeAll()
@@ -231,7 +196,6 @@ final class VoiceController {
     }
 
     private static let queueLimit = 16
-    private static let endpointPoll = Duration.milliseconds(50)
     nonisolated static var now: Double { ProcessInfo.processInfo.systemUptime }
 
     private static func displayUnderMouse() -> CGDirectDisplayID {

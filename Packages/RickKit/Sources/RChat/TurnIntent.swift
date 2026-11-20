@@ -107,8 +107,8 @@ public enum TurnIntent: Sendable, Equatable {
         classify(Words(words), history: history, desktop: desktop, apps: apps)
     }
 
-    /// Turn context for a message that only starts or quits an app. The apps tool is usually behind find_tools, and the computer tools would also work but are the fallback.
-    public static let appNote = "Call apps to open or quit an app; if apps is not listed, run find_tools with \"open app\", then use_tool. Use computer launch when you will then act inside the app."
+    /// Turn context for a message that only starts or quits an app. The apps tool is usually loaded with find, and the computer tools would also work but are the fallback.
+    public static let appNote = "Call apps to open or quit an app; if apps is not listed, call find with \"open app\". Use computer launch when you will then act inside the app."
 
     /// Whether the message only starts or quits an app, such as "open Safari": a launch verb, then an app, then nothing about the screen. Clicking or typing in the app is still desktop work.
     public static func launchesAnApp(_ words: Words, apps: AppNames) -> Bool { apps.opens(words.launchTarget) }

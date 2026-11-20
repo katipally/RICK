@@ -17,8 +17,12 @@ final class HomeStateTests: XCTestCase {
         let home = vm.home
         home.measured(above: 160)
         XCTAssertEqual(home.historyExtra, 0, "nothing is added while following the latest")
+        XCTAssertFalse(vm.showsChatsBar, "a compact reply carries no Chats or New chat bar")
+        XCTAssertEqual(vm.chatsBarHeight, 0)
         home.setBrowsing(true)
         home.browsedAway()
+        XCTAssertTrue(vm.showsChatsBar, "browsing history brings the bar")
+        XCTAssertEqual(vm.chatsBarHeight, NotchViewModel.chatsBarReserve)
         XCTAssertTrue(home.scrolledUp)
         XCTAssertEqual(vm.homeHistoryExtra, 160, "the model holds the one copy")
         XCTAssertEqual(home.historyExtra, 160)

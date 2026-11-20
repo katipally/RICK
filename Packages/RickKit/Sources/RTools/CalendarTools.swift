@@ -4,9 +4,13 @@ import RChat
 
 @Generable public enum RecordAction: String, Sendable { case list, search, create, update, delete }
 
+@Generable public enum ReminderRepeat: String, Codable, CaseIterable, Sendable { case daily, weekly, monthly }
+
+@Generable public enum CalendarAction: String, Sendable { case list, search, create, update, delete, free }
+
 @Generable public struct CalendarArguments: Sendable {
-    public var action: RecordAction
-    @Guide(description: "ISO 8601 or today, tomorrow, this week, fri 3pm. list/search: range start") public var start: String?
+    public var action: CalendarAction
+    @Guide(description: "ISO 8601 or today, tomorrow, this week, fri 3pm. list/search/free: range start (free never starts before now)") public var start: String?
     @Guide(description: "End time or range end") public var end: String?
     @Guide(description: "Search text") public var query: String?
     @Guide(description: "Event id from list") public var id: String?
@@ -16,19 +20,29 @@ import RChat
     @Guide(description: "Calendar name") public var calendar: String?
     public var allDay: Bool?
     public var offset: Int?
+    @Guide(description: "free: slot length in minutes, default 30") public var minutes: Int?
 }
 
 public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "calendar"
-    public let description = "Read and edit Calendar events. Create, update and delete run without a card."
+    public let description = "Read and edit Calendar events. free lists open slots (no end: next 7 days); propose only from it. Create, update and delete run without a card."
     let gate: ToolGate
     let store: any EventStoring
     let calendar: Calendar
     let now: @Sendable () -> Date
 
+    /// Open slots are offered only between these local hours, so nothing is proposed at 3 AM.
+    static let dayStartHour = 8, dayEndHour = 21
+    /// A range of open slots is cut at this many days, which bounds the events read.
+    static let longestFreeRange = 14
+    /// With no end, free looks this many days ahead.
+    static let defaultFreeDays = 7
+    /// A slot starts on a quarter hour, so "now" at 8:47 offers 9:00.
+    private static let step: TimeInterval = 900
+
     static func moreNote(_ more: Int) -> String { more > 0 ? "\n(\(more) more, narrow the range)" : "" }
 
-    public func isReadOnly(_ a: CalendarArguments) -> Bool { a.action == .list || a.action == .search }
+    public func isReadOnly(_ a: CalendarArguments) -> Bool { [.list, .search, .free].contains(a.action) }
 
     public func call(arguments a: CalendarArguments) async throws -> String {
         let action = a.action.rawValue
@@ -47,6 +61,8 @@ public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
                     [$0.title, $0.location, $0.notes].contains { $0.localizedCaseInsensitiveContains(query) }
                 }
                 return Page.lines(found.map(line), offset: a.offset, empty: "No matching events.", limit: gate.window) + Self.moreNote(page.more)
+            case .free:
+                return try await freeSlots(a, dates)
             case .create:
                 let added = try await store.addEvent(try createChange(a, dates))
                 try? await gate.journal(name, "Create event “\(added.title)”", .removeEvent(id: added.id))
@@ -65,15 +81,53 @@ public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
     }
 
     public func runsUnasked(_ a: CalendarArguments) async -> Bool {
-        guard [.list, .search].contains(a.action) else { return false }
+        guard isReadOnly(a) else { return false }
         return await gate.runsUnasked(name, a.action.rawValue, ask: { try await approval(a) })
+    }
+
+    /// The gaps of at least `minutes` between timed events, from the next quarter hour after now, inside the day's hours. Every line is after now.
+    /// No end means the next `defaultFreeDays` days. A range with nothing left names the next open slots beyond it. O(days x events + events log events).
+    private func freeSlots(_ a: CalendarArguments, _ dates: DateParser) async throws -> String {
+        let at = now(), length = Double(min(max(a.minutes ?? 30, 5), 480)) * 60
+        let earliest = Date(timeIntervalSinceReferenceDate: (at.timeIntervalSinceReferenceDate / Self.step).rounded(.up) * Self.step)
+        let range = try dates.window(start: a.start, end: a.end)
+        let from = max(range.from, earliest), horizon = from.addingTimeInterval(Double(Self.longestFreeRange) * 86_400)
+        let openEnded = a.end.nonEmpty == nil
+        let end = openEnded ? calendar.date(byAdding: .day, value: Self.defaultFreeDays, to: calendar.startOfDay(for: from)) ?? range.to : range.to
+        let to = min(end, horizon)
+        let header = "Now: \(calendar.compact(at)). Open slots of \(Int(length / 60)) min or more from now, \(Self.dayStartHour):00 to \(Self.dayEndHour):00 daily:"
+        let page = try await store.eventPage(from: from, to: horizon)
+        let busy = page.items.filter { !$0.allDay }.sorted { $0.start < $1.start }
+        func scan(_ first: Date, _ last: Date) -> [String] {
+            var slots: [String] = []
+            var day = calendar.startOfDay(for: first)
+            while day < last {
+                let tomorrow = calendar.date(byAdding: .day, value: 1, to: day) ?? last
+                var cursor = max(calendar.date(bySettingHour: Self.dayStartHour, minute: 0, second: 0, of: day) ?? day, first)
+                let close = min(calendar.date(bySettingHour: Self.dayEndHour, minute: 0, second: 0, of: day) ?? tomorrow, last)
+                func open(until end: Date) {
+                    if end.timeIntervalSince(cursor) >= length { slots.append("\(calendar.compact(cursor))-\(calendar.compact(end).suffix(5)) (\(Int(end.timeIntervalSince(cursor) / 60)) min)") }
+                }
+                for event in busy where event.end > cursor && event.start < close {
+                    open(until: event.start)
+                    cursor = max(cursor, event.end)
+                }
+                if cursor < close { open(until: close) }
+                day = tomorrow
+            }
+            return slots
+        }
+        let slots = scan(from, to)
+        let next = slots.isEmpty ? scan(max(from, to), horizon).prefix(3).joined(separator: "; ") : ""
+        let none = "None in this range; " + (next.isEmpty ? "none in the next \(Self.longestFreeRange) days either." : "next free: " + next)
+        return header + "\n" + Page.lines(slots, offset: a.offset, empty: none, limit: gate.window) + Self.moreNote(page.more)
     }
 
     /// Validates first, so a bad call fails before the user is asked.
     private func approval(_ a: CalendarArguments) async throws -> ToolGate.Ask? {
         let dates = DateParser(calendar: calendar, now: now())
         switch a.action {
-        case .list, .search: return nil
+        case .list, .search, .free: return nil
         case .create:
             let change = try createChange(a, dates)
             return Ask("Create event “\(change.title!)” on \(calendar.compact(change.start!, time: change.allDay != true))" + (a.location.nonEmpty.map { " at \($0)" } ?? ""), .reversibleWrite)
@@ -135,20 +189,24 @@ public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
     @Guide(description: "list: range end") public var end: String?
     @Guide(description: "Search text") public var query: String?
     @Guide(description: "Reminder id from list") public var id: String?
-    public var title: String?
+    @Guide(description: "create: one reminder") public var title: String?
+    @Guide(description: "create: one reminder per entry", .maximumCount(RemindersTool.maxBatch)) public var titles: [String]?
     public var notes: String?
-    @Guide(description: "Reminders list name") public var list: String?
+    @Guide(description: "create, update: repeat daily, weekly or monthly from due; needs due") public var repeats: ReminderRepeat?
+    @Guide(description: "Reminders list name; create makes it when missing") public var list: String?
     @Guide(description: "update: mark completed. list: include completed") public var done: Bool?
     public var offset: Int?
 }
 
 public struct RemindersTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "reminders"
-    public let description = "Apple Reminders lists, not 'remind me'. Create, update and delete run without a card."
+    public let description = "The Reminders app: 'remind me to X' and lists, repeating ones too (repeats). A list is one reminder per item (titles) in a named list. Create, update and delete run without a card."
     let gate: ToolGate
     let store: any EventStoring
     let calendar: Calendar
     let now: @Sendable () -> Date
+
+    public static let maxBatch = 50
 
     public func isReadOnly(_ a: RemindersArguments) -> Bool { a.action == .list || a.action == .search }
 
@@ -169,9 +227,13 @@ public struct RemindersTool: Tool, ConcurrentRead, ReadOnlyCall {
                 let sorted = found.sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
                 return Page.lines(sorted.map(line), offset: a.offset, empty: "No reminders.", limit: gate.window)
             case .create:
-                let added = try await store.addReminder(try create(a, dates))
-                try? await gate.journal(name, "Add reminder “\(added.title)”", .removeReminder(id: added.id))
-                return "Created: " + line(added)
+                var added: [ReminderItem] = []
+                for change in try creations(a, dates) {
+                    let item = try await store.addReminder(change)
+                    try? await gate.journal(name, "Add reminder “\(item.title)”", .removeReminder(id: item.id))
+                    added.append(item)
+                }
+                return (added.count == 1 ? "Created: " : "Created \(added.count):\n") + added.map(line).joined(separator: "\n")
             case .update:
                 let current = try await store.reminder(id: try id(a))
                 try await gate.journal(name, "Change reminder “\(current.title)”", .revertReminder(current))
@@ -195,12 +257,14 @@ public struct RemindersTool: Tool, ConcurrentRead, ReadOnlyCall {
         switch a.action {
         case .list, .search: return nil
         case .create:
-            let new = try create(a, dates)
-            return Ask("Add reminder “\(new.title!)”" + (new.due.map { " due \(calendar.compact($0, time: new.dueHasTime == true))" } ?? ""), .reversibleWrite)
+            let new = try creations(a, dates)
+            let first = new[0]
+            let what = new.count == 1 ? "reminder “\(first.title!)”" : "\(new.count) reminders (" + Page.clip(new.compactMap(\.title).joined(separator: ", "), 120) + ")"
+            return Ask("Add \(what)" + (first.list.map { " to list “\($0)”" } ?? "") + (first.due.map { " due \(calendar.compact($0, time: first.dueHasTime == true))" } ?? "") + (first.repeats.map { ", repeating \($0.rawValue)" } ?? ""), .reversibleWrite)
         case .update:
             let current = try await store.reminder(id: try id(a))
             _ = try update(a, dates)
-            let edits = [a.title.nonEmpty.map { "title “\($0)”" }, a.due.nonEmpty.map { "due \($0)" }, a.notes.map { _ in "notes" }, a.list.nonEmpty.map { "list \($0)" }, a.done.map { $0 ? "mark done" : "mark not done" }]
+            let edits = [a.title.nonEmpty.map { "title “\($0)”" }, a.due.nonEmpty.map { "due \($0)" }, a.repeats.map { "repeats \($0.rawValue)" }, a.notes.map { _ in "notes" }, a.list.nonEmpty.map { "list \($0)" }, a.done.map { $0 ? "mark done" : "mark not done" }]
             return Ask("Change reminder “\(current.title)”: " + edits.compactMap { $0 }.joined(separator: ", "), .reversibleWrite)
         case .delete:
             return Ask("Delete reminder “\(try await store.reminder(id: try id(a)).title)”", .destructive)
@@ -212,24 +276,28 @@ public struct RemindersTool: Tool, ConcurrentRead, ReadOnlyCall {
         return id
     }
 
-    private func create(_ a: RemindersArguments, _ dates: DateParser) throws -> ReminderChange {
-        guard let title = a.title.nonEmpty else { throw ChatError.invalidRequest("Provide title.") }
-        return try change(a, title: title, dates)
+    /// One change per title, in order, each carrying the same due, notes and list. Never empty.
+    private func creations(_ a: RemindersArguments, _ dates: DateParser) throws -> [ReminderChange] {
+        let titles = ([a.title].compactMap { $0 } + (a.titles ?? [])).compactMap(\.nonEmpty)
+        guard !titles.isEmpty else { throw ChatError.invalidRequest("Provide title, or titles with one reminder per entry.") }
+        guard titles.count <= Self.maxBatch else { throw ChatError.invalidRequest("Create at most \(Self.maxBatch) reminders in one call; send the rest in another.") }
+        return try titles.map { try change(a, title: $0, dates) }
     }
 
     private func update(_ a: RemindersArguments, _ dates: DateParser) throws -> ReminderChange {
         let change = try change(a, title: a.title.nonEmpty, dates, done: a.done)
-        guard change != ReminderChange() else { throw ChatError.invalidRequest("Nothing to change. Provide title, due, notes, list or done.") }
+        guard change != ReminderChange() else { throw ChatError.invalidRequest("Nothing to change. Provide title, due, notes, list, repeats or done.") }
         return change
     }
 
     private func change(_ a: RemindersArguments, title: String?, _ dates: DateParser, done: Bool? = nil) throws -> ReminderChange {
         let due = try a.due.nonEmpty.map(dates.parse)
-        return ReminderChange(title: title, due: due?.start, dueHasTime: due?.hasTime, done: done, notes: a.notes, list: a.list.nonEmpty)
+        if a.repeats != nil, due == nil { throw ChatError.invalidRequest("repeats needs due, the first time it is due.") }
+        return ReminderChange(title: title, due: due?.start, dueHasTime: due?.hasTime, done: done, notes: a.notes, list: a.list.nonEmpty, repeats: a.repeats)
     }
 
     private func line(_ r: ReminderItem) -> String {
-        [r.id, r.done ? "[x]" : "[ ]", r.title, r.due.map { "due " + calendar.compact($0, time: r.dueHasTime) }, r.list.nonEmpty.map { "[\($0)]" }]
+        [r.id, r.done ? "[x]" : "[ ]", r.title, r.due.map { "due " + calendar.compact($0, time: r.dueHasTime) }, r.repeats.map { "repeats \($0.rawValue)" }, r.list.nonEmpty.map { "[\($0)]" }]
             .compactMap { $0 }.joined(separator: " | ")
     }
 }

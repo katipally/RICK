@@ -48,6 +48,10 @@ final class BackgroundTasks {
     var activeQuestion: Question? {
         items.last { $0.status == .needsInput && $0.question != nil && !dismissed.contains($0.id) }.map { Question(id: $0.id, title: $0.title, text: $0.question ?? "", options: options[$0.id] ?? []) }
     }
+    /// What the newest task that this chat handed off still asks, or nil when none waits. O(tasks).
+    func openQuestion(in conversation: String?) -> String? {
+        items.first { $0.status == .needsInput && $0.conversation == conversation }?.question
+    }
     /// Tasks whose answer is on its way, so a second tap or a spoken answer on top of it is not delivered again.
     private(set) var answering: Set<TaskID> = []
     /// Questions the person put away. The task keeps waiting, and the strip offers the card again.

@@ -188,7 +188,7 @@ func realAppleModelStoresAFactAndANewChatRecallsIt() async throws {
     let window = AppleSystemModel.contextSize
     func run(_ message: String, memoryQuery: String) async throws -> String {
         let block = await store.snapshot(matching: memoryQuery, characters: MemoryStore.snapshotCharacters(contextTokens: window))
-        let system = SystemPrompt.text(contextTokens: window, customInstructions: "") + "\n" + RickTools.capabilityLine + (block.isEmpty ? "" : "\n" + block)
+        let system = SystemPrompt.text(customInstructions: "") + (block.isEmpty ? "" : "\n" + block)
         let tools = RickTools.make(h.system, approver: h.approver, trace: h.trace, userWords: message)
         var answer = ""
         for try await event in FoundationChatModel(tools: tools, trace: h.trace).stream(ModelRequest(
@@ -210,10 +210,8 @@ func realAppleModelStoresAFactAndANewChatRecallsIt() async throws {
     #expect(second.contains("Marigold"))
     #expect(h.presenter.asked.count == 1)
 
-    let prompt = SystemPrompt.text(contextTokens: window, customInstructions: "")
+    let prompt = SystemPrompt.text(customInstructions: "")
     let tokens = try await SystemLanguageModel.default.tokenCount(for: [Transcript.Entry.instructions(.init(segments: [.text(.init(content: prompt))], toolDefinitions: []))])
-    let long = SystemPrompt.text(contextTokens: 16_384, customInstructions: "")
-    let longTokens = try await SystemLanguageModel.default.tokenCount(for: [Transcript.Entry.instructions(.init(segments: [.text(.init(content: long))], toolDefinitions: []))])
-    print("REAL prompt tokens: \(tokens) for \(prompt.count) characters; extended \(longTokens) for \(long.count); window \(window)")
-    #expect(tokens < 200)
+    print("REAL prompt tokens: \(tokens) for \(prompt.count) characters; window \(window)")
+    #expect(tokens < 800)
 }

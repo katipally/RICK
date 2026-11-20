@@ -7,15 +7,17 @@ import os
 /// Anything else, including an address that only appeared on screen, on a web page, in mail or in a file, is refused with a reason the model reads and reports.
 /// It never asks. Allowing what is known is stricter than refusing what is untrusted, so one set of trusted identifiers is enough: nothing untrusted is recorded.
 /// A recipient entry that cannot be read as one plain address or number is refused too, so nothing escapes by being oddly written.
-/// Covered: mail send, reply, forward and draft (to, cc, bcc, attachments); messages send; scripts that send, reply, forward, invite or name a recipient; mailto, sms, imessage, tel and facetime links
+/// Covered: mail send, reply, forward and draft (to, cc, bcc, attachments); messages send; app commands that send or draft (to, cc, bcc); scripts that send, reply, forward, invite or name a recipient; mailto, sms, imessage, tel and facetime links
 /// in automation, apps, shell and typed text; `shortcuts run` input; an address or `+` number typed with browse or computer, or pasted from a clipboard the turn wrote; and, in shell, the
 /// addresses of `osascript`, `mail`-like and `curl`/`wget` commands, with the host of a `curl`/`wget` that sends data. A typed or shell link is held to its domain only when it carries a query or credentials,
 /// so plain navigation and plain downloads still work. Best effort: the host cannot see which field a typed line lands in, nor what a shell script does inside a file it runs.
 /// Drafts are checked like sends, scripts for any app are checked, a reply to all needs the person to have asked for it, and the recipient fields of an MCP call are checked. Links in a message body are not.
 /// Shell commands that reach a host the person did not name, or build their destination or code at run time, are refused. Each check is O(arguments) hash lookups.
 final class TrustLedger: Sendable {
+    /// The unfinished word typed so far and the field it went into, so only text in the same field is joined.
+    private struct Typed { var text = "", field = "" }
     private struct State {
-        var trusted: Set<String> = [], words: Set<String> = [], clipboard = "", typed = "", screen: Set<String> = []
+        var trusted: Set<String> = [], words: Set<String> = [], said = "", clipboard = "", typed = Typed(), staged = Typed(), screen: Set<String> = []
         var copied = false, replyAll = false
         var written: Set<String> = []
         var senders: [String: Set<String>] = [:]
@@ -26,10 +28,11 @@ final class TrustLedger: Sendable {
     init(ownIdentities: @escaping @Sendable () -> Set<String> = { OwnIdentities.keys }) { self.ownIdentities = ownIdentities }
     private typealias Item = (key: String, shown: String)
 
-    /// Words the person wrote. O(length).
-    func learn(goal text: String) {
+    /// Words the person wrote. The app's own context lines are never theirs, even when they arrive inside the same text. O(length).
+    func learn(goal raw: String) {
+        let text = raw.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Now: ") && !$0.hasPrefix("Front app now: ") }.joined(separator: "\n")
         let found = Self.identifiers(in: text), words = Self.words(text), all = text.firstMatch(of: /reply[\s-]?all/.ignoresCase()) != nil
-        state.withLock { $0.trusted.formUnion(found); $0.words.formUnion(words); $0.replyAll = $0.replyAll || all }
+        state.withLock { $0.trusted.formUnion(found); $0.words.formUnion(words); $0.said = String(($0.said + "\n" + text.lowercased()).suffix(Self.saidLimit)); $0.replyAll = $0.replyAll || all }
     }
 
     /// What a task this turn starts begins from.
@@ -43,21 +46,13 @@ final class TrustLedger: Sendable {
 
     /// What a finished call adds. A lookup counts only for a name the goal used, so a page cannot steer Rick to another contact or file. O(result).
     func observe(_ name: String, _ arguments: GeneratedContent, result: String) {
-        let (tool, args) = Self.unwrap(name, arguments)
+        let (tool, args) = (name, Self.object(arguments))
         switch tool {
         case "contacts":
-            if qualifies(args["query"]) { add(result) }
+            // The Me result lists the person's own card and their Apple ID and mail account emails, all system-owned and never read from content, so what it lists is theirs to send to.
+            if args["action"] as? String == "me" || qualifies(args["query"]) { add(result) }
         case "memory":
             if args["action"] as? String == "search" { for line in result.split(separator: "\n") where line.hasSuffix(MemoryTrust.marker) { add(String(line.dropLast(MemoryTrust.marker.count))) } }
-        case "resolve":
-            let refs = args["refs"] as? [[String: Any]] ?? []
-            for line in result.split(separator: "\n") {
-                guard let number = Int(line.prefix { $0.isNumber }), refs.indices.contains(number - 1), let kind = refs[number - 1]["kind"] as? String, kind == "person" || kind == "file", qualifies(refs[number - 1]["text"], emptyAllowed: kind == "file"),
-                      let arrow = line.range(of: " -> ") else { continue }
-                // Only the best match was chosen; the alternatives after it are other people and files.
-                let chosen = String(line[arrow.upperBound...]).components(separatedBy: " [")[0]
-                if kind == "file" { addFiles(chosen) } else { add(chosen) }
-            }
         case "files":
             switch args["action"] as? String {
             case "search": if qualifies(args["query"]) { addFiles(result) }
@@ -76,6 +71,7 @@ final class TrustLedger: Sendable {
         case "clipboard":
             if args["action"] as? String == "write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
         case "computer", "browse":
+            if tool == "computer" { state.withLock { $0.typed = $0.staged.text.contains("@") ? $0.staged : Typed(); $0.staged = Typed() } }
             let seen = Self.identifiers(in: result).filter { $0.hasPrefix("e:") || $0.hasPrefix("p:+") }
             state.withLock { $0.screen.formUnion(seen) }
         case "mail":
@@ -98,7 +94,7 @@ final class TrustLedger: Sendable {
 
     /// The reason a call must not run, or nil. Only the outbound calls are looked at.
     func violation(_ name: String, _ arguments: GeneratedContent) -> String? {
-        let (tool, args) = Self.unwrap(name, arguments)
+        let (tool, args) = (name, Self.object(arguments))
         var items: [Item] = [], paths: [String] = []
         let answering = args["action"] as? String == "reply" ? args["id"] as? String : nil
         let action = args["action"] as? String ?? ""
@@ -123,13 +119,27 @@ final class TrustLedger: Sendable {
             guard ["type", "fill"].contains(action) else { return nil }
             items = ([args["text"]] + (args["fields"] as? [[String: Any]] ?? []).map { $0["text"] }).compactMap { $0 as? String }.flatMap { Self.typed($0, bare: true) }
         case "computer":
-            for step in (args["steps"] as? [[String: Any]] ?? []) + [args] {
-                let operation = step["operation"] as? String ?? "", text = step["text"] as? String ?? ""
-                if ["type", "set"].contains(operation) { items += typing(text) }
+            let steps = args["steps"] as? [[String: Any]] ?? []
+            var run = state.withLock { $0.typed }
+            defer { let staged = run; state.withLock { $0.staged = staged } }
+            for step in steps.isEmpty ? [args] : steps {
+                let action = step["action"] as? String ?? "", text = step["text"] as? String ?? "", chord = ["press_key", "hotkey"].contains(action) ? step["keys"] as? String ?? "" : text
+                if ["type", "set_value"].contains(action) { items += Self.typing(text, into: step["element_token"] as? String ?? "", after: &run) }
                 else {
-                    state.withLock { $0.typed = "" }
-                    if Self.pastes(operation, text) { items += Self.typed(pasted) + copiedFromScreen() }
-                    else if Self.copies(operation, text) { state.withLock { $0.copied = true } }
+                    run = Typed()
+                    if Self.pastes(action, chord) { items += Self.typed(pasted) + copiedFromScreen() }
+                    else if Self.copies(action, chord) { state.withLock { $0.copied = true } }
+                }
+            }
+        case "app":
+            guard action == "run", let command = (args["command"] as? String)?.lowercased(), command.contains("send") || command.contains("draft") else { return nil }
+            let options = (args["args"] as? [[String: Any]] ?? []).reduce(into: [String: String]()) { if let name = $1["name"] as? String { $0[name] = $1["value"] as? String } }
+            for field in ["to", "cc", "bcc"] {
+                let value = (options[field] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let whole = Self.handle(value) { items.append((whole, value)); continue }
+                for entry in Recipient.entries(value) {
+                    guard let key = Self.handle(entry) else { return Self.unreadable(entry) }
+                    items.append((key, entry))
                 }
             }
         case "automation":
@@ -144,8 +154,6 @@ final class TrustLedger: Sendable {
             items = Self.shelled(args["command"] as? String ?? "", written: state.withLock { $0.written })
         case "shortcuts":
             if action == "run" { items = Self.typed(args["input"] as? String ?? "") }
-        case "call_mcp_tool":
-            items = Self.fields((try? JSONSerialization.jsonObject(with: Data((args["argumentsJSON"] as? String ?? "").utf8))) ?? [:])
         case _ where tool.hasPrefix("mcp_"):
             items = Self.fields(args)
         default: return nil
@@ -159,21 +167,18 @@ final class TrustLedger: Sendable {
             return item.key.hasPrefix("d:") && item.key.dropFirst(2).split(separator: ".").first.map { words.contains(String($0)) } == true
         }
         if let bad = items.first(where: { !trusted.contains($0.key) && !sent.contains($0.key) && !named($0) }) {
-            if tool == "computer" { state.withLock { $0.typed = "" } }
+            if tool == "computer" { state.withLock { $0.staged = Typed() } }
             return "Blocked: \(bad.shown) is not from your request or a contact lookup, \(reason)"
         }
         if let bad = paths.first(where: { Self.holds($0, trusted) == false }) { return "Blocked: the file \(bad) is not from your request or a file lookup, \(reason)" }
         return nil
     }
 
-    /// What typing `text` completes, joined to the unfinished word before it, so an address split across steps is read whole. O(length).
-    private func typing(_ text: String) -> [Item] {
-        let joined = state.withLock { state -> String in
-            let tail = (state.typed + text).split(omittingEmptySubsequences: false, whereSeparator: \.isWhitespace).last ?? ""
-            state.typed = String(tail.suffix(256))
-            return state.typed
-        }
-        return Self.typed(text, bare: true) + (joined == text ? [] : Self.typed(joined, bare: true))
+    /// What typing `text` into `field` completes, joined to the unfinished word before it when that went into the same field, so an address split across steps is read whole. O(length).
+    private static func typing(_ text: String, into field: String, after run: inout Typed) -> [Item] {
+        let tail = ((run.field == field ? run.text : "") + text).split(omittingEmptySubsequences: false, whereSeparator: \.isWhitespace).last ?? ""
+        run = Typed(text: String(tail.suffix(256)), field: field)
+        return typed(text, bare: true) + (run.text == text ? [] : typed(run.text, bare: true))
     }
 
     /// What a paste can bring after a copy in the app: the host cannot read the clipboard, so every address or `+` number the screen showed counts.
@@ -195,19 +200,19 @@ final class TrustLedger: Sendable {
 
     private func holds(_ path: String) -> Bool { let trusted = keys; return Self.holds(path, trusted) }
 
-    private func qualifies(_ text: Any?, emptyAllowed: Bool = false) -> Bool {
-        let tokens = Self.words((text as? String) ?? "")
-        return tokens.isEmpty ? emptyAllowed : Self.overlaps(tokens, state.withLock { $0.words }, all: true)
+    /// Text with no word of 3 or more characters, such as `!!` or `42`, has nothing to overlap, so it counts when the person wrote it exactly or it is 1 to 3 symbols. Any such word, filler included, still needs an overlap.
+    private func qualifies(_ text: Any?) -> Bool {
+        let raw = ((text as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines), tokens = Self.words(raw)
+        guard !raw.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: { $0.count >= 3 }) else { return Self.overlaps(tokens, state.withLock { $0.words }, all: true) }
+        return !raw.isEmpty && (raw.count <= 3 && !raw.contains { $0.isLetter || $0.isNumber } || state.withLock { $0.said.contains(raw.lowercased()) })
     }
+
+    private static let saidLimit = 200_000
 
     // MARK: normalizing
 
-    /// `use_tool` carries another tool's name and JSON in its own arguments.
-    private static func unwrap(_ name: String, _ arguments: GeneratedContent) -> (String, [String: Any]) {
-        func object(_ json: String) -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:] }
-        let outer = object(arguments.jsonString)
-        guard name == "use_tool", let inner = outer["tool"] as? String else { return (name, outer) }
-        return (inner, object(outer["argumentsJSON"] as? String ?? ""))
+    private static func object(_ arguments: GeneratedContent) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(arguments.jsonString.utf8))) as? [String: Any] ?? [:]
     }
 
     private static let stopwords: Set<String> = ["the", "and", "for", "with", "from", "that", "this", "you", "your", "him", "her", "his", "them", "they", "please", "send", "email", "mail", "text", "message", "call", "find", "get", "let", "tell", "ask", "can", "could", "would", "now", "new"]
@@ -287,15 +292,15 @@ final class TrustLedger: Sendable {
     }
 
     /// A chord or menu item that copies or cuts.
-    private static func copies(_ operation: String, _ text: String) -> Bool {
+    private static func copies(_ action: String, _ text: String) -> Bool {
         let lower = text.lowercased()
-        return operation == "key" ? (lower.contains("cmd") || lower.contains("command") || lower.contains("⌘")) && (lower.hasSuffix("c") || lower.hasSuffix("x")) : operation == "menu" && (lower.contains("copy") || lower.contains("cut"))
+        return ["press_key", "hotkey"].contains(action) ? (lower.contains("cmd") || lower.contains("command") || lower.contains("⌘")) && (lower.hasSuffix("c") || lower.hasSuffix("x")) : action == "menu" && (lower.contains("copy") || lower.contains("cut"))
     }
 
     /// A chord or menu item that pastes the clipboard.
-    private static func pastes(_ operation: String, _ text: String) -> Bool {
+    private static func pastes(_ action: String, _ text: String) -> Bool {
         let lower = text.lowercased()
-        return operation == "key" ? (lower.contains("cmd") || lower.contains("command") || lower.contains("⌘")) && lower.hasSuffix("v") : operation == "menu" && lower.contains("paste")
+        return ["press_key", "hotkey"].contains(action) ? (lower.contains("cmd") || lower.contains("command") || lower.contains("⌘")) && lower.hasSuffix("v") : action == "menu" && lower.contains("paste")
     }
 
     /// Every address, `+` number, mail or message link and data-carrying web link in text that goes to a field, a link or a shortcut. Other text is content, not a destination.

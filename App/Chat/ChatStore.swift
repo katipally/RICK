@@ -95,6 +95,8 @@ final class ChatStore {
             errorDetails = ([Self.environmentLine, errorText] + raw).joined(separator: "\n")
         }
     }
+    /// What the banner offers for the error: the typed failure behind `errorText` when a model produced it, else nil.
+    var errorFailure: ModelFailure? { errorText.flatMap(ModelFailure.reported(matching:)) }
     /// The friendly error with the app version and system, and the system's own words from the log when it holds any, for the banner's "Copy details".
     private(set) var errorDetails: String?
     /// Errors logged before this belong to an earlier banner.
@@ -121,6 +123,8 @@ final class ChatStore {
     private(set) var foregroundStatus: WorkingStatus?
     @ObservationIgnored private var workingSince = ContinuousClock.now
     private var holdTask: Task<Void, Never>?
+    @ObservationIgnored var feed = StatusFeed()
+    @ObservationIgnored private var statusTask: Task<Void, Never>?
     /// The person's own mouse or keyboard stopped the chat turn, which waits for Resume or Stop. Follows `TaskControl`, so a Resume, an auto-lift and a hold start all update it.
     private(set) var handHeld = false
     /// False once the run has ended, while its status is still being held for `minimumWorking`.
@@ -187,7 +191,7 @@ final class ChatStore {
         if held != handHeld { handHeld = held }
     }
 
-    var canSend: Bool { phase == .idle && !draft.isBlank }
+    var canSend: Bool { phase == .idle && !draft.isBlank && core.canChat }
     var hasDraft: Bool { !draft.isBlank }
     var latestAssistant: DisplayMessage? { messages.last { $0.role == .assistant && !$0.isNote } }
     /// The newest message that is part of the conversation, not a task's note.
@@ -353,15 +357,16 @@ final class ChatStore {
 
     func beginGlance() {
         glance?.cancel()
+        let model = core.selectedModel
         glance = core.settingsFile.value.frontContext ? Task {
             async let line = FrontSnapshot.current()?.line
-            async let shot = FrontSnapshot.screenshot(maxPixels: Self.glancePixels)
+            async let shot = FrontSnapshot.screenshot(maxPixels: Self.glancePixels, provider: model?.provider?.company, model: model?.name)
             return await Glance(image: shot.map { ImageSource(mediaType: "image/jpeg", base64Data: $0.base64EncodedString()) }, front: line)
         } : nil
     }
 
-    private static func settled(_ shot: Task<Glance, Never>?) async -> Glance? {
-        guard let shot else { return nil }
+    private static func settled(_ shot: Task<Glance, Never>?, needed: Bool) async -> Glance? {
+        guard needed, let shot else { shot?.cancel(); return nil }
         let (first, out) = AsyncStream<Glance?>.makeStream()
         Task { out.yield(await shot.value) }
         let timer = Task { try? await Task.sleep(for: glanceWait); out.yield(nil) }
@@ -432,8 +437,8 @@ final class ChatStore {
             return
         }
         core.refreshModelStatus()
-        guard core.canChat else {
-            errorText = core.modelStatus.detail
+        if let blocker = core.modelBlocker {
+            errorText = blocker.noted().message
             return
         }
         phase = .responding
@@ -476,7 +481,7 @@ final class ChatStore {
                 var job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID, report: lastReportLine)
-                let glance = await Self.settled(shot)
+                let glance = await Self.settled(shot, needed: TurnIntent.mayNeedScreen(.init(words)))
                 (job.glance, job.front) = (glance?.image, glance?.front)
                 let firstNew = messages.count
                 turnID = job.taskID
@@ -548,7 +553,11 @@ final class ChatStore {
         let snapshot = block.map { MemoryProvenance.ids(in: $0, facts: facts) } ?? []
         let use = await MemoryUse.recording(snapshot: snapshot, recalled: recalled, in: store)
         guard !use.isEmpty else { return }
-        do { try await sessions.recordMemory(use.stored, for: replies) } catch { RickLog.error("Could not save the memories a reply used: \(error.localizedDescription)") }
+        // Detached so the turn ending (its task cancelled) cannot cancel the save; awaiting the value never rethrows that cancellation.
+        let (sessions, stored) = (self.sessions, use.stored)
+        do { try await Task.detached { try await sessions.recordMemory(stored, for: replies) }.value }
+        catch is CancellationError { RickLog.debug("Saving the memories a reply used was cancelled") }
+        catch { RickLog.error("Could not save the memories a reply used: \(error.localizedDescription)") }
         let marked = Set(replies)
         for index in messages.indices where marked.contains(messages[index].id) { messages[index].memory = use }
     }
@@ -580,8 +589,10 @@ final class ChatStore {
 
     func beginWorking() {
         holdTask?.cancel(); holdTask = nil
+        statusTask?.cancel(); statusTask = nil
         workingSince = .now
-        foregroundStatus = .thinking
+        feed.begin(at: .now)
+        foregroundStatus = feed.shown
     }
 
     /// Asks once the status has shown for `minimumWorking`, so fast replies still show it.
@@ -602,13 +613,26 @@ final class ChatStore {
         switch event {
         case .turnEnded, .failed: endWorking()
         default:
-            guard foregroundStatus != nil, holdTask == nil, let status = WorkingStatus(event), status != foregroundStatus else { return }
-            foregroundStatus = status
+            guard foregroundStatus != nil, holdTask == nil else { return }
+            showStatus(after: feed.apply(event, at: .now))
+        }
+    }
+
+    /// Shows what the feed has chosen, and comes back when a waiting status has had its minimum behind it.
+    private func showStatus(after wait: Duration?) {
+        foregroundStatus = feed.shown
+        guard let wait, statusTask == nil else { return }
+        statusTask = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, let self else { return }
+            statusTask = nil
+            showStatus(after: feed.settle(at: .now))
         }
     }
 
     func endWorking() {
         guard foregroundStatus != nil, holdTask == nil else { return }
+        statusTask?.cancel(); statusTask = nil
         let remaining = Self.minimumWorking - (ContinuousClock.now - workingSince)
         guard remaining > .zero else { foregroundStatus = nil; return }
         holdTask = Task { [weak self] in

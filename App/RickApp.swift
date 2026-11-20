@@ -46,7 +46,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private var dictation: DictationController?
     /// Where background task notices are spoken, through `BackgroundTasks.onNotice`.
     private var announcer: SpokenAnnouncer?
-    private var handsFree: HandsFreeController?
     private var stopHotKey: GlobalHotKey?
     private var stopping = false
     private var quitGate = QuitGate()
@@ -81,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         menu.addItem(withTitle: String(localized: "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: String(localized: "Set Up Rick…"), action: #selector(setUpRick), keyEquivalent: "")
         demoItem = menu.addItem(withTitle: String(localized: "Show Rick How…"), action: #selector(showRickHow), keyEquivalent: "")
+        menu.addItem(withTitle: String(localized: "Draft a Reply"), action: #selector(draftReply), keyEquivalent: "")
+        menu.addItem(withTitle: String(localized: "Proofread Selection"), action: #selector(proofreadSelection), keyEquivalent: "")
         menu.addItem(.separator())
         let stop = menu.addItem(withTitle: String(localized: "Stop Everything"), action: #selector(stopEverythingNow), keyEquivalent: "\u{1B}")
         stop.keyEquivalentModifierMask = .command
@@ -88,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         freeMode.isHidden = true; freeModeItem = freeMode
         menu.addItem(withTitle: String(localized: "Quit Rick"), action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items { entry.target = self }
-        if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 4) }
+        if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 6) }
         menu.delegate = self
         status.menu = menu; item = status
         stopHotKey = GlobalHotKey(keyCode: kVK_Escape, modifiers: cmdKey) { [weak self] in self?.stopEverythingNow() }
@@ -118,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     await history?.reconcile()
                 }
                 core.chatSearch = sessions
+                SideModel.use { await core.sideBackend() }
                 core.onSessionGapChange = { minutes, hour in Task { await sessions.setDayStart(hour: hour); await sessions.setIdleGap(Double(minutes) * 60) } }
                 async let recovered: Void = sessions.recoverOrphanedSegments()
                 try await Perf.measure(.launchCoreLoad) { try await core.load() }
@@ -138,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
                 await chat.watchForgetting()
-                let audio = VoiceAudioEngine(listensWhileSpeaking: { core.voiceEnabled && core.handsFree.bargeIn })
+                let audio = VoiceAudioEngine()
                 let speech = NeuralSpeechOutput(model: core.voiceModel, audio: audio, busy: { chat.phase != .idle || (self.voice?.phase ?? .idle) != .idle })
                 let canHear = { core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable }
                 let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: canHear,
@@ -164,8 +166,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }, interrupt: interrupt)
                 voice.onCancel = { chat.dropGlance() }
                 let pushToTalk = PushToTalkMonitor(voice: voice)
-                let handsFree = HandsFreeController(voice: voice, replies: replies, settings: { core.handsFree }, approvalsIdle: { approvals.status == .idle },
-                                                    chatIdle: { chat.phase == .idle }, canHear: canHear)
                 let announcer = SpokenAnnouncer(replies: replies, enabled: { core.voiceReady }, taskResults: { core.speakTaskResults }, chatIdle: { chat.phase == .idle },
                                                 voiceIdle: { voice.phase == .idle }, approvalsIdle: { approvals.status == .idle })
                 self.announcer = announcer
@@ -181,21 +181,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.proactive.onShown = { if let line = SpokenProactive.line(for: $0), core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } }
                 core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0) }
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
-                let presence = SystemPresence()
-                let ambient = AmbientListener(makeSource: { AmbientMic(audio: audio) }, settings: { core.handsFree }, problem: { core.voiceEnabled ? AmbientListener.microphoneProblem : String(localized: "Turn on Voice first.") },
-                                              voiceIdle: { voice.phase == .idle }, speaking: { replies.isSpeaking || speech.isSpeaking }, speakerLevel: { speech.level },
-                                              duck: { speech.duck($0) }, speakerMeasured: { speech.levelIsLoudness }, echoMode: { audio.echo }, away: { presence.reason })
-                self.handsFree = handsFree
-                handsFree.interrupt = interrupt
                 chat.onStopLeftWork = { replies.announce(String(localized: "Say stop everything to stop the background tasks.")) }
-                ambient.onBargeIn = { handsFree.bargedIn() }
-                core.ambient = ambient
-                pushToTalk.onTap = { handsFree.tapped() }
                 pushToTalk.onPress = { core.warmForTurn(); if core.voiceReady { speech.prewarm() } }
-                chat.onUserSend = { replies.cutOff(); handsFree.userSent() }
+                chat.onUserSend = { replies.cutOff() }
                 chat.onInterrupt = { replies.cutOff() }
-                replies.onIdle = { handsFree.finishedSpeaking(); announcer.flush() }
-                watchReplies(of: chat, through: replies) { handsFree.chatBecameIdle(); announcer.flush() }
+                replies.onIdle = { announcer.flush() }
+                watchReplies(of: chat, through: replies) { announcer.flush() }
                 let dictation = DictationController(settings: { core.dictationInEffect }, busy: {
                     (voice.phase != .idle && voice.phase != .notice) || replies.isSpeaking || speech.isSpeaking
                 }, sensitive: { SensitiveApps.covers(bundleID: $0.bundleID, name: $0.appName, extra: core.settingsFile.value.sensitiveApps) },
@@ -207,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 core.stopSpeakingStep = { speech.stop() }
                 self.voice = voice
+                core.writing = WritingHelp(core: core, voice: voice)
                 self.pushToTalk = pushToTalk
                 self.dictation = dictation
                 core.onVoiceChange = { [unowned core] in
@@ -214,7 +206,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
                     dictation.apply()
                     if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel(); audio.coolDown() }
-                    ambient.apply()
                 }
                 core.onVoiceChange?()
                 let accessible = OSAllocatedUnfairLock(initialState: ComputerPermissions.cached.accessibility)
@@ -229,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 let manager = NotchScreenManager()
                 self.manager = manager
+                pushToTalk.onTap = { [weak manager, unowned core] in if core.settingsFile.value.voiceTapToType { manager?.openChat() } }
                 if let meetingStore {
                     // The service reads settings from its own threads, so it gets a locked copy and nothing here hops to the main actor.
                     let settings = OSAllocatedUnfairLock(initialState: core.settingsFile.value)
@@ -277,7 +269,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 core.onQuiesce { proactive.stop(); proactive.clearPending() }
                 proactive.start()
-                Task { await LegacyTimelineOffer.present(home: home, center: proactive) }
                 let promises = PromiseWatcher(center: proactive, routines: core.routineStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises },
                                               openRoutines: { [weak manager] in manager?.openRoutines() })
                 let sideChats = SideChatOffer(center: proactive, sessions: chat.sessions, tasks: core.taskStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.sideChats },
@@ -321,7 +312,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     for await state in Observations({ CompanionState.resolve(voiceReady: core.voiceReady && core.cursorCompanion, voice: voice.phase, responding: chat.phase == .responding, spokenTurn: chat.lastTurnWasSpoken, speaking: speech.isSpeaking) }) { companion.show(state) }
                 }
                 core.onQuiesce { companionWatch.cancel(); Board.shared.onPoint = nil; companion.show(nil) }
-                let engine = try AppEngine(core: core, policy: await peers)
+                let policy = await peers
+                if policy.description.hasPrefix("unsigned") { RickLog.error(policy.description) }
+                let engine = try AppEngine(core: core, policy: policy)
                 self.engine = engine
                 do {
                     try await engine.start()
@@ -348,7 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 core.onQuiesce { appIndexing.cancel() }
                 RickRuntime.shared.publish(.init(core: core, engine: engine.engine, chat: chat, manager: manager, spotlight: spotlight, stopEverything: { [weak self] in await self?.stopEverything() }))
-                await presentSetupIfFirstRun(core: core, sessions: sessions)
+                presentSetupIfNoModel(core: core)
             } catch {
                 RickLog.error("Rick could not start: \(error.localizedDescription)")
                 let alert = NSAlert()
@@ -388,19 +381,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     @objc fileprivate func openSettings() { manager?.openSettings() }
     @objc fileprivate func setUpRick() { OnboardingLauncher.shared.show() }
     @objc fileprivate func showRickHow() { if let core { DemoSession.shared.toggle(core: core) } }
+    @objc fileprivate func draftReply() { core?.writing?.reply() }
+    @objc fileprivate func proofreadSelection() { core?.writing?.proofread() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         freeModeItem?.isHidden = core?.approver.sessionPass != .granted
         demoItem?.title = DemoSession.shared.isRecording ? String(localized: "Stop Showing Rick") : String(localized: "Show Rick How…")
     }
 
-    /// A fresh install opens setup. Anyone already using Rick is marked finished, so deleting their chats later does not bring it back.
-    private func presentSetupIfFirstRun(core: RickCore, sessions: SessionManager) async {
+    /// Setup opens while no model is selected, until it is finished or closed. Anyone who already picked a model is marked finished.
+    private func presentSetupIfNoModel(core: RickCore) {
         OnboardingLauncher.shared.attach { [weak self] in self?.manager?.openOnboarding() }
-        // An unreadable history is unknown, not empty: decide next launch rather than show setup or mark it finished.
-        guard let recent = try? await sessions.segments(limit: 1) else { return }
-        let hasSessions = !recent.items.isEmpty
-        if OnboardingPolicy.shouldShow(settings: core.settingsFile.value, hasKey: !core.keyedProviders.isEmpty, hasSessions: hasSessions) {
+        if OnboardingPolicy.shouldShow(settings: core.settingsFile.value) {
             OnboardingLauncher.shared.show()
         } else if !core.onboardingCompleted {
             do { try core.completeOnboarding() } catch { RickLog.error("Could not save that setup is finished: \(error.localizedDescription)") }
@@ -431,8 +423,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         chat.stop()
         voice?.cancel()
         announcer?.clear()
-        handsFree?.userSent()
         dictation?.cancel()
+        chat.core.writing?.cancel()
         WalkthroughRunner.stopActive()
         DemoSession.shared.cancel()
         let engineStop = Task { [engine] in await engine?.stopAll() }
@@ -455,7 +447,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private static let quitDeadline: Duration = .seconds(5)
 
     /// Creates the home folders off the main actor, which `Perf.measure` would otherwise run them on.
-    @concurrent private static func prepared(_ home: RickHome) async throws { try home.prepare() }
+    /// An older folder is cleared once before the database opens, so no chat or setting from before one selected model is read.
+    @concurrent private static func prepared(_ home: RickHome) async throws {
+        let cleared = try StorageFormat.upgrade(home)
+        try home.prepare()
+        if !cleared.isEmpty { RickLog.notice("Cleared \(cleared.count) items from an older Rick") }
+    }
 
     /// Runs `steps` in order and returns the name of the one still running when `limit` passes, or nil when all finished. Steps after a missed deadline never start.
     static func runQuitSteps(within limit: Duration, _ steps: [(name: String, run: @Sendable () async -> Void)]) async -> String? {

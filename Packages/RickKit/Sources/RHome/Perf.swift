@@ -39,10 +39,6 @@ public enum Perf {
         public static let turnGather = Span("turn.gather")
         /// The facts and lessons that fit the message, read after the gather.
         public static let turnRecall = Span("turn.recall")
-        /// Reading the context window of every target the route could land on.
-        public static let turnWindows = Span("turn.windows")
-        public static let turnPrompt = Span("turn.prompt", budget: RickLimits.Budget.turnPrompt)
-        public static let turnDefer = Span("turn.defer", budget: RickLimits.Budget.turnDefer)
         public static let turnCatalog = Span("turn.catalog", budget: RickLimits.Budget.turnCatalog)
         public static let turnEstimate = Span("turn.estimate", budget: RickLimits.Budget.turnEstimate)
         public static let modelPlan = Span("model.plan", budget: RickLimits.Budget.modelPlan)

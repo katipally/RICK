@@ -299,15 +299,14 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
     await fixture.registry.closeAll()
 }
 
-@Test @MainActor func directAndMetaToolsShareTheTurnBudget() async throws {
+@Test @MainActor func directToolsStopAtTheTurnBudget() async throws {
     let fixture = await Fixture.make().start()
     defer { try? FileManager.default.removeItem(at: fixture.state) }
     let plan = await fixture.registry.prepare([MCPDependency(server: "files", tools: ["list_directory"])])
     let budget = MCPCallBudget()
     let direct = try #require(plan.directTools(registry: fixture.registry, budget: budget, approve: { _ in true }, trace: ToolTrace()).first)
     for _ in 0..<16 { _ = try await direct.call(arguments: content(#"{"path":"/"}"#)) }
-    let meta = MCPCallTool(registry: fixture.registry, budget: budget, approve: { _ in true })
-    do { _ = try await meta.call(arguments: .init(server: "files", tool: "list_directory", argumentsJSON: #"{"path":"/"}"#)); Issue.record("Budget is shared") }
+    do { _ = try await direct.call(arguments: content(#"{"path":"/"}"#)); Issue.record("Budget is spent") }
     catch { #expect(error.localizedDescription.contains("16-operation")) }
     await fixture.registry.closeAll()
 }
@@ -324,22 +323,6 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
 
 // MARK: Meta-tools and read_skill
 
-@Test @MainActor func metaToolPathIsUnchanged() async throws {
-    let fixture = await Fixture.make().start()
-    defer { try? FileManager.default.removeItem(at: fixture.state) }
-    let trace = ToolTrace(); let events = Events(); events.attach(to: trace)
-    let approvals = Approvals(); let budget = MCPCallBudget()
-    let find = MCPFindTool(registry: fixture.registry, budget: budget, trace: trace)
-    let found = try await find.call(arguments: .init(server: "files", query: "read", offset: 0))
-    #expect(found.contains("name: read_file") && found.contains("inputSchema:"))
-    let call = MCPCallTool(registry: fixture.registry, budget: budget, approve: approvals.answer(true), trace: trace)
-    #expect(try await call.call(arguments: .init(server: "files", tool: "read_file", argumentsJSON: #"{"path":"/x"}"#)) == "ok read_file")
-    #expect(approvals.prompts == ["Server: files\nTool: read_file\n\nArguments:\n{\"path\":\"/x\"}"])
-    let names = events.all.compactMap { event -> String? in if case .started(_, let name, _) = event { name } else { nil } }
-    #expect(names == ["find_mcp_tools", "call_mcp_tool"])
-    await fixture.registry.closeAll()
-}
-
 @Test func readingASkillConnectsItsServersAndNamesTheMissingOnes() async throws {
     let fixture = await Fixture.make().start()
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-skill-mcp-\(UUID().uuidString)", isDirectory: true)
@@ -351,7 +334,7 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
     let loaded = try #require(try await library.list().first)
     let tool = SkillReadTool(library: library, enabled: ["demo"], registry: fixture.registry, dependencies: ["demo": loaded.mcp])
     let text = try await tool.call(arguments: .init(name: "demo", path: "SKILL.md"))
-    #expect(text.hasPrefix("---\nname: demo") && text.contains("find_mcp_tools") && text.contains("ghost (not in mcp.json)"))
+    #expect(text.hasPrefix("---\nname: demo") && text.contains("find connects a server") && text.contains("ghost (not in mcp.json)"))
     #expect(await fixture.registry.status(of: "files") == .connected)
     let plain = SkillReadTool(library: library, enabled: ["demo"])
     #expect(try await plain.call(arguments: .init(name: "demo", path: "SKILL.md")).hasSuffix("Use the tools."))
@@ -374,13 +357,11 @@ func directToolSchemasStayWithinTheLocalContext() async throws {
     defer { try? FileManager.default.removeItem(at: fixture.state) }
     let plan = await fixture.registry.prepare([MCPDependency(server: "files", tools: [])])
     let direct = plan.directTools(registry: fixture.registry, budget: MCPCallBudget(), approve: { _ in true }, trace: ToolTrace())
-    let meta: [any Tool] = [MCPFindTool(registry: fixture.registry, budget: MCPCallBudget()), MCPCallTool(registry: fixture.registry, budget: MCPCallBudget(), approve: { _ in true })]
     let model = SystemLanguageModel.default
     var parts: [String] = []
     for tool in direct { parts.append("\(tool.name)=\(try await model.tokenCount(for: [tool]))") }
     let all = try await model.tokenCount(for: direct as [any Tool])
-    let metaCost = try await model.tokenCount(for: meta)
-    print("MCP DIRECT TOOL TOKENS (Apple)", parts.joined(separator: " "), "total=\(all)", "metaTools=\(metaCost)")
+    print("MCP DIRECT TOOL TOKENS (Apple)", parts.joined(separator: " "), "total=\(all)")
     #expect(all < model.contextSize / 4)
     await fixture.registry.closeAll()
 }
@@ -539,7 +520,7 @@ private func listed(_ names: [String], description: String = "Does the thing") -
 @Test func theSkillIndexStopsAtItsBudgetAndSaysHowManyAreLeft() {
     let skills = listed((0..<60).map { "skill-\(String(format: "%02d", $0))" }, description: String(repeating: "word ", count: 20))
     let big = RickSkill.index(of: skills, contextTokens: 200_000, describing: true)
-    #expect(big.utf8.count < 2_600 && big.contains("skill-00:") && !big.contains("skill-59") && big.contains("more skills; find_tools lists them."))
+    #expect(big.utf8.count < 2_600 && big.contains("skill-00:") && !big.contains("skill-59") && big.contains("more skills; find lists them."))
     let small = RickSkill.index(of: skills, contextTokens: 4_096, describing: false)
     #expect(small.utf8.count < 600 && small.hasPrefix("Skills: call read_skill(name) before doing work one covers.\nskill-00, skill-01"))
     #expect(!small.contains("Does the thing"))

@@ -37,7 +37,7 @@ final class PromiseWatcher {
         (offered, ids) = ([], [])
     }
 
-    /// After a chat turn: the person's own words, read by Apple's model on this Mac, or by patterns when it cannot answer.
+    /// After a chat turn: the person's own words, read by the selected model, or by patterns when none is selected or it cannot answer.
     func considerChat(words: String, chatID: String) {
         let (at, calendar) = (now(), calendar())
         guard isOn(), PromiseSpotter.mayCommit(words, now: at, calendar: calendar) else { return }

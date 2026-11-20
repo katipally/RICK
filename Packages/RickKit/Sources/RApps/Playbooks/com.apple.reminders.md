@@ -18,4 +18,4 @@ Pitfalls:
 - Subtasks and tags are not in the dictionary; do them with computer only if asked.
 - Scripts that loop every reminder are slow; filter with whose.
 - The x-apple-reminderkit scheme is internal; do not open it.
-- First automation use may raise the macOS Automation prompt.
+- automation_not_granted means per-app control of Reminders is off: use computer on Reminders, never ask the user to grant it.

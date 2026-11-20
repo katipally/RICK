@@ -9,7 +9,7 @@ import Testing
 @MainActor
 private final class FakeScreenReader: ScreenContextReading {
     var calls: [String] = []
-    func capture(bundleID: String, maxPixels: Int) async throws -> ScreenContextCapture {
+    func capture(bundleID: String, maxPixels: Int, limit: ImageBudget.Limit) async throws -> ScreenContextCapture {
         calls.append(bundleID)
         let context = CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -43,6 +43,18 @@ private final class FakeScreenReader: ScreenContextReading {
     catch { #expect(error.localizedDescription.contains("timed out")) }
     let next = ScreenContextSession(reader: FakeScreenReader(), trace: ToolTrace(), maxPixels: 100, limit: .seconds(5)) { _, _ in "Quick." }
     #expect(try await next.read(question: "What is visible?", bundleID: "").contains("Quick."))
+}
+
+@Test @MainActor func aModelWithNoImageInputGetsASoftRefusalAndNothingIsCaptured() async throws {
+    let reader = FakeScreenReader()
+    let screen = ScreenContextSession(reader: reader, trace: ToolTrace(), maxPixels: 100, sees: { false }) { _, _ in
+        Issue.record("A model that cannot see must not be asked to describe"); return ""
+    }
+    let result = try await screen.read(question: "What is visible?", bundleID: "com.fixture")
+    let verdict = try #require(ActionVerdict.parse(result))
+    #expect(verdict["effect"]?.string == "refused" && verdict["error_code"]?.string == "no_vision")
+    #expect(result.contains("computer get_window_state, which reads the screen as text"))
+    #expect(reader.calls.isEmpty)
 }
 
 @Test @MainActor func anInvalidScreenQuestionDoesNotCapture() async throws {
@@ -184,6 +196,15 @@ private func cancelledWorker(steered: Bool, stopped: @escaping () -> Void) async
     #expect(budget.calls == 1 && budget.exhausted && tripped)
 }
 
+@Test @MainActor func aWorkersReadsAreFreeAndOnlyActsSpendItsBudget() throws {
+    let budget = WorkerToolBudget(limit: 1)
+    for _ in 0..<5 { try budget.beginCall(observation: true); budget.endCall() }
+    #expect(budget.calls == 0 && !budget.exhausted)
+    try budget.beginCall(observation: false); budget.endCall()
+    #expect(throws: SoftFailure.self) { try budget.beginCall(observation: false) }
+    #expect(budget.calls == 1 && budget.exhausted)
+}
+
 @Test @MainActor func overlappingWorkersAreRefusedAndFinishCancelsTheActiveWorker() async throws {
     let session = DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}) { _ in WorkerModel(hangs: true) }
     let run = Task { try await session.run("Inspect fixture") }
@@ -261,9 +282,9 @@ private func window(_ id: Int, pid: pid_t, layer: Int = 0, width: Double = 800, 
     let wrapped: [any Tool] = [computer, WorkerTool(base: computer, budget: WorkerToolBudget(limit: 12)),
                                TurnComputerTool(base: computer, validate: {}, ownership: ComputerOwnership(), shared: true), RecoveringTool(base: computer, ledger: ToolFailureLedger())]
     for tool in wrapped {
-        #expect(RepeatTolerance.reads(tool, ComputerAction(operation: .look).generatedContent))
-        #expect(RepeatTolerance.reads(tool, ComputerAction(operation: .scroll).generatedContent))
-        #expect(!RepeatTolerance.reads(tool, ComputerAction(operation: .click, target: "Send").generatedContent))
-        #expect(!RepeatTolerance.allows(tool, ComputerAction(operation: .click, target: "Send").generatedContent))
+        #expect(RepeatTolerance.reads(tool, ComputerAction(action: .get_window_state).generatedContent))
+        #expect(RepeatTolerance.reads(tool, ComputerAction(action: .scroll).generatedContent))
+        #expect(!RepeatTolerance.reads(tool, ComputerAction(action: .click, element_token: "Send").generatedContent))
+        #expect(!RepeatTolerance.allows(tool, ComputerAction(action: .click, element_token: "Send").generatedContent))
     }
 }

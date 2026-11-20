@@ -42,9 +42,11 @@ enum ScreenshotTimeout {
 
     /// The windows and displays ScreenCaptureKit lists. Right after wake, or while a display is replugged, the call can go unanswered, so it gets the same limit as a capture.
     nonisolated(nonsending) static func content(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool) async throws -> SCShareableContent {
-        try await timeboxed(limit, message: message) {
-            Listed(content: try await SCShareableContent.excludingDesktopWindows(excludingDesktopWindows, onScreenWindowsOnly: onScreenWindowsOnly))
-        }.content
+        try await ComputerPhase.measure("computer.capture.list", onScreenWindowsOnly ? "on_screen" : "all") {
+            try await timeboxed(limit, message: message) {
+                Listed(content: try await SCShareableContent.excludingDesktopWindows(excludingDesktopWindows, onScreenWindowsOnly: onScreenWindowsOnly))
+            }.content
+        }
     }
 
     /// The image is read-only once ScreenCaptureKit hands it over.
