@@ -7,7 +7,7 @@ import RHome
 
 /// The computer driver (librick_computer.a) running inside Rick's own process, so macOS judges its Accessibility and Screen Recording access as Rick's.
 /// Starts when created. Every call waits for the start, so one made at launch never meets a driver that is not up yet.
-public final class RickComputerNative: CuaDriverBackend {
+public final class RickComputerNative: DriverBackend {
     private let ready: Task<Void, any Error>
     private let active = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: Pending]())
 

@@ -48,11 +48,11 @@ public struct DemoProcedure: Codable, Sendable, Equatable {
     private static let chordModifiers: [Character: String] = ["⌃": "ctrl", "⌥": "alt", "⇧": "shift", "⌘": "cmd"]
     private static let namedKeys = Set(["return", "tab", "escape", "space", "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"] + (1...12).map { "f\($0)" })
 
-    /// The recorder's "⇧⌘S" as the driver's "shift+cmd+s". Nil when the driver cannot press it: the key is neither one character nor a name it knows.
+    /// The recorder's "⇧⌘S" as the driver's "shift+cmd+s". Nil when the driver cannot press it: the key is neither one ASCII character nor a name it knows.
     static func chord(_ combo: String) -> String? {
         let held = combo.prefix { chordModifiers[$0] != nil }.compactMap { chordModifiers[$0] }
         let key = combo.dropFirst(held.count).filter { !$0.isWhitespace }.lowercased()
-        return key.count == 1 && key != "+" || namedKeys.contains(key) ? (held + [key]).joined(separator: "+") : nil
+        return key.count == 1 && key.allSatisfy(\.isASCII) && key != "+" || namedKeys.contains(key) ? (held + [key]).joined(separator: "+") : nil
     }
 
     /// Nil when the folder has no procedure, or it is too large or unreadable.

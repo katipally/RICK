@@ -6,7 +6,7 @@ import RHome
 /// What a driver call passes before it runs, and the audit rows around it. Every acting call, and every step of a `run_steps`, spends the turn's budget, claims its app for the task,
 /// asks where the app, a pane, a control or a typed line needs the person, and goes on the audit log. A read, alone or as a step, goes on the log and asks nothing.
 @MainActor
-final class CuaTurnGate {
+final class DriverTurnGate {
     typealias Audit = @MainActor @Sendable (_ action: String, _ summary: String, _ risk: Risk) async throws -> @MainActor @Sendable (_ result: String) async -> Void
     typealias Running = @MainActor @Sendable (pid_t) -> (bundleID: String, name: String)?
 
@@ -39,36 +39,36 @@ final class CuaTurnGate {
     private var owners: [String: pid_t] = [:]
     private var rows: [String: (role: String, label: String)] = [:]
     private var subroles: [String: String] = [:]
-    private(set) var frames = CuaFrames()
+    private(set) var frames = DriverFrames()
     private var target: pid_t?
     private var open: [JSONValue: [[Open]]] = [:]
     /// Whether any driver call has been made this turn, so an element token can already mean something.
     private(set) var used = false
 
     init(consent: AppConsent, budget: ComputerBudget, audit: @escaping Audit, status: ComputerUseStatus, awake: DisplayAwake, readOnly: Bool, taskID: TaskID?, controlOn: @escaping @MainActor () -> Bool,
-         running: @escaping Running = CuaTurnGate.runningApp, panes: @escaping @Sendable (pid_t) async -> [String] = CuaTurnGate.sidebarPanes) {
+         running: @escaping Running = DriverTurnGate.runningApp, panes: @escaping @Sendable (pid_t) async -> [String] = DriverTurnGate.sidebarPanes) {
         self.consent = consent; self.budget = budget; self.audit = audit; self.status = status; self.awake = awake; self.readOnly = readOnly; self.taskID = taskID
         self.controlOn = controlOn; self.running = running; self.panes = panes
     }
 
-    /// The gate and the closing hook, in the shapes `CuaToolCatalog.tools` takes.
-    var hooks: (gate: CuaGate, after: CuaAfter) {
+    /// The gate and the closing hook, in the shapes `DriverToolCatalog.tools` takes.
+    var hooks: (gate: DriverGate, after: DriverAfter) {
         ({ [self] tool, arguments in try await before(tool, arguments) }, { [self] tool, arguments, result in await after(tool, arguments, result) })
     }
 
     // MARK: Before
 
     func before(_ tool: String, _ arguments: JSONValue) async throws -> JSONValue {
-        if tool == "run_steps", let invalid = CuaBatchCheck.refusal(arguments) { throw invalid }
+        if tool == "run_steps", let invalid = DriverBatchCheck.refusal(arguments) { throw invalid }
         used = true
         awake.on()
-        let calls = CuaToolNames.calls(tool, arguments)
+        let calls = DriverToolNames.calls(tool, arguments)
         if readOnly { try refuseChanges(calls) }
         let pins = try refuseBlind(calls)
         var opened: [Open] = []
         do {
             for call in calls {
-                if CuaToolNames.observation.contains(call.tool) {
+                if DriverToolNames.observation.contains(call.tool) {
                     if !Self.unaudited.contains(call.tool) { opened.append(Open(close: try await audit("observe", summary(call, resolve(call)), .read), began: .now)) }
                     continue
                 }
@@ -95,8 +95,8 @@ final class CuaTurnGate {
     }
 
     private func refuseChanges(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
-        let boundary = CuaRefusal(code: "read_only_boundary", message: "No input was dispatched. This request forbids editing. Use list_apps, list_windows or get_window_state to read, launch_app with a url or bring_to_front or scroll to navigate, then return the requested draft in chat.")
-        for call in calls where !CuaToolNames.observation.contains(call.tool) && !CuaToolNames.navigates(call.tool, call.arguments) { throw boundary }
+        let boundary = DriverRefusal(code: "read_only_boundary", message: "No input was dispatched. This request forbids editing. Use list_apps, list_windows or get_window_state to read, launch_app with a url or bring_to_front or scroll to navigate, then return the requested draft in chat.")
+        for call in calls where !DriverToolNames.observation.contains(call.tool) && !DriverToolNames.navigates(call.tool, call.arguments) { throw boundary }
     }
 
     /// Refuses what a model gets wrong blind: window id 0, a key or typing with no app to receive it, which would go to the frontmost app, and a press on a title-bar control or on a button nothing describes.
@@ -104,7 +104,7 @@ final class CuaTurnGate {
     private func refuseBlind(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws -> [Int: pid_t] {
         var pins: [Int: pid_t] = [:]
         for (index, call) in calls.enumerated() {
-            if call.arguments["window_id"]?.int == 0 { throw CuaRefusal(code: "invalid_window_id", message: "window_id 0 is not a window. Take window_id from list_windows for the app's pid.") }
+            if call.arguments["window_id"]?.int == 0 { throw DriverRefusal(code: "invalid_window_id", message: "window_id 0 is not a window. Take window_id from list_windows for the app's pid.") }
             switch call.tool {
             case "press_key", "hotkey", "type_text": pins[index] = try keystrokePid(call)
             case "click", "double_click", "right_click": try refuseBlindPress(call)
@@ -121,17 +121,17 @@ final class CuaTurnGate {
         let owner = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
         let name = arguments["app"]?.string, named = name.flatMap(Self.pid(named:))
         guard let pid = given ?? owner ?? named else {
-            if let name { throw CuaRefusal(code: "app_not_running", message: "No input was sent: \(name) is not running. Launch it with launch_app and pass the pid it returns.") }
-            throw CuaRefusal(code: "missing_target_pid", message: "No input was sent: \(call.tool) names no app, so it would go to whatever app is in front, which may be the user's terminal. Pass the app's pid (from list_apps or launch_app) on the call, or on run_steps for its steps.")
+            if let name { throw DriverRefusal(code: "app_not_running", message: "No input was sent: \(name) is not running. Launch it with launch_app and pass the pid it returns.") }
+            throw DriverRefusal(code: "missing_target_pid", message: "No input was sent: \(call.tool) names no app, so it would go to whatever app is in front, which may be the user's terminal. Pass the app's pid (from list_apps or launch_app) on the call, or on run_steps for its steps.")
         }
-        guard pid != getpid() else { throw CuaRefusal(code: "own_process", message: "No input was sent: pid \(pid) is Rick itself, not the app to drive. Use the target app's pid.") }
-        guard let app = running(pid) else { throw CuaRefusal(code: "target_gone", message: "No input was sent: pid \(pid) is not a running app. Read it again with list_apps or launch_app.") }
-        if let owner, owner != pid { throw CuaRefusal(code: "wrong_target", message: "No input was sent: element_token belongs to pid \(owner), not pid \(pid). Pass the pid the token came from.") }
+        guard pid != getpid() else { throw DriverRefusal(code: "own_process", message: "No input was sent: pid \(pid) is Rick itself, not the app to drive. Use the target app's pid.") }
+        guard let app = running(pid) else { throw DriverRefusal(code: "target_gone", message: "No input was sent: pid \(pid) is not a running app. Read it again with list_apps or launch_app.") }
+        if let owner, owner != pid { throw DriverRefusal(code: "wrong_target", message: "No input was sent: element_token belongs to pid \(owner), not pid \(pid). Pass the pid the token came from.") }
         if let name, ![app.bundleID, app.name].contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
-            throw CuaRefusal(code: "wrong_target", message: "No input was sent: pid \(pid) is \(app.name), not \(name). Pass the pid of the app you mean.")
+            throw DriverRefusal(code: "wrong_target", message: "No input was sent: pid \(pid) is \(app.name), not \(name). Pass the pid of the app you mean.")
         }
         if KnownApps.terminals.contains(app.bundleID.lowercased()) || app.bundleID == Bundle.main.bundleIdentifier {
-            throw CuaRefusal(code: "protected_target", message: "No input was sent: pid \(pid) is \(app.name), a terminal or Rick itself, where keys can run commands or land in the user's own session. Use the shell tool for commands; if the user really wants keys sent to \(app.name), ask them to do it themselves.")
+            throw DriverRefusal(code: "protected_target", message: "No input was sent: pid \(pid) is \(app.name), a terminal or Rick itself, where keys can run commands or land in the user's own session. Use the shell tool for commands; if the user really wants keys sent to \(app.name), ask them to do it themselves.")
         }
         return pid
     }
@@ -143,7 +143,7 @@ final class CuaTurnGate {
         guard tool == "run_steps" else { return pinned(fields, pins.values.first ?? 0) }
         var call = 0
         fields["steps"] = .array((fields["steps"]?.array ?? []).map { raw in
-            guard let step = CuaToolNames.step(raw) else { return raw }
+            guard let step = DriverToolNames.step(raw) else { return raw }
             defer { call += 1 }
             guard let pid = pins[call] else { return raw }
             let checks = raw.object?.filter { ["wait_for", "expect", "timeout_ms"].contains($0.key) } ?? [:]
@@ -156,10 +156,10 @@ final class CuaTurnGate {
         guard let token = call.arguments["element_token"]?.string, let row = rows[token], ["axbutton", "button"].contains(row.role.lowercased()) else { return }
         let label = row.label.trimmingCharacters(in: .whitespacesAndNewlines)
         if subroles[token].map(Self.windowControls.contains) == true || Self.windowControlLabels.contains(label.lowercased()) || (label.isEmpty && frames.inTitleBar(token: token) == true) {
-            throw CuaRefusal(code: "unlabeled_window_control", message: "No click was sent: \(token) is a window title-bar control (close, minimize, zoom or full screen), and pressing one blind closes, zooms or full-screens the window. Use set_window_frame to move or resize, hotkey cmd+w to close, or invoke_menu on the Window menu (Minimize, Zoom) or the View menu (Enter Full Screen).")
+            throw DriverRefusal(code: "unlabeled_window_control", message: "No click was sent: \(token) is a window title-bar control (close, minimize, zoom or full screen), and pressing one blind closes, zooms or full-screens the window. Use set_window_frame to move or resize, hotkey cmd+w to close, or invoke_menu on the Window menu (Minimize, Zoom) or the View menu (Enter Full Screen).")
         }
         if label.isEmpty, frames.frame(ofToken: token) == nil {
-            throw CuaRefusal(code: "undescribed_button", message: "No click was sent: \(token) is a button with no label and no known place, so pressing it is a blind guess. Read the window again with get_window_state tree_format \"elements\" (it adds each control's frame) or zoom into the area, then act on a described control, invoke_menu or a hotkey.")
+            throw DriverRefusal(code: "undescribed_button", message: "No click was sent: \(token) is a button with no label and no known place, so pressing it is a blind guess. Read the window again with get_window_state tree_format \"elements\" (it adds each control's frame) or zoom into the area, then act on a described control, invoke_menu or a hotkey.")
         }
     }
 
@@ -208,7 +208,7 @@ final class CuaTurnGate {
                 TaskControl.shared.note(window: result["structuredContent"]?["window_id"]?.int ?? arguments["window_id"]?.int, pid: pid, for: taskID)
             }
         }
-        let fields = result.map(CuaRender.fields(of:))
+        let fields = result.map(DriverRender.fields(of:))
         let words = [("effect", fields?["effect"]?.string ?? "cancelled"), ("error_code", fields?["error_code"]?.string)].compactMap { name, value in value.map { "\(name)=\($0)" } }.joined(separator: " ")
         for item in closing ?? [] { await item.close(words + " ms=\(Int((ContinuousClock.now - item.began) / .milliseconds(1)))") }
     }
@@ -255,7 +255,7 @@ final class CuaTurnGate {
         if let token = arguments["element_token"]?.string { parts.append("element=\(rows[token]?.role ?? "?") \"\((rows[token]?.label ?? "").brief(60))\"") }
         if let x = arguments["x"]?.int, let y = arguments["y"]?.int { parts.append("at=\(x),\(y)") }
         if let text = arguments["text"]?.string ?? arguments["value"]?.string { parts.append("text=\(text.count) chars") }
-        let chord = CuaToolNames.chord(call.tool, arguments)
+        let chord = DriverToolNames.chord(call.tool, arguments)
         if chord.contains("+") { parts.append("keys=\(chord.brief(30))") }
         if let path = arguments["path"]?.array?.compactMap(\.string) { parts.append("menu=\(path.joined(separator: " > ").brief(60))") }
         if let urls = arguments["urls"]?.array, !urls.isEmpty { parts.append("urls=\(urls.count)") }
@@ -274,7 +274,7 @@ final class CuaTurnGate {
         case "launch_app": return "launch \(app)"
         case "type_text": return "type \"\((arguments["text"]?.string ?? "").brief(80))\" into \(arguments["element_token"] == nil && arguments["x"] == nil ? "the focused field" : control) in \(app)"
         case "set_value": return "set \(control) to \"\((arguments["value"]?.string ?? "").brief(80))\" in \(app)"
-        case "press_key", "hotkey": return "press \(CuaToolNames.chord(call.tool, arguments).uppercased()) in \(app)"
+        case "press_key", "hotkey": return "press \(DriverToolNames.chord(call.tool, arguments).uppercased()) in \(app)"
         case "invoke_menu": return "choose menu \((arguments["path"]?.array?.compactMap(\.string) ?? []).joined(separator: " > ").brief(80)) in \(app)"
         case "scroll": return "scroll \(arguments["direction"]?.string ?? "") in \(app)"
         case "set_window_frame", "bring_to_front": return "\(call.tool == "bring_to_front" ? "raise" : "move or resize") a window of \(app)"
@@ -300,13 +300,13 @@ final class CuaTurnGate {
         case "type_text", "set_value":
             let text = arguments[call.tool == "type_text" ? "text" : "value"]?.string ?? ""
             guard label?.role.localizedCaseInsensitiveContains("secure") != true else {
-                throw CuaRefusal(code: "secure_field", message: "Keyboard input refused: the field is secure. Ask the user to type it themselves.")
+                throw DriverRefusal(code: "secure_field", message: "Keyboard input refused: the field is secure. Ask the user to type it themselves.")
             }
             if ComputerSafety.isDestructive(texts) { facts.risk = label?.label }
             if let label, ComputerSafety.isPasswordLike(text: label.label) { facts.risk = "\(label.label) (\(text.count) characters)" }
             if shell, call.tool == "set_value" { facts.risk = facts.risk ?? "text typed into a terminal"; facts.detail = "Keys sent to a terminal can run commands. Exact text:\n\(text)" }
         case "press_key", "hotkey":
-            let chord = CuaToolNames.chord(call.tool, arguments)
+            let chord = DriverToolNames.chord(call.tool, arguments)
             facts.quits = facts.quits || ComputerSafety.isQuitChord(chord)
             if risksChord(chord, armed: texts, bundleID: bundleID) { facts.risk = "shortcut \(chord.uppercased())" }
         case "invoke_menu":

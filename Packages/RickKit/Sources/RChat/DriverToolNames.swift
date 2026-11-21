@@ -4,12 +4,12 @@ import FoundationModels
 /// A tool that acts on or reads the screen through the embedded driver, so the loop can tell it from every other tool.
 public protocol ScreenCall: Tool {}
 
-/// The cua-driver tools Rick exposes, by what they do. Names are the driver's own, except `replay_demo`, which Rick owns; the snapshot in RComputer holds the driver's schemas.
+/// The driver tools Rick exposes, by what they do. Names are the driver's own, except `replay_demo`, which Rick owns; the snapshot in RComputer holds the driver's schemas.
 /// Left out on purpose, because the host owns sessions and the cursor: start_session, end_session, list_sessions, get_session, get_agent_cursor_state, set_agent_cursor_enabled, set_agent_cursor_motion, set_agent_cursor_theme.
 /// Also left out: kill_app, install_extension, install_ffmpeg, parse_visual_regions, replay_trajectory, run_script, set_config, start_recording, stop_recording, get_recording_state and get_accessibility_tree (deprecated).
 /// Left out because Rick has its own: every browser_* tool, page and get_browser_state (the browse tool and the extension are the one browser path), get_guide (the skills are the guidance), and clipboard_read and clipboard_write (the clipboard tool).
 /// Left out because only Rick's diagnostics need them, through the host: check_permissions, health_report and get_config.
-public enum CuaToolNames {
+public enum DriverToolNames {
     public static let observation: Set<String> = [
         "get_window_state", "list_apps", "list_windows", "zoom", "get_screen_size", "get_cursor_position", "verify_state", "get_desktop_state",
     ]
@@ -30,7 +30,7 @@ public enum CuaToolNames {
     ]
 }
 
-extension CuaToolNames {
+extension DriverToolNames {
     /// Names the driver maps onto press_key or type_text inside a batch.
     private static let keyAliases: Set = ["press", "key", "keypress", "return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
 
@@ -56,7 +56,7 @@ extension CuaToolNames {
     }
 }
 
-extension CuaToolNames {
+extension DriverToolNames {
     private static let navigableSchemes: Set<String> = ["http", "https", "file", "x-apple.systempreferences"]
 
     /// Whether a call changes what is on screen and nothing the person stored: raising a window, scrolling, or launching an app only to open a web, file or Settings address. A click, key or menu choice cannot be told from an edit by its arguments, so none of them is.

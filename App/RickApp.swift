@@ -76,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         NSApp.setActivationPolicy(.accessory)
         let computer = RickComputerNative()
         self.computer = computer
-        CuaDriverHost.install(backend: computer)
+        DriverHost.install(backend: computer)
         Task { await computer.attachOverlay() }
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = .rickMark(side: NSStatusBar.system.thickness * Self.menuBarMarkShare)
@@ -433,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         chat.core.writing?.cancel()
         WalkthroughRunner.stopActive()
         DemoSession.shared.cancel()
-        await bounded(by: Self.stopStepDeadline, fallback: ()) { await CuaDriverHost.shared.cancelInFlight() }
+        await bounded(by: Self.stopStepDeadline, fallback: ()) { await DriverHost.shared.cancelInFlight() }
         let engineStop = Task { [engine] in await engine?.stopAll() }
         chat.core.approvals.cancelAll()
         chat.core.approver.endSessionPass()
@@ -500,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     ("meetings", { await meetingService?.stop() }),
                     ("mcp", { await chat.core.mcp.closeAll() }),
                     ("browser", { await chat.core.toolSystem.closeBrowsers() }),
-                    ("driver", { await CuaDriverHost.shared.stop() }),
+                    ("driver", { await DriverHost.shared.stop() }),
                     ("notch", { await manager?.stop() })
                 ]
                 let running = OSAllocatedUnfairLock(initialState: Set(teardown.map(\.name)))

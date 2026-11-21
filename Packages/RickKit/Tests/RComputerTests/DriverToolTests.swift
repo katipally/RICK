@@ -20,25 +20,25 @@ private let hostOwned: Set<String> = [
 // MARK: Catalog and names
 
 @Test func theSnapshotHoldsEveryExposedToolAndNothingExcluded() {
-    let catalog = CuaToolCatalog.bundled
+    let catalog = DriverToolCatalog.bundled
     let names = Set(catalog.entries.map(\.name))
-    #expect(names.subtracting(hostOwned) == CuaToolNames.all.subtracting(["replay_demo"]) && CuaToolNames.all.isDisjoint(with: hostOwned))
+    #expect(names.subtracting(hostOwned) == DriverToolNames.all.subtracting(["replay_demo"]) && DriverToolNames.all.isDisjoint(with: hostOwned))
     #expect(names.isDisjoint(with: excluded))
     #expect(!catalog.driverVersion.isEmpty && !catalog.instructions.isEmpty)
     #expect(catalog.entries.map(\.name) == catalog.entries.map(\.name).sorted(), "a stable order keeps the cached prompt prefix the same bytes")
 }
 
 @Test func theNameSetsAgreeWithEachOther() {
-    #expect(CuaToolNames.observation.isDisjoint(with: CuaToolNames.acting))
-    #expect(CuaToolNames.core.isSubset(of: CuaToolNames.all))
-    #expect(CuaToolNames.core.isDisjoint(with: CuaToolNames.observation.subtracting(["list_apps", "list_windows", "get_window_state"])))
+    #expect(DriverToolNames.observation.isDisjoint(with: DriverToolNames.acting))
+    #expect(DriverToolNames.core.isSubset(of: DriverToolNames.all))
+    #expect(DriverToolNames.core.isDisjoint(with: DriverToolNames.observation.subtracting(["list_apps", "list_windows", "get_window_state"])))
 }
 
 // MARK: Schemas
 
 @Test func everyToolBuildsASchemaWithoutASessionField() throws {
-    let tools = try CuaToolCatalog.bundled.tools(session: "rick-t")
-    #expect(Set(tools.map(\.name)) == CuaToolNames.all.subtracting(["replay_demo"]))
+    let tools = try DriverToolCatalog.bundled.tools(session: "rick-t")
+    #expect(Set(tools.map(\.name)) == DriverToolNames.all.subtracting(["replay_demo"]))
     for tool in tools {
         let json = String(decoding: try JSONEncoder().encode(tool.parameters), as: UTF8.self)
         #expect(!json.contains("\"session\""), "\(tool.name) shows the model a session field")
@@ -47,13 +47,13 @@ private let hostOwned: Set<String> = [
 }
 
 @Test func aRequiredSessionIsDroppedFromTheModelSchema() throws {
-    let cursor = try #require(try CuaToolCatalog.bundled.tools(named: ["set_agent_cursor_enabled"], session: "s").first)
+    let cursor = try #require(try DriverToolCatalog.bundled.tools(named: ["set_agent_cursor_enabled"], session: "s").first)
     let json = String(decoding: try JSONEncoder().encode(cursor.parameters), as: UTF8.self)
     #expect(json.contains("\"enabled\"") && !json.contains("\"session\""))
 }
 
 @Test func runStepsKeepsItsStepsAndTheToolsAStepCanName() throws {
-    let steps = try #require(try CuaToolCatalog.bundled.tools(named: ["run_steps"], session: "s").first)
+    let steps = try #require(try DriverToolCatalog.bundled.tools(named: ["run_steps"], session: "s").first)
     let json = String(decoding: try JSONEncoder().encode(steps.parameters), as: UTF8.self)
     #expect(json.contains("steps") && json.contains("double_click") && json.contains("wait_for") && json.contains("observe"))
 }
@@ -61,7 +61,7 @@ private let hostOwned: Set<String> = [
 // MARK: Read-only
 
 @Test func runStepsReadsOnlyWhenEveryStepDoes() throws {
-    let tools = try CuaToolCatalog.bundled.tools(named: ["run_steps", "list_apps", "click"], session: "s")
+    let tools = try DriverToolCatalog.bundled.tools(named: ["run_steps", "list_apps", "click"], session: "s")
     let steps = try #require(tools.first { $0.name == "run_steps" })
     func reads(_ json: String) throws -> Bool { steps.isReadOnly(try GeneratedContent(json: json)) }
     #expect(try reads(#"{"steps":[{"wait_for":{"text":"Done"}}]}"#))
@@ -80,7 +80,7 @@ private let hostOwned: Set<String> = [
     {"content":[{"type":"text","text":"clicked"},{"type":"image","data":"QUJD","mimeType":"image/jpeg"},{"type":"text","text":"second"}],
      "structuredContent":{"effect":"confirmed","summary":"Pressed Save"}}
     """#.utf8))
-    let picture = CuaRender.picture(result)
+    let picture = DriverRender.picture(result)
     #expect(picture.text == #"{"effect":"confirmed","summary":"Pressed Save"}"# + "\nclicked\nsecond")
     #expect(picture.images.map(\.mediaType) == ["image/jpeg"] && picture.images.first?.base64Data == "QUJD")
 }
@@ -90,13 +90,13 @@ private let hostOwned: Set<String> = [
     {"content":[{"type":"text","text":"window_id=7 pid=9 size=1280x800 elements=4 snapshot_id=s1\n\n- [0] AXButton"}],
      "structuredContent":{"window_bounds":{"x":0,"y":38,"width":640,"height":400},"degraded_reason":"ax_tree_empty: the walk found nothing"}}
     """#.utf8))
-    let text = CuaRender.picture(result).text
+    let text = DriverRender.picture(result).text
     #expect(text.contains("window_id=7 pid=9 screenshot=1280x800px (not the window size) window_frame=0,38 640x400 points elements=4"))
     #expect(text.hasSuffix("\ndegraded: ax_tree_empty: the walk found nothing") && !text.contains(" size="))
 }
 
 private func verdict(_ json: String) throws -> JSONValue {
-    let text = CuaRender.picture(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))).text
+    let text = DriverRender.picture(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))).text
     return try JSONDecoder().decode(JSONValue.self, from: Data(text.split(separator: "\n").first!.utf8))
 }
 
@@ -131,11 +131,11 @@ private func verdict(_ json: String) throws -> JSONValue {
 
 // MARK: Through a driver
 
-struct CuaDriverHostTests {
+struct DriverHostTests {
     @Test func aToolCallCarriesTheOwnersSessionAndReturnsTheDriversPictures() async throws {
         try await withFakeDriver { host in
             let seen = SeenCalls()
-            let click = try #require(try CuaToolCatalog.bundled.tools(named: ["click"], session: "rick-7", host: host, gate: { name, arguments in await seen.add(name, arguments); return arguments }).first)
+            let click = try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "rick-7", host: host, gate: { name, arguments in await seen.add(name, arguments); return arguments }).first)
             let result = try await click.call(arguments: GeneratedContent(json: #"{"x":3,"y":4,"session":"model-made-this-up"}"#))
             #expect(result.text.contains(#"click {"session":"rick-7","x":3,"y":4}"#), Comment(rawValue: result.text))
             #expect(result.images.count == 1 && result.text.hasPrefix(#"{"effect":"confirmed"}"#))
@@ -147,7 +147,7 @@ struct CuaDriverHostTests {
     @Test func aLaunchNamesTheWindowItFoundBeforeTheModelReadsTheApp() async throws {
         let reply = #"{"content":[{"type":"text","text":"Launched"}],"structuredContent":{"effect":"confirmed","pid":41,"windows":[{"window_id":5,"layer":0,"is_on_screen":true}]}}"#
         try await withFakeDriver(reply: reply) { host in
-            let launch = try #require(try CuaToolCatalog.bundled.tools(named: ["launch_app"], session: "s", host: host).first)
+            let launch = try #require(try DriverToolCatalog.bundled.tools(named: ["launch_app"], session: "s", host: host).first)
             let result = try await launch.call(arguments: GeneratedContent(json: #"{"name":"Excel"}"#))
             #expect(result.text.hasSuffix("Launched\nready window_id 5"), Comment(rawValue: result.text))
         }
@@ -156,21 +156,21 @@ struct CuaDriverHostTests {
     @Test func aRefusingGateKeepsTheCallFromTheDriver() async throws {
         try await withFakeDriver { host in
             struct Refused: Error {}
-            let click = try #require(try CuaToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, gate: { _, _ in throw Refused() }).first)
+            let click = try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, gate: { _, _ in throw Refused() }).first)
             await #expect(throws: Refused.self) { try await click.call(arguments: GeneratedContent(json: #"{"x":1,"y":1}"#)) }
         }
     }
 
     @Test func aCancelAndAStopReachTheDriver() async {
         let backend = FakeBackend()
-        let host = CuaDriverHost(backend: backend)
+        let host = DriverHost(backend: backend)
         await host.cancelInFlight()
         await host.stop()
         #expect(backend.cancels == 1 && backend.stops == 1)
     }
 
     @Test func aCancelledCallEndsWithoutWaitingForTheDriver() async throws {
-        let host = CuaDriverHost(backend: FakeBackend(hold: true))
+        let host = DriverHost(backend: FakeBackend(hold: true))
         let call = Task { try await host.call(name: "list_apps", arguments: .object([:])) }
         try await Task.sleep(for: .milliseconds(50))
         call.cancel()
@@ -179,7 +179,7 @@ struct CuaDriverHostTests {
 
     @Test func callsQueueBehindEachOther() async throws {
         try await withFakeDriver { host in
-            let apps = try #require(try CuaToolCatalog.bundled.tools(named: ["list_apps"], session: "s", host: host).first)
+            let apps = try #require(try DriverToolCatalog.bundled.tools(named: ["list_apps"], session: "s", host: host).first)
             let results = try await withThrowingTaskGroup(of: Bool.self) { group in
                 for _ in 0..<5 { group.addTask { try await apps.call(arguments: GeneratedContent(json: "{}")).text.contains("list_apps") } }
                 return try await group.reduce(into: []) { $0.append($1) }
@@ -189,7 +189,7 @@ struct CuaDriverHostTests {
     }
 
     @Test func aBuildWithoutTheDriverIsATypedError() async {
-        let host = CuaDriverHost()
+        let host = DriverHost()
         await #expect(throws: ChatError.self) { try await host.call(name: "list_apps", arguments: .object([:])) }
     }
 }

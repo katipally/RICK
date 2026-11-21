@@ -109,16 +109,16 @@ struct WorkerTool<Base: Tool>: Tool, SchemaVariant where Base.Arguments: Sendabl
         let verdict = text.split(separator: "\n", maxSplits: 1).first.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
         guard let status = verdict?["effect"]?.string, status == "satisfied" || status == "unsatisfied" else { return [] }
         return [TaskVerificationReceipt(bundleID: NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier ?? "pid \(pid)", target: "window", role: "state", attribute: "verify_state", expected: expect.jsonString.brief(300),
-                                        actual: verdict?["summary"]?.string ?? status, satisfied: status == "satisfied", observedAt: .now, source: "cua verify_state", context: "")]
+                                        actual: verdict?["summary"]?.string ?? status, satisfied: status == "satisfied", observedAt: .now, source: "driver verify_state", context: "")]
     }
 
     @MainActor func call(arguments: Base.Arguments) async throws -> Base.Output {
         let operation = base.name
-        let content = arguments as? GeneratedContent, cua = base as? CuaTool
-        let observation = base.name == "read_skill" || (content.flatMap { cua?.isObservation($0) } ?? false)
+        let content = arguments as? GeneratedContent, driverTool = base as? DriverTool
+        let observation = base.name == "read_skill" || (content.flatMap { driverTool?.isObservation($0) } ?? false)
         try budget.beginCall(observation: observation)
         defer { budget.endCall() }
-        if budget.readOnly && !observation && !(content.flatMap { cua?.navigates($0) } ?? false) {
+        if budget.readOnly && !observation && !(content.flatMap { driverTool?.navigates($0) } ?? false) {
             let message = "read_only_boundary: No input was dispatched. Return the requested draft or observation; this task forbids changes."
             if let output = Self.reply(message) { return output }
             throw SoftFailure(message)
@@ -150,7 +150,7 @@ struct WorkerTool<Base: Tool>: Tool, SchemaVariant where Base.Arguments: Sendabl
             for receipt in receipts { accepted = budget.record(receipt, epoch: receiptEpoch) || accepted }
         }
         // A driver read that did not fail unlocks recovery, and so does an accepted receipt.
-        if observation, cua != nil, let text = (output as? PictureResult)?.text, !text.hasPrefix(#"{"effect":"failed""#), !text.hasPrefix(#"{"effect":"refused""#) { accepted = true }
+        if observation, driverTool != nil, let text = (output as? PictureResult)?.text, !text.hasPrefix(#"{"effect":"failed""#), !text.hasPrefix(#"{"effect":"refused""#) { accepted = true }
         try await budget.after(base.name + "." + operation, observation: accepted)
         return output
     }

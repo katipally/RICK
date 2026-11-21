@@ -8,7 +8,7 @@ import XCTest
 final class ComputerDriverHostTests: XCTestCase {
     func testNativeDriverReportsTheRunningHostWithoutRequestingPermissions() async {
         XCTAssertEqual(Bundle.main.bundleIdentifier, "com.rick.app")
-        CuaDriverHost.install(backend: RickComputerNative())
+        DriverHost.install(backend: RickComputerNative())
         let result = await ComputerDriverDiagnostics.check()
         print(result)
         XCTAssertTrue(result.hasPrefix("Computer driver runs inside Rick."), result)

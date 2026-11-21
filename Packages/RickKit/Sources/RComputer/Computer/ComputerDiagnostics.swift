@@ -31,7 +31,7 @@ enum ComputerPhase {
 /// Read-only: asks the embedded driver for its health and the grants it sees, without capturing the screen,
 /// opening a browser, or sending input to any app.
 public enum ComputerDriverDiagnostics {
-    public static func check(host: CuaDriverHost = .shared) async -> String {
+    public static func check(host: DriverHost = .shared) async -> String {
         RickLog.debug("Starting read-only computer driver diagnostics.")
         do {
             let health = try await host.call(name: "health_report", arguments: .object([:]))

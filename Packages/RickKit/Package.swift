@@ -13,7 +13,7 @@ let package = Package(
         .target(name: "RCore", dependencies: ["RHome"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RChat", dependencies: ["RHome", "RCore"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RMCP", dependencies: ["RHome", "RCore", "RChat"], resources: [.process("Localizable.xcstrings")]),
-        .target(name: "RComputer", dependencies: ["RHome", "RCore", "RChat", "RMCP"], resources: [.process("Localizable.xcstrings"), .copy("Resources/cua-tools.json")]),
+        .target(name: "RComputer", dependencies: ["RHome", "RCore", "RChat", "RMCP"], resources: [.process("Localizable.xcstrings"), .copy("Resources/driver-tools.json")]),
         .target(name: "CRickComputer"),
         .target(name: "RComputerNative", dependencies: ["RComputer", "RChat", "RHome", "CRickComputer"]),
         .target(name: "RTools", dependencies: ["RHome", "RChat", "RComputer", "RMCP"]),

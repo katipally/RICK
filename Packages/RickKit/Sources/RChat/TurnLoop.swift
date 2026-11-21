@@ -758,7 +758,7 @@ struct TurnLoop: Sendable {
     /// What makes one refusal or failure of a screen act the same as another: its error code and the app, never the action, keys, window or element, because one cause (a dialog that is open) refuses every act.
     /// The window it came with and the ids in it differ every time, so nothing else of the result is compared. Nil when the result's verdict names no error.
     private static func refusal(of text: String, in arguments: GeneratedContent) -> (key: String, code: String)? {
-        guard let code = verdictLine(of: text)?["error_code"]?.string, !CuaToolNames.clamped.contains(code) else { return nil }
+        guard let code = verdictLine(of: text)?["error_code"]?.string, !DriverToolNames.clamped.contains(code) else { return nil }
         return (code + "\u{0}" + (app(in: arguments) ?? ""), code)
     }
 

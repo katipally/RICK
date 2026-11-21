@@ -3,7 +3,7 @@ import os
 import RChat
 
 /// The computer driver Rick runs in its own process. RComputerNative links it and installs it; this package never depends on the library, so it builds and tests without it.
-public protocol CuaDriverBackend: Sendable {
+public protocol DriverBackend: Sendable {
     /// The tool's MCP `tools/call` result.
     func call(name: String, arguments: JSONValue) async throws -> JSONValue
     /// Abandons every call now running.
@@ -13,18 +13,18 @@ public protocol CuaDriverBackend: Sendable {
 }
 
 /// One door to the driver. Its tools change focus and the pointer for the whole machine, so calls run one at a time, in order.
-public actor CuaDriverHost {
-    public static let shared = CuaDriverHost()
+public actor DriverHost {
+    public static let shared = DriverHost()
 
     private static let callTimeout = Duration.seconds(120)
-    private let backend: OSAllocatedUnfairLock<(any CuaDriverBackend)?>
-    private var current: (any CuaDriverBackend)? { backend.withLock { $0 } }
+    private let backend: OSAllocatedUnfairLock<(any DriverBackend)?>
+    private var current: (any DriverBackend)? { backend.withLock { $0 } }
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    public init(backend: (any CuaDriverBackend)? = nil) { self.backend = OSAllocatedUnfairLock(initialState: backend) }
+    public init(backend: (any DriverBackend)? = nil) { self.backend = OSAllocatedUnfairLock(initialState: backend) }
 
-    public static func install(backend: any CuaDriverBackend) { shared.backend.withLock { $0 = backend } }
+    public static func install(backend: any DriverBackend) { shared.backend.withLock { $0 = backend } }
 
     public func call(name: String, arguments: JSONValue) async throws -> JSONValue {
         guard let backend = current else { throw ChatError.unavailable("The computer driver is not linked into this build.") }

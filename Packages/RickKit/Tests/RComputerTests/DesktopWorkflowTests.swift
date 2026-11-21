@@ -47,14 +47,14 @@ import Testing
 
 @Test func aReadOnlyTurnMayNavigateButNeverEdit() {
     let pane = JSONValue.string("x-apple.systempreferences:com.apple.Battery-Settings.extension")
-    #expect(CuaToolNames.navigates("launch_app", ["name": .string("System Settings"), "urls": .array([pane])]))
-    #expect(CuaToolNames.navigates("launch_app", ["name": .string("Safari"), "urls": .array([.string("https://example.com"), .string("/tmp/a.txt")])]))
-    #expect(CuaToolNames.navigates("launch_app", ["bundle_id": .string("com.apple.systempreferences")]))
-    #expect(!CuaToolNames.navigates("launch_app", ["name": .string("Safari"), "urls": .array([.string("shortcuts://run-shortcut?name=x")])]))
-    #expect(!CuaToolNames.navigates("launch_app", ["name": .string("Terminal"), "additional_arguments": .array([.string("-e"), .string("rm")])]))
-    #expect(CuaToolNames.navigates("bring_to_front", ["pid": .number(1)]) && CuaToolNames.navigates("scroll", ["direction": .string("down")]))
+    #expect(DriverToolNames.navigates("launch_app", ["name": .string("System Settings"), "urls": .array([pane])]))
+    #expect(DriverToolNames.navigates("launch_app", ["name": .string("Safari"), "urls": .array([.string("https://example.com"), .string("/tmp/a.txt")])]))
+    #expect(DriverToolNames.navigates("launch_app", ["bundle_id": .string("com.apple.systempreferences")]))
+    #expect(!DriverToolNames.navigates("launch_app", ["name": .string("Safari"), "urls": .array([.string("shortcuts://run-shortcut?name=x")])]))
+    #expect(!DriverToolNames.navigates("launch_app", ["name": .string("Terminal"), "additional_arguments": .array([.string("-e"), .string("rm")])]))
+    #expect(DriverToolNames.navigates("bring_to_front", ["pid": .number(1)]) && DriverToolNames.navigates("scroll", ["direction": .string("down")]))
     for edit in ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "drag", "set_window_frame", "run_steps"] {
-        #expect(!CuaToolNames.navigates(edit, ["pid": .number(1), "element_token": .string("s0000002a:4")]), "\(edit)")
+        #expect(!DriverToolNames.navigates(edit, ["pid": .number(1), "element_token": .string("s0000002a:4")]), "\(edit)")
     }
 }
 

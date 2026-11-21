@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Regenerates Packages/RickKit/Sources/RComputer/Resources/cua-tools.json, the driver tool schemas Rick sends the model, from the linked driver library.
-# Keeps the tools Rick exposes (RChat/CuaToolNames.swift) plus the session and cursor tools the host calls itself. Run it after every change to a driver tool.
+# Regenerates Packages/RickKit/Sources/RComputer/Resources/driver-tools.json, the driver tool schemas Rick sends the model, from the linked driver library.
+# Keeps the tools Rick exposes (RChat/DriverToolNames.swift) plus the session and cursor tools the host calls itself. Run it after every change to a driver tool.
 set -euo pipefail
 root=${0:A:h:h}
-names=$root/Packages/RickKit/Sources/RChat/CuaToolNames.swift
-out=$root/Packages/RickKit/Sources/RComputer/Resources/cua-tools.json
+names=$root/Packages/RickKit/Sources/RChat/DriverToolNames.swift
+out=$root/Packages/RickKit/Sources/RComputer/Resources/driver-tools.json
 cd "$root/Driver"
 # A bare environment, so Xcode's variables never make cargo rebuild everything the next time it runs in a terminal.
 dump=$(env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" MACOSX_DEPLOYMENT_TARGET=27.0 cargo run --locked --quiet --profile rick-dev -p rick-computer --example dump-tools)

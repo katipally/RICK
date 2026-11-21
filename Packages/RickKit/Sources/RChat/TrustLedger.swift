@@ -70,7 +70,7 @@ final class TrustLedger: Sendable {
             if !files.isEmpty { state.withLock { $0.written.formUnion(files) } }
         case "clipboard":
             if args["action"] as? String == "write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
-        case "browse", _ where CuaToolNames.all.contains(tool):
+        case "browse", _ where DriverToolNames.all.contains(tool):
             if tool != "browse" { state.withLock { $0.typed = $0.staged.text.contains("@") ? $0.staged : Typed(); $0.staged = Typed() } }
             let seen = Self.identifiers(in: result).filter { $0.hasPrefix("e:") || $0.hasPrefix("p:+") }
             state.withLock { $0.screen.formUnion(seen) }
@@ -118,11 +118,11 @@ final class TrustLedger: Sendable {
         case "browse":
             guard ["type", "fill"].contains(action) else { return nil }
             items = ([args["text"]] + (args["fields"] as? [[String: Any]] ?? []).map { $0["text"] }).compactMap { $0 as? String }.flatMap { Self.typed($0, bare: true) }
-        case _ where CuaToolNames.all.contains(tool):
+        case _ where DriverToolNames.all.contains(tool):
             var run = state.withLock { $0.typed }
             defer { let staged = run; state.withLock { $0.staged = staged } }
             let sent = (try? JSONDecoder().decode(JSONValue.self, from: Data(arguments.jsonString.utf8))) ?? .null
-            for step in CuaToolNames.calls(tool, sent) {
+            for step in DriverToolNames.calls(tool, sent) {
                 let a = step.arguments
                 switch step.tool {
                 case "type_text", "set_value":
@@ -130,7 +130,7 @@ final class TrustLedger: Sendable {
                 case "press_key", "hotkey", "invoke_menu":
                     run = Typed()
                     let action = step.tool == "invoke_menu" ? "menu" : step.tool
-                    let chord = step.tool == "invoke_menu" ? (a["path"]?.array?.compactMap(\.string) ?? []).joined(separator: " > ") : CuaToolNames.chord(step.tool, a)
+                    let chord = step.tool == "invoke_menu" ? (a["path"]?.array?.compactMap(\.string) ?? []).joined(separator: " > ") : DriverToolNames.chord(step.tool, a)
                     if Self.pastes(action, chord) { items += Self.typed(pasted) + copiedFromScreen() }
                     else if Self.copies(action, chord) { state.withLock { $0.copied = true } }
                 default: run = Typed()
@@ -172,7 +172,7 @@ final class TrustLedger: Sendable {
             return item.key.hasPrefix("d:") && item.key.dropFirst(2).split(separator: ".").first.map { words.contains(String($0)) } == true
         }
         if let bad = items.first(where: { !trusted.contains($0.key) && !sent.contains($0.key) && !named($0) }) {
-            if CuaToolNames.all.contains(tool) { state.withLock { $0.staged = Typed() } }
+            if DriverToolNames.all.contains(tool) { state.withLock { $0.staged = Typed() } }
             return "Blocked: \(bad.shown) is not from your request or a contact lookup, \(reason)"
         }
         if let bad = paths.first(where: { Self.holds($0, trusted) == false }) { return "Blocked: the file \(bad) is not from your request or a file lookup, \(reason)" }

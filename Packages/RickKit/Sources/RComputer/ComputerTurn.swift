@@ -20,14 +20,14 @@ public final class ComputerTurn {
     private let session: String
     private let awake = DisplayAwake()
     private let ownership = ComputerOwnership()
-    private let gate: CuaTurnGate
+    private let gate: DriverTurnGate
     private var worker: DesktopWorkerSession?
     private var ended = false
-    private lazy var driverTools: [CuaTool] = cuaTools(named: CuaToolNames.all)
+    private lazy var driverTools: [DriverTool] = driverTools(named: DriverToolNames.all)
 
-    private func cuaTools(named names: Set<String>) -> [CuaTool] {
+    private func driverTools(named names: Set<String>) -> [DriverTool] {
         let hooks = gate.hooks
-        do { return try CuaToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after) }
+        do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after) }
         catch {
             RickLog.fault("The computer driver's tools could not be built: \(error.localizedDescription)")
             return []
@@ -44,7 +44,7 @@ public final class ComputerTurn {
             return { ownership.release(id) }
         }, parentTaskID: parentTaskID, role: .mac) { [weak self] meter in
             guard let self else { throw CancellationError() }
-            var tools: [any Tool] = cuaTools(named: CuaToolNames.all).map { WorkerTool(base: $0, budget: meter) }
+            var tools: [any Tool] = driverTools(named: DriverToolNames.all).map { WorkerTool(base: $0, budget: meter) }
             if let skillLibrary, !skills.isEmpty {
                 // Instruction reads only: workers never connect skill MCP servers or gain
                 // shell execution through a workflow. Calls share the worker ceiling.
@@ -72,7 +72,7 @@ public final class ComputerTurn {
                                  controlOn: { approver.appControl }, sensitiveIDs: { approver.sensitiveApps })
         consent.claims = .shared
         self.consent = consent
-        gate = CuaTurnGate(consent: consent, budget: budget, audit: { [parentTaskID] action, summary, risk in
+        gate = DriverTurnGate(consent: consent, budget: budget, audit: { [parentTaskID] action, summary, risk in
             let authorization = try await approver.note(ApprovalRequest(tool: "computer", action: action, summary: summary, risk: risk, taskID: parentTaskID, caller: caller))
             return { result in await approver.finish(authorization, error: nil, undo: nil, result: result) }
         }, status: status, awake: awake, readOnly: readOnly, taskID: parentTaskID, controlOn: { approver.appControl })
@@ -92,7 +92,7 @@ public final class ComputerTurn {
             }
         }
         let byName = Dictionary(uniqueKeysWithValues: driverTools.map { ($0.name, $0) })
-        let replay = CuaReplayTool(skills: skills) { name, arguments in
+        let replay = DriverReplayTool(skills: skills) { name, arguments in
             guard let tool = byName[name] else { throw SoftFailure("The computer driver has no tool \(name).") }
             return try await tool.run(.object(arguments))
         }
@@ -164,7 +164,7 @@ public final class ComputerTurn {
         ended = true
         ComputerTrace.stopWatching()
         worker?.finish(); status.end()
-        if gate.used { Task { [session] in _ = try? await CuaDriverHost.shared.call(name: "end_session", arguments: .object(["session": .string(session)])) } }
+        if gate.used { Task { [session] in _ = try? await DriverHost.shared.call(name: "end_session", arguments: .object(["session": .string(session)])) } }
     }
 }
 

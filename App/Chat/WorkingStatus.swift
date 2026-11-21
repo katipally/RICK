@@ -132,8 +132,8 @@ struct WorkingStatus: Equatable {
         case "notify": (String(localized: "Sending a notification"), .none)
         case "act": (String(localized: "Using your Mac"), .operation)
         case "verify_state": (String(localized: "Checking the result"), .none)
-        case _ where CuaToolNames.observation.contains(name): (String(localized: "Reviewing your screen"), .none)
-        case _ where CuaToolNames.acting.contains(name): (String(localized: "Using your Mac"), .none)
+        case _ where DriverToolNames.observation.contains(name): (String(localized: "Reviewing your screen"), .none)
+        case _ where DriverToolNames.acting.contains(name): (String(localized: "Using your Mac"), .none)
         case "decide": (String(localized: "Using your Mac"), .none)
         case "observe": (String(localized: "Reviewing your screen"), .operation)
         case "browse": (String(localized: "Using Chrome"), .none)
@@ -155,7 +155,7 @@ struct WorkingStatus: Equatable {
         }
         let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let title = byAction(name, line.prefix { $0 != " " }) ?? base
-        let onMac = CuaToolNames.all.contains(name) || ["act", "observe"].contains(name)
+        let onMac = DriverToolNames.all.contains(name) || ["act", "observe"].contains(name)
         if detail == .operation { return WorkingStatus(title: operation(of: line), onMac: onMac) }
         let text = switch detail {
         case .none, .operation: ""

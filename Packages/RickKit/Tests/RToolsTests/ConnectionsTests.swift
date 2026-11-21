@@ -323,7 +323,7 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(split.direct.count + split.deferred.count == all.count && Set(split.direct.map(\.name)).isDisjoint(with: split.deferred.map(\.name)))
     #expect(ToolDeferral.split(all.reversed()).direct.map(\.name) == split.direct.map(\.name), "the order the tools were given in does not matter")
     #expect(ToolDeferral.core.count == 11 && ToolDeferral.core.last == "find")
-    #expect(Set(ToolDeferral.core).isDisjoint(with: CuaToolNames.all), "the driver's schemas do not fit the on-device window, so they are found, not listed")
+    #expect(Set(ToolDeferral.core).isDisjoint(with: DriverToolNames.all), "the driver's schemas do not fit the on-device window, so they are found, not listed")
 }
 
 @MainActor @Test func aCloudModelListsTheDailyToolsInFullInTheirOwnOrderAndTheRestStaysDeferred() {
@@ -331,7 +331,7 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     let all = tools(h) + [RickTools.plan(approver: h.approver, trace: h.trace)]
     let split = ToolDeferral.split(all, core: ToolDeferral.cloud)
     let daily = ["calendar", "reminders", "contacts", "schedule", "brief"]
-    #expect(Array(ToolDeferral.cloud.filter { !ToolDeferral.core.contains($0) && !CuaToolNames.core.contains($0) }) == daily && ToolDeferral.cloud.last == "find" && CuaToolNames.core.isSubset(of: ToolDeferral.cloud))
+    #expect(Array(ToolDeferral.cloud.filter { !ToolDeferral.core.contains($0) && !DriverToolNames.core.contains($0) }) == daily && ToolDeferral.cloud.last == "find" && DriverToolNames.core.isSubset(of: ToolDeferral.cloud))
     #expect(split.direct.map(\.name) == ToolDeferral.cloud.filter { name in all.contains { $0.name == name } })
     #expect(["calendar", "reminders", "contacts"].allSatisfy(split.direct.map(\.name).contains) && split.deferred.map(\.name).contains("mail"))
     #expect(ToolDeferral.split(all.reversed(), core: ToolDeferral.cloud).direct.map(\.name) == split.direct.map(\.name), "the order the tools were given in does not matter")

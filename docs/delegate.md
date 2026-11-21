@@ -149,7 +149,7 @@ Code: `PK/RHome/AgentProfiles.swift`, `PK/RChat/WorkerRole.swift`, `PK/REngine/E
 
 - **Pause points.** `TurnLoop` before each tool call, for the task and for its desktop worker (same task local). A call in flight finishes first. The banner says "Pausing after this step" until the task parks, then "You have control".
 - **Only delegated tasks.** `Engine.launch` calls `TaskControl.begin`, `finished` calls `end`. A chat turn has no hold, so its behavior is unchanged.
-- **Live view.** `CuaTurnGate` notes the window each driver call names. `TaskLiveView` captures it with `WindowCapture` every 2 seconds while the detail is open; apps on the sensitive list (`SensitiveAppList`, with the user's `sensitive_apps`) and the sign-in screen are refused by the capture itself.
+- **Live view.** `DriverTurnGate` notes the window each driver call names. `TaskLiveView` captures it with `WindowCapture` every 2 seconds while the detail is open; apps on the sensitive list (`SensitiveAppList`, with the user's `sensitive_apps`) and the sign-in screen are refused by the capture itself.
 - Stop, Stop Everything and quit cancel a parked task; the wait ends with cancellation.
 
 ## Sentinel

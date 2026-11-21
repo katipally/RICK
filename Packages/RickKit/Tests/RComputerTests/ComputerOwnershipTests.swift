@@ -116,7 +116,7 @@ private actor Entered {
 @Test @MainActor func workerCallsCannotOverlapAndReleaseTheirSlotOnStop() async throws {
     let budget = WorkerToolBudget(limit: 12)
     let entered = Entered()
-    let tools = try CuaToolCatalog.bundled.tools(named: ["get_window_state", "list_apps"], session: "s", gate: { _, _ in await entered.set(); try await Task.sleep(for: .seconds(60)); return .null })
+    let tools = try DriverToolCatalog.bundled.tools(named: ["get_window_state", "list_apps"], session: "s", gate: { _, _ in await entered.set(); try await Task.sleep(for: .seconds(60)); return .null })
     let state = WorkerTool(base: try #require(tools.first { $0.name == "get_window_state" }), budget: budget)
     let apps = WorkerTool(base: try #require(tools.first { $0.name == "list_apps" }), budget: budget)
     let first = Task { try await state.call(arguments: GeneratedContent(json: "{}")) }

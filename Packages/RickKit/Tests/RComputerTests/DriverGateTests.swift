@@ -14,7 +14,7 @@ import RTestSupport
     private(set) var rows: [(action: String, summary: String, risk: Risk)] = []
     private(set) var closed: [String] = []
     var verbs: [String] { rows.map(\.action) }
-    var audit: CuaTurnGate.Audit {
+    var audit: DriverTurnGate.Audit {
         { [self] action, summary, risk in
             rows.append((action, summary, risk))
             return { [self] result in closed.append(result) }
@@ -31,7 +31,7 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
 @MainActor private struct Rig {
     let cards = Cards()
     let log = AuditLog()
-    let gate: CuaTurnGate
+    let gate: DriverTurnGate
     let budget: ComputerBudget
 
     init(mode: ApprovalMode = .auto, controlOn: Bool = true, readOnly: Bool = false, calls: Int = ComputerBudget.callLimit) throws {
@@ -41,7 +41,7 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
         let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true),
                                  approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true), controlOn: { controlOn })
         budget = ComputerBudget(calls: calls)
-        gate = CuaTurnGate(consent: consent, budget: budget, audit: log.audit, status: ComputerUseStatus(), awake: DisplayAwake(), readOnly: readOnly, taskID: nil, controlOn: { controlOn },
+        gate = DriverTurnGate(consent: consent, budget: budget, audit: log.audit, status: ComputerUseStatus(), awake: DisplayAwake(), readOnly: readOnly, taskID: nil, controlOn: { controlOn },
                            running: { apps[$0] }, panes: { _ in [] })
     }
 
@@ -49,7 +49,7 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
 }
 
 @MainActor
-struct CuaGateTests {
+struct DriverGateTests {
     // MARK: Sensitive apps
 
     @Test func aSensitiveAppAsksEvenOnAutoAndAnOrdinaryOneDoesNot() async throws {
@@ -64,7 +64,7 @@ struct CuaGateTests {
         let rig = try Rig()
         let snapshot = try json(#"{"structuredContent":{"snapshot_id":"s1","pid":1,"elements":[{"element_token":"s1:7","role":"AXSecureTextField","label":"Password"}]}}"#)
         await rig.gate.after("get_window_state", try json(#"{"pid":1}"#), snapshot)
-        await #expect(throws: CuaRefusal.self) { try await rig.call("type_text", #"{"element_token":"s1:7","text":"hunter2"}"#) }
+        await #expect(throws: DriverRefusal.self) { try await rig.call("type_text", #"{"element_token":"s1:7","text":"hunter2"}"#) }
     }
 
     // MARK: Control switch
@@ -93,7 +93,7 @@ struct CuaGateTests {
                                   ("press_key", #"{"pid":1,"key":"a"}"#), ("invoke_menu", #"{"pid":1,"path":["File","Save"]}"#), ("drag", #"{"pid":1,"x":1,"y":1,"to_x":2,"to_y":2}"#),
                                   ("launch_app", #"{"name":"Mail","additional_arguments":["--x"]}"#),
                                   ("run_steps", #"{"pid":1,"steps":[{"tool":"scroll","args":{"direction":"down"}},{"tool":"type_text","args":{"text":"a"}}]}"#)] {
-            await #expect(throws: CuaRefusal.self, "\(tool) \(arguments)") { try await rig.call(tool, arguments) }
+            await #expect(throws: DriverRefusal.self, "\(tool) \(arguments)") { try await rig.call(tool, arguments) }
         }
         try await rig.call("get_window_state", #"{"pid":1,"window_id":3}"#)
         try await rig.call("list_windows", "{}")
@@ -106,7 +106,7 @@ struct CuaGateTests {
 
     @Test func theReadOnlyRefusalDispatchesNothingAndSpendsNothing() async throws {
         let rig = try Rig(readOnly: true, calls: 1)
-        await #expect(throws: CuaRefusal.self) { try await rig.call("click", #"{"pid":1,"x":1,"y":1}"#) }
+        await #expect(throws: DriverRefusal.self) { try await rig.call("click", #"{"pid":1,"x":1,"y":1}"#) }
         #expect(rig.log.rows.isEmpty)
         try await rig.call("scroll", #"{"pid":1,"direction":"down"}"#)
         #expect(rig.log.verbs == ["scroll"])
@@ -200,7 +200,7 @@ struct CuaGateTests {
     // MARK: Blind calls
 
     private func code(_ rig: Rig, _ tool: String, _ arguments: String) async -> String? {
-        do { try await rig.call(tool, arguments); return nil } catch let refusal as CuaRefusal { return refusal.code } catch { return "other" }
+        do { try await rig.call(tool, arguments); return nil } catch let refusal as DriverRefusal { return refusal.code } catch { return "other" }
     }
 
     @Test func aKeystrokeWithNoAppOrToRickItselfIsRefusedBeforeItCanReachTheFrontmostApp() async throws {
@@ -252,11 +252,12 @@ struct CuaGateTests {
     @Test func aMalformedBatchIsRefusedWithEveryFaultAndTheRightShapeAndSpendsNothing() async throws {
         let rig = try Rig(calls: 3)
         let bad = #"{"steps":[{"tool":"invoke_menu","args":{"path":["File"]}},{"tool":"type_text","args":{"text":"a","bogus":1}},{"tool":"click","args":{"x":1,"y":1},"delivery_mode":"foreground"},{"tool":"click","args":{"x":1,"y":1},"expect":[]}],"observe":{}}"#
-        do { try await rig.call("run_steps", bad); Issue.record("not refused") } catch let refusal as CuaRefusal {
+        do { try await rig.call("run_steps", bad); Issue.record("not refused") } catch let refusal as DriverRefusal {
             #expect(refusal.code == "invalid_batch")
-            for part in ["invoke_menu", "bogus", "delivery_mode", "never []", "observe has no window", CuaBatchCheck.example] { #expect(refusal.message.contains(part), "\(part)") }
+            for part in ["invoke_menu", "bogus", "delivery_mode", "never []", "observe has no window", DriverBatchCheck.example] { #expect(refusal.message.contains(part), "\(part)") }
         }
-        #expect(await code(rig, "run_steps", CuaBatchCheck.example) == nil && rig.log.verbs == ["click", "type", "observe"])
+        let example = DriverBatchCheck.example.replacingOccurrences(of: #""pid":123"#, with: #""pid":1"#)
+        #expect(await code(rig, "run_steps", example) == nil && rig.log.verbs == ["click", "type", "observe"])
         #expect(await code(rig, "run_steps", #"{"pid":1,"window_id":2,"steps":[{"wait_for":{"text":"Done"}},{"type_text":{"text":"a"}}],"observe":{}}"#) != "invalid_batch")
     }
 }

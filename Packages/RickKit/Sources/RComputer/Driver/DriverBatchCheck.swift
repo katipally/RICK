@@ -1,7 +1,7 @@
 import RChat
 
 /// What `run_steps` accepts, taken from the driver's own schemas, checked before the call is sent: the driver stops at the first fault it finds, this names every fault and the right shape in one refusal.
-enum CuaBatchCheck {
+enum DriverBatchCheck {
     static let example = #"{"pid":123,"window_id":45,"steps":[{"tool":"click","args":{"element_token":"s0000002a:11"}},{"tool":"type_text","args":{"text":"hi"}}],"observe":{}}"#
 
     private static let batchable: Set = ["click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor"]
@@ -14,13 +14,13 @@ enum CuaBatchCheck {
     private static let windowKeys: Set = ["pid", "window_id", "app", "window", "element_token"]
     private static let maxSteps = 64
     private static let maxChecks = 4
-    private static let properties: [String: Set<String>] = Dictionary(uniqueKeysWithValues: CuaToolCatalog.bundled.entries.map { ($0.name, Set($0.schema["properties"]?.object?.keys.filter { $0 != "session" } ?? [])) })
+    private static let properties: [String: Set<String>] = Dictionary(uniqueKeysWithValues: DriverToolCatalog.bundled.entries.map { ($0.name, Set($0.schema["properties"]?.object?.keys.filter { $0 != "session" } ?? [])) })
 
     /// The refusal for a malformed `run_steps` call, or nil when its shape is one the driver takes. O(size of the call).
-    static func refusal(_ arguments: JSONValue) -> CuaRefusal? {
+    static func refusal(_ arguments: JSONValue) -> DriverRefusal? {
         let found = problems(of: arguments)
         guard !found.isEmpty else { return nil }
-        return CuaRefusal(code: "invalid_batch", message: "Nothing ran: this run_steps call is malformed.\n" + found.map { "- " + $0 }.joined(separator: "\n")
+        return DriverRefusal(code: "invalid_batch", message: "Nothing ran: this run_steps call is malformed.\n" + found.map { "- " + $0 }.joined(separator: "\n")
                           + "\nShape: \(example)\nA step is {tool, args} with only that tool's own arguments in args. A failed step stops the batch, so read the window before going on.")
     }
 

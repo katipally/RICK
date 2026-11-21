@@ -101,7 +101,7 @@ public final class PlanState: Sendable {
     /// Routes to try for one step before it counts as exhausted: an API or app CLI, an accessibility action, pixels.
     public static let routesPerStep = 3
     /// The tools whose acting calls change what an app shows.
-    static let appTools = CuaToolNames.acting.union(["app", "automation"])
+    static let appTools = DriverToolNames.acting.union(["app", "automation"])
     public static let routeOrder = "an API or app CLI first, then an accessibility action, then pixels"
 
     /// One read of a finished step's `done_when` check, taken when the turn claims to be done. `met` is nil when the check could not be read, which proves nothing.

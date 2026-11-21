@@ -3,7 +3,7 @@ import RChat
 
 /// What the latest `get_window_state` of each window said about where things are, kept from the driver's own results so a token or a screenshot pixel becomes a screen point without a read of its own,
 /// which would replace the tokens the model holds. Frames come only from reads with `tree_format` "elements" or "both". Screen points, origin top left of the main display.
-struct CuaFrames {
+struct DriverFrames {
     private struct Window {
         var snapshot = ""
         var frames: [String: CGRect] = [:]
