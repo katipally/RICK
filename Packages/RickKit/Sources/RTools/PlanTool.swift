@@ -8,7 +8,7 @@ public struct PlanChecks: Sendable {
     public enum Reading: Sendable, Equatable { case met(String), unmet(String), unknown(String) }
 
     var paths = FilePaths(home: FileManager.default.homeDirectoryForCurrentUser)
-    /// Reads one control through the computer tool's verify path; `app`, label and expected text in, nil when the app cannot answer.
+    /// Reads one control from the app's accessibility tree, outside the driver tools; `app`, label and expected text in, nil when the app cannot answer.
     var element: (@Sendable (_ app: String, _ label: String, _ text: String) async -> (met: Bool?, evidence: String))?
     /// The name of the running app whose bundle ID or name is `app`. Background control never raises an app, so being in front is not a fact to check.
     var running: @Sendable (_ app: String) -> String? = { app in

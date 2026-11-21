@@ -113,7 +113,7 @@ struct ShellToolTests {
                    "cliclick c:100,200", "sudo /opt/homebrew/bin/cliclick m:1,1", "echo hi && xdotool click 1"]
         for command in bad {
             let result = try await h.shellTool.call(arguments: .init(command: command))
-            #expect(result.hasPrefix("effect: refused\nhint: UI clicks and keystrokes go through the computer tool") && result.hasSuffix("refused: use_computer_tool"), "\(command)")
+            #expect(result.hasPrefix("effect: refused\nhint: UI clicks and keystrokes go through the driver tools") && result.hasSuffix("refused: use_driver_tools"), "\(command)")
         }
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
@@ -129,7 +129,7 @@ struct ShellToolTests {
         defer { h.cleanUp() }
         for command in ["osascript -e 'tell application \"Notes\" to get name'", "osascript -e 'tell application id \"com.apple.Notes\" to get name'"] {
             let result = try await osascriptTool(h, granted: false).call(arguments: .init(command: command))
-            #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of ") && result.contains("computer tool on") && h.process.specs.isEmpty, "\(command)")
+            #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of ") && result.contains("driver tools on") && h.process.specs.isEmpty, "\(command)")
         }
     }
 
@@ -166,7 +166,7 @@ struct ShellToolTests {
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(status: 137, timedOut: true) }
         let result = try await osascriptTool(h, granted: true).call(arguments: .init(command: "osascript -e 'tell application \"Notes\" to get name'"))
-        #expect(result == "effect: app_unresponsive\nhint: Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use the computer tool to read its window, or tell the user.")
+        #expect(result == "effect: app_unresponsive\nhint: Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use get_window_state to read its window, or tell the user.")
     }
 
     @Test func savingClosingOrMakingADocumentThroughShellIsRefusedWithTheSaveSheetRoute() async throws {
@@ -181,7 +181,7 @@ struct ShellToolTests {
                    "open -a TextEdit ~/Desktop/a.rtf", "open -a \"TextEdit\" a.rtf"]
         for command in bad {
             let result = try await h.shellTool.call(arguments: .init(command: command))
-            #expect(result.hasPrefix("effect: refused\nhint: Use the computer tool for documents in TextEdit. To save into a folder, use the Save sheet: name field, then cmd+shift+G, type the folder path, Return, Save; then check the file exists.") && result.hasSuffix("refused: use_computer_tool"), "\(command)")
+            #expect(result.hasPrefix("effect: refused\nhint: Use the driver tools for documents in TextEdit. To save into a folder, use the Save sheet: name field, then cmd+shift+G, type the folder path, Return, Save; then check the file exists.") && result.hasSuffix("refused: use_driver_tools"), "\(command)")
         }
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
@@ -209,7 +209,7 @@ struct ShellToolTests {
         defer { h.cleanUp() }
         for command in ["osascript -l JavaScript -e 'Application(\"Notes\").name()'", "osascript -e 'tell application appName to get name'"] {
             let result = try await osascriptTool(h, granted: true).call(arguments: .init(command: command))
-            #expect(result.hasPrefix("effect: refused\nhint: osascript here does not name an app Rick can check") && result.contains("automation tool") && result.contains("computer tool") && h.process.specs.isEmpty, "\(command)")
+            #expect(result.hasPrefix("effect: refused\nhint: osascript here does not name an app Rick can check") && result.contains("automation tool") && result.contains("driver tools") && h.process.specs.isEmpty, "\(command)")
         }
     }
 

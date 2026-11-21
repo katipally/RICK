@@ -3,7 +3,7 @@ app: System Settings
 bundle: com.apple.systempreferences
 words: settings, preferences, wifi, bluetooth, privacy, permission, permissions
 ---
-Routes, in order: the system tool for volume, brightness, dark mode, Do Not Disturb (it beats opening Settings), then the apps tool openURL with an x-apple.systempreferences: URL to land on the pane, then computer to read and set controls there. Scripting System Settings is not worth it.
+Routes, in order: the system tool for volume, brightness, dark mode, Do Not Disturb (it beats opening Settings), then the apps tool openURL with an x-apple.systempreferences: URL to land on the pane, then the driver tools to read and set controls there. Scripting System Settings is not worth it.
 Pane URLs (x-apple.systempreferences:<id>), ids read from this Mac's settings extensions:
 - Wi-Fi com.apple.wifi-settings-extension
 - Bluetooth com.apple.BluetoothSettings

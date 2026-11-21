@@ -8,12 +8,13 @@ import RMCP
 /// Which tools every turn sends in full and which wait behind a search (`find`, or the provider's own). The split reads only the names, never the window or the message, so every turn of every conversation lists the same bytes and the prompt cache holds.
 public enum ToolDeferral {
     /// The always-loaded set, in the order it is listed. A tool the turn does not have (no model, no task) is simply absent.
-    public static let core = CuaToolNames.core.sorted() + ["app", "ask_user", "files", "shell", "web", "browse", "memory", "task", UpdatePlanArguments.toolName, "read_skill", "find"]
+    /// The driver's tools are not in it: their schemas are about 11,000 tokens for the core ones, more than the on-device window can carry, so there they are found, not listed. A cloud model lists them in `cloud`.
+    public static let core = ["app", "ask_user", "files", "shell", "web", "browse", "memory", "task", UpdatePlanArguments.toolName, "read_skill", "find"]
 
-    /// What a cloud model lists in full: `core` plus the tools that answer the daily asks in one call, ahead of `task`. Behind a search the model never looked for them and drove Calendar and Reminders by hand.
+    /// What a cloud model lists in full: the driver's core tools, `core` and the tools that answer the daily asks in one call, ahead of `task`. Behind a search the model never looked for them and drove Calendar and Reminders by hand.
     /// Their schemas add roughly 1,400 tokens (estimated from the schema text, not measured), under 4% of the 32,000 window every model with tools has; any other model keeps `core`.
     public static let cloud: [String] = {
-        var list = core
+        var list = CuaToolNames.core.sorted() + core
         list.insert(contentsOf: ["calendar", "reminders", "contacts", "schedule", "brief"], at: list.firstIndex(of: "task")!)
         return list
     }()

@@ -170,7 +170,7 @@ struct SystemToolTests {
         let h = Harness(journal: true)
         defer { h.cleanUp() }
         let result = try await tool(h, granted: false).call(arguments: .init(action: .toggle_dark_mode))
-        #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of System Events is off") && result.contains("computer tool on System Settings, Appearance"))
+        #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of System Events is off") && result.contains("driver tools on System Settings, Appearance"))
         #expect(h.process.specs.isEmpty)
     }
 

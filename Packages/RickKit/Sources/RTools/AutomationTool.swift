@@ -123,7 +123,7 @@ public struct AutomationTool: Tool, ReadOnlyCall {
 
 /// UI driving through a script or a shell: it moves the user's real pointer and keyboard, which only the driver tools may do.
 enum UIDriving {
-    static let marker = "refused: use_computer_tool"
+    static let marker = "refused: use_driver_tools"
     static let hint = "UI clicks and keystrokes go through the driver tools. Use invoke_menu, click, type_text or press_key in run_steps instead."
 
     /// System Events with a UI verb, in AppleScript or JXA. `lowercased` text.

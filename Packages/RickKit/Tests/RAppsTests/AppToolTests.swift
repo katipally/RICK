@@ -154,7 +154,7 @@ private func opts(_ pairs: (String, String)...) -> [AppToolOption] { pairs.map {
         let rig = ToolRig(); defer { rig.cleanUp() }
         try await rig.install([command(name: "set", risk: .write, .urlScheme(template: "fakeapp:///s"))])
         let result = try await call(rig.tool(vet: { _, _ in throw AppsError.automationNotGranted("Fake App") }), .run, app: "fake-app", command: "set")
-        #expect(result.hasPrefix("effect: automation_not_granted\nhint: ") && result.contains("computer tool on Fake App"))
+        #expect(result.hasPrefix("effect: automation_not_granted\nhint: ") && result.contains("driver tools on Fake App"))
         #expect(rig.calls.gates.isEmpty && rig.calls.runs.isEmpty && rig.presenter.asked.isEmpty && rig.audit.rows.isEmpty)
     }
 
@@ -226,7 +226,7 @@ private func opts(_ pairs: (String, String)...) -> [AppToolOption] { pairs.map {
         let failed = try await call(rig.tool(result: AppCommandResult(output: "boom", truncated: false, route: .cli, exitStatus: 2)), .run, app: "fake-app", command: "get")
         #expect(failed.hasPrefix("effect: failed\nhint: get exited with status 2.") && failed.hasSuffix("boom"))
         let off = try await call(rig.tool(error: .automationNotGranted("Fake App")), .run, app: "fake-app", command: "get")
-        #expect(off.hasPrefix("effect: automation_not_granted\nhint: Per-app control of Fake App is off") && off.contains("computer tool on Fake App") && off.contains("Speed up apps"))
+        #expect(off.hasPrefix("effect: automation_not_granted\nhint: Per-app control of Fake App is off") && off.contains("driver tools on Fake App") && off.contains("Speed up apps"))
         let broken = try await call(rig.tool(error: .failed("Fake App failed: x")), .run, app: "fake-app", command: "get")
         #expect(broken.hasPrefix("effect: failed") && broken.contains("Fake App failed: x"))
     }

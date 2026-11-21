@@ -45,7 +45,7 @@ struct AppPlaybooksTests {
         }
         #expect(long.note(goal: "mail", front: "", characters: 2_400).hasPrefix(AppPlaybooks.header))
         #expect(AppPlaybooks.header.contains("is loaded with find") && AppPlaybooks.header.contains("automation_not_granted"))
-        #expect(AppPlaybooks.header.contains("otherwise drive the app with computer") && !AppPlaybooks.header.contains("first route that fits"))
+        #expect(AppPlaybooks.header.contains("otherwise drive the app with the driver tools") && !AppPlaybooks.header.contains("first route that fits"))
     }
 
     @Test func aMalformedFileIsSkipped() {
@@ -63,17 +63,17 @@ struct AppPlaybooksTests {
             #expect(file.lastPathComponent == parsed.bundleID + ".md")
             #expect(parsed.text.split { $0.isWhitespace }.count <= 350, "\(file.lastPathComponent)")
             #expect(!source.contains("\u{2014}") && !source.contains("\u{2013}"), "\(file.lastPathComponent)")
-            #expect(parsed.text.contains("computer"), "\(file.lastPathComponent)")
+            #expect(parsed.text.contains("driver tools"), "\(file.lastPathComponent)")
         }
     }
 
     @Test func browsersAndWorkAppsTeachComputerFirstWithRealShortcuts() {
         let books = AppPlaybooks.bundled
-        for (front, keys) in [("Brave Browser", ["Cmd-L", "Cmd-T", "Cmd-W", "Cmd-Option-Right", "perceive"]), ("Microsoft Edge", ["Cmd-L"]), ("Arc", ["Cmd-T"]), ("Google Chrome", ["Cmd-L", "Cmd-Option-Right"]),
+        for (front, keys) in [("Brave Browser", ["Cmd-L", "Cmd-T", "Cmd-W", "Cmd-Option-Right", "screenshot"]), ("Microsoft Edge", ["Cmd-L"]), ("Arc", ["Cmd-T"]), ("Google Chrome", ["Cmd-L", "Cmd-Option-Right"]),
                               ("Slack", ["Cmd-K", "contenteditable", "explicit user intent"]), ("Notion", ["Cmd-K", "contenteditable"]),
                               ("Microsoft Excel", ["Name Box", "Ctrl-G", "formula bar"]), ("Microsoft Word", ["Cmd-N", "Cmd-B", "Cmd-A"])] {
             let text = books.matching(goal: "", front: front).first?.text ?? ""
-            #expect(text.hasPrefix("Route: computer"), "\(front)")
+            #expect(text.hasPrefix("Route: the driver tools"), "\(front)")
             for key in keys { #expect(text.contains(key), "\(front) \(key)") }
         }
     }
@@ -107,7 +107,7 @@ struct AppPlaybooksTests {
     @Test func everyBrowserPlaybookChecksWindowsBeforeOpeningOneAndCleansUpItsExtras() {
         for front in ["Safari", "Brave Browser", "Google Chrome", "Microsoft Edge", "Arc"] {
             let text = AppPlaybooks.bundled.matching(goal: "", front: front).first?.text ?? ""
-            #expect(text.contains("check what windows exist; launch with urls already opens one. Close any extra window or tab you created before finishing, and report side effects."), "\(front)")
+            #expect(text.contains("check list_windows; launch with urls already opens one. Close any extra window or tab you created before finishing, and report side effects."), "\(front)")
         }
     }
 

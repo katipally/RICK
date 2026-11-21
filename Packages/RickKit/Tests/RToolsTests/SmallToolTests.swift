@@ -94,7 +94,7 @@ struct SmallToolTests {
     @Test func appsPointsAnAppToBeOperatedAtTheComputerTool() {
         let h = Harness()
         defer { h.cleanUp() }
-        #expect(appsTool(h).description.contains("Inside an app: computer"))
+        #expect(appsTool(h).description.contains("Inside an app: the driver tools"))
     }
 
     @Test func appsListsWithoutAsking() async throws {
@@ -298,8 +298,8 @@ struct SmallToolTests {
         let script = AppleScript(process: h.process, granted: { _ in false })
         let mail = try await MailTool(gate: h.gate, script: script).call(arguments: .init(action: .inbox))
         let messages = try await MessagesTool(gate: h.gate, script: script).call(arguments: .init(to: "sam@icloud.com", text: "Hi"))
-        #expect(mail.hasPrefix("effect: automation_not_granted\nhint: Per-app control of Mail is off") && mail.contains("computer tool on Mail"))
-        #expect(messages.hasPrefix("effect: automation_not_granted\nhint: Per-app control of Messages is off") && messages.contains("computer tool on Messages"))
+        #expect(mail.hasPrefix("effect: automation_not_granted\nhint: Per-app control of Mail is off") && mail.contains("driver tools on Mail"))
+        #expect(messages.hasPrefix("effect: automation_not_granted\nhint: Per-app control of Messages is off") && messages.contains("driver tools on Messages"))
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
 
@@ -371,7 +371,7 @@ struct SmallToolTests {
     private func driven(_ h: Harness, step: String = "Turn Dark on in Settings") async throws -> UpdatePlanTool {
         let tool = UpdatePlanTool(gate: h.gate)
         _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: step, status: .in_progress)]))
-        tool.plan.record(.init(tool: "computer", arguments: #"{"action":"click","label":"Dark"}"#, app: "com.apple.systempreferences"))
+        tool.plan.record(.init(tool: "click", arguments: #"{"element_token":"e12"}"#, app: "com.apple.systempreferences"))
         return tool
     }
 
@@ -486,7 +486,7 @@ struct SmallToolTests {
         tool.checks.running = { _ in "Notes" }
         let done = UpdatePlanArguments(plan: [PlanStep(step: "Write the note", status: .completed, done_when: PlanCheck(kind: .frontmost, app: "Notes", target: "", expected: ""))])
         _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Write the note", status: .in_progress)]))
-        tool.plan.record(.init(tool: "computer", arguments: #"{"action":"type"}"#, app: "com.apple.Notes"))
+        tool.plan.record(.init(tool: "type_text", arguments: #"{"text":"hello"}"#, app: "com.apple.Notes"))
         let first = try await tool.call(arguments: done)
         #expect(first.contains("[>] Write the note") && first.contains("frontmost"))
         let second = try await tool.call(arguments: done)
@@ -499,9 +499,9 @@ struct SmallToolTests {
         let tool = UpdatePlanTool(gate: h.gate)
         let check = PlanCheck(kind: .file, app: "", target: h.root.appending(path: "x.txt").path, expected: "")
         _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Save report", status: .in_progress, done_when: check)]))
-        _ = tool.plan.failure(route: "computer.click", reads: false, evidence: "no effect")
+        _ = tool.plan.failure(route: "click", reads: false, evidence: "no effect")
         _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Save the report as x.txt", status: .in_progress)]))
-        #expect(tool.plan.items.first?.check == check && tool.plan.items.first?.failedRoutes == ["computer.click"])
+        #expect(tool.plan.items.first?.check == check && tool.plan.items.first?.failedRoutes == ["click"])
         let refused = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Save the report again", status: .completed)]))
         #expect(refused.contains("its check failed"))
     }

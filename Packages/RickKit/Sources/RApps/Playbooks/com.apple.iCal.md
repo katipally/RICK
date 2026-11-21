@@ -3,7 +3,7 @@ app: Calendar
 bundle: com.apple.iCal
 words: calendar, calendars, event, events, invite, invitee, recurring, alarm
 ---
-Routes, in order: the calendar tool (list, search, create, update, delete events, with calendar, location, notes, allDay), then the automation tool on com.apple.iCal for what the tool lacks, then computer. Use calendar first for anything it covers; reminders is a separate tool.
+Routes, in order: the calendar tool (list, search, create, update, delete events, with calendar, location, notes, allDay), then the automation tool on com.apple.iCal for what the tool lacks, then the driver tools. Use calendar first for anything it covers; reminders is a separate tool.
 The tool does not cover these, so use a script:
 - Repeat an event: `set recurrence of ev to "FREQ=WEEKLY;COUNT=4"` (an iCalendar RRULE text; read it back to check). Find ev by the id from calendar list: `first event of calendar "X" whose uid is "..."`.
 - Reminder alarm before an event: `make new display alarm at end of display alarms of ev with properties {trigger interval:-15}` (minutes, negative is before).
@@ -20,4 +20,4 @@ Pitfalls:
 - Invitees receive real invitations when the event is saved; confirm the list with the user first.
 - A calendar with `writable` false cannot take events; pick another.
 - Scripts that loop every event are slow; always filter with whose.
-- automation_not_granted: use computer, never ask the user to grant it.
+- automation_not_granted: use the driver tools, never ask for the grant.

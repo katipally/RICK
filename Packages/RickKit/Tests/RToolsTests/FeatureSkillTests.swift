@@ -41,7 +41,7 @@ struct FeatureSkillTests {
         #expect(general.map(\.name) == ["using-the-computer", "choosing-the-right-tool", "multi-step-goals"])
         for skill in general {
             let words = skill.instructions.split(whereSeparator: \.isWhitespace).count
-            #expect((150...700).contains(words), "\(skill.name) has \(words) words")
+            #expect((150...800).contains(words), "\(skill.name) has \(words) words")
             #expect(skill.description.hasPrefix("Use when") && skill.description.count <= 90, "\(skill.name) description")
             #expect(skill.instructions.contains("Do not"), "\(skill.name) has no Do not line")
             #expect(skill.instructions(maxTokens: 2_000) == skill.instructions, "\(skill.name) would be cut")
@@ -51,7 +51,7 @@ struct FeatureSkillTests {
 
     @Test func theComputerSkillTeachesBatchingBulkTypingAndTheVerdicts() {
         let text = DesktopWorkflows.usingTheComputer.instructions
-        for line in ["get_window_state", "element_token", "steps (up to 20", "one type call", "window action", "end_element_token", "unverifiable", "suspected_noop", "never resend", "perceive"] { #expect(text.contains(line), "\(line)") }
+        for line in ["get_window_state", "element_token", "run_steps with observe", "one type_text call", "set_window_frame", "invoke_menu", "unverifiable", "suspected_noop", "never resend", "verify_state"] { #expect(text.contains(line), "\(line)") }
     }
 
     @Test func theSkillsAskForAReadBackBeforeAReportAndASubSecondTiebreakForNewest() {
@@ -64,7 +64,7 @@ struct FeatureSkillTests {
 
     @Test func theRoutingSkillNamesEachDirectToolAndTheFallbacks() {
         let text = FeatureSkills.all.first { $0.name == "choosing-the-right-tool" }?.instructions ?? ""
-        for name in ["brief", "calendar", "reminders", "schedule", "contacts", "mail", "messages", "files", "web", "browse", "computer", "automation_not_granted", "find"] { #expect(text.contains(name), "\(name)") }
+        for name in ["brief", "calendar", "reminders", "schedule", "contacts", "mail", "messages", "files", "web", "browse", "driver tools", "automation_not_granted", "find"] { #expect(text.contains(name), "\(name)") }
         let plan = FeatureSkills.all.first { $0.name == "multi-step-goals" }?.instructions ?? ""
         for name in ["update_plan", "done_when", "ask_user", "STATUS"] { #expect(plan.contains(name), "\(name)") }
     }

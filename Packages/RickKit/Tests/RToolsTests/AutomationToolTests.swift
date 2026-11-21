@@ -30,7 +30,7 @@ struct AutomationToolTests {
         defer { h.cleanUp() }
         for script in ["tell application \"System Events\" to click menu item \"Save\" of menu 1 of menu bar item \"File\" of menu bar 1", "tell application \"System Events\" to keystroke \"a\"", "tell application \"System Events\" to key code 36", "Application(\"System Events\").keystroke(\"a\")", "click button 1"] {
             let result = try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Word", script: script))
-            #expect(result.hasPrefix("effect: refused\nhint: UI clicks and keystrokes go through the computer tool") && result.hasSuffix("refused: use_computer_tool"), "\(script)")
+            #expect(result.hasPrefix("effect: refused\nhint: UI clicks and keystrokes go through the driver tools") && result.hasSuffix("refused: use_driver_tools"), "\(script)")
         }
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
         #expect(!UIDriving.scripting("tell application \"excel\" to get name"))
@@ -117,7 +117,7 @@ struct AutomationToolTests {
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(status: 1, output: "execution error: Not authorized to send Apple events to Notes. (-1743)") }
         let result = try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "get name"))
-        #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of com.apple.Notes is off") && result.contains("computer tool on com.apple.Notes"))
+        #expect(result.hasPrefix("effect: automation_not_granted\nhint: Per-app control of com.apple.Notes is off") && result.contains("driver tools on com.apple.Notes"))
     }
 
     @Test func anAppWithoutAGrantReturnsNotGrantedBeforeAnyCardOrScript() async throws {
@@ -141,8 +141,8 @@ struct AutomationToolTests {
     }
 
     @Test func theNotGrantedResultNamesTheAppAndTheNextStep() {
-        #expect(AutomationConsent.notGrantedReply("Mail") == "effect: automation_not_granted\nhint: Per-app control of Mail is off, so nothing was run. Do this with the computer tool on Mail; it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Do not ask them to mid-task.")
-        #expect(AutomationConsent.notGrantedReply("System Events", use: "System Settings").contains("computer tool on System Settings;"))
+        #expect(AutomationConsent.notGrantedReply("Mail") == "effect: automation_not_granted\nhint: Per-app control of Mail is off, so nothing was run. Do this with the driver tools on Mail; it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Do not ask them to mid-task.")
+        #expect(AutomationConsent.notGrantedReply("System Events", use: "System Settings").contains("driver tools on System Settings;"))
     }
 
     private struct Throwing: ProcessRunning {
@@ -163,7 +163,7 @@ struct AutomationToolTests {
     @Test func aScriptTheAppNeverAnswersReturnsTheTypedUnresponsiveResult() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        let message = "effect: app_unresponsive\nhint: com.apple.Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use the computer tool to read its window, or tell the user."
+        let message = "effect: app_unresponsive\nhint: com.apple.Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use get_window_state to read its window, or tell the user."
         for reply in [ProcessResult(status: 137, timedOut: true), ProcessResult(status: 1, output: "execution error: Notes got an error: AppleEvent timed out. (-1712)")] {
             h.process.reply { _ in reply }
             #expect(try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "get name")) == message)
