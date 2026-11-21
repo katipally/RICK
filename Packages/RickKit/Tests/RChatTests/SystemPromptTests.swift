@@ -22,7 +22,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     for stale in ["delivery_mode", "foreground", "Pointer is a last resort", "background input"] { #expect(!text.contains(stale), "\(stale)") }
     #expect(text.contains("Never replace or delete text or content the user did not ask to change"))
     #expect(text.contains("Never drive UI through shell, AppleScript System Events or JXA, never script an app (osascript) while it shows a sheet or dialog, and never open, create or format a document in an app with `open -a`, osascript or a hand-written file when the user asked for it in that app; use the driver's tools."))
-    #expect(text.contains("When the user names an app or asks for something to be done in an app, do it in that app. Write a file directly only when the user only needs the file; then check it renders, including accented text."))
+    #expect(text.contains("Write a file directly only when the user only needs the file; then check it renders, including accented text."))
     #expect(!text.contains("only has to open a file"))
 }
 
@@ -44,7 +44,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 
 @Test func theRoutingIsStatedOnceAndNoCardListSurvives() {
     let text = SystemPrompt.text(customInstructions: "")
-    let order = ["names an app", "exact command", "Otherwise drive the app directly", "get_window_state", "Pixels are fine", "Web research"].compactMap { text.range(of: $0)?.lowerBound }
+    let order = ["name an app", "exact command", "Otherwise drive the app directly", "get_window_state", "Pixels are fine", "Web research"].compactMap { text.range(of: $0)?.lowerBound }
     #expect(order.count == 6 && order == order.sorted())
     #expect(text.contains("Never refuse, or tell the user to do it themselves"))
     #expect(text.contains("If the app isn't running, launch it (launch_app) and continue. Don't report \"not running\" as an answer."))
@@ -64,16 +64,18 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 
 @Test func theOneCallToolsComeBeforeDrivingAnAppAndMultiPartGoalsStartWithAPlan() {
     let text = SystemPrompt.stable
-    #expect(text.contains("A dedicated tool beats driving an app, even when the user names the app."))
+    #expect(text.contains("How the user asked is part of the goal.") && text.contains("Otherwise a dedicated tool beats driving an app."))
+    #expect(!text.contains("even when the user names the app"))
+    #expect(text.contains("DONE means every part is done the way asked"))
     #expect(text.contains("calendar, reminders, brief") && text.contains("schedule") && text.contains("contacts") && text.contains("never type an email or text into its app"))
     #expect(text.contains("Never open Calendar, Reminders, Clock or Contacts by hand while its tool exists"))
-    #expect(text.contains("Tool order: a dedicated tool or app map, then browse for web page content") && text.contains("never batch across a screen change you have not seen") && text.contains("never by a Tab chain"))
+    #expect(text.contains("Tool order, when the user chose no route: a dedicated tool or app map, then browse for web page content") && text.contains("never batch across a screen change you have not seen") && text.contains("never by a Tab chain"))
     #expect(text.contains("Blockers first") && text.contains("never clicked") && text.contains("The same failure twice: change approach") && text.contains("Every route failed: report what is done and what is left") && text.contains("know the postcondition, act") && text.contains("never retype after a partial type"))
     for stale in ["Read once, then act in bulk", "one steps batch", "Tab between fields", "in the screenshot and rows", "then pixel.", "Two identical failures"] { #expect(!text.contains(stale), "\(stale)") }
-    #expect(text.contains("Multi-part goals. With two or more parts, call update_plan first") && text.contains("done_when") && text.contains("a part you skipped is named, never dropped"))
+    #expect(text.contains("Multi-part goals. With two or more parts, call update_plan first") && text.contains("done_when") && text.contains("A part you skipped is named, never dropped"))
     #expect(text.contains("ask only for what only the user can supply"))
     #expect(text.contains("Never say you cannot see the user's calendar, reminders, mail or files before the tool has failed"))
-    let order = ["A dedicated tool beats driving an app", "names an app", "Tool order:", "Pixels are fine"].compactMap { text.range(of: $0)?.lowerBound }
+    let order = ["How the user asked is part of the goal", "In an app the user named", "Tool order", "Pixels are fine"].compactMap { text.range(of: $0)?.lowerBound }
     #expect(order.count == 4 && order == order.sorted())
     #expect(!SystemPrompt.chatOnly.contains("update_plan") && !SystemPrompt.chatOnly.contains("Multi-part"))
 }

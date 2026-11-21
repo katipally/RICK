@@ -64,5 +64,5 @@ func noRestrictionWhenTheUserDidNotAskForOne(_ words: String) {
     let restriction = ToolRestriction("don't use the shell")
     #expect(!restriction.allows("shell"))
     #expect(restriction.allows("files") && restriction.allows("calendar") && restriction.allows("click"))
-    #expect(restriction.note.contains("shell") && !restriction.note.contains("files"))
+    #expect(restriction.note.contains("shell") && !restriction.note.contains("files") && !restriction.note.contains("driver"))
 }

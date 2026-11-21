@@ -8,7 +8,7 @@ public struct ToolRestriction: Sendable, Equatable {
     public var isEmpty: Bool { tools.isEmpty }
     public func allows(_ tool: String) -> Bool { !tools.contains(tool) }
 
-    /// What "UI only" closes: every way to do an app's work without its window. The dedicated tools (calendar, mail, web) stay, since they are not a route around the app the person named.
+    /// What "UI only" closes: every way to do an app's work without its window. The dedicated tools (calendar, mail, web) stay offered; the prompt's rule that how the user asked is part of the goal keeps them from standing in for an app the person named.
     private static let outsideTheUI: Set<String> = ["shell", "files", "automation", "app"]
     private static let negators: Set<String> = ["not", "no", "never", "dont", "don't", "cant", "can't", "cannot", "without", "avoid", "skip", "instead", "rather"]
     /// Words that may sit between a negator and the tool it rules out: "not the shell or file tools", "don't run any terminal commands".
@@ -30,7 +30,7 @@ public struct ToolRestriction: Sendable, Equatable {
 
     /// The one line a turn with a restriction adds to its context, so the model works within it instead of looking for another route. Empty when nothing was ruled out.
     public var note: String {
-        isEmpty ? "" : "The user ruled out these tools for this request, so they are not available: \(tools.sorted().joined(separator: ", ")). Do the work in the apps with the driver tools. If that cannot be done, say so; never reach the same result another way."
+        isEmpty ? "" : "The user ruled out these tools for this request, so they are not available: \(tools.sorted().joined(separator: ", ")). If the work cannot be done without them, say so; never reach the same result another way."
     }
 
     /// The tools named in the run of fillers and tool words that follows `start`. A bare "files" counts only inside a list that already named another tool, so "don't use my files for training" rules nothing out. O(run length).
