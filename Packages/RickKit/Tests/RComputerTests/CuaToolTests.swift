@@ -10,12 +10,17 @@ private let excluded: Set<String> = [
     "check_for_update", "set_config", "start_recording", "stop_recording", "run_script",
 ]
 
+/// The snapshot keeps these, which the host calls itself, so the model is never offered them.
+private let hostOwned: Set<String> = [
+    "start_session", "end_session", "list_sessions", "get_session", "get_agent_cursor_state", "set_agent_cursor_enabled", "set_agent_cursor_motion", "set_agent_cursor_theme",
+]
+
 // MARK: Catalog and names
 
 @Test func theSnapshotHoldsEveryExposedToolAndNothingExcluded() {
     let catalog = CuaToolCatalog.bundled
     let names = Set(catalog.entries.map(\.name))
-    #expect(names == CuaToolNames.all)
+    #expect(names.subtracting(hostOwned) == CuaToolNames.all && CuaToolNames.all.isDisjoint(with: hostOwned))
     #expect(names.isDisjoint(with: excluded))
     #expect(!catalog.driverVersion.isEmpty && !catalog.instructions.isEmpty)
     #expect(catalog.entries.map(\.name) == catalog.entries.map(\.name).sorted(), "a stable order keeps the cached prompt prefix the same bytes")
@@ -93,36 +98,6 @@ private let excluded: Set<String> = [
 }
 
 // MARK: Through a driver
-
-private let fakeDriver = #"""
-#!/usr/bin/python3 -u
-import json, sys, time
-if sys.argv[1] == "serve":
-    open(sys.argv[sys.argv.index("--socket") + 1], "w").close()
-    time.sleep(600)
-for line in sys.stdin:
-    message = json.loads(line)
-    if "id" not in message:
-        continue
-    if message["method"] == "initialize":
-        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "instructions": "fake driver", "serverInfo": {"name": "fake", "version": "1"}}
-    else:
-        arguments = json.dumps(message["params"]["arguments"], sort_keys=True, separators=(",", ":"))
-        result = {"content": [{"type": "text", "text": message["params"]["name"] + " " + arguments}, {"type": "image", "data": "QUJD", "mimeType": "image/png"}],
-                  "structuredContent": {"effect": "confirmed"}}
-    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
-"""#
-
-private func withFakeDriver(_ body: (CuaDriverHost) async throws -> Void) async throws {
-    let path = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cua-\(UUID().uuidString)")
-    try Data(fakeDriver.utf8).write(to: path)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
-    setenv("RICK_CUA_DRIVER_PATH", path.path, 1)
-    let host = CuaDriverHost()
-    defer { unsetenv("RICK_CUA_DRIVER_PATH"); try? FileManager.default.removeItem(at: path) }
-    do { try await body(host) } catch { await host.killNow(); throw error }
-    await host.killNow()
-}
 
 @Suite(.serialized) struct CuaDriverHostTests {
     @Test func aToolCallCarriesTheOwnersSessionAndReturnsTheDriversPictures() async throws {

@@ -17,18 +17,18 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     for line in ["Act, do not describe", "never end a turn on a promise", "Never replay", "STATUS: DONE", "STATUS: COULD_NOT <reason>", "STATUS: NEEDS_USER <question>", "The host strips it", "never ask for permission in prose", "Answer first", "never name tools"] {
         #expect(text.contains(line) || text.contains(line.capitalized) || text.lowercased().contains(line.lowercased()), "\(line)")
     }
-    #expect(text.contains("Rick takes the mouse and keyboard while using computer; act directly and fast."))
+    #expect(text.contains("Act directly and fast. Never use shell or scripts to work around a refusal."))
     #expect(text.contains("never ask for permission in prose, including \"Do you want me to\" for a reversible step that serves the request."))
     for stale in ["delivery_mode", "foreground", "Pointer is a last resort", "background input"] { #expect(!text.contains(stale), "\(stale)") }
     #expect(text.contains("Never replace or delete text or content the user did not ask to change"))
-    #expect(text.contains("Never drive UI through shell, AppleScript System Events or JXA, never script an app (osascript) while it shows a sheet or dialog, and never open, create or format a document in an app with `open -a`, osascript or a hand-written file when the user asked for it in that app; use the computer tool."))
+    #expect(text.contains("Never drive UI through shell, AppleScript System Events or JXA, never script an app (osascript) while it shows a sheet or dialog, and never open, create or format a document in an app with `open -a`, osascript or a hand-written file when the user asked for it in that app; use the driver's tools."))
     #expect(text.contains("When the user names an app or asks for something to be done in an app, do it in that app. Write a file directly only when the user only needs the file; then check it renders, including accented text."))
     #expect(!text.contains("only has to open a file"))
 }
 
 @Test func thePromptTellsTheModelToDecideHarmlessDetailsStopRetryingAFrozenAppBatchWaitsAndReadPageText() {
     let text = SystemPrompt.stable
-    for line in ["When a detail is ambiguous and harmless (formatting style, wording, which of two equivalent menus), pick the closest reasonable option, do it, and say what you chose.", "Ask only for missing information, a real choice of outcome, or permission for an irreversible or outward action", "If an app stops answering, stop retrying it and tell the user.", "wait is a batch step, never a call of its own between acts you could batch", "To read or quote a web page, use web fetch, browse text or window_dom, never a screenshot; screenshots are for layout.", "With two or more parts, call update_plan first"] {
+    for line in ["When a detail is ambiguous and harmless (formatting style, wording, which of two equivalent menus), pick the closest reasonable option, do it, and say what you chose.", "Ask only for missing information, a real choice of outcome, or permission for an irreversible or outward action", "If an app stops answering, stop retrying it and tell the user.", "To read or quote a web page, use web fetch or browse text, never a screenshot; screenshots are for layout.", "act through run_steps with observe, putting every action you already know in one call", "With two or more parts, call update_plan first"] {
         #expect(text.components(separatedBy: line).count == 2, "\(line)")
     }
     #expect(!SystemPrompt.chatOnly.contains("window_dom") && !SystemPrompt.chatOnly.contains("pick the closest"))
@@ -44,10 +44,10 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 
 @Test func theRoutingIsStatedOnceAndNoCardListSurvives() {
     let text = SystemPrompt.text(customInstructions: "")
-    let order = ["names an app", "exact command", "Otherwise use computer directly", "get_window_state", "Pixels are fine", "Web research"].compactMap { text.range(of: $0)?.lowerBound }
+    let order = ["names an app", "exact command", "Otherwise drive the app directly", "get_window_state", "Pixels are fine", "Web research"].compactMap { text.range(of: $0)?.lowerBound }
     #expect(order.count == 6 && order == order.sorted())
     #expect(text.contains("Never refuse, or tell the user to do it themselves"))
-    #expect(text.contains("If the app isn't running, launch it (computer launch) and continue. Don't report \"not running\" as an answer."))
+    #expect(text.contains("If the app isn't running, launch it (launch_app) and continue. Don't report \"not running\" as an answer."))
     #expect(text.contains("Cmd-L") && text.contains("scroll to reveal") && text.contains("wait for the UI to settle"))
     for stale in ["only for canvas", "custom-drawn", "first that works"] { #expect(!text.contains(stale), "\(stale)") }
     #expect(text.components(separatedBy: "Routing").count == 2)
@@ -67,8 +67,8 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     #expect(text.contains("A dedicated tool beats driving an app, even when the user names the app."))
     #expect(text.contains("calendar, reminders, brief") && text.contains("schedule") && text.contains("contacts") && text.contains("never type an email or text into its app"))
     #expect(text.contains("Never open Calendar, Reminders, Clock or Contacts by hand while its tool exists"))
-    #expect(text.contains("Tool order: a dedicated tool or app map, then browse or window_dom") && text.contains("Batch only a predictable sequence on the screen you just read") && text.contains("never by a Tab chain"))
-    #expect(text.contains("Blockers first") && text.contains("never clicked") && text.contains("The same failure twice: change approach") && text.contains("Every route failed: report what is done and what is left") && text.contains("check it in the window the act returns") && text.contains("never retype after a partial type"))
+    #expect(text.contains("Tool order: a dedicated tool or app map, then browse for web page content") && text.contains("never batch across a screen change you have not seen") && text.contains("never by a Tab chain"))
+    #expect(text.contains("Blockers first") && text.contains("never clicked") && text.contains("The same failure twice: change approach") && text.contains("Every route failed: report what is done and what is left") && text.contains("know the postcondition, act") && text.contains("never retype after a partial type"))
     for stale in ["Read once, then act in bulk", "one steps batch", "Tab between fields", "in the screenshot and rows", "then pixel.", "Two identical failures"] { #expect(!text.contains(stale), "\(stale)") }
     #expect(text.contains("Multi-part goals. With two or more parts, call update_plan first") && text.contains("done_when") && text.contains("a part you skipped is named, never dropped"))
     #expect(text.contains("ask only for what only the user can supply"))

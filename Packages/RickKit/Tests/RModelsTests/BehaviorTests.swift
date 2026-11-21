@@ -316,11 +316,11 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat, a 200K one where the computer and board rules live in the prompt.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1ef8a36888dc"),
-    ("what's on my calendar tomorrow", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 3824c42c91e3"),
-    ("open Safari", 32_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find d8bf360d404e"),
-    ("hey", 200_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1ef8a36888dc"),
-    ("what's on my screen?", 200_000, "computer,app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find ac397eeec9fc")
+    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find d07c3f25b59e"),
+    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 7d61f33c58a6"),
+    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 8b2d45c1fc17"),
+    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find d07c3f25b59e"),
+    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1816f25caaf7")
 ]
 
 // MARK: Models
@@ -515,8 +515,7 @@ struct BehaviorTests {
         #expect(calledNames((name: "memory", arguments: save)) == ["memory", "memory.save"], "\(save)")
         #expect(calledNames((name: "task", arguments: #"{"op": "list"}"#)) == ["task", "task.list"])
         #expect(calledNames((name: "web", arguments: "query: swift options")) == ["web"])
-        #expect(calledNames((name: "computer", arguments: "ComputerAction(action: RComputer.ComputerOperation.get_window_state, app: \"\")")) == ["computer", "computer.get_window_state"])
-        #expect(calledNames((name: "computer", arguments: "ComputerAction(operation: nil, app: \"\")")) == ["computer"])
+        #expect(calledNames((name: "get_window_state", arguments: #"{"pid":1,"window_id":3}"#)) == ["get_window_state"])
         #expect(calledNames((name: "calendar", arguments: "RecordArguments(action: RTools.RecordAction.search, query: \"x\")")) == ["calendar", "calendar.search"])
     }
 
@@ -604,7 +603,7 @@ struct BehaviorTests {
             defer { assembly.computer.finish() }
             let eager = Set(assembly.tools.map(\.name))
             let named = assembly.tools.first { $0.name == "find" }?.description ?? ""
-            for tool in ["memory", "schedule", "settings", "models", "connections", "computer", "browse", "files"] {
+            for tool in ["memory", "schedule", "settings", "models", "connections", "get_window_state", "browse", "files"] {
                 #expect(eager.contains(tool) || named.contains(tool), "\(tool) is neither listed nor named at \(window)")
             }
         }

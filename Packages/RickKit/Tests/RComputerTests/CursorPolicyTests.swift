@@ -225,7 +225,7 @@ private actor Gates {
     let status = ComputerUseStatus()
     #expect(status.hint == nil && status.line(after: "Working") == "Working", "no app in use, nothing to add")
     status.start(app: "Safari")
-    #expect(status.hint == "Rick is using your mouse and keyboard. Move the mouse to stop.")
+    #expect(status.hint == "Press ⌘Esc to stop")
     status.end()
     #expect(status.app == nil && status.hint == nil)
 }
@@ -233,8 +233,8 @@ private actor Gates {
 @Test @MainActor func theStatusLineNamesTheAppOnceAndEndsWithTheHint() {
     let status = ComputerUseStatus()
     status.start(app: "Safari")
-    #expect(status.line(after: "Typing in Safari") == "Typing in Safari · Rick is using your mouse and keyboard. Move the mouse to stop.")
-    #expect(status.line(after: "Using your Mac") == "Using your Mac: Safari · Rick is using your mouse and keyboard. Move the mouse to stop.")
+    #expect(status.line(after: "Typing in Safari") == "Typing in Safari · Press ⌘Esc to stop")
+    #expect(status.line(after: "Using your Mac") == "Using your Mac: Safari · Press ⌘Esc to stop")
 }
 
 @Test @MainActor func theCursorViewIsAVectorArrowWhoseTipIsItsHotspotAndWhoseLayersFollowTheScreenScale() throws {

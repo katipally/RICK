@@ -30,7 +30,7 @@ private actor WindowDOMFixture: DesktopDriverCalling {
     func close() { closed = true }
 }
 
-@Test @MainActor func windowDOMVerificationUsesFreshReadConsumesOldRefsAndUnlocksRecovery() async throws {
+@Test(.disabled("Chunk D: window_dom and verify_window_dom are replaced by the driver's browser tools")) @MainActor func windowDOMVerificationUsesFreshReadConsumesOldRefsAndUnlocksRecovery() async throws {
     let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
     _ = try await session.execute(args("bind"))
     _ = try await session.execute(args("inspect"))

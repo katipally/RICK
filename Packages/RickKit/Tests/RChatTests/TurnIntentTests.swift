@@ -37,10 +37,10 @@ func everythingElseIsATask(_ words: String) {
     func step(_ name: String, _ status: ToolStep.Status = .done) -> NeutralMessage {
         NeutralMessage(role: .assistant, content: [.tool(ToolStep(id: name, name: name, argument: "", status: status, result: "ok"))])
     }
-    let recent: [NeutralMessage] = [.user("open Notes"), step("computer"), .user("the second one")]
+    let recent: [NeutralMessage] = [.user("open Notes"), step("click"), .user("the second one")]
     #expect(TurnIntent.classify("the second one", history: recent) == .desktop)
-    #expect(TurnIntent.classify("the second one", history: [.user("open Notes"), step("computer", .failed), .user("the second one")]) == .task)
-    let old: [NeutralMessage] = [.user("open Notes"), step("computer"), .user("a"), .assistant("x"), .user("b"), .assistant("y"), .user("the second one")]
+    #expect(TurnIntent.classify("the second one", history: [.user("open Notes"), step("click", .failed), .user("the second one")]) == .task)
+    let old: [NeutralMessage] = [.user("open Notes"), step("click"), .user("a"), .assistant("x"), .user("b"), .assistant("y"), .user("the second one")]
     #expect(TurnIntent.classify("the second one", history: old) == .task, "desktop work three turns back is not continued")
     #expect(TurnIntent.classify("hello", desktop: true) == .desktop)
 }

@@ -133,7 +133,7 @@ private struct UnavailableReadTool: Tool {
     }
 }
 
-@Test @MainActor func unavailableReadCanRecoverWithoutEvidenceOrUnlockingInputButDenialCannot() async throws {
+@Test(.disabled("Chunk D: fixture drives the deleted computer tool, replaced by CuaWorkerTests")) @MainActor func unavailableReadCanRecoverWithoutEvidenceOrUnlockingInputButDenialCannot() async throws {
     let budget = WorkerToolBudget(limit: 12)
     budget.record(receipt()); budget.requiresObservation = true
     let tool = WorkerTool(base: UnavailableReadTool(), budget: budget)
@@ -145,7 +145,7 @@ private struct UnavailableReadTool: Tool {
     catch { #expect(error is ChatError) }
 }
 
-@Test @MainActor func failedStringObservationCannotUnlockRecoveryOrCompoundVisualInput() async throws {
+@Test(.disabled("Chunk D: fixture drives the deleted computer tool, replaced by CuaWorkerTests")) @MainActor func failedStringObservationCannotUnlockRecoveryOrCompoundVisualInput() async throws {
     let budget = WorkerToolBudget(limit: 12)
     budget.requiresObservation = true
     let read = WorkerTool(base: FailedReadTool(), budget: budget)
@@ -155,7 +155,7 @@ private struct UnavailableReadTool: Tool {
     catch { #expect(error.localizedDescription.contains("Read current")) }
 }
 
-@Test @MainActor func liveVerificationToolSharesStopAndProducesTrustedRecoveryEvidence() async throws {
+@Test(.disabled("Chunk D: ComputerUseSession and verify_task are replaced by the driver's verify_state, covered in CuaWorkerTests")) @MainActor func liveVerificationToolSharesStopAndProducesTrustedRecoveryEvidence() async throws {
     let field = FakeElement("AXTextField", title: "Status", value: "Ready")
     let backend = FakeBackend(running: [RunningApp(name: "Fixture", bundleID: "fixture.app", pid: 101)], roots: [101: FakeElement("AXApplication", [field])])
     let session = ComputerUseSession(backend: backend)
@@ -212,7 +212,7 @@ private struct VisualEvidenceFixtureTool: Tool {
     }
 }
 
-@Test @MainActor func compoundVisualEvidenceSurvivesItsOwnInputButRefusesOverlappingInput() async throws {
+@Test(.disabled("Chunk D: VerifiedWorkerResult and computer_use are deleted, replaced by CuaWorkerTests")) @MainActor func compoundVisualEvidenceSurvivesItsOwnInputButRefusesOverlappingInput() async throws {
     for overlap in [false, true] {
         let budget = WorkerToolBudget(limit: 12)
         let tool = WorkerTool(base: VisualEvidenceFixtureTool(budget: budget, overlap: overlap), budget: budget)

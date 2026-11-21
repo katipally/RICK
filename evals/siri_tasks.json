@@ -547,7 +547,7 @@
     ],
     "timeout_seconds": 180,
     "requires": [
-      "tool:computer",
+      "tool:get_window_state",
       "permission:screen_recording",
       "TextEdit document frontmost"
     ]
@@ -584,7 +584,7 @@
     ],
     "timeout_seconds": 180,
     "requires": [
-      "tool:computer",
+      "tool:get_window_state",
       "permission:screen_recording",
       "TextEdit document frontmost"
     ]

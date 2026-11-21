@@ -106,14 +106,21 @@ private struct SuspendedComputerTool: Tool {
     #expect(cancelled)
 }
 
+private actor Entered {
+    private(set) var value = false
+    func set() { value = true }
+}
+
 @Test @MainActor func workerCallsCannotOverlapAndReleaseTheirSlotOnStop() async throws {
     let budget = WorkerToolBudget(limit: 12)
-    var entered = false
-    let tool = WorkerTool(base: SuspendedComputerTool(started: { entered = true }), budget: budget)
-    let first = Task { try await tool.call(arguments: ComputerAction(action: .get_window_state)) }
-    for _ in 0..<100 { if entered { break }; await Task.yield() }
-    #expect(entered)
-    do { _ = try await tool.call(arguments: ComputerAction(action: .apps)); Issue.record("Parallel worker tools must refuse before execution") }
+    let entered = Entered()
+    let tools = try CuaToolCatalog.bundled.tools(named: ["get_window_state", "list_apps"], session: "s", gate: { _, _ in await entered.set(); try await Task.sleep(for: .seconds(60)) })
+    let state = WorkerTool(base: try #require(tools.first { $0.name == "get_window_state" }), budget: budget)
+    let apps = WorkerTool(base: try #require(tools.first { $0.name == "list_apps" }), budget: budget)
+    let first = Task { try await state.call(arguments: GeneratedContent(json: "{}")) }
+    for _ in 0..<200 { if await entered.value { break }; try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await entered.value)
+    do { _ = try await apps.call(arguments: GeneratedContent(json: "{}")); Issue.record("Parallel worker tools must refuse before execution") }
     catch { #expect(error.localizedDescription.contains("still running")) }
     #expect(budget.calls == 0, "reads are free")
     first.cancel(); _ = await first.result

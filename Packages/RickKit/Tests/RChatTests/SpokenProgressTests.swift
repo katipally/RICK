@@ -12,7 +12,7 @@ struct SpokenProgressTests {
         #expect(note(2) == nil)
         #expect(note(3) == "Still searching the web.")
         #expect(note(32) == nil)
-        #expect(note(33, label: "computer") == "Still using your Mac.")
+        #expect(note(33, label: "click") == "Still using your Mac.")
         #expect(note(62) == nil)
         #expect(note(63, label: "") == "Still working on it.")
         #expect(note(200) == nil, "at most three per run")
