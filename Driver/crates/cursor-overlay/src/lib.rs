@@ -51,7 +51,7 @@ pub use render_state::{
 pub use session_badge::{
     paint_session_badge, sanitize_session_label, session_badge_extents, session_badge_layout,
     BadgeExtents, BadgeLabelLayout, BadgeMark, SessionBadgeInput, SessionBadgeLayout,
-    BADGE_CHIP_GAP, BADGE_CHIP_GROUP_GAP, BADGE_CHIP_SIZE, BADGE_CURSOR_GAP, BADGE_HEIGHT,
+    BADGE_CHIP_GAP, BADGE_CHIP_GROUP_GAP, BADGE_CHIP_SIZE, BADGE_CURSOR_OFFSET, BADGE_HEIGHT,
     BADGE_MARK_GAP, BADGE_MARK_SIZE, BADGE_MAX_WIDTH, MAX_SESSION_LABEL_CHARS,
 };
 pub use surface_fit::{SurfaceFit, SurfaceGeometry, SURFACE_REFIT_INTERVAL};

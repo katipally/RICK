@@ -9,6 +9,7 @@
 
 use crate::{
     badge_glyphs::{paint_badge_chip, BadgeChip, BadgeGlyph},
+    theme::DISPLAY_SIZE,
     DeliveryModifier, TargetModifier,
 };
 use fontdue::layout::{CoordinateSystem, Layout, LayoutSettings, TextStyle};
@@ -18,7 +19,9 @@ use tiny_skia::{Color, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stro
 pub const MAX_SESSION_LABEL_CHARS: usize = 48;
 pub const BADGE_MAX_WIDTH: f32 = 188.0;
 pub const BADGE_HEIGHT: f32 = 28.0;
-pub const BADGE_CURSOR_GAP: f32 = 25.0;
+/// Where the pill's top-left corner sits from the cursor anchor, right and
+/// down, scaled with the cursor artwork so it clears the arrow.
+pub const BADGE_CURSOR_OFFSET: (f32, f32) = (DISPLAY_SIZE * 0.3, DISPLAY_SIZE * 0.4);
 pub const BADGE_CHIP_SIZE: f32 = 18.0;
 pub const BADGE_CHIP_GAP: f32 = 4.0;
 pub const BADGE_CHIP_GROUP_GAP: f32 = 7.0;
@@ -86,9 +89,9 @@ pub struct SessionBadgeInput<'a> {
 pub const fn session_badge_extents() -> BadgeExtents {
     const GLOW_ALLOWANCE: f32 = 8.0;
     BadgeExtents {
-        horizontal: BADGE_MAX_WIDTH * 0.5 + GLOW_ALLOWANCE,
+        horizontal: BADGE_CURSOR_OFFSET.0 + BADGE_MAX_WIDTH + GLOW_ALLOWANCE,
         above: GLOW_ALLOWANCE,
-        below: BADGE_CURSOR_GAP + BADGE_HEIGHT + GLOW_ALLOWANCE,
+        below: BADGE_CURSOR_OFFSET.1 + BADGE_HEIGHT + GLOW_ALLOWANCE,
     }
 }
 
@@ -303,6 +306,31 @@ fn rounded_rect(rect: Rect, radius: f32) -> Option<Path> {
     builder.finish()
 }
 
+/// The pill's top-left corner: south-east of the anchor, flipped to its west
+/// or north side where that would run past the clip, then kept inside it.
+fn badge_origin(
+    cursor: (f32, f32),
+    size: (f32, f32),
+    scale: f32,
+    clip: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let margin = 2.0 * scale;
+    let place = |anchor: f32, offset: f32, extent: f32, limit: Option<f32>| {
+        let after = anchor + offset * scale;
+        let Some(limit) = limit else { return after };
+        let start = if after + extent + margin > limit {
+            anchor - offset * scale - extent
+        } else {
+            after
+        };
+        start.clamp(margin, (limit - extent - margin).max(margin))
+    };
+    (
+        place(cursor.0, BADGE_CURSOR_OFFSET.0, size.0, clip.map(|c| c.0)),
+        place(cursor.1, BADGE_CURSOR_OFFSET.1, size.1, clip.map(|c| c.1)),
+    )
+}
+
 pub fn session_badge_layout(input: SessionBadgeInput<'_>) -> Option<SessionBadgeLayout> {
     let font = font()?;
     let scale = input.backing_scale.max(1.0);
@@ -353,22 +381,12 @@ pub fn session_badge_layout(input: SessionBadgeInput<'_>) -> Option<SessionBadge
         .min(BADGE_MAX_WIDTH * scale)
         .max(minimum_width);
     let badge_height = BADGE_HEIGHT * scale;
-    let unclamped_x = input.cursor.0 - badge_width * 0.5;
-    let unclamped_y = input.cursor.1 + BADGE_CURSOR_GAP * scale;
-    let (x, y) = if let Some((clip_width, clip_height)) = input.clip {
-        (
-            unclamped_x.clamp(
-                2.0 * scale,
-                (clip_width - badge_width - 2.0 * scale).max(2.0 * scale),
-            ),
-            unclamped_y.clamp(
-                2.0 * scale,
-                (clip_height - badge_height - 2.0 * scale).max(2.0 * scale),
-            ),
-        )
-    } else {
-        (unclamped_x, unclamped_y)
-    };
+    let (x, y) = badge_origin(
+        input.cursor,
+        (badge_width, badge_height),
+        scale,
+        input.clip,
+    );
     let rect = Rect::from_xywh(x, y, badge_width, badge_height)?;
     let corner_radius = badge_height * 0.5;
 
@@ -639,6 +657,40 @@ mod tests {
                 fill.alpha() >= 240 && fill.red() <= 16,
                 "{fill:?} at {scale}x"
             );
+        }
+    }
+
+    #[test]
+    fn the_pill_sits_south_east_of_the_cursor_and_flips_at_the_edges() {
+        for scale in [1.0, 2.0] {
+            let (width, height) = ((300.0 * scale) as u32, (200.0 * scale) as u32);
+            let (clip_w, clip_h) = (width as f32, height as f32);
+            let layout_at = |x: f32, y: f32| {
+                let mut input = rick_input(scale, width, height, 0.0);
+                input.cursor = (x * scale, y * scale);
+                session_badge_layout(input).unwrap().rect
+            };
+            let (off_x, off_y) = (
+                BADGE_CURSOR_OFFSET.0 * scale,
+                BADGE_CURSOR_OFFSET.1 * scale,
+            );
+
+            let rect = layout_at(60.0, 40.0);
+            assert_eq!((rect.x(), rect.y()), (60.0 * scale + off_x, 40.0 * scale + off_y));
+
+            let right = layout_at(290.0, 40.0);
+            assert!(right.right() <= 290.0 * scale - off_x, "{scale}x flips west");
+            assert_eq!(right.y(), 40.0 * scale + off_y, "{scale}x keeps its row");
+
+            let bottom = layout_at(60.0, 190.0);
+            assert!(bottom.bottom() <= 190.0 * scale - off_y, "{scale}x flips north");
+            assert_eq!(bottom.x(), 60.0 * scale + off_x, "{scale}x keeps its column");
+
+            let corner = layout_at(299.0, 199.0);
+            for rect in [right, bottom, corner] {
+                assert!(rect.left() >= 0.0 && rect.top() >= 0.0, "{scale}x");
+                assert!(rect.right() <= clip_w && rect.bottom() <= clip_h, "{scale}x");
+            }
         }
     }
 
