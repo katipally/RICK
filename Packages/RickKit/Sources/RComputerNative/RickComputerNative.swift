@@ -16,13 +16,13 @@ public final class RickComputerNative: DriverBackend {
     public func call(name: String, arguments: JSONValue) async throws -> JSONValue {
         try await ready.value
         let json = String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)
-        return try await run { completion, context, operation in
+        return try await run(survivesStop: name == "end_session") { completion, context, operation in
             name.withCString { name in json.withCString { rick_computer_call(name, $0, completion, context, operation) } }
         }
     }
 
     public func cancel() async {
-        let calls = active.withLock { Array($0.values) }
+        let calls = active.withLock { $0.values.filter { !$0.survivesStop } }
         for call in calls { call.cancel() }
     }
 
@@ -60,9 +60,9 @@ public final class RickComputerNative: DriverBackend {
         enum CodingKeys: String, CodingKey { case hostBundleID = "host_bundle_id", stateDir = "state_dir", logPath = "log_path", cursor }
     }
 
-    /// Starts one driver operation and waits for its completion. Cancelling the task cancels the operation.
-    private func run(_ launch: (RickCompletion, UnsafeMutableRawPointer, UnsafeMutablePointer<OpaquePointer?>) -> Int32) async throws -> JSONValue {
-        let pending = Pending()
+    /// Starts one driver operation and waits for its completion. Cancelling the task cancels the operation. A `survivesStop` one is spared by `cancel()`, which Stop Everything calls while a turn's `end_session` may still be running and has to release the foreground hold.
+    private func run(survivesStop: Bool = false, _ launch: (RickCompletion, UnsafeMutableRawPointer, UnsafeMutablePointer<OpaquePointer?>) -> Int32) async throws -> JSONValue {
+        let pending = Pending(survivesStop: survivesStop)
         active.withLock { $0[ObjectIdentifier(pending)] = pending }
         defer { active.withLock { _ = $0.removeValue(forKey: ObjectIdentifier(pending)) } }
         return try await withTaskCancellationHandler {
@@ -108,8 +108,11 @@ public final class RickComputerNative: DriverBackend {
     /// One operation in flight. The driver's token is released once both its completion has fired and the token has arrived, in whichever order.
     private final class Pending: @unchecked Sendable {
         var continuation: CheckedContinuation<JSONValue, any Error>?
+        let survivesStop: Bool
         private struct State { var operation: OpaquePointer?; var finished = false; var cancelled = false }
         private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+        init(survivesStop: Bool) { self.survivesStop = survivesStop }
 
         func attach(_ operation: OpaquePointer?) {
             state.withLockUnchecked {

@@ -6,7 +6,7 @@ import RChat
 public protocol DriverBackend: Sendable {
     /// The tool's MCP `tools/call` result.
     func call(name: String, arguments: JSONValue) async throws -> JSONValue
-    /// Abandons every call now running.
+    /// Abandons every call now running except `end_session`, which releases the foreground hold.
     func cancel() async
     /// Ends the driver for good. Later calls fail.
     func stop() async
