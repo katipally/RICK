@@ -141,6 +141,16 @@ const MENU_LAYERS: [i32; 2] = [24, 101];
 /// Frames between checks for such a window; a menu opens between commands.
 const MENU_CHECK_FRAMES: u32 = 12;
 
+fn overlaps_region(
+    bounds: &crate::windows::WindowBounds,
+    [left, top, right, bottom]: [f64; 4],
+) -> bool {
+    bounds.x < right
+        && bounds.x + bounds.width > left
+        && bounds.y < bottom
+        && bounds.y + bounds.height > top
+}
+
 /// The window level that keeps the overlay above any menu-level window
 /// overlapping `painted` (`[left, top, right, bottom]` regions), else the
 /// normal level.
@@ -150,16 +160,94 @@ fn level_over_menus(windows: &[crate::windows::WindowInfo], painted: &[[f64; 4]]
         .filter(|w| w.is_on_screen && MENU_LAYERS.contains(&w.layer))
         .filter(|w| !is_overlay_window(w.window_id))
         .filter(|w| {
-            painted.iter().any(|&[left, top, right, bottom]| {
-                w.bounds.x < right
-                    && w.bounds.x + w.bounds.width > left
-                    && w.bounds.y < bottom
-                    && w.bounds.y + w.bounds.height > top
-            })
+            painted
+                .iter()
+                .any(|&region| overlaps_region(&w.bounds, region))
         })
         .map(|w| i64::from(w.layer) + 1)
         .max()
         .unwrap_or(0)
+}
+
+/// Bundle id of the process that draws Open and Save panels for other apps.
+const PANEL_SERVICE_BUNDLE_ID: &str = "com.apple.appkit.xpc.openAndSavePanelService";
+/// CGWindow layers of floating, modal and utility panels: above the overlay's
+/// normal level, below the Dock and the menu bar.
+const PANEL_LAYERS: std::ops::RangeInclusive<i32> = 1..=19;
+
+/// Where the overlay sits for one frame: its window level, and the window it
+/// is ordered directly above.
+#[derive(Debug, PartialEq, Eq)]
+struct Stacking {
+    level: i64,
+    above: Option<u64>,
+}
+
+fn area(bounds: &crate::windows::WindowBounds) -> f64 {
+    bounds.width * bounds.height
+}
+
+/// The stacking that keeps the overlay over what the pinned window is acting
+/// through: menus and, over `painted`, the pinned window's own panels, its
+/// sheets, and the windows another process draws for it (`draws_for_app`
+/// names the Open and Save panel service). A panel layer raises the level
+/// like a menu does; a sheet or panel at the normal level is ordered above
+/// instead. Windows of unrelated apps never count, so the overlay stays under
+/// them.
+fn overlay_stacking(
+    windows: &[crate::windows::WindowInfo],
+    painted: &[[f64; 4]],
+    pinned: Option<u64>,
+    draws_for_app: impl Fn(i32) -> bool,
+) -> Stacking {
+    let menus = level_over_menus(windows, painted);
+    let Some(target) =
+        pinned.and_then(|wid| windows.iter().find(|w| u64::from(w.window_id) == wid))
+    else {
+        return Stacking {
+            level: menus,
+            above: None,
+        };
+    };
+    let target_region = [
+        target.bounds.x,
+        target.bounds.y,
+        target.bounds.x + target.bounds.width,
+        target.bounds.y + target.bounds.height,
+    ];
+    let acting = windows
+        .iter()
+        .filter(|w| {
+            w.is_on_screen && !MENU_LAYERS.contains(&w.layer) && !is_overlay_window(w.window_id)
+        })
+        .filter(|w| w.bounds.width > 1.0 && w.bounds.height > 1.0)
+        .filter(|w| {
+            painted
+                .iter()
+                .any(|&region| overlaps_region(&w.bounds, region))
+        })
+        .filter(|w| {
+            w.window_id == target.window_id
+                || (w.z_index > target.z_index
+                    && (PANEL_LAYERS.contains(&w.layer)
+                        || (w.layer == 0 && area(&w.bounds) < area(&target.bounds)))
+                    && (w.pid == target.pid
+                        || (overlaps_region(&w.bounds, target_region) && draws_for_app(w.pid))))
+        })
+        .collect::<Vec<_>>();
+    let panel_level = acting
+        .iter()
+        .filter(|w| PANEL_LAYERS.contains(&w.layer))
+        .map(|w| i64::from(w.layer) + 1)
+        .max()
+        .unwrap_or(0);
+    Stacking {
+        level: menus.max(panel_level),
+        above: acting
+            .iter()
+            .max_by_key(|w| w.z_index)
+            .map(|w| u64::from(w.window_id)),
+    }
 }
 
 pub(crate) fn is_overlay_window(window_id: u32) -> bool {
@@ -1089,6 +1177,9 @@ fn render_loop(
     let mut repin_frames: u32 = 0;
     let mut menu_frames: u32 = 0;
     let mut level: i64 = 0;
+    // A sheet or panel of the pinned window's app that covers the cursor; the
+    // overlay is ordered above it rather than above the pinned window itself.
+    let mut acting_above: Option<u64> = None;
 
     loop {
         // When no cursor animation/fade is active, block until a tool
@@ -1233,6 +1324,10 @@ fn render_loop(
         if frame_tick_needed || had_msg {
             repin_frames += 1;
             let pin_changed = pinned_wid != last_pinned;
+            if pin_changed {
+                acting_above = None;
+                menu_frames = MENU_CHECK_FRAMES;
+            }
             last_pinned = pinned_wid;
             let requested = REPIN_REQUESTED.swap(false, Ordering::AcqRel);
             if should_repin(pinned_wid, pin_changed || refit, requested, repin_frames) {
@@ -1240,7 +1335,7 @@ fn render_loop(
                     MacZOrderEnforcer {
                         win_ptr: surface.win_ptr,
                     }
-                    .reassert(pinned_wid);
+                    .reassert(acting_above.or(pinned_wid));
                 }
                 repin_frames = 0;
             } else if raise_unpinned {
@@ -1284,11 +1379,28 @@ fn render_loop(
             menu_frames += 1;
             if had_msg || refit || menu_frames >= MENU_CHECK_FRAMES {
                 menu_frames = 0;
-                let wanted = if painted.is_empty() {
-                    0
+                let stacking = if painted.is_empty() {
+                    Stacking {
+                        level: 0,
+                        above: None,
+                    }
                 } else {
-                    level_over_menus(&crate::windows::on_screen_windows_any_layer(), &painted)
+                    overlay_stacking(
+                        &crate::windows::on_screen_windows_any_layer(),
+                        &painted,
+                        pinned_wid,
+                        |pid| {
+                            crate::apps::bundle_id_for_pid(pid).as_deref()
+                                == Some(PANEL_SERVICE_BUNDLE_ID)
+                        },
+                    )
                 };
+                let wanted = stacking.level;
+                let above = stacking.above.filter(|&wid| Some(wid) != pinned_wid);
+                if above != acting_above {
+                    acting_above = above;
+                    request_repin();
+                }
                 if wanted != level {
                     let lowered = wanted < level;
                     level = wanted;
@@ -1858,6 +1970,112 @@ mod tests {
         let mut hidden = windows[2].clone();
         hidden.is_on_screen = false;
         assert_eq!(level_over_menus(&[hidden], &on_menu), 0);
+    }
+
+    fn panel(
+        window_id: u32,
+        pid: i32,
+        z_index: usize,
+        layer: i32,
+        size: [f64; 2],
+    ) -> crate::windows::WindowInfo {
+        let mut panel = window(window_id, pid, z_index);
+        panel.layer = layer;
+        panel.bounds.width = size[0];
+        panel.bounds.height = size[1];
+        panel
+    }
+
+    const SERVICE_PID: i32 = 90;
+    const CURSOR: [[f64; 4]; 1] = [[300.0, 200.0, 500.0, 260.0]];
+
+    fn stacking(windows: &[crate::windows::WindowInfo], pinned: u64) -> Stacking {
+        overlay_stacking(windows, &CURSOR, Some(pinned), |pid| pid == SERVICE_PID)
+    }
+
+    #[test]
+    fn a_modal_panel_of_the_pinned_app_raises_the_overlay_level() {
+        let windows = [panel(5, 7, 1, 8, [400.0, 300.0]), window(1, 7, 0)];
+        assert_eq!(
+            stacking(&windows, 1),
+            Stacking {
+                level: 9,
+                above: Some(5)
+            }
+        );
+    }
+
+    #[test]
+    fn the_panel_service_acting_for_the_app_counts_only_over_the_pinned_window() {
+        let service = panel(6, SERVICE_PID, 2, 8, [400.0, 300.0]);
+        let windows = [service.clone(), window(1, 7, 0)];
+        assert_eq!(stacking(&windows, 1).level, 9);
+
+        let mut elsewhere = service;
+        elsewhere.bounds.x = 2000.0;
+        assert_eq!(stacking(&[elsewhere, window(1, 7, 0)], 1).level, 0);
+
+        let other = panel(6, 55, 2, 8, [400.0, 300.0]);
+        assert_eq!(
+            stacking(&[other, window(1, 7, 0)], 1),
+            Stacking {
+                level: 0,
+                above: Some(1)
+            }
+        );
+    }
+
+    #[test]
+    fn a_sheet_at_the_normal_level_is_ordered_above_without_a_level_change() {
+        let windows = [panel(5, 7, 2, 0, [400.0, 300.0]), window(1, 7, 0)];
+        assert_eq!(
+            stacking(&windows, 1),
+            Stacking {
+                level: 0,
+                above: Some(5)
+            }
+        );
+    }
+
+    #[test]
+    fn a_sibling_window_of_the_same_app_or_a_window_off_the_cursor_is_ignored() {
+        let sibling = window(5, 7, 2);
+        let mut aside = panel(6, 7, 3, 8, [100.0, 100.0]);
+        aside.bounds.x = 1500.0;
+        assert_eq!(
+            stacking(&[aside, sibling, window(1, 7, 0)], 1),
+            Stacking {
+                level: 0,
+                above: Some(1)
+            }
+        );
+    }
+
+    #[test]
+    fn a_panel_behind_the_pinned_window_is_not_counted() {
+        let windows = [panel(5, 7, 1, 8, [400.0, 300.0]), window(1, 7, 3)];
+        assert_eq!(
+            stacking(&windows, 1),
+            Stacking {
+                level: 0,
+                above: Some(1)
+            }
+        );
+    }
+
+    #[test]
+    fn a_pinned_panel_window_gets_its_own_layer_and_menus_still_win() {
+        let own = panel(1, 7, 1, 8, [400.0, 300.0]);
+        assert_eq!(stacking(&[own.clone()], 1).level, 9);
+        let bar = menu_window(24, [0.0, 0.0, 1000.0, 400.0]);
+        assert_eq!(stacking(&[bar, own], 1).level, 25);
+        assert_eq!(
+            stacking(&[window(2, 7, 0)], 9),
+            Stacking {
+                level: 0,
+                above: None
+            }
+        );
     }
 
     fn empty_map() -> RenderMap {
