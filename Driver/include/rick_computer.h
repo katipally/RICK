@@ -33,7 +33,10 @@ typedef enum RickStatus {
   RICK_STATUS_INTERNAL = 6,
   RICK_STATUS_PANIC = 7,
   RICK_STATUS_RUNTIME_CONFLICT = 8,
-  RICK_STATUS_NOT_IMPLEMENTED = 9,
+  /* Called off the main thread. */
+  RICK_STATUS_WRONG_THREAD = 9,
+  /* No agent cursor to show: it is off, or the session has no display. */
+  RICK_STATUS_NO_OVERLAY = 10,
 } RickStatus;
 
 /* Caller-owned bytes (UTF-8 JSON, or an error message). Not NUL-terminated. */
@@ -91,7 +94,19 @@ int32_t rick_computer_stop(RickCompletion completion, void *context,
 /* Free a result or error buffer. Freeing an empty buffer is harmless. */
 void rick_computer_buffer_free(RickBuffer *buffer);
 
-/* Agent cursor in Rick's own NSApplication. Not built yet. */
+/*
+ * Agent cursor in Rick's own NSApplication. Main thread only, after NSApp
+ * exists and the driver started with "cursor.enabled". Attaching adds
+ * borderless click-through windows and a render thread; the host keeps its
+ * activation policy and event loop.
+ *   RICK_STATUS_WRONG_THREAD      not the main thread
+ *   RICK_STATUS_RUNTIME_UNAVAILABLE  the driver is not started
+ *   RICK_STATUS_SHUTDOWN          the driver stopped
+ *   RICK_STATUS_NO_OVERLAY        the cursor is off, or no display session
+ *   RICK_STATUS_RUNTIME_CONFLICT  already attached
+ * Detaching waits up to a second for the render thread (RICK_STATUS_INTERNAL if
+ * it does not exit) and succeeds when nothing is attached.
+ */
 int32_t rick_computer_attach_overlay(void);
 int32_t rick_computer_detach_overlay(void);
 

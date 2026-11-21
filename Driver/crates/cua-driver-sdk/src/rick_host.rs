@@ -15,6 +15,13 @@ use cursor_overlay::CursorConfig;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Draw the agent cursor in the host's own windows, on the main thread, and
+/// take it down again.
+#[cfg(target_os = "macos")]
+pub use platform_macos::cursor::overlay::{
+    attach_to_host_app, detach_from_host_app, HostOverlayError,
+};
+
 pub struct RickHostOptions {
     /// The host app's own `CFBundleIdentifier`.
     pub host_bundle_id: String,

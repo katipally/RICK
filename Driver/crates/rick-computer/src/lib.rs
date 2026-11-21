@@ -14,7 +14,7 @@ use cua_driver_sdk::abi::{
     cua_driver_operation_cancel_v1, cua_driver_operation_release_v1, cua_driver_shutdown_v1,
     CuaDriverBuffer, CuaDriverCompletionV1, CuaDriverHandle, CuaDriverOperation, CuaDriverStatus,
 };
-use cua_driver_sdk::rick_host::{self, RickHostOptions};
+use cua_driver_sdk::rick_host::{self, HostOverlayError, RickHostOptions};
 use cursor_overlay::{CursorConfig, ReducedMotion};
 use serde::Deserialize;
 use std::ffi::{c_char, c_void, CStr};
@@ -22,8 +22,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// Status of an entry point whose feature is not built yet.
-const STATUS_NOT_IMPLEMENTED: i32 = 9;
+/// The call needs the main thread.
+const STATUS_WRONG_THREAD: i32 = 9;
+/// No agent cursor to show: it is off, or the session has no display.
+const STATUS_NO_OVERLAY: i32 = 10;
 /// A log file past this size is truncated when the driver starts.
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -242,16 +244,47 @@ pub unsafe extern "C" fn rick_computer_buffer_free(buffer: *mut CuaDriverBuffer)
     cua_driver_buffer_free_v1(buffer);
 }
 
-/// Show the agent cursor in Rick's own `NSApplication`. Not built yet.
-#[no_mangle]
-pub extern "C" fn rick_computer_attach_overlay() -> i32 {
-    STATUS_NOT_IMPLEMENTED
+fn overlay_status(error: HostOverlayError) -> i32 {
+    tracing::warn!("agent cursor overlay: {error:?}");
+    match error {
+        HostOverlayError::NotMainThread => STATUS_WRONG_THREAD,
+        HostOverlayError::NotInitialized => status(CuaDriverStatus::RuntimeUnavailable),
+        HostOverlayError::Disabled
+        | HostOverlayError::NoGraphicAccess
+        | HostOverlayError::NoDisplay => STATUS_NO_OVERLAY,
+        HostOverlayError::AlreadyAttached => status(CuaDriverStatus::RuntimeConflict),
+        HostOverlayError::NotAttached => status(CuaDriverStatus::Ok),
+        HostOverlayError::DetachTimedOut => status(CuaDriverStatus::Internal),
+    }
 }
 
-/// Remove the agent cursor from Rick's `NSApplication`. Not built yet.
+/// Show the agent cursor in Rick's own windows. Main thread only, after
+/// `NSApp` exists, once the driver runs with the cursor enabled. It adds
+/// borderless windows and a render thread; Rick keeps its activation policy and
+/// its event loop.
+#[no_mangle]
+pub extern "C" fn rick_computer_attach_overlay() -> i32 {
+    guarded(|| {
+        match *lifecycle() {
+            Lifecycle::Running(_) => {}
+            Lifecycle::Idle => return status(CuaDriverStatus::RuntimeUnavailable),
+            Lifecycle::Stopped => return status(CuaDriverStatus::Shutdown),
+        }
+        rick_host::attach_to_host_app().map_or_else(overlay_status, |()| {
+            tracing::info!("agent cursor overlay attached");
+            status(CuaDriverStatus::Ok)
+        })
+    })
+}
+
+/// Remove the agent cursor from Rick's windows. Main thread only; waits up to
+/// a second for the render thread. Succeeds when nothing is attached.
 #[no_mangle]
 pub extern "C" fn rick_computer_detach_overlay() -> i32 {
-    STATUS_NOT_IMPLEMENTED
+    guarded(|| {
+        rick_host::detach_from_host_app()
+            .map_or_else(overlay_status, |()| status(CuaDriverStatus::Ok))
+    })
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -324,7 +357,9 @@ mod tests {
         assert_eq!(unsafe { rick_computer_start(options.as_ptr()) }, 0);
         assert_eq!(unsafe { rick_computer_start(options.as_ptr()) }, 0);
         assert!(dir.join("driver.log").exists());
-        assert_eq!(rick_computer_attach_overlay(), STATUS_NOT_IMPLEMENTED);
+        // Not the main thread: a refusal, never a window.
+        assert_eq!(rick_computer_attach_overlay(), STATUS_WRONG_THREAD);
+        assert_eq!(rick_computer_detach_overlay(), STATUS_WRONG_THREAD);
 
         let screen = mcp_result("get_screen_size", "{}");
         assert_ne!(screen["isError"], true, "{screen}");

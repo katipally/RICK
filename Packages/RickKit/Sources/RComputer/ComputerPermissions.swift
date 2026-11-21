@@ -66,9 +66,6 @@ public struct ComputerPermissions: Sendable, Equatable {
         Task { _ = await refreshed() }
     }
 
-    /// Posted when a verification finds either grant different from the one before.
-    public static let didChange = Notification.Name("rick.computer.permissionsChanged")
-
     /// Not measured: a stale grant is rare and a probe costs one request to the Dock.
     static let refreshInterval = Duration.seconds(10)
     private static let watching = OSAllocatedUnfairLock(initialState: false)
@@ -114,7 +111,7 @@ public struct ComputerPermissions: Sendable, Equatable {
 /// The Accessibility probe remembered with the trust flag it was made under, so a grant switched off or on since is not judged by an older probe.
 final class PermissionCache: Sendable {
     private struct Probe { var trusted: Bool; var works: Bool; var at: ContinuousClock.Instant }
-    private struct State { var probe: Probe?; var refreshing = false; var granted: ComputerPermissions? }
+    private struct State { var probe: Probe?; var refreshing = false }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let trusted: @Sendable () -> Bool
     private let probe: @Sendable () -> AXError
@@ -146,12 +143,8 @@ final class PermissionCache: Sendable {
         let works = ComputerPermissions.accessibilityWorks(trusted: flag, probe: probe)
         let granted = screen()
         let now = ComputerPermissions(accessibility: works, screenRecording: granted)
-        let before = state.withLock { held -> ComputerPermissions? in
-            defer { held.probe = Probe(trusted: flag, works: !flag || works, at: .now); held.granted = now }
-            return held.granted
-        }
+        state.withLock { $0.probe = Probe(trusted: flag, works: !flag || works, at: .now) }
         if granted { screenGranted() }
-        if let before, before != now { NotificationCenter.default.post(name: ComputerPermissions.didChange, object: nil) }
         return now
     }
 

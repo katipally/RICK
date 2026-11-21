@@ -31,10 +31,17 @@ public final class RickComputerNative: CuaDriverBackend {
         _ = try? await run { rick_computer_stop($0, $1, $2) }
     }
 
-    /// The agent cursor, drawn in Rick's own windows.
-    @MainActor public func attachOverlay() {
+    /// The agent cursor, drawn in Rick's own windows once the driver is up. A failure leaves Rick without a cursor and nothing else.
+    @MainActor public func attachOverlay() async {
+        guard (try? await ready.value) != nil else { return }
         let status = rick_computer_attach_overlay()
-        if status != Int32(RICK_STATUS_OK.rawValue), status != Int32(RICK_STATUS_NOT_IMPLEMENTED.rawValue) { RickLog.error("The agent cursor could not attach (driver status \(status)).") }
+        if status != Int32(RICK_STATUS_OK.rawValue) { RickLog.error("The agent cursor could not attach (driver status \(status)). The driver log says why.") }
+    }
+
+    /// Takes the cursor windows down before the driver stops. Waits at most a second.
+    @MainActor public func detachOverlay() {
+        let status = rick_computer_detach_overlay()
+        if status != Int32(RICK_STATUS_OK.rawValue) { RickLog.error("The agent cursor could not detach (driver status \(status)).") }
     }
 
     private static func start() throws {

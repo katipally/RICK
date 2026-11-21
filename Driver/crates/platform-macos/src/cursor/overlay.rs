@@ -89,10 +89,24 @@ static RENDER: Mutex<Option<RenderMap>> = Mutex::new(None);
 static OVERLAY_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static DISPLAY_LAYOUT: Mutex<Option<super::display_layout::DisplayLayout>> = Mutex::new(None);
 /// True while the render loop that fires arrival signals runs. Only
-/// [`run_on_main_thread`] (through `run_appkit`) starts it: a host that
-/// initializes the overlay but never hands it the main thread has no one to
-/// fire an arrival, so [`animate_cursor_to`] must not wait for one.
+/// [`run_on_main_thread`] (through `run_appkit`) or [`attach_to_host_app`]
+/// starts it: a host that initializes the overlay but never hands it the main
+/// thread has no one to fire an arrival, so [`animate_cursor_to`] must not wait
+/// for one.
 static RENDER_LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Asks the render loop to return what it owns and exit.
+static STOP: AtomicBool = AtomicBool::new(false);
+/// Set by the display reconfiguration callback, so an idle host loop that
+/// sleeps until a command re-reads the display layout.
+static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
+/// What the render loop thread started by [`attach_to_host_app`] hands back
+/// when it exits.
+static HOST_LOOP: Mutex<Option<std::sync::mpsc::Receiver<LoopExit>>> = Mutex::new(None);
+type LoopExit = (Vec<DisplaySurface>, std::sync::mpsc::Receiver<OverlayMsg>);
+/// An idle bin loop wakes this often to re-read the display layout.
+const DISPLAY_POLL: Duration = Duration::from_millis(250);
+/// The longest [`detach_from_host_app`] waits for the render loop to exit.
+const DETACH_TIMEOUT: Duration = Duration::from_secs(1);
 /// The longest [`animate_cursor_to`] waits for an arrival. A glide across the
 /// largest display at the reference peak speed (900 pt/s) plus the spring
 /// settles well inside it; a stalled render loop must never wedge a tool.
@@ -714,6 +728,131 @@ pub fn run_on_main_thread() {
     unsafe { run_appkit(cfg, rx) };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOverlayError {
+    NotMainThread,
+    /// [`init`] was never called.
+    NotInitialized,
+    /// The cursor is turned off in the config.
+    Disabled,
+    /// No Window Server session: AppKit would abort the process (issue #1724).
+    NoGraphicAccess,
+    /// No display to draw on.
+    NoDisplay,
+    AlreadyAttached,
+    NotAttached,
+    /// The render loop did not exit within [`DETACH_TIMEOUT`].
+    DetachTimedOut,
+}
+
+/// Draw the overlay in a host app that already runs `NSApplication` on this
+/// (the main) thread: it only adds borderless windows and a render thread, and
+/// leaves the activation policy and the event loop to the host.
+pub fn attach_to_host_app() -> Result<(), HostOverlayError> {
+    use HostOverlayError::*;
+    objc2_foundation::MainThreadMarker::new().ok_or(NotMainThread)?;
+    let enabled = RENDER
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|map| map.template.enabled)
+        .ok_or(NotInitialized)?;
+    if !enabled {
+        return Err(Disabled);
+    }
+    if !crate::session::has_graphic_access() {
+        return Err(NoGraphicAccess);
+    }
+    let rx = CMD_RX_CELL.lock().unwrap().take().ok_or(AlreadyAttached)?;
+    let Ok(layout) = super::display_layout::active_layout(0) else {
+        *CMD_RX_CELL.lock().unwrap() = Some(rx);
+        return Err(NoDisplay);
+    };
+    STOP.store(false, Ordering::Release);
+    DISPLAYS_CHANGED.store(false, Ordering::Release);
+    let surfaces = unsafe { rebuild_surfaces(&layout, Vec::new()) };
+    unsafe { CGDisplayRegisterReconfigurationCallback(display_reconfigured, std::ptr::null_mut()) };
+    let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+    *HOST_LOOP.lock().unwrap() = Some(exit_rx);
+    RENDER_LOOP_RUNNING.store(true, Ordering::Release);
+    std::thread::spawn(move || {
+        contained("render loop", || {
+            let _ = exit_tx.send(render_loop(surfaces, layout, rx, None));
+        });
+        RENDER_LOOP_RUNNING.store(false, Ordering::Release);
+    });
+    Ok(())
+}
+
+/// Stop the render thread and remove the overlay windows. Call on the main
+/// thread; it serves the main queue while it waits.
+pub fn detach_from_host_app() -> Result<(), HostOverlayError> {
+    use HostOverlayError::*;
+    objc2_foundation::MainThreadMarker::new().ok_or(NotMainThread)?;
+    let exit_rx = HOST_LOOP.lock().unwrap().take().ok_or(NotAttached)?;
+    STOP.store(true, Ordering::Release);
+    if let Some(tx) = CMD_TX.get() {
+        let _ = tx.try_send(OverlayMsg::Wake);
+    }
+    let deadline = Instant::now() + DETACH_TIMEOUT;
+    let exit = loop {
+        match exit_rx.try_recv() {
+            Ok(exit) => break Some(exit),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => break None,
+            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() >= deadline => {
+                *HOST_LOOP.lock().unwrap() = Some(exit_rx);
+                return Err(DetachTimedOut);
+            }
+            // The loop may be waiting on the main queue for a display rebuild.
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                core_foundation::runloop::CFRunLoop::run_in_mode(
+                    unsafe { core_foundation::runloop::kCFRunLoopDefaultMode },
+                    Duration::from_millis(10),
+                    false,
+                );
+            }
+        }
+    };
+    unsafe { CGDisplayRemoveReconfigurationCallback(display_reconfigured, std::ptr::null_mut()) };
+    OVERLAY_WINDOW_IDS.lock().unwrap().clear();
+    if let Some((surfaces, rx)) = exit {
+        *CMD_RX_CELL.lock().unwrap() = Some(rx);
+        // Queued after the layer updates the loop already sent, which still hold these layers.
+        on_appkit_later(move || {
+            for surface in surfaces {
+                unsafe { dispose_surface(surface) };
+            }
+        });
+    }
+    Ok(())
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGDisplayRegisterReconfigurationCallback(
+        callback: extern "C" fn(u32, u32, *mut c_void),
+        user_info: *mut c_void,
+    ) -> i32;
+    fn CGDisplayRemoveReconfigurationCallback(
+        callback: extern "C" fn(u32, u32, *mut c_void),
+        user_info: *mut c_void,
+    ) -> i32;
+}
+
+/// Runs on the main thread, once before a change (`kCGDisplayBeginConfigurationFlag`)
+/// and once after it.
+extern "C" fn display_reconfigured(_display: u32, flags: u32, _user_info: *mut c_void) {
+    const BEGIN_CONFIGURATION: u32 = 1;
+    contained("display change", || {
+        if flags & BEGIN_CONFIGURATION == 0 {
+            DISPLAYS_CHANGED.store(true, Ordering::Release);
+            if let Some(tx) = CMD_TX.get() {
+                let _ = tx.try_send(OverlayMsg::Wake);
+            }
+        }
+    });
+}
+
 // ── Animation / render state ──────────────────────────────────────────────
 //
 // The platform-agnostic fields + tick + apply_command + render pipeline live
@@ -829,8 +968,9 @@ unsafe fn create_surface(
     // list_windows).  Z-ordering above the target is managed dynamically via
     // orderWindow:relativeTo: (see dispatch_pin_above / render_loop repin).
     let _: () = msg_send![win, setLevel: 0i64];
-    // NSWindowCollectionBehaviorCanJoinAllSpaces(1<<0) | FullScreenAuxiliary(1<<8) | Stationary(1<<4)
-    let _: () = msg_send![win, setCollectionBehavior: (1u64 | (1<<8) | (1<<4))];
+    // NSWindowCollectionBehaviorCanJoinAllSpaces(1<<0) | Stationary(1<<4) | IgnoresCycle(1<<6) | FullScreenAuxiliary(1<<8)
+    let _: () = msg_send![win, setCollectionBehavior: (1u64 | (1<<4) | (1<<6) | (1<<8))];
+    let _: () = msg_send![win, setExcludedFromWindowsMenu: true];
     let _: () = msg_send![win, setReleasedWhenClosed: false];
     let _: () = msg_send![win, setHidesOnDeactivate: false];
 
@@ -856,6 +996,14 @@ unsafe fn create_surface(
     })
 }
 
+/// A panic must not unwind out of a GCD callback into AppKit, where it would
+/// abort the process.
+fn contained(callback: &str, work: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        tracing::error!("cursor overlay {callback} panicked");
+    }
+}
+
 fn on_appkit<T: Send, F: FnOnce() -> T + Send>(work: F) -> T {
     use std::ffi::c_void;
     #[link(name = "System", kind = "framework")]
@@ -869,7 +1017,7 @@ fn on_appkit<T: Send, F: FnOnce() -> T + Send>(work: F) -> T {
     }
     unsafe extern "C" fn invoke<F: FnOnce() -> T, T>(ctx: *mut c_void) {
         let (work, result) = &mut *(ctx as *mut (Option<F>, Option<T>));
-        *result = Some(work.take().unwrap()());
+        contained("appkit call", || *result = Some(work.take().unwrap()()));
     }
     let mut context = (Some(work), None);
     unsafe {
@@ -880,6 +1028,30 @@ fn on_appkit<T: Send, F: FnOnce() -> T + Send>(work: F) -> T {
         );
     }
     context.1.unwrap()
+}
+
+/// Queue `work` on the main queue behind everything already queued there.
+fn on_appkit_later<F: FnOnce() + Send + 'static>(work: F) {
+    #[link(name = "System", kind = "framework")]
+    extern "C" {
+        static _dispatch_main_q: u8;
+        fn dispatch_async_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: unsafe extern "C" fn(*mut c_void),
+        );
+    }
+    unsafe extern "C" fn invoke<F: FnOnce()>(ctx: *mut c_void) {
+        let work = *Box::from_raw(ctx as *mut F);
+        contained("deferred appkit call", work);
+    }
+    unsafe {
+        dispatch_async_f(
+            &raw const _dispatch_main_q as *const c_void,
+            Box::into_raw(Box::new(work)) as *mut c_void,
+            invoke::<F>,
+        );
+    }
 }
 
 unsafe fn dispose_surface(surface: DisplaySurface) {
@@ -939,7 +1111,7 @@ unsafe fn run_appkit(_cfg: CursorConfig, rx: std::sync::mpsc::Receiver<OverlayMs
     let surfaces = rebuild_surfaces(&layout, Vec::new());
     RENDER_LOOP_RUNNING.store(true, Ordering::Release);
     std::thread::spawn(move || {
-        render_loop(surfaces, layout, rx);
+        render_loop(surfaces, layout, rx, Some(DISPLAY_POLL));
         RENDER_LOOP_RUNNING.store(false, Ordering::Release);
     });
 
@@ -948,11 +1120,15 @@ unsafe fn run_appkit(_cfg: CursorConfig, rx: std::sync::mpsc::Receiver<OverlayMs
     OVERLAY_WINDOW_IDS.lock().unwrap().clear();
 }
 
+/// Runs until `STOP` is set or the channel closes, then hands back what it
+/// owns. `idle_wait` bounds each sleep while nothing animates; `None` sleeps
+/// until a command or [`OverlayMsg::Wake`] arrives.
 fn render_loop(
     mut surfaces: Vec<DisplaySurface>,
     mut layout: super::display_layout::DisplayLayout,
     rx: std::sync::mpsc::Receiver<OverlayMsg>,
-) {
+    idle_wait: Option<Duration>,
+) -> LoopExit {
     let target_frame_ms = Duration::from_millis(16); // ~60 fps while pixels can change
     let hover_poll_ms = Duration::from_millis(80);
     let mut last_tick = Instant::now();
@@ -977,12 +1153,21 @@ fn render_loop(
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
-            match rx.recv_timeout(Duration::from_millis(250)) {
+            let idle = match idle_wait {
+                Some(wait) => rx.recv_timeout(wait),
+                None => rx
+                    .recv()
+                    .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+            };
+            match idle {
                 Ok(msg) => (Some(msg), false),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (None, false),
                 Err(_) => break,
             }
         };
+        if STOP.load(Ordering::Acquire) {
+            break;
+        }
 
         let woke_from_idle = first_msg.is_some();
         let now = Instant::now();
@@ -997,7 +1182,9 @@ fn render_loop(
         last_tick = now;
 
         let mut refit = false;
-        if last_display_check.elapsed() >= Duration::from_millis(250) {
+        if DISPLAYS_CHANGED.swap(false, Ordering::AcqRel)
+            || last_display_check.elapsed() >= DISPLAY_POLL
+        {
             last_display_check = now;
             if let Ok(reading) = super::display_layout::active_layout(layout.generation) {
                 if surfaces.is_empty() || reading != layout {
@@ -1161,6 +1348,7 @@ fn render_loop(
             }
         }
     }
+    (surfaces, rx)
 }
 
 fn hardware_cursor_position() -> Option<(f64, f64)> {
@@ -1218,34 +1406,36 @@ fn dispatch_set_layer_contents(layer_ptr: usize, tile: Option<PaintTile>) {
         use objc2::{class, msg_send};
         use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-        let (layer_ptr, cg_image_ptr, [x, top, w, h], scale): (usize, usize, [f64; 4], f64) =
-            *Box::from_raw(ctx as *mut _);
-        let layer = layer_ptr as *mut AnyObject;
-        // A standalone layer animates frame and contents changes by default.
-        let _: () = msg_send![class!(CATransaction), begin];
-        let _: () = msg_send![class!(CATransaction), setDisableActions: true];
-        if cg_image_ptr != 0 {
-            let root: *mut AnyObject = msg_send![layer, superlayer];
-            let flipped: bool = msg_send![root, isGeometryFlipped];
-            let bounds: NSRect = msg_send![root, bounds];
-            let y = if flipped {
-                top
-            } else {
-                bounds.size.height - top - h
-            };
-            let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
-            let _: () = msg_send![layer, setContentsScale: scale];
-            let _: () = msg_send![layer, setFrame: frame];
-        }
-        // setContents: expects an `id` (type '@'), not a raw void pointer.
-        // CGImageRef is toll-free bridged to NSObject, so we cast it to *mut AnyObject.
-        let cg_id = cg_image_ptr as *mut AnyObject;
-        let _: () = msg_send![layer, setContents: cg_id];
-        let _: () = msg_send![class!(CATransaction), commit];
-        if cg_image_ptr != 0 {
-            // Release the CGImage ref we retained in pixmap_to_cgimage.
-            CGImageRelease(cg_image_ptr as *mut c_void);
-        }
+        contained("layer update", || {
+            let (layer_ptr, cg_image_ptr, [x, top, w, h], scale): (usize, usize, [f64; 4], f64) =
+                *Box::from_raw(ctx as *mut _);
+            let layer = layer_ptr as *mut AnyObject;
+            // A standalone layer animates frame and contents changes by default.
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+            if cg_image_ptr != 0 {
+                let root: *mut AnyObject = msg_send![layer, superlayer];
+                let flipped: bool = msg_send![root, isGeometryFlipped];
+                let bounds: NSRect = msg_send![root, bounds];
+                let y = if flipped {
+                    top
+                } else {
+                    bounds.size.height - top - h
+                };
+                let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+                let _: () = msg_send![layer, setContentsScale: scale];
+                let _: () = msg_send![layer, setFrame: frame];
+            }
+            // setContents: expects an `id` (type '@'), not a raw void pointer.
+            // CGImageRef is toll-free bridged to NSObject, so we cast it to *mut AnyObject.
+            let cg_id = cg_image_ptr as *mut AnyObject;
+            let _: () = msg_send![layer, setContents: cg_id];
+            let _: () = msg_send![class!(CATransaction), commit];
+            if cg_image_ptr != 0 {
+                // Release the CGImage ref we retained in pixmap_to_cgimage.
+                CGImageRelease(cg_image_ptr as *mut c_void);
+            }
+        });
     }
 
     extern "C" {
@@ -1283,8 +1473,10 @@ fn dispatch_order_front(win_ptr: usize) {
 
     unsafe extern "C" fn order_front_cb(ctx: *mut c_void) {
         let win_ptr = *Box::from_raw(ctx as *mut usize);
-        let win = win_ptr as *mut objc2::runtime::AnyObject;
-        let _: () = objc2::msg_send![win, orderFrontRegardless];
+        contained("order front", || {
+            let win = win_ptr as *mut objc2::runtime::AnyObject;
+            let _: () = objc2::msg_send![win, orderFrontRegardless];
+        });
     }
 
     let payload = Box::new(win_ptr);
@@ -1348,19 +1540,21 @@ fn dispatch_pin_above(win_ptr: usize, target_wid: u64) {
     unsafe extern "C" fn reorder_cb(ctx: *mut c_void) {
         let (win_ptr, target_wid, raise_front): (usize, u64, bool) =
             *Box::from_raw(ctx as *mut (usize, u64, bool));
-        let win = win_ptr as *mut objc2::runtime::AnyObject;
-        // NSWindowAbove = 1; relativeTo: takes NSInteger (i64 on 64-bit)
-        let _: () = objc2::msg_send![win, orderWindow: 1i64 relativeTo: target_wid as i64];
+        contained("reorder", || {
+            let win = win_ptr as *mut objc2::runtime::AnyObject;
+            // NSWindowAbove = 1; relativeTo: takes NSInteger (i64 on 64-bit)
+            let _: () = objc2::msg_send![win, orderWindow: 1i64 relativeTo: target_wid as i64];
 
-        // Tahoe can leave a normal-level transparent window behind an
-        // already-frontmost cross-process target even after the relative
-        // ordering request. `orderFrontRegardless` does not activate the
-        // driver app. Use it only when the exact target is already the
-        // frontmost visible normal window, so background browser actions do
-        // not put the overlay above the user's foreground app.
-        if raise_front {
-            let _: () = objc2::msg_send![win, orderFrontRegardless];
-        }
+            // Tahoe can leave a normal-level transparent window behind an
+            // already-frontmost cross-process target even after the relative
+            // ordering request. `orderFrontRegardless` does not activate the
+            // driver app. Use it only when the exact target is already the
+            // frontmost visible normal window, so background browser actions do
+            // not put the overlay above the user's foreground app.
+            if raise_front {
+                let _: () = objc2::msg_send![win, orderFrontRegardless];
+            }
+        });
     }
 
     let windows = crate::windows::visible_windows();

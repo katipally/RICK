@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     /// Where background task notices are spoken, through `BackgroundTasks.onNotice`.
     private var announcer: SpokenAnnouncer?
     private var stopHotKey: GlobalHotKey?
+    private var computer: RickComputerNative?
     private var stopping = false
     private var quitGate = QuitGate()
     private var notifier: TaskNotifier?
@@ -74,8 +75,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         ScreenContextMonitor.shared.start()
         NSApp.setActivationPolicy(.accessory)
         let computer = RickComputerNative()
+        self.computer = computer
         CuaDriverHost.install(backend: computer)
-        computer.attachOverlay()
+        Task { await computer.attachOverlay() }
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = .rickMark(side: NSStatusBar.system.thickness * Self.menuBarMarkShare)
         status.button?.setAccessibilityLabel("Rick")
@@ -484,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             voice?.cancel()
             pushToTalk?.apply(enabled: false, key: .option)
             stopHotKey?.unregister()
+            computer?.detachOverlay()
             let (engine, meetingService, manager) = (engine, meetingService, manager)
             Task {
                 let began = ContinuousClock.now
