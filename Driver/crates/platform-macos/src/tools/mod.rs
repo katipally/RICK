@@ -1425,7 +1425,7 @@ pub fn register_all(
         &pid_window_candidates,
     ));
     registry.register(Box::new(set_window_frame::SetWindowFrameTool));
-    registry.register(Box::new(invoke_menu::InvokeMenuTool));
+    registry.register(Box::new(invoke_menu::InvokeMenuTool::new(state.clone())));
     registry.register(pid_pointer_guarded(
         click::ClickTool::new(state.clone()),
         &pid_window_candidates,
@@ -1756,7 +1756,7 @@ mod security_prompt_target_tests {
             ),
             (
                 "invoke_menu",
-                Box::new(invoke_menu::InvokeMenuTool),
+                Box::new(invoke_menu::InvokeMenuTool::new(state.clone())),
                 serde_json::json!({"pid": pid, "window_id": 1, "path": ["File", "Close"]}),
             ),
         ]

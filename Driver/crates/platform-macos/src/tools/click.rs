@@ -938,6 +938,9 @@ impl ClickTool {
                     .cursor_registry
                     .update_position(&cursor_key, cx, cy);
                 self.state.cursor_registry.note_press(&cursor_key, cx, cy);
+            } else {
+                super::cursor_tools::position_keyboard_cursor(&self.state, &args, Some(wid), None)
+                    .await;
             }
 
             // Finder icon/list items can expose a readable AXSelected state

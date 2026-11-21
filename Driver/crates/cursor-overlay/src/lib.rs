@@ -453,6 +453,12 @@ pub fn keyboard_cursor_target(
         .or_else(|| finite(current_pointer))
 }
 
+/// Whether `point` lies inside `window`, given as `[x, y, width, height]`.
+/// A cursor remembered outside the window it now acts on is stranded.
+pub fn point_in_window((x, y): (f64, f64), [left, top, width, height]: [f64; 4]) -> bool {
+    x >= left && x < left + width && y >= top && y < top + height
+}
+
 /// Build the shared overlay command for one native pointer position.
 ///
 /// Native drag implementations report the actual event coordinate. Anchoring
@@ -555,6 +561,16 @@ mod pointer_tracking_tests {
             Some((12.0, 34.0)),
             "invalid coordinates must not poison session position reuse"
         );
+    }
+
+    #[test]
+    fn a_point_is_on_a_window_inside_its_half_open_bounds() {
+        let window = [100.0, 50.0, 200.0, 100.0];
+        assert!(point_in_window((100.0, 50.0), window));
+        assert!(point_in_window((299.0, 149.0), window));
+        assert!(!point_in_window((300.0, 100.0), window));
+        assert!(!point_in_window((150.0, 150.0), window));
+        assert!(!point_in_window((-40.0, 60.0), window));
     }
 
     #[test]

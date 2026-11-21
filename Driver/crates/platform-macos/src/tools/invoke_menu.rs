@@ -28,7 +28,15 @@ use crate::ax::bindings::{
     AXUIElementSetMessagingTimeout,
 };
 
-pub struct InvokeMenuTool;
+pub struct InvokeMenuTool {
+    state: Arc<super::ToolState>,
+}
+
+impl InvokeMenuTool {
+    pub fn new(state: Arc<super::ToolState>) -> Self {
+        Self { state }
+    }
+}
 
 const AX_MESSAGING_TIMEOUT_SECONDS: f32 = 2.0;
 const MAIN_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -262,6 +270,20 @@ fn failure_after_press(error: String, top: &str, closed: Option<bool>) -> String
     }
 }
 
+/// Where the cursor glides for a menu item with screen rect `rect`
+/// (`[x, y, width, height]`): its centre, unless the rect is missing or
+/// the centre is off every display (an item of a menu that is not open reports
+/// a rect that is not on screen).
+fn glide_target(
+    rect: Option<[f64; 4]>,
+    on_display: impl Fn(f64, f64) -> bool,
+) -> Option<(f64, f64)> {
+    let [x, y, width, height] = rect?;
+    let center = (x + width / 2.0, y + height / 2.0);
+    (center.0.is_finite() && center.1.is_finite() && on_display(center.0, center.1))
+        .then_some(center)
+}
+
 fn choose_action(actions: &[String], final_segment: bool) -> Option<&'static str> {
     let supports = |name: &str| actions.iter().any(|action| action == name);
     let order: &[&str] = if final_segment {
@@ -272,7 +294,13 @@ fn choose_action(actions: &[String], final_segment: bool) -> Option<&'static str
     order.iter().copied().find(|action| supports(action))
 }
 
-unsafe fn invoke_path(pid: i32, path: &[String]) -> Result<(), String> {
+/// `glide` runs with the screen rect of each hop's item once it is resolved and
+/// enabled, just before that item is pressed.
+unsafe fn invoke_path(
+    pid: i32,
+    path: &[String],
+    glide: &mut dyn FnMut(Option<[f64; 4]>),
+) -> Result<(), String> {
     let app = AXUIElementCreateApplication(pid);
     if app.is_null() {
         return Err("invoke_menu: target application is unavailable".into());
@@ -312,6 +340,7 @@ unsafe fn invoke_path(pid: i32, path: &[String]) -> Result<(), String> {
                     return Err(error);
                 }
             };
+            glide(crate::ax::bindings::element_screen_rect(target));
             pressed = true;
             let error = perform_action(target, action);
             CFRelease(target as CFTypeRef);
@@ -1003,6 +1032,7 @@ impl Tool for InvokeMenuTool {
         // window.
         let mut args = args;
         super::default_window_for_pid(&mut args);
+        let cursor_args = args.clone();
         let prompt = cua_driver_core::security_prompt::PromptInput::from_args(&args);
         let input: InvokeMenuInput =
             match cua_driver_core::tool_args::parse_typed_input("invoke_menu", args) {
@@ -1043,9 +1073,46 @@ impl Tool for InvokeMenuTool {
         .await
         .unwrap_or(MenuRoute::Background);
         if route == MenuRoute::Background {
+            // The menu stays closed, so there is no item to glide to; keep the
+            // cursor on the window the item acts for.
+            super::cursor_tools::position_keyboard_cursor(
+                &self.state,
+                &cursor_args,
+                Some(window_id),
+                None,
+            )
+            .await;
             return run_in_background(pid, window_id, path, MenuRequest::Path).await;
         }
 
+        let mut glide = {
+            let state = self.state.clone();
+            let key = super::cursor_tools::resolve_cursor_key(&cursor_args);
+            let runtime = tokio::runtime::Handle::current();
+            let mut moved = false;
+            move |rect: Option<[f64; 4]>| {
+                let on_item = glide_target(rect, crate::cursor::overlay::on_a_display);
+                let Some((x, y)) = on_item.or_else(|| {
+                    (!moved)
+                        .then(|| super::cursor_tools::window_center(window_id))
+                        .flatten()
+                }) else {
+                    return;
+                };
+                moved = true;
+                crate::cursor::overlay::send_command(
+                    key.clone(),
+                    cursor_overlay::OverlayCommand::PinAbove(u64::from(window_id)),
+                );
+                runtime.block_on(crate::cursor::overlay::animate_cursor_to_target(
+                    key.clone(),
+                    x,
+                    y,
+                    on_item.and(rect),
+                ));
+                state.cursor_registry.update_position(&key, x, y);
+            }
+        };
         let outcome = tokio::task::spawn_blocking(move || {
             let prior_frontmost = live_frontmost_app().or_else(crate::apps::frontmost_pid);
             let prior_frontmost_window = prior_frontmost.and_then(|prior| {
@@ -1054,7 +1121,7 @@ impl Tool for InvokeMenuTool {
             let needs_activation = prior_frontmost != Some(pid);
 
             let result = focus_exact_window(pid, window_id)
-                .and_then(|()| unsafe { invoke_path(pid, &path) });
+                .and_then(|()| unsafe { invoke_path(pid, &path, &mut glide) });
 
             // Restore the exact prior key window when one was observable,
             // including across applications. Falling back to app activation
@@ -1119,6 +1186,24 @@ mod tests {
         for space in [Some(true), Some(false), None] {
             assert_eq!(menu_route(false, space), MenuRoute::Background);
         }
+    }
+
+    #[test]
+    fn the_cursor_glides_to_a_menu_item_only_when_its_rect_is_on_screen() {
+        let on_screen = |x: f64, y: f64| (0.0..1000.0).contains(&x) && (0.0..800.0).contains(&y);
+        assert_eq!(
+            glide_target(Some([100.0, 10.0, 60.0, 20.0]), on_screen),
+            Some((130.0, 20.0))
+        );
+        assert_eq!(glide_target(None, on_screen), None);
+        assert_eq!(
+            glide_target(Some([5000.0, 10.0, 60.0, 20.0]), on_screen),
+            None
+        );
+        assert_eq!(
+            glide_target(Some([f64::NAN, 10.0, 60.0, 20.0]), on_screen),
+            None
+        );
     }
 
     #[test]

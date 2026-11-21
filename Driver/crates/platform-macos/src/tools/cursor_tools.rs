@@ -27,12 +27,22 @@ pub(crate) fn resolve_cursor_key(args: &Value) -> String {
     default_cursor_session()
 }
 
+/// The centre of a window's bounds, when it has any.
+pub(crate) fn window_center(window_id: u32) -> Option<(f64, f64)> {
+    let bounds = crate::windows::window_bounds_by_id(window_id)?;
+    (bounds.width > 0.0 && bounds.height > 0.0).then_some((
+        bounds.x + bounds.width / 2.0,
+        bounds.y + bounds.height / 2.0,
+    ))
+}
+
 /// Place and reveal a named session's cursor before keyboard or text input.
 ///
 /// `explicit` is the targeted element's screen centre when the action has
-/// one. Without it the cursor reuses its remembered position, then falls back
-/// to the target window's centre, so the first keyboard action of a session
-/// is visible, and last to the hardware pointer. Anonymous calls keep their
+/// one. Without it the cursor reuses its remembered position while that is
+/// still on the target window, then falls back to the window's centre, so the
+/// first keyboard action of a session is visible and never stranded over
+/// another app, and last to the hardware pointer. Anonymous calls keep their
 /// existing behavior. Geometry and overlay failures are observational and
 /// never affect the input result.
 pub(crate) async fn position_keyboard_cursor(
@@ -48,25 +58,25 @@ pub(crate) async fn position_keyboard_cursor(
         .cursor_registry
         .get(&cursor_key)
         .and_then(|cursor| cursor.position.map(|position| (position.x, position.y)));
-    let (window_center, pointer) =
-        if cursor_overlay::keyboard_cursor_target(explicit, remembered, None, None).is_none() {
-            tokio::task::spawn_blocking(move || {
-                let center = window_id
-                    .and_then(crate::windows::window_bounds_by_id)
-                    .and_then(|bounds| {
-                        (bounds.width > 0.0 && bounds.height > 0.0).then_some((
-                            bounds.x + bounds.width / 2.0,
-                            bounds.y + bounds.height / 2.0,
-                        ))
-                    });
-                let pointer = center.is_none().then(pointer_location).flatten();
-                (center, pointer)
-            })
-            .await
-            .unwrap_or((None, None))
-        } else {
-            (None, None)
-        };
+    let (remembered, window_center, pointer) = if explicit.is_none() {
+        tokio::task::spawn_blocking(move || {
+            let bounds = window_id.and_then(crate::windows::window_bounds_by_id);
+            let remembered = remembered.filter(|&point| {
+                bounds.as_ref().map_or(true, |b| {
+                    cursor_overlay::point_in_window(point, [b.x, b.y, b.width, b.height])
+                })
+            });
+            let center = window_id.and_then(window_center);
+            let pointer = (remembered.is_none() && center.is_none())
+                .then(pointer_location)
+                .flatten();
+            (remembered, center, pointer)
+        })
+        .await
+        .unwrap_or((remembered, None, None))
+    } else {
+        (remembered, None, None)
+    };
     let Some((x, y)) =
         cursor_overlay::keyboard_cursor_target(explicit, remembered, window_center, pointer)
     else {

@@ -229,6 +229,14 @@ impl Tool for SetValueTool {
             self.state
                 .cursor_registry
                 .update_position(&cursor_key, screen_x, screen_y);
+        } else {
+            super::cursor_tools::position_keyboard_cursor(
+                &self.state,
+                &args,
+                Some(window_id),
+                None,
+            )
+            .await;
         }
         // An AXValue read-back is not ground truth for web content. Chromium,
         // WebKit, and Electron can echo the write through accessibility while

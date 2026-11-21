@@ -585,6 +585,16 @@ fn seed_start_if_unplaced(key: &CursorKey, target_x: f64, target_y: f64) -> bool
     map.seed_start_if_unplaced(key, target_x, target_y, frame)
 }
 
+/// Whether `(x, y)` is on a display. True while the display layout is unknown,
+/// so a missing layout never blocks a glide.
+pub(crate) fn on_a_display(x: f64, y: f64) -> bool {
+    DISPLAY_LAYOUT
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(true, |layout| layout.display_at(x, y).is_some())
+}
+
 /// Animate the overlay cursor to `(x, y)` and suspend until the Dubins path
 /// completes and the spring overshoot begins.
 ///
