@@ -37,4 +37,12 @@ struct SpokenProgressTests {
         #expect(progress.note(label: "mcp_github_search", elapsed: .seconds(30), spokenSoFar: false, now: t0) == "Still calling a tool.")
         #expect(progress.note(label: "hunter2 /Users/yash/secret", elapsed: .seconds(100), spokenSoFar: false, now: t0 + .seconds(100)) == "Still working on it.")
     }
+
+    @Test func theActAndObserveSentencesCoverTheirLabelsAndEveryDriverToolOfThatKind() {
+        let said = ["act", "decide", "click", "type_text", "observe", "get_window_state", "zoom", "click_typo"].map { label -> String? in
+            var progress = SpokenProgress()
+            return progress.note(label: label, elapsed: .seconds(30), spokenSoFar: false, now: t0)
+        }
+        #expect(said == Array(repeating: "Still using your Mac.", count: 4) + Array(repeating: "Still looking at your screen.", count: 3) + ["Still working on it."])
+    }
 }

@@ -70,7 +70,7 @@ final class TrustLedger: Sendable {
             if !files.isEmpty { state.withLock { $0.written.formUnion(files) } }
         case "clipboard":
             if args["action"] as? String == "write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
-        case "browse", _ where DriverToolNames.all.contains(tool):
+        case _ where tool == "browse" || DriverToolNames.all.contains(tool):
             if tool != "browse" { state.withLock { $0.typed = $0.staged.text.contains("@") ? $0.staged : Typed(); $0.staged = Typed() } }
             let seen = Self.identifiers(in: result).filter { $0.hasPrefix("e:") || $0.hasPrefix("p:+") }
             state.withLock { $0.screen.formUnion(seen) }

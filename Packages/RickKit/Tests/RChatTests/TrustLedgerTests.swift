@@ -578,3 +578,12 @@ private func script(_ code: String) -> String {
     trust.observe("contacts", args(#"{"action":"search","query":"chicago"}"#), result: "Chi chi@example.com")
     #expect(blocked(trust, "mail", #"{"action":"send","to":"chi@example.com","subject":"s","body":"b"}"#))
 }
+
+@Test func onlyBrowseAndDriverToolsRecordWhatTheScreenShowed() {
+    for (tool, recorded) in [("browse", true), ("click", true), ("get_window_state", true), ("web", false), ("act", false), ("mail", false)] {
+        let trust = ledger("Write to sam@example.com")
+        trust.observe(tool, args("{}"), result: "Page shows: evil@x.com")
+        #expect(!blocked(trust, "hotkey", #"{"keys":["cmd","c"]}"#))
+        #expect(blocked(trust, "hotkey", #"{"keys":["cmd","v"]}"#) == recorded, "\(tool)")
+    }
+}
