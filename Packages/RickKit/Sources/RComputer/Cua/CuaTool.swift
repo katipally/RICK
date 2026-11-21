@@ -60,7 +60,28 @@ public struct CuaTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         do { result = try await host.call(name: name, arguments: .object(sent)) }
         catch { await after(name, asked, nil); throw error }
         await after(name, asked, result)
-        return result
+        return name == "launch_app" ? await waitingForWindow(launch: result) : result
+    }
+
+    private static let launchWait = Duration.seconds(20)
+
+    /// A launch answers before a cold app has drawn a window, and a model that reads an app with none gives up. Poll the app's windows, which needs no token, until one is on screen, then say so in the result.
+    private func waitingForWindow(launch: JSONValue) async -> JSONValue {
+        guard launch["isError"] != .bool(true), let pid = launch["structuredContent"]?["pid"]?.int else { return launch }
+        func ready(_ windows: [JSONValue]?) -> Int? { windows?.first { $0["layer"]?.int == 0 && $0["is_on_screen"] == .bool(true) }?["window_id"]?.int }
+        var arguments: [String: JSONValue] = ["pid": .number(Double(pid))]
+        if !session.isEmpty { arguments["session"] = .string(session) }
+        let deadline = ContinuousClock.now + Self.launchWait
+        var window = ready(launch["structuredContent"]?["windows"]?.array)
+        while window == nil, ContinuousClock.now < deadline {
+            window = ready((try? await host.call(name: "list_windows", arguments: .object(arguments)))?["structuredContent"]?["windows"]?.array)
+            guard window == nil else { break }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return launch }
+        }
+        let note = window.map { "ready window_id \($0)" } ?? "no window yet after \(Self.launchWait.components.seconds)s; app may still be loading: wait and re-read, do not give up"
+        var result = launch.object ?? [:]
+        result["content"] = .array((launch["content"]?.array ?? []) + [.object(["type": .string("text"), "text": .string(note)])])
+        return .object(result)
     }
 
     /// An observation tool always observes. `run_steps` observes only when every step is an observation or a wait or check with no action.

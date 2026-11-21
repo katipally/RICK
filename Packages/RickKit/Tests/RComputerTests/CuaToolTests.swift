@@ -84,6 +84,16 @@ private let hostOwned: Set<String> = [
     #expect(picture.images.map(\.mediaType) == ["image/jpeg"] && picture.images.first?.base64Data == "QUJD")
 }
 
+@Test func aWindowReadSaysItsSizeIsTheScreenshotAndGivesTheWindowFrameInPoints() throws {
+    let result = try JSONDecoder().decode(JSONValue.self, from: Data(#"""
+    {"content":[{"type":"text","text":"window_id=7 pid=9 size=1280x800 elements=4 snapshot_id=s1\n\n- [0] AXButton"}],
+     "structuredContent":{"window_bounds":{"x":0,"y":38,"width":640,"height":400},"degraded_reason":"ax_tree_empty: the walk found nothing"}}
+    """#.utf8))
+    let text = CuaRender.picture(result).text
+    #expect(text.contains("window_id=7 pid=9 screenshot=1280x800px (not the window size) window_frame=0,38 640x400 points elements=4"))
+    #expect(text.hasSuffix("\ndegraded: ax_tree_empty: the walk found nothing") && !text.contains(" size="))
+}
+
 @Test func aFailureAndAnOsPromptCarryTheCodesTheLoopReads() throws {
     func verdict(_ json: String) throws -> JSONValue {
         let text = CuaRender.picture(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))).text
@@ -109,6 +119,15 @@ private let hostOwned: Set<String> = [
             #expect(result.images.count == 1 && result.text.hasPrefix(#"{"effect":"confirmed"}"#))
             let calls = await seen.calls
             #expect(calls.count == 1 && calls[0].0 == "click" && calls[0].1["session"] == nil && calls[0].1["x"] == .number(3))
+        }
+    }
+
+    @Test func aLaunchNamesTheWindowItFoundBeforeTheModelReadsTheApp() async throws {
+        let reply = #"{"content":[{"type":"text","text":"Launched"}],"structuredContent":{"effect":"confirmed","pid":41,"windows":[{"window_id":5,"layer":0,"is_on_screen":true}]}}"#
+        try await withFakeDriver(reply: reply) { host in
+            let launch = try #require(try CuaToolCatalog.bundled.tools(named: ["launch_app"], session: "s", host: host).first)
+            let result = try await launch.call(arguments: GeneratedContent(json: #"{"name":"Excel"}"#))
+            #expect(result.text.hasSuffix("Launched\nready window_id 5"), Comment(rawValue: result.text))
         }
     }
 

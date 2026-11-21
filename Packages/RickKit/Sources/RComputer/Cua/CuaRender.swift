@@ -18,7 +18,23 @@ enum CuaRender {
             guard item["type"]?.string == "image", let data = item["data"]?.string else { return nil }
             return ImageSource(mediaType: item["mimeType"]?.string ?? "image/png", base64Data: data)
         }
-        return PictureResult(line(fields(of: result)) + "\n" + text, images: images)
+        return PictureResult(line(fields(of: result)) + "\n" + read(text, result["structuredContent"]), images: images)
+    }
+
+    /// `get_window_state` heads its text with `size=WxH`, the screenshot's pixels, which a model reads as the window's frame. Say what it is, give the frame in points,
+    /// and add the reason the driver left only in `structuredContent` when the tree came back degraded.
+    private static func read(_ text: String, _ structured: JSONValue?) -> String {
+        func points(_ key: String) -> Int? {
+            guard case .number(let value)? = structured?["window_bounds"]?[key], value.isFinite else { return nil }
+            return Int(value.rounded())
+        }
+        var text = text
+        let readHeader = /(window_id=\d+ pid=\d+) size=(\d+)x(\d+)/
+        let box = ["x", "y", "width", "height"].compactMap(points)
+        let frame = box.count == 4 ? " window_frame=\(box[0]),\(box[1]) \(box[2])x\(box[3]) points" : ""
+        text.replace(readHeader, maxReplacements: 1) { "\($0.output.1) screenshot=\($0.output.2)x\($0.output.3)px (not the window size)\(frame)" }
+        if let reason = structured?["degraded_reason"]?.string { text += "\ndegraded: " + reason }
+        return text
     }
 
     static func refusal(_ refusal: CuaRefusal) -> PictureResult {

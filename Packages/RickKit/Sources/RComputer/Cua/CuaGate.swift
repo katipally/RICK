@@ -21,7 +21,10 @@ final class CuaTurnGate {
     private static let chatApps: Set<String> = ["com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "ru.keepcoder.telegram", "org.telegram.desktop", "net.whatsapp.whatsapp",
                                                 "desktop.whatsapp", "com.microsoft.teams2", "com.microsoft.teams", "org.whispersystems.signal-desktop", "com.facebook.archon"]
     private static let rememberedRows = 4000
-    private static let tokenRow = /^[\s+~]*(?:- )?\[(\d+)\] (\S+)(?: "((?:[^"\\]|\\.)*)")?/
+    private static let tokenRow = /^[\s+~]*(?:- )?\[(\d+)\] (\S+)(?: "((?:[^"\\]|\\.)*)")?(?: = "(?:[^"\\]|\\.)*")?(?: \(([^)]*)\))?/
+    private static let windowControls: Set<String> = ["AXCloseButton", "AXZoomButton", "AXMinimizeButton", "AXFullScreenButton"]
+    /// What macOS calls those four buttons, which a markdown read shows in place of a subrole.
+    private static let windowControlLabels: Set<String> = ["close button", "minimize button", "zoom button", "full screen button"]
 
     private let consent: AppConsent
     private let budget: ComputerBudget
@@ -35,6 +38,7 @@ final class CuaTurnGate {
     private let panes: @Sendable (pid_t) async -> [String]
     private var owners: [String: pid_t] = [:]
     private var rows: [String: (role: String, label: String)] = [:]
+    private var subroles: [String: String] = [:]
     private(set) var frames = CuaFrames()
     private var target: pid_t?
     private var open: [JSONValue: [[Open]]] = [:]
@@ -55,10 +59,12 @@ final class CuaTurnGate {
     // MARK: Before
 
     func before(_ tool: String, _ arguments: JSONValue) async throws {
+        if tool == "run_steps", let invalid = CuaBatchCheck.refusal(arguments) { throw invalid }
         used = true
         awake.on()
         let calls = CuaToolNames.calls(tool, arguments)
         if readOnly { try refuseChanges(calls) }
+        try refuseBlind(calls)
         var opened: [Open] = []
         do {
             for call in calls {
@@ -90,6 +96,39 @@ final class CuaTurnGate {
     private func refuseChanges(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
         let boundary = CuaRefusal(code: "read_only_boundary", message: "No input was dispatched. This request forbids editing. Use list_apps, list_windows or get_window_state to read, launch_app with a url or bring_to_front or scroll to navigate, then return the requested draft in chat.")
         for call in calls where !CuaToolNames.observation.contains(call.tool) && !CuaToolNames.navigates(call.tool, call.arguments) { throw boundary }
+    }
+
+    /// Refuses what a model gets wrong blind: window id 0, a key or typing with no app to receive it, which would go to the frontmost app, and a press on a title-bar control or on a button nothing describes.
+    private func refuseBlind(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
+        for call in calls {
+            if call.arguments["window_id"]?.int == 0 { throw CuaRefusal(code: "invalid_window_id", message: "window_id 0 is not a window. Take window_id from list_windows for the app's pid.") }
+            switch call.tool {
+            case "press_key", "hotkey", "type_text": try requireTarget(call)
+            case "click", "double_click", "right_click": try refuseBlindPress(call)
+            default: break
+            }
+        }
+    }
+
+    private func requireTarget(_ call: (tool: String, arguments: [String: JSONValue])) throws {
+        let arguments = call.arguments
+        let owner = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
+        guard let pid = arguments["pid"]?.int.map(pid_t.init).flatMap({ $0 > 0 ? $0 : nil }) ?? owner else {
+            if arguments["app"]?.string != nil { return }
+            throw CuaRefusal(code: "missing_target_pid", message: "No input was sent: \(call.tool) names no app, so it would go to whatever app is in front, which may be the user's terminal. Pass the app's pid (from list_apps or launch_app) on the call, or on run_steps for its steps.")
+        }
+        guard pid != getpid() else { throw CuaRefusal(code: "own_process", message: "No input was sent: pid \(pid) is Rick itself, not the app to drive. Use the target app's pid.") }
+    }
+
+    private func refuseBlindPress(_ call: (tool: String, arguments: [String: JSONValue])) throws {
+        guard let token = call.arguments["element_token"]?.string, let row = rows[token], ["axbutton", "button"].contains(row.role.lowercased()) else { return }
+        let label = row.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if subroles[token].map(Self.windowControls.contains) == true || Self.windowControlLabels.contains(label.lowercased()) || (label.isEmpty && frames.inTitleBar(token: token) == true) {
+            throw CuaRefusal(code: "unlabeled_window_control", message: "No click was sent: \(token) is a window title-bar control (close, minimize, zoom or full screen), and pressing one blind closes, zooms or full-screens the window. Use set_window_frame to move or resize, hotkey cmd+w to close, or invoke_menu on the Window menu (Minimize, Zoom) or the View menu (Enter Full Screen).")
+        }
+        if label.isEmpty, frames.frame(ofToken: token) == nil {
+            throw CuaRefusal(code: "undescribed_button", message: "No click was sent: \(token) is a button with no label and no known place, so pressing it is a blind guess. Read the window again with get_window_state tree_format \"elements\" (it adds each control's frame) or zoom into the area, then act on a described control, invoke_menu or a hotkey.")
+        }
     }
 
     private func requireControl() throws {
@@ -145,13 +184,16 @@ final class CuaTurnGate {
     /// The rows of a window read, by token, so a later act names its control and is judged by it. Bounded, and dropped whole when full.
     private func remember(_ result: JSONValue) {
         guard let structured = result["structuredContent"], let snapshot = structured["snapshot_id"]?.string else { return }
-        if rows.count > Self.rememberedRows { rows = [:]; owners = [:] }
+        if rows.count > Self.rememberedRows { rows = [:]; owners = [:]; subroles = [:] }
         if let pid = structured["pid"]?.int { owners[snapshot] = pid_t(pid) }
         for element in structured["elements"]?.array ?? [] {
-            if let token = element["element_token"]?.string { rows[token] = (element["role"]?.string ?? "", element["label"]?.string ?? "") }
+            if let token = element["element_token"]?.string {
+                rows[token] = (element["role"]?.string ?? "", element["label"]?.string ?? "")
+                subroles[token] = element["subrole"]?.string
+            }
         }
         for line in (structured["tree_markdown"]?.string ?? "").split(separator: "\n") {
-            if let row = line.firstMatch(of: Self.tokenRow) { rows[snapshot + ":" + row.output.1] = (String(row.output.2), row.output.3.map { String($0) } ?? "") }
+            if let row = line.firstMatch(of: Self.tokenRow) { rows[snapshot + ":" + row.output.1] = (String(row.output.2), String(row.output.3 ?? row.output.4 ?? "")) }
         }
     }
 

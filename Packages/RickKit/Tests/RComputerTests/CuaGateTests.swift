@@ -204,4 +204,48 @@ struct CuaGateTests {
         await rig.gate.after("click", arguments, nil)
         #expect(rig.log.closed.last?.hasPrefix("effect=cancelled ms=") == true)
     }
+
+    // MARK: Blind calls
+
+    private func code(_ rig: Rig, _ tool: String, _ arguments: String) async -> String? {
+        do { try await rig.call(tool, arguments); return nil } catch let refusal as CuaRefusal { return refusal.code } catch { return "other" }
+    }
+
+    @Test func aKeystrokeWithNoAppOrToRickItselfIsRefusedBeforeItCanReachTheFrontmostApp() async throws {
+        let rig = try Rig()
+        for (tool, arguments) in [("hotkey", #"{"keys":["cmd","n"]}"#), ("type_text", #"{"text":"a"}"#), ("press_key", #"{"key":"a"}"#), ("run_steps", #"{"steps":[{"tool":"hotkey","args":{"keys":["cmd","n"]}}]}"#)] {
+            #expect(await code(rig, tool, arguments) == "missing_target_pid", "\(tool)")
+        }
+        #expect(await code(rig, "hotkey", #"{"pid":\#(getpid()),"keys":["cmd","n"]}"#) == "own_process")
+        #expect(await code(rig, "click", #"{"pid":1,"window_id":0,"x":1,"y":1}"#) == "invalid_window_id")
+        #expect(await code(rig, "run_steps", #"{"pid":1,"steps":[{"tool":"hotkey","args":{"keys":["cmd","n"]}}]}"#) == nil)
+        #expect(rig.log.verbs == ["hotkey"])
+    }
+
+    @Test func aTitleBarControlAndAnUndescribedButtonAreNotPressedBlind() async throws {
+        let rig = try Rig()
+        let read = try json(#"""
+        {"structuredContent":{"snapshot_id":"s1","pid":1,"window_id":9,"elements":[
+          {"element_token":"s1:0","role":"AXWindow","frame":{"x":100,"y":100,"w":800,"h":600}},
+          {"element_token":"s1:1","role":"AXButton","subrole":"AXCloseButton"}, {"element_token":"s1:2","role":"AXButton","label":"Save"},
+          {"element_token":"s1:3","role":"AXButton","frame":{"x":300,"y":400,"w":20,"h":20}}, {"element_token":"s1:4","role":"AXButton"},
+          {"element_token":"s1:5","role":"AXButton","frame":{"x":110,"y":110,"w":14,"h":14}}, {"element_token":"s1:6","role":"AXButton","label":"zoom button"}]}}
+        """#)
+        await rig.gate.after("get_window_state", try json(#"{"pid":1,"window_id":9}"#), read)
+        for (token, expected) in [("s1:1", "unlabeled_window_control"), ("s1:5", "unlabeled_window_control"), ("s1:6", "unlabeled_window_control"), ("s1:4", "undescribed_button"), ("s1:2", nil), ("s1:3", nil)] {
+            #expect(await code(rig, "click", #"{"element_token":"\#(token)"}"#) == expected, "\(token)")
+        }
+        #expect(await code(rig, "run_steps", #"{"steps":[{"tool":"click","args":{"element_token":"s1:1"}}]}"#) == "unlabeled_window_control")
+    }
+
+    @Test func aMalformedBatchIsRefusedWithEveryFaultAndTheRightShapeAndSpendsNothing() async throws {
+        let rig = try Rig(calls: 3)
+        let bad = #"{"steps":[{"tool":"invoke_menu","args":{"path":["File"]}},{"tool":"type_text","args":{"text":"a","bogus":1}},{"tool":"click","args":{"x":1,"y":1},"delivery_mode":"foreground"},{"tool":"click","args":{"x":1,"y":1},"expect":[]}],"observe":{}}"#
+        do { try await rig.call("run_steps", bad); Issue.record("not refused") } catch let refusal as CuaRefusal {
+            #expect(refusal.code == "invalid_batch")
+            for part in ["invoke_menu", "bogus", "delivery_mode", "never []", "observe has no window", CuaBatchCheck.example] { #expect(refusal.message.contains(part), "\(part)") }
+        }
+        #expect(await code(rig, "run_steps", CuaBatchCheck.example) == nil && rig.log.verbs == ["click", "type", "observe"])
+        #expect(await code(rig, "run_steps", #"{"pid":1,"window_id":2,"steps":[{"wait_for":{"text":"Done"}},{"type_text":{"text":"a"}}],"observe":{}}"#) != "invalid_batch")
+    }
 }

@@ -9,6 +9,7 @@ struct CuaFrames {
         var frames: [String: CGRect] = [:]
         var pixels = CGSize.zero
         var bounds = CGRect.zero
+        var window = CGRect.zero
     }
 
     private static let remembered = 32
@@ -22,7 +23,9 @@ struct CuaFrames {
         var window = windows[id] ?? Window()
         if let snapshot = structured["snapshot_id"]?.string, snapshot != window.snapshot { window.snapshot = snapshot; window.frames = [:] }
         for element in structured["elements"]?.array ?? [] {
-            if let token = element["element_token"]?.string, let frame = Self.rect(element["frame"]) { window.frames[token] = frame }
+            guard let frame = Self.rect(element["frame"]) else { continue }
+            if let token = element["element_token"]?.string { window.frames[token] = frame }
+            if element["role"]?.string == "AXWindow" { window.window = frame }
         }
         if let width = Self.number(structured["screenshot_width"]), let height = Self.number(structured["screenshot_height"]), let bounds = Self.rect(structured["window_bounds"]) {
             window.pixels = CGSize(width: width, height: height)
@@ -35,6 +38,15 @@ struct CuaFrames {
     func frame(ofToken token: String) -> CGRect? {
         let snapshot = String(token.prefix { $0 != ":" })
         return windows.values.first { $0.snapshot == snapshot }?.frames[token]
+    }
+
+    /// Whether a token's control sits in its window's title bar, where the close, minimize and zoom buttons are: the top 32 points and left 90 of the window. Nil without the frames to tell.
+    func inTitleBar(token: String) -> Bool? {
+        let snapshot = String(token.prefix { $0 != ":" })
+        guard let window = windows.values.first(where: { $0.snapshot == snapshot }), let frame = window.frames[token] else { return nil }
+        let area = window.bounds.isEmpty ? window.window : window.bounds
+        guard !area.isEmpty else { return nil }
+        return frame.minY - area.minY < 32 && frame.minX - area.minX < 90
     }
 
     /// `pixels`, in the pixels of the window's latest screenshot, as screen points. The window's position now, and its size and scale as the screenshot saw them. Nil without a screenshot of that window.
