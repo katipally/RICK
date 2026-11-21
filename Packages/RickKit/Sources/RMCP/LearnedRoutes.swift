@@ -56,7 +56,7 @@ public final class LearnedRoutes: Sendable {
     private static let textKeys: Set<String> = ["text", "body", "subject", "content", "message", "value", "note", "input", "prompt", "query"]
     static let placeholder = "<text>"
     /// A pointer tool names its target by label, which a replay needs; the person's words in it are caught by `textKeys` and `clean`.
-    private static let actionOnlyTools = SkillReview.privateTools.subtracting(DriverToolNames.all.union(["act"]))
+    private static let actionOnlyTools = SkillReview.privateTools.subtracting(DriverToolNames.all)
 
     /// What a turn is told, and which routes that was, so the turn's end can score them.
     public struct Recalled: Sendable, Equatable {
