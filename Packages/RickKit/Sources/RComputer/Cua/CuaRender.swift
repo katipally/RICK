@@ -22,7 +22,14 @@ enum CuaRender {
     }
 
     static func refusal(_ refusal: CuaRefusal) -> PictureResult {
-        PictureResult(line(["effect": .string("refused"), "error_code": .string(refusal.code), "summary": .string(refusal.message)]) + "\n" + refusal.message)
+        verdict(effect: "refused", summary: refusal.message, code: refusal.code)
+    }
+
+    /// A verdict Rick makes itself, in the shape of the driver's.
+    static func verdict(effect: String, summary: String, code: String? = nil) -> PictureResult {
+        var fields: [String: JSONValue] = ["effect": .string(effect), "summary": .string(summary)]
+        if let code { fields["error_code"] = .string(code) }
+        return PictureResult(line(fields) + "\n" + summary)
     }
 
     /// The verdict's `effect` and, when there is one, `error_code`.

@@ -935,12 +935,8 @@ struct FieldClaim: Sendable, Equatable {
 
     // MARK: replay
 
-    /// Plays back what Show Rick How recorded for a skill. Every step is an ordinary action of this control, so it is gated, routed and checked like any other.
     private func replay(_ a: ComputerAction) async throws -> String {
-        let name = a.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let steps = await procedure(name) else { throw NotPerformed("No recorded procedure for \"\(name.brief(60))\"", next: "use the name of a skill saved from Show Rick How, or do the task step by step", then: .apps) }
-        // The replay is itself one action holding the gate, so its steps run without queueing behind it.
-        return try await DemoReplay(run: { [self] in try await run($0).text }).play(steps, named: name)
+        throw NotPerformed("Replay runs through the replay_demo tool now", next: "call replay_demo with the skill name", then: .apps)
     }
 
     // MARK: look

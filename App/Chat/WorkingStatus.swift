@@ -136,7 +136,6 @@ struct WorkingStatus: Equatable {
         case _ where CuaToolNames.acting.contains(name): (String(localized: "Using your Mac"), .none)
         case "decide": (String(localized: "Using your Mac"), .none)
         case "observe": (String(localized: "Reviewing your screen"), .operation)
-        case "screen_context": (String(localized: "Reviewing your screen"), .whole)
         case "window_dom": (String(localized: "Using the browser"), .none)
         case "browse": (String(localized: "Using Chrome"), .none)
         case "schedule": (String(localized: "Scheduling"), .none)

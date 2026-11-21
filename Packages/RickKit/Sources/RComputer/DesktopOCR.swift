@@ -49,7 +49,7 @@ public enum DesktopOCR {
     public static func warm() {
         guard CGPreflightScreenCaptureAccess(), warmed.withLock({ let first = !$0; $0 = true; return first }) else { return }
         warmQueue.async { loadModels() }
-        // The first window list of a process sets up its link to the capture service, which `screen_context` would otherwise pay for. It shares no queue with a look.
+        // The first window list of a process sets up its link to the capture service, which the first capture would otherwise pay for. It shares no queue with a look.
         Task.detached(priority: .utility) { _ = try? await ScreenshotTimeout.content(excludingDesktopWindows: true, onScreenWindowsOnly: true) }
     }
 

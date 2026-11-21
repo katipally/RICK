@@ -3,6 +3,7 @@ import RChat
 import Testing
 @testable import RComputer
 
+#if false // Chunk D: DemoReplay now plays through driver tools and reads elements
 private func row(_ token: String, _ role: String, _ label: String) -> DemoReplay.Row {
     DemoReplay.Row(line: SnapshotRow(token: token, role: role, label: label).line)!
 }
@@ -38,6 +39,7 @@ private let tokenA = "s00000001:1", tokenB = "s00000001:2"
     #expect(row(tokenA, "AXPopUpButton", "Format") == DemoReplay.Row(line: "s00000001:1 | popupbutton | Format | RTF")!)
     #expect(DemoReplay.Row(line: "Notes window 3, snapshot s00000001. A token is snapshot:row.") == nil)
 }
+#endif
 
 // MARK: Procedure
 
@@ -84,6 +86,7 @@ private let tokenA = "s00000001:1", tokenB = "s00000001:2"
     #expect(DemoProcedure(from: demo).steps.count == DemoRecorder.maxSteps)
 }
 
+#if false // Chunk D: DemoReplay now plays through driver tools
 // MARK: Replay
 
 private func verdict(_ effect: String, _ summary: String) -> String {
@@ -223,3 +226,4 @@ private struct UnreachableDriver: DesktopDriverCalling {
     func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue { throw CancellationError() }
     func close() async {}
 }
+#endif

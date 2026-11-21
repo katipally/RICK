@@ -133,7 +133,7 @@ final class DemoSession {
             do {
                 guard let delegate = core.delegate else { throw ChatError.unavailable(String(localized: "Rick cannot start a task right now.")) }
                 error = nil
-                _ = try await delegate.start(brief: "$\(skill) Do what its recorded steps describe now, with list_apps, get_window_state and run_steps, reading the window before each act.", userWords: "", history: [], from: nil)
+                _ = try await delegate.start(brief: "$\(skill) Call the replay_demo tool with skill \(skill), then report where it stopped, if it did.", userWords: "", history: [], from: nil)
             } catch { self.error = (error as? ChatError)?.userMessage ?? error.localizedDescription }
         }
     }

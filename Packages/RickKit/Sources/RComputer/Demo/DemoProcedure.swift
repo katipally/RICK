@@ -45,13 +45,14 @@ public struct DemoProcedure: Codable, Sendable, Equatable {
         }
     }
 
-    /// The recorder's "⇧⌘S" as the key tool's "shift+cmd+s". Nil when the tool cannot press it.
+    private static let chordModifiers: [Character: String] = ["⌃": "ctrl", "⌥": "alt", "⇧": "shift", "⌘": "cmd"]
+    private static let namedKeys = Set(["return", "tab", "escape", "space", "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"] + (1...12).map { "f\($0)" })
+
+    /// The recorder's "⇧⌘S" as the driver's "shift+cmd+s". Nil when the driver cannot press it: the key is neither one character nor a name it knows.
     static func chord(_ combo: String) -> String? {
-        let modifiers: [Character: String] = ["⌃": "ctrl", "⌥": "alt", "⇧": "shift", "⌘": "cmd"]
-        let held = combo.prefix { modifiers[$0] != nil }.compactMap { modifiers[$0] }
-        let key = combo.dropFirst(held.count).filter { !$0.isWhitespace }
-        let chord = (held + [String(key)]).joined(separator: "+").lowercased()
-        return (try? DesktopKey.parse(chord)) == nil ? nil : chord
+        let held = combo.prefix { chordModifiers[$0] != nil }.compactMap { chordModifiers[$0] }
+        let key = combo.dropFirst(held.count).filter { !$0.isWhitespace }.lowercased()
+        return key.count == 1 && key != "+" || namedKeys.contains(key) ? (held + [key]).joined(separator: "+") : nil
     }
 
     /// Nil when the folder has no procedure, or it is too large or unreadable.

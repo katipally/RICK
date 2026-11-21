@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Where an item sits. Every coordinate is in global Quartz points: the origin is the top-left of the primary display, y grows downward,
-/// and other displays can sit at negative values. These are the points the accessibility API and `computer get_window_state` frames use; `screen_context` describes in prose and gives none.
+/// and other displays can sit at negative values. These are the points the accessibility API and the driver's `get_window_state` element frames use.
 public enum BoardAnchor: Sendable, Equatable {
     case rect(CGRect)
     case point(CGPoint)

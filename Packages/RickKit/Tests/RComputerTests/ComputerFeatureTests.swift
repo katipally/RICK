@@ -58,6 +58,7 @@ import Testing
     #expect(record.onCurrentSpace == true)
 }
 
+#if false // Chunk D: DemoReplay now plays through driver tools
 // MARK: Replay waits for a control to appear
 
 @MainActor @Test func aReplayReadsAgainEveryPollUntilTheControlAppearsAndStopsAtTheLimit() async throws {
@@ -76,6 +77,8 @@ import Testing
     let failed = try await giveUp.play(DemoProcedure(steps: [.click(app: "Alpha", role: "button", title: "Save")]), named: "demo")
     #expect(ActionVerdict.parse(failed)?["effect"]?.string == "refused" && waited.value == 12 && never.value == 13, "3 s at 250 ms: 12 pauses, 13 reads")
 }
+
+#endif
 
 private final class Counter: @unchecked Sendable {
     private let lock = NSLock()

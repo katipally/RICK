@@ -59,7 +59,7 @@ public final class WalkthroughRunner {
     /// The tool result for a step whose control is not in its app: a code, why nothing was pointed at, and the read that finds a real control.
     public static func anchorNotFound(_ step: WalkthroughStep) -> String {
         let role = step.anchor.role.isEmpty ? "control" : step.anchor.role
-        return "anchor_not_found: no \(role) \"\(step.anchor.title.brief(60))\" is in \(step.anchor.app) or its menus, so Rick did not point at anything. Next: read the app's menus and window with computer get_window_state (the menu bar is in it, and menu lists a menu's items), then plan the step from a control that is listed there."
+        return "anchor_not_found: no \(role) \"\(step.anchor.title.brief(60))\" is in \(step.anchor.app) or its menus, so Rick did not point at anything. Next: read the app's window with get_window_state, then plan the step from a control that is listed there."
     }
     /// `anchorNotFound` for the first step when its control is not in its app now, else nil: what a tool says before it starts a run. Later steps are left to the run, since the step before may open them.
     public static func preflight(_ steps: [WalkthroughStep], stage: any WalkthroughStage = ScreenWalkthrough()) async -> String? {

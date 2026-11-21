@@ -11,7 +11,7 @@ import RComputer
 
 @Generable public struct BoardItemArguments: Sendable {
     @Guide(description: "arrow points at at (or runs from at to to), box outlines it, circle rings it, line underlines it (or runs from at to to), freehand follows points, label is a few words at at. Cards: panel is text with Copy and Insert, image shows a saved picture") public var kind: BoardKindArgument
-    @Guide(description: "Where it goes. Omit for near the mouse. First choice: text:<label> with the label as written on screen, such as text:Downloads (a file or folder, icon, button, menu item, or text on a page). It finds the best visible match on any display in about a second, needs no read first, and the result names what matched; a match that is covered or off screen is listed, not drawn on. Or a row token from get_window_state such as s0000002a:11 (it expires when that window is read again); focused, the focused text field; cursor, the mouse; screen, the middle of the display holding the mouse; or x y / x y width height as window pixels when window is set, else screen points. Box and circle on a point, cursor or screen are sized from the display. Not used by freehand.") public var at: String?
+    @Guide(description: "Where it goes. Omit for near the mouse. First choice: text:<label> with the label as written on screen, such as text:Downloads (a file or folder, icon, button, menu item, or text on a page). It finds the best visible match on any display in about a second, needs no read first, and the result names what matched; a match that is covered or off screen is listed, not drawn on. Or an element_token such as s0000002a:11 from a get_window_state read with tree_format \"elements\" (it expires when that window is read again); focused, the focused text field; cursor, the mouse; screen, the middle of the display holding the mouse; or x y / x y width height as window pixels when window is set, else screen points. Box and circle on a point, cursor or screen are sized from the display. Not used by freehand.") public var at: String?
     @Guide(description: "Window id from list_windows that the pixels in at, to and points are in; that window needs a get_window_state read first (it attaches the screenshot). Omit for tokens, the words above and screen points.") public var window: Int?
     @Guide(description: "arrow: where the head points, and at is the tail. line: where it ends. Same forms as at, including text:<label>. Without it an arrow's head is at at, and a line underlines at.") public var to: String?
     @Guide(description: "freehand: at least two points as x y x y x y ..., in the same coordinates as at") public var points: String?
@@ -179,8 +179,10 @@ public struct BoardTool: Tool {
         let numbers = word.split(whereSeparator: { " ,x".contains($0) }).map { Double($0) }
         guard !numbers.isEmpty, !numbers.contains(where: { $0 == nil }) else {
             guard let frame = await computer.frame(ofToken: word) else {
-                let reason = await computer.hasDriver ? "is not a live element token; tokens expire when their window is read again. Use a token from the latest get_window_state of that window" : "cannot be used because no get_window_state has run this turn. Run it and use a token from it"
-                throw ChatError.invalidRequest("\(Page.clip(word, 40)) \(reason), or use at: cursor, screen or focused.")
+                let reason = await computer.hasDriver
+                    ? "has no known position: it is stale, or its window was last read without tree_format \"elements\". Read that window again with get_window_state tree_format \"elements\" (or \"both\") and use a token from it"
+                    : "cannot be used because no get_window_state has run this turn. Run it with tree_format \"elements\" and use a token from it"
+                throw ChatError.invalidRequest("\(Page.clip(word, 40)) \(reason), or use at: text:<label>, cursor, screen or focused.")
             }
             return (.rect(frame), nil)
         }

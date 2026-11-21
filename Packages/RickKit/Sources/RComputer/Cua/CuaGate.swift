@@ -4,7 +4,7 @@ import RChat
 import RHome
 
 /// What a driver call passes before it runs, and the audit rows around it. Every acting call, and every step of a `run_steps`, spends the turn's budget, claims its app for the task,
-/// asks where the app, a pane, a control or a typed line needs the person, and goes on the audit log. A read goes on the log and asks nothing.
+/// asks where the app, a pane, a control or a typed line needs the person, and goes on the audit log. A read, alone or as a step, goes on the log and asks nothing.
 @MainActor
 final class CuaTurnGate {
     typealias Audit = @MainActor @Sendable (_ action: String, _ summary: String, _ risk: Risk) async throws -> @MainActor @Sendable (_ result: String) async -> Void
@@ -35,6 +35,7 @@ final class CuaTurnGate {
     private let panes: @Sendable (pid_t) async -> [String]
     private var owners: [String: pid_t] = [:]
     private var rows: [String: (role: String, label: String)] = [:]
+    private(set) var frames = CuaFrames()
     private var target: pid_t?
     private var open: [JSONValue: [[Open]]] = [:]
     /// Whether any driver call has been made this turn, so an element token can already mean something.
@@ -60,7 +61,11 @@ final class CuaTurnGate {
         if readOnly { try refuseChanges(calls) }
         var opened: [Open] = []
         do {
-            for call in calls where !CuaToolNames.observation.contains(call.tool) {
+            for call in calls {
+                if CuaToolNames.observation.contains(call.tool) {
+                    if !Self.unaudited.contains(call.tool) { opened.append(Open(close: try await audit("observe", summary(call, resolve(call)), .read), began: .now)) }
+                    continue
+                }
                 try budget.spend()
                 let app = resolve(call)
                 if let app {
@@ -71,9 +76,9 @@ final class CuaTurnGate {
                 }
                 opened.append(Open(close: try await audit(Self.verb(call.tool), summary(call, app), .system), began: .now))
             }
-            let observes = CuaToolNames.observation.contains(tool) ? !Self.unaudited.contains(tool) : tool == "run_steps" && arguments["observe"] != nil
-            if observes {
-                opened.append(Open(close: try await audit("observe", summary((tool, arguments.object ?? [:]), resolve((tool, arguments.object ?? [:]))), .read), began: .now))
+            if tool == "run_steps", arguments["observe"] != nil {
+                let call = (tool: tool, arguments: arguments.object ?? [:])
+                opened.append(Open(close: try await audit("observe", summary(call, resolve(call)), .read), began: .now))
             }
         } catch {
             for item in opened { await item.close("refused before it ran") }
@@ -126,6 +131,7 @@ final class CuaTurnGate {
         open[key] = open[key].flatMap { $0.count > 1 ? Array($0.dropFirst()) : nil }
         if let result {
             remember(result)
+            frames.record(result, arguments: arguments)
             if let pid = (result["structuredContent"]?["pid"]?.int ?? arguments["pid"]?.int).map(pid_t.init) {
                 target = pid
                 TaskControl.shared.note(window: result["structuredContent"]?["window_id"]?.int ?? arguments["window_id"]?.int, pid: pid, for: taskID)

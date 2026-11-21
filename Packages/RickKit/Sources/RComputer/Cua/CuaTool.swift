@@ -45,16 +45,22 @@ public struct CuaTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
     }
 
     public func call(arguments: GeneratedContent) async throws -> PictureResult {
-        var sent = try MCPSchema.arguments(from: arguments, schema: schema).object ?? [:]
+        let sent = try MCPSchema.arguments(from: arguments, schema: schema)
+        do { return CuaRender.picture(try await run(sent)) } catch let refusal as CuaRefusal { return CuaRender.refusal(refusal) }
+    }
+
+    /// One call through the gate to the driver, for the model's calls and for Rick's own replay alike. Throws `CuaRefusal` when the gate refuses.
+    func run(_ arguments: JSONValue) async throws -> JSONValue {
+        var sent = arguments.object ?? [:]
         sent["session"] = nil
         let asked = JSONValue.object(sent)
-        do { try await gate(name, asked) } catch let refusal as CuaRefusal { return CuaRender.refusal(refusal) }
+        try await gate(name, asked)
         if takesSession, !session.isEmpty { sent["session"] = .string(session) }
         let result: JSONValue
         do { result = try await host.call(name: name, arguments: .object(sent)) }
         catch { await after(name, asked, nil); throw error }
         await after(name, asked, result)
-        return CuaRender.picture(result)
+        return result
     }
 
     /// An observation tool always observes. `run_steps` observes only when every step is an observation or a wait or check with no action.

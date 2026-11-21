@@ -6,6 +6,7 @@ import Testing
 @testable import RChat
 @testable import RComputer
 
+#if false // Chunk D: ScreenContextTool and ScreenContextSession were removed
 @MainActor
 private final class FakeScreenReader: ScreenContextReading {
     var calls: [String] = []
@@ -64,6 +65,7 @@ private final class FakeScreenReader: ScreenContextReading {
     catch { #expect(error.localizedDescription.contains("4,000")) }
     #expect(reader.calls.isEmpty)
 }
+#endif
 
 private struct WorkerModel: ChatModel {
     var hangs = false
@@ -270,6 +272,7 @@ private func window(_ id: Int, pid: pid_t, layer: Int = 0, width: Double = 800, 
     #expect(ScreenTarget.panels(of: main, among: [main]).isEmpty)
 }
 
+#if false // Chunk D: ScreenContextTool was removed
 @Test @MainActor func aWrapperKeepsWhatTheLoopGuardAsksOfTheToolItHolds() {
     let screen = ScreenContextSession(reader: FakeScreenReader(), trace: ToolTrace(), maxPixels: 100) { _, _ in "A window." }
     let poll = GeneratedContent(properties: ["question": "what is on screen", "bundleID": ""])
@@ -288,3 +291,4 @@ private func window(_ id: Int, pid: pid_t, layer: Int = 0, width: Double = 800, 
         #expect(!RepeatTolerance.allows(tool, ComputerAction(action: .click, element_token: "Send").generatedContent))
     }
 }
+#endif

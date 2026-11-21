@@ -4,7 +4,7 @@ import FoundationModels
 /// A tool that acts on or reads the screen through the embedded driver, so the loop can tell it from every other tool.
 public protocol ScreenCall: Tool {}
 
-/// The cua-driver tools Rick exposes, by what they do. Names are the driver's own; the snapshot in RComputer holds their schemas.
+/// The cua-driver tools Rick exposes, by what they do. Names are the driver's own, except `replay_demo`, which Rick owns; the snapshot in RComputer holds the driver's schemas.
 /// Left out on purpose, because the host owns sessions and the cursor: start_session, end_session, list_sessions, get_session, get_agent_cursor_state, set_agent_cursor_enabled, set_agent_cursor_motion, set_agent_cursor_theme.
 /// Also left out: kill_app, install_extension, install_ffmpeg, parse_visual_regions, replay_trajectory, run_script, set_config, start_recording, stop_recording,
 /// check_for_update, and get_accessibility_tree (deprecated).
@@ -18,7 +18,7 @@ public enum CuaToolNames {
     public static let acting: Set<String> = [
         "launch_app", "bring_to_front", "set_window_frame", "invoke_menu", "click", "double_click", "right_click", "drag", "type_text", "press_key",
         "hotkey", "set_value", "scroll", "move_cursor", "clipboard_write", "run_steps", "page", "browser_prepare", "browser_navigate", "browser_motion_policy",
-        "browser_click", "browser_type", "browser_select", "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer",
+        "browser_click", "browser_type", "browser_select", "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer", "replay_demo",
     ]
 
     public static let all = observation.union(acting)

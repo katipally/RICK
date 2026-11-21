@@ -26,7 +26,7 @@ public struct SpokenProgress: Sendable {
         case "clipboard": return String(localized: "Still using the clipboard.", bundle: .module, comment: comment)
         case "verify_state": return String(localized: "Still checking the result.", bundle: .module, comment: comment)
         case "act", "decide", _ where CuaToolNames.acting.contains(label): return String(localized: "Still using your Mac.", bundle: .module, comment: comment)
-        case "observe", "screen_context", _ where CuaToolNames.observation.contains(label): return String(localized: "Still looking at your screen.", bundle: .module, comment: comment)
+        case "observe", _ where CuaToolNames.observation.contains(label): return String(localized: "Still looking at your screen.", bundle: .module, comment: comment)
         case "window_dom": return String(localized: "Still using the browser.", bundle: .module, comment: comment)
         case "browse": return String(localized: "Still using Chrome.", bundle: .module, comment: comment)
         case "schedule": return String(localized: "Still scheduling.", bundle: .module, comment: comment)

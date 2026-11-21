@@ -91,7 +91,13 @@ public final class ComputerTurn {
                 throw SoftFailure("The delegated worker owns this turn's computer tools. Wait for its report before using them directly.")
             }
         }
-        return driverTools.map { TurnComputerTool(base: $0, validate: validate, ownership: ownership, shared: true) } + [DesktopWorkerTool(session: workerSession(), readOnly: readOnly)]
+        let byName = Dictionary(uniqueKeysWithValues: driverTools.map { ($0.name, $0) })
+        let replay = CuaReplayTool(skills: skills) { name, arguments in
+            guard let tool = byName[name] else { throw SoftFailure("The computer driver has no tool \(name).") }
+            return try await tool.run(.object(arguments))
+        }
+        return driverTools.map { TurnComputerTool(base: $0, validate: validate, ownership: ownership, shared: true) }
+            + [TurnComputerTool(base: replay, validate: validate, ownership: ownership, shared: true), DesktopWorkerTool(session: workerSession(), readOnly: readOnly)]
     }
 
     /// One read of a control in `app` for a plan step's check: with `text` empty the control must exist, else it must hold exactly `text`. `met` is nil when the app cannot answer.
@@ -125,11 +131,14 @@ public final class ComputerTurn {
     /// False until the turn's first driver call, and after the turn ends. Without a call no element token can resolve.
     public var hasDriver: Bool { gate.used && !ended }
 
-    /// The screen frame of a row token from this turn's latest `get_window_state`. Nil: the driver's tokens are not resolved to screen points yet.
-    public func frame(ofToken token: String) async -> CGRect? { nil }
+    /// The screen frame of a token from this turn's latest `get_window_state` of its window. Nil when that read did not list it: only reads with `tree_format` "elements" or "both" carry frames.
+    /// It never reads the window itself, since a read replaces the tokens the model holds.
+    public func frame(ofToken token: String) async -> CGRect? { ended ? nil : gate.frames.frame(ofToken: token) }
 
-    /// A rect in a window's screenshot pixels, as `get_window_state` reports them, as screen points. Nil: the driver's screenshots are not resolved to screen points yet.
-    public func screenRect(window: Int, pixels: CGRect) -> CGRect? { nil }
+    /// A rect in a window's screenshot pixels, as `get_window_state` reports them, as screen points. Nil until that window has been read this turn.
+    public func screenRect(window: Int, pixels: CGRect) -> CGRect? {
+        ended ? nil : gate.frames.screenRect(window: window, pixels: pixels, now: WindowCatalog.window(id: window)?.bounds)
+    }
 
     public func modelForResumingTask(_ checkpointID: String) -> any ChatModel {
         CheckpointResumeModel(trace: trace) { [self] in
