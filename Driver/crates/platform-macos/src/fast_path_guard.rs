@@ -344,7 +344,7 @@ fn finish(
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let enforce = fp::mode().enforces();
     tracing::debug!(
-        target: "cua_driver::fast_path",
+        target: "rick_computer::fast_path",
         tool, verified, check_ms = ms, verdict = ?verdict, "fast-path check"
     );
     match &verdict {

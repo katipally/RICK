@@ -110,7 +110,7 @@ fn quad(p0: Pt, p1: Pt, p2: Pt) -> impl Fn(f64) -> Pt {
     }
 }
 
-/// Arc knobs of the Cua bezier.
+/// Arc knobs of the bezier.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArcShape {
@@ -125,7 +125,7 @@ pub struct ArcShape {
     pub arc_flow: f64,
 }
 
-/// The Cua bezier as a path.
+/// The bezier as a path.
 pub fn cua_path(a: Pt, b: Pt, shape: ArcShape) -> Path {
     let dx = b.x - a.x;
     let dy = b.y - a.y;

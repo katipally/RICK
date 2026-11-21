@@ -53,8 +53,7 @@ impl Tool for StartRecordingTool {
                 set_value) from that session writes a turn folder under `output_dir`. \
                 Without `session`, every call on the same connection is recorded, \
                 including named-session calls. Other connections and session lifecycle \
-                calls (`start_session` / `end_session`) are not recorded. CLI recordings started with \
-                `cua-driver recording start` are daemon-wide.\n\n\
+                calls (`start_session` / `end_session`) are not recorded. \n\n\
                 Each turn folder holds:\n\n\
                 - `before_state.json` / `after_state.json` — application AX/UIA/AT-SPI \
                   state immediately before and after the action.\n\
@@ -90,14 +89,13 @@ impl Tool for StartRecordingTool {
                 capture the main display to `<output_dir>/recording.mp4` (H.264 / \
                 30 fps) for the lifetime of the session. The recording is torn \
                 down automatically when the MCP client disconnects.\n\n\
-                **macOS uses native ScreenCaptureKit** (daemon-owned SCStream + \
-                SCRecordingOutput) under the daemon's Screen Recording grant, \
+                **macOS uses native ScreenCaptureKit** (app-owned SCStream + \
+                SCRecordingOutput) under the app's Screen Recording grant, \
                 with no ffmpeg subprocess. Requires macOS 15.0+. On macOS 26 \
                 (Tahoe), the first direct capture can also show a one-time \
-                consent asking to let Cua Driver bypass the system private \
+                consent asking to let Rick bypass the system private \
                 window picker and directly access your screen and audio; \
-                choose Allow, or run `cua-driver permissions grant` beforehand \
-                to answer it up front. The recorder captures screen video only \
+                choose Allow. The recorder captures screen video only \
                 and does not enable system-audio capture.\n\n\
                 **Windows + Linux X11 use an ffmpeg subprocess** (`gdigrab` / \
                 `x11grab` + libx264). Requires ffmpeg on PATH (winget install \
@@ -113,7 +111,7 @@ impl Tool for StartRecordingTool {
                 with the `portal-capture` feature and ffmpeg on PATH). \
                 Unsupported combinations report the exact limitation in \
                 `last_error`.\n\n\
-                State persists for the life of the daemon; a restart \
+                State persists for the life of the driver; a restart \
                 resets to disabled with no on-disk state. Call `stop_recording` to \
                 disable + finalize the mp4."
                 .into(),
@@ -133,8 +131,7 @@ impl Tool for StartRecordingTool {
                             display to recording.mp4 (otherwise only the per-turn \
                             screenshots + JSON are recorded). On macOS this uses native \
                             ScreenCaptureKit (macOS 15.0+); macOS 26 can show a one-time \
-                            direct screen-capture consent on first use (see \
-                            `cua-driver permissions grant`). On Windows + Linux it \
+                            direct screen-capture consent on first use. On Windows + Linux it \
                             requires ffmpeg on PATH."
                     },
                     "state_timeout_ms": {
@@ -381,7 +378,7 @@ impl Tool for ReplayTrajectoryTool {
                 in lexical order. `dir` must point at a directory previously written by \
                 `start_recording`. Each `turn-NNNNN/` is parsed for `action.json`, and the \
                 recorded tool is called with its recorded `arguments` via the same dispatch \
-                path an MCP / CLI call uses.\n\n\
+                path a live call uses.\n\n\
                 Caveats:\n\
                 - Element-token actions (`click({pid, element_token})` etc.) will fail \
                   because element tokens are per-snapshot and don't survive across \

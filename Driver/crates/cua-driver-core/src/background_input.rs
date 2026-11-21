@@ -138,8 +138,8 @@ pub mod refusal_codes {
 pub const SCREEN_LOCKED_HINT: &str = "the screen is locked or showing the screen saver, \
      which also happens when the screen saver starts or the display sleeps with no password \
      required. While it lasts, macOS hides every app's windows from accessibility and sends \
-     input to the lock screen, so Cua Driver refuses instead of acting; screenshots still \
-     work. Wake and unlock the Mac, then retry. Cua Driver keeps the display awake for 10 \
+     input to the lock screen, so Rick refuses instead of acting; screenshots still \
+     work. Wake and unlock the Mac, then retry. Rick keeps the display awake for 10 \
      minutes after each tool call (CUA_DRIVER_KEEP_DISPLAY_AWAKE sets the seconds, 0 turns \
      it off), so this usually means the Mac sat idle between agent turns; running \
      `caffeinate -d` keeps it awake for longer";

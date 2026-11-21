@@ -161,7 +161,7 @@ fn screen_sharing_modifier_delivery_error(
     Some(
         ToolResult::error(
             "Screen Sharing modifier hotkeys require delivery_mode:\"foreground\" and window_id \
-             so Cua Driver can deliver physical modifier transitions safely.",
+             so Rick can deliver physical modifier transitions safely.",
         )
         .with_structured(serde_json::json!({
             "code": "SCREEN_SHARING_REQUIRES_FOREGROUND_HID",

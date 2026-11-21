@@ -1741,7 +1741,7 @@ mod bench {
             .ok()
             .and_then(|v| v.parse().ok())
             .expect("set CUA_BENCH_PID to a running app's pid");
-        let text = "The quick brown fox jumps over the lazy dog. 0123456789 hello there, world! Cua Driver type_text bench.";
+        let text = "The quick brown fox jumps over the lazy dog. 0123456789 hello there, world! Rick type_text bench.";
         assert!(text.chars().count() >= 100);
         for (label, delay) in [
             ("paced (before, delay_ms=30)", 30u64),

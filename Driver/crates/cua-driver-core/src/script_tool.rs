@@ -85,13 +85,7 @@ pub fn enabled() -> bool {
 
 /// The setting that turned the tool off, if any.
 pub fn disabled_by() -> Option<String> {
-    let config = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| {
-            std::path::PathBuf::from(home)
-                .join(".cua-driver")
-                .join("config.json")
-        });
+    let config = crate::config_file::default_config_path();
     disabled_from(
         std::env::var(DISABLE_ENV).ok().as_deref(),
         std::env::var(LEGACY_ENV).ok().as_deref(),
@@ -161,7 +155,7 @@ impl Tool for RunScriptTool {
     fn def(&self) -> &ToolDef {
         DEF.get_or_init(|| ToolDef {
             name: RUN_SCRIPT_TOOL.into(),
-            description: "Run a JavaScript program that drives apps through Cua Driver, in ONE \
+            description: "Run a JavaScript program that drives apps through Rick, in ONE \
                 call: loops, conditions, reads and checks between actions, and only the result \
                 comes back. Use it when the flow needs logic (a loop over rows, a branch on what \
                 the app shows, a retry); use run_steps for a fixed list of steps.\n\n\
@@ -349,7 +343,7 @@ async fn run(registry: &ToolRegistry, request: Request) -> ToolResult {
     let script = request.script.clone();
     let engine_cancel = cancel.clone();
     let spawned = std::thread::Builder::new()
-        .name("cua-run-script".into())
+        .name("rick-run-script".into())
         .stack_size(THREAD_STACK_BYTES)
         .spawn(move || {
             let outcome = engine::run(&script, platform(), limits, engine_cancel, call_tx);

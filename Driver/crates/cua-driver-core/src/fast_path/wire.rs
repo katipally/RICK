@@ -23,7 +23,7 @@ pub fn config_schema() -> Value {
             targets at act time and report would-refuse verdicts; guard: refuse an \
             action whose target changed since it was read (target_changed); on: guard, \
             plus a small delta in each action result and tree-only re-reads. Runtime \
-            only, not saved; env CUA_DRIVER_FAST_PATH seeds it at start."
+            only, not saved."
     })
 }
 

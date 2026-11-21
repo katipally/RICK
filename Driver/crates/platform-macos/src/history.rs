@@ -65,8 +65,8 @@ impl MacosKeychainKeyProvider {
             .map_err(map_keychain_error)?;
             options.set_access_control(access);
         }
-        options.set_label("Cua Driver Computer History encryption key");
-        options.set_description("Device-local key for encrypted Cua Driver Computer History");
+        options.set_label("Rick Computer History encryption key");
+        options.set_description("Device-local key for encrypted Rick Computer History");
         Ok(options)
     }
 }

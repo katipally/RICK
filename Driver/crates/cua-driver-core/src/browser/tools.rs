@@ -1349,7 +1349,7 @@ impl BrowserClickTool {
             description: "Click a page element (by ref) or viewport coordinates in an \
                 exactly-bound tab. Default route is trusted hardware-like input \
                 (Input.dispatchMouseEvent), and refuses where that route cannot \
-                preserve standalone-browser background posture unless \
+                preserve the browser's background posture unless \
                 delivery_mode=\"foreground\" accepts that the browser window may \
                 activate (including Linux Chromium configurations whose trusted route cannot stay in the background; \
                 for example a browser inside a sandbox). \
@@ -1376,7 +1376,7 @@ impl BrowserClickTool {
                         "type": "string",
                         "enum": ["trusted", "dom_event"],
                         "description": "\"trusted\" (default): Input.dispatchMouseEvent. \
-                            It refuses rather than foregrounding a standalone browser. \
+                            It refuses rather than foregrounding the browser. \
                             \"dom_event\": synthetic full-background DOM click, only \
                             when explicitly requested. Dispatch does not prove the \
                             control activated; refresh page state and verify the \

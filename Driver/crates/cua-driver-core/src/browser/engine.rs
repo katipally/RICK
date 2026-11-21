@@ -188,7 +188,7 @@ pub(super) fn unsupported_engine_refusal(
 /// request for the user's approval and gave up, or fell back to desktop pointer
 /// tools that move the user's pointer (Bench v2 PR-02: 23 of 28 trials stopped
 /// here without calling browser_prepare). Name the call that attaches instead.
-const CONSUMER_PROFILE_NOT_ATTACHED: &str = "Cua is not attached to this browser window yet. \
+const CONSUMER_PROFILE_NOT_ATTACHED: &str = "Rick is not attached to this browser window yet. \
      Call browser_prepare with this pid and window_id and strategy {\"kind\":\"existing_profile\"} \
      (detail.next_call has the exact arguments). It attaches the browser tools, or refuses \
      with nothing changed and says why; any approval the host requires is handled there. \

@@ -279,7 +279,7 @@ impl PointerShapeBackend for MacPointerShapes {
     fn limitation(&self) -> Option<String> {
         let mut parts = Vec::new();
         if !unsafe { AXIsProcessTrusted() } {
-            parts.push("grant Accessibility to cua-spacesd for the hit-test");
+            parts.push("grant Accessibility to Rick for the hit-test");
         }
         if !crate::cursor::shape::appkit_cursors_available() {
             parts.push("the real cursor is readable only in a process with an NSApplication");

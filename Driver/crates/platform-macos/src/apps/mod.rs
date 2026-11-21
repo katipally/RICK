@@ -1467,7 +1467,7 @@ mod tests {
     fn installed_app_running_as_accessory_reports_live_state() {
         // The #3060 shape: CuaDriver.app ships LSUIElement=true, so its live
         // process runs as Accessory and never enters the Regular list.
-        let mut entry = app("Cua Driver", 0, Some("com.trycua.driver"), false);
+        let mut entry = app("Rick", 0, Some("com.trycua.driver"), false);
         entry.launch_path = Some("/Applications/CuaDriver.app".to_owned());
         let merged = merge_app_lists(
             vec![],
@@ -1542,9 +1542,9 @@ mod tests {
 
     #[test]
     fn duplicate_bundle_ids_upgrade_only_the_live_bundle_path() {
-        let mut release = app("Cua Driver", 0, Some("com.trycua.driver"), false);
+        let mut release = app("Rick", 0, Some("com.trycua.driver"), false);
         release.launch_path = Some("/Applications/CuaDriver.app".to_owned());
-        let mut debug = app("Cua Driver", 0, Some("com.trycua.driver"), false);
+        let mut debug = app("Rick", 0, Some("com.trycua.driver"), false);
         debug.launch_path = Some("/Users/test/CuaDriver.app".to_owned());
 
         let merged = merge_app_lists(

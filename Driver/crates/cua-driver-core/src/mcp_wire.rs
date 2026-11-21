@@ -100,9 +100,7 @@ pub fn classify_request(req: &Request) -> Result<ProtocolEra, Response> {
 }
 
 pub fn server_capabilities() -> Value {
-    let mut capabilities = crate::mcp_skills::capabilities();
-    capabilities["tools"] = json!({});
-    capabilities
+    json!({"tools": {}})
 }
 
 /// Methods that do not require platform tool execution, shared by both adapters.
@@ -117,7 +115,7 @@ pub fn handle_metadata_request(req: &Request, id: Value) -> Option<Response> {
             }),
         )),
         "ping" => Some(Response::ok(id, json!({}))),
-        _ => crate::mcp_skills::handle(req, id),
+        _ => None,
     }
 }
 
@@ -132,7 +130,7 @@ pub fn finish_response(era: ProtocolEra, method: &str, mut response: Response) -
                     *meta = json!({});
                 }
                 meta["io.modelcontextprotocol/serverInfo"] =
-                    json!({"name": "cua-driver", "version": env!("CARGO_PKG_VERSION")});
+                    json!({"name": "rick-computer", "version": env!("CARGO_PKG_VERSION")});
                 if method == "server/discover"
                     || method.ends_with("/list")
                     || method.ends_with("/read")
@@ -291,7 +289,7 @@ mod tests {
         assert_eq!(result["cacheScope"], "private");
         assert_eq!(
             result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-            "cua-driver"
+            "rick-computer"
         );
         assert!(result.get("serverInfo").is_none());
         let structured = json!({"resultType": "domain-value", "private": [1, 2]});

@@ -26,12 +26,12 @@ fn def() -> &'static ToolDef {
             when readable.\n\n\
             Optional fields (bundle_id, launch_path, kind, last_used) are \
             omitted when unknown, never null.\n\n\
-            Standalone running entries include only apps with \
+            Running entries with no installed bundle include only apps with \
             NSApplicationActivationPolicyRegular — background helpers and \
             system UI agents are filtered out. Installed apps resolve their \
             running/pid state against all live processes by bundle identifier, \
             so an installed app whose process runs as an accessory \
-            (LSUIElement / menu-bar apps, e.g. Cua Driver itself) still reports \
+            (LSUIElement / menu-bar apps, e.g. Rick itself) still reports \
             its live pid. Installed apps come from scanning /Applications, \
             /Applications/Utilities, ~/Applications, /System/Applications, and \
             /System/Applications/Utilities.\n\n\

@@ -600,7 +600,7 @@ impl Snapshot {
         let id = focus_arbiter::detach(self._lease.take());
         let still_mine = move || focus_arbiter::holds_detached(id);
         let spawned = std::thread::Builder::new()
-            .name("cua-window-watch".into())
+            .name("rick-window-watch".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(poll_interval);
@@ -729,7 +729,7 @@ mod tests {
         let daemon_pid = std::process::id() as i32;
         let cur = vec![
             win(1, daemon_pid + 1, "Safari", "Home"),
-            win(2, daemon_pid, "Cua Driver", ""),
+            win(2, daemon_pid, "Rick", ""),
             win(3, daemon_pid + 2, "Mail", "Inbox"),
         ];
 

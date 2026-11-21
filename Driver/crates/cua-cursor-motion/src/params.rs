@@ -6,7 +6,7 @@
 
 use crate::style::{MotionEffects, MotionStyle, MotionTiming, ResolvedEffects};
 
-/// Knobs for [`plan_move`](crate::plan_move). Defaults match Cua Driver.
+/// Knobs for [`plan_move`](crate::plan_move). Defaults match Rick.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]

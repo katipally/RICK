@@ -389,7 +389,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 ## Cua Driver (bundled)
 
-Rick bundles Cua Driver (`libs/cua-driver/rust` in https://github.com/trycua/cua), the computer-use driver Rick drives apps with. Its modified source is in `Driver/` and Rick compiles it into the app as a static library (`librick_computer.a`), where it runs inside Rick's own process. Its telemetry and update-check code was removed. Rick's own code does not contain a computer-use driver. The Rust crates it is built from, and their licenses, are listed in `Driver/THIRD_PARTY_NOTICES.md`. "Cua" is a trademark of Cua AI, Inc.
+Rick bundles Cua Driver (`libs/cua-driver/rust` in https://github.com/trycua/cua), the computer-use driver Rick drives apps with. Its modified source is in `Driver/` and Rick compiles it into the app as a static library (`librick_computer.a`), where it runs inside Rick's own process. Its command-line tool, daemon, MCP server, skills, Windows and Linux backends, and telemetry and update-check code were removed. Code in it taken from other projects is credited in `Driver/THIRD_PARTY_NOTICES.md`. "Cua" is a trademark of Cua AI, Inc.
 
 Cua Driver is distributed under the MIT License (`Driver/LICENSE.md`):
 

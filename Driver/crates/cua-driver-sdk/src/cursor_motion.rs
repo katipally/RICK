@@ -71,7 +71,7 @@ fn effects_out(e: cm::ResolvedEffects) -> CursorMotionEffectsOutput {
     }
 }
 
-/// Knobs of the built-in styles. Defaults match Cua Driver
+/// Knobs of the built-in styles. Defaults match Rick
 /// (`default_cursor_motion_params`).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CursorMotionParams {
@@ -110,7 +110,7 @@ impl From<CursorMotionParams> for cm::MotionParams {
     }
 }
 
-/// Cua Driver's default motion knobs.
+/// Rick's default motion knobs.
 #[uniffi::export]
 pub fn default_cursor_motion_params() -> CursorMotionParams {
     let d = cm::MotionParams::default();
@@ -184,7 +184,7 @@ impl From<CursorMoveRequest> for cm::MoveRequest {
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
 pub enum CursorPathShape {
     Straight,
-    /// The Cua cubic bezier; a positive `arc_size` bends to the natural side.
+    /// The cubic bezier; a positive `arc_size` bends to the natural side.
     Arc {
         start_handle: f64,
         end_handle: f64,

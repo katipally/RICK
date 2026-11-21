@@ -203,7 +203,7 @@ impl CheckEntry {
     pub fn binary_version() -> Self {
         Self::pass(
             NAME_BINARY_VERSION,
-            format!("cua-driver {}", env!("CARGO_PKG_VERSION")),
+            format!("driver {}", env!("CARGO_PKG_VERSION")),
         )
     }
 
@@ -349,7 +349,7 @@ pub fn text_summary(report: &Report) -> String {
         Overall::Failed => "failed",
     };
     let mut lines = vec![format!(
-        "{overall_icon} cua-driver {} on {} — {overall_word}",
+        "{overall_icon} driver {} on {} — {overall_word}",
         report.driver_version, report.platform
     )];
     for entry in &report.checks {
@@ -386,7 +386,7 @@ fn def() -> &'static ToolDef {
         // The description is part of the public contract — downstream
         // consumers depend on it spelling out `schema_version="1"` and the per-
         // platform check matrix. A test pins this commitment.
-        description: r#"Single-call end-to-end driver diagnostics. Designed to let downstream consumers ship one stable call instead of stitching together check_permissions, doctor, version, bundle attribution, and platform capability status. On macOS, prompt-capable direct capture is deliberately skipped. For standalone CuaDriver, use `cua-driver permissions grant` to verify it explicitly. For an embedded or linked driver, use the host's permission flow for the app or executable macOS attributes this process's permission request to; the standalone command does not verify the host's capture readiness. cua-driver owns the health model; consumers stay thin.
+        description: r#"Single-call end-to-end driver diagnostics. Designed to let downstream consumers ship one stable call instead of stitching together check_permissions, doctor, version, bundle attribution, and platform capability status. On macOS, prompt-capable direct capture is deliberately skipped. Use the host app's permission flow for the app or executable macOS attributes this process's permission request to. The driver owns the health model; consumers stay thin.
 
 Input — all optional:
   {
@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(version.status, CheckStatus::Pass);
         assert_eq!(
             version.message,
-            format!("cua-driver {}", env!("CARGO_PKG_VERSION"))
+            format!("driver {}", env!("CARGO_PKG_VERSION"))
         );
 
         let session = CheckEntry::session_active();
@@ -623,8 +623,8 @@ mod tests {
     #[test]
     fn advertised_capture_remediation_is_owner_scoped() {
         let description = &def().description;
-        assert!(description.contains("For standalone CuaDriver"));
-        assert!(description.contains("does not verify"));
+        assert!(description.contains("host app's permission flow"));
+        assert!(!description.contains("standalone"));
         assert!(def().read_only);
     }
 

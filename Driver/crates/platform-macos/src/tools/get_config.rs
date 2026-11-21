@@ -26,7 +26,7 @@ static DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
 fn def() -> &'static ToolDef {
     DEF.get_or_init(|| ToolDef {
         name: "get_config".into(),
-        description: "Return the current cua-driver-rs configuration.".into(),
+        description: "Return the current driver configuration.".into(),
         input_schema: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
         read_only: true,
         destructive: false,
@@ -66,7 +66,7 @@ impl Tool for GetConfigTool {
             .or_else(|| self.state.cursor_registry.get("default"))
             .map(|s| s.config.enabled)
             .unwrap_or(true);
-        ToolResult::text("cua-driver-rs configuration").with_structured(serde_json::json!({
+        ToolResult::text("driver configuration").with_structured(serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             // Maintainer E2E builds set this at compile time so the
             // preflight can prove that the installed, TCC-authorized

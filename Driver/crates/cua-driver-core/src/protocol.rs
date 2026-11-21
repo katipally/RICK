@@ -347,75 +347,14 @@ pub fn initialize_result() -> Value {
     serde_json::json!({
         "protocolVersion": "2025-06-18",
         "capabilities": crate::mcp_wire::server_capabilities(),
-        "serverInfo": { "name": "cua-driver", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": { "name": "rick-computer", "version": env!("CARGO_PKG_VERSION") },
         "instructions": agent_instructions()
     })
 }
 
-/// MCP `instructions` (`InitializeResult.instructions`) sent to every
-/// connecting client. The spec frames this as a "hint... MAY be added
-/// to the system prompt" — eager, every-turn cost. We keep it under
-/// the community-recommended ~200-word ceiling and host the long-form
-/// workflow in `Skills/cua-driver/SKILL.md`.
-///
-/// Templated per-host: the accessibility-tree provider name (AX on
-/// macOS, UIA on Windows, AT-SPI on Linux) is injected so a connecting
-/// agent only sees the path that applies, not all three. Same pattern
-/// Goose uses in its `ComputerController` extension and Open
-/// Interpreter uses for its system message.
+/// The `instructions` of the initialize result: a few lines, since hosts may put them in every prompt.
 fn agent_instructions() -> String {
-    // macOS needs no platform pointer: its permission line below names MACOS.md.
-    let (tree_kind, platform_skill_pointer) = if cfg!(target_os = "macos") {
-        ("AX", "")
-    } else if cfg!(target_os = "windows") {
-        (
-            "UIA",
-            ", WINDOWS.md (UIA tree, UWP/ApplicationFrameHost hosting, Session 0 isolation)",
-        )
-    } else {
-        (
-            "AT-SPI",
-            ", LINUX.md (X11/Wayland status, AT-SPI bus, BETA-level support)",
-        )
-    };
-
-    // macOS only: Cua Driver's own TCC prompts have one narrow, owner-gated
-    // exception to "system prompts belong to the user"; the steps and
-    // guardrails live in MACOS.md ("Install and approve permissions").
-    let permission_line = if cfg!(target_os = "macos") {
-        "\n\nmacOS: if `check_permissions` shows Accessibility or Screen Recording off, ask the user; approve Cua Driver's own prompts only if the owner explicitly authorized it (MACOS.md)."
-    } else {
-        ""
-    };
-
-    // Only point at run_script when this driver offers it.
-    #[cfg(feature = "script")]
-    let script_enabled = crate::script_tool::enabled();
-    #[cfg(not(feature = "script"))]
-    let script_enabled = false;
-    let script_line = if script_enabled {
-        " Loops, branches or retries: one `run_script` call."
-    } else {
-        ""
-    };
-
-    format!(
-        r#"cua-driver: background GUI automation. No shell: for non-GUI outcomes use an app API/SDK, CLI or filesystem and read the result back there.
-
-1. `list_windows({{app:"Name"}})` or `launch_app` for `pid` and `window_id`.
-2. Read narrowly: `get_window_state` with `query:"Save"`. Re-read with `since:"latest"`.
-3. Act by `element_token` ({tree_kind}): row `[N]` is `<snapshot_id>:N`. Pixels only for surfaces missing from the tree.
-4. Act through `run_steps({{steps:[{{tool,args}}],observe:{{}}}})`, even for one step, batching actions: stops at the first failure, returns what changed.{script_line}
-5. Verify at checkpoints, not after every action: `verify_state(pid, window_id, expect)`. `unknown` and `effect:"unverifiable"` are not success.
-
-Use the narrowest semantic route first: `set_window_frame` plus `list_windows` for geometry, typed browser tools for pages. Stay in the background; `delivery_mode:"foreground"` only if refused/unverifiable.
-
-Chrome/Edge/Brave page: `get_browser_state({{pid, window_id}})`, its `detail.next_call` (`browser_prepare`) if refused, then `browser_click`/`browser_type`/`browser_pointer` (hover, drag); never desktop pointer tools.
-
-`start_session` is optional; repeat a short `session` label on every call that accepts it.{permission_line}
-
-Guides: `get_guide({{topic}})` (drag, browser, permissions, batching, menus), `skill://cua-driver/SKILL.md`{platform_skill_pointer}."#
-    )
+    "Background GUI automation. Find a window with `list_windows` or `launch_app`, read it with `get_window_state`, act by `element_token`, batch actions through `run_steps`, and check results with `verify_state`. `unknown` and `effect:\"unverifiable\"` are not success.".into()
 }
 
 #[cfg(test)]
@@ -500,108 +439,15 @@ mod action_record_wire_tests {
 
 #[cfg(test)]
 mod agent_instruction_tests {
-    use super::{agent_instructions, initialize_result};
+    use super::agent_instructions;
 
     #[test]
-    fn instructions_route_structured_and_visual_verification_to_the_right_owner() {
+    fn instructions_stay_short_and_name_no_other_product() {
         let instructions = agent_instructions();
         assert!(instructions.contains("verify_state"));
         assert!(instructions.contains("`unknown` and `effect:\"unverifiable\"` are not success"));
-        assert!(instructions.contains("app API/SDK"));
-        assert!(instructions.contains("read the result back there"));
-        assert!(instructions.contains("narrowest semantic route first"));
-        assert!(instructions.contains("`set_window_frame` plus `list_windows`"));
-        assert!(instructions.contains("typed browser tools"));
-        assert!(instructions.contains("`get_browser_state({pid, window_id})`"));
-        assert!(instructions.contains("`detail.next_call` (`browser_prepare`)"));
-        assert!(
-            instructions.contains("`browser_pointer` (hover, drag); never desktop pointer tools")
-        );
-        assert!(instructions.contains("No shell"));
-        // The efficient workflow must be front-loaded: targeted read, act by
-        // token, verify at checkpoints.
-        assert!(instructions.contains("`query:\"Save\"`"));
-        assert!(instructions.contains("Act by `element_token`"));
-        assert!(instructions.contains("Verify at checkpoints, not after every action"));
-        assert!(
-            instructions.find("Read narrowly") < instructions.find("Act by `element_token`"),
-            "the targeted read must precede acting"
-        );
-        #[cfg(feature = "script")]
-        if crate::script_tool::enabled() {
-            assert!(instructions.contains("one `run_script` call"));
-        }
-        assert!(
-            instructions.split_whitespace().count() <= 200,
-            "initialize instructions should stay within the documented context budget"
-        );
-    }
-
-    #[test]
-    fn instructions_point_at_get_guide_and_keep_the_skill_resource() {
-        let instructions = agent_instructions();
-        assert!(instructions.contains("`get_guide({topic})`"));
-        for topic in crate::guide::topic_names()
-            .into_iter()
-            .filter(|topic| *topic != "overview")
-        {
-            assert!(
-                instructions.contains(topic),
-                "instructions should name the {topic} topic"
-            );
-        }
-        assert!(instructions.contains("`skill://cua-driver/SKILL.md`"));
-        assert!(instructions.split_whitespace().count() <= 200);
-    }
-
-    #[test]
-    fn macos_instructions_gate_permission_approval_on_owner_authorization() {
-        let instructions = agent_instructions();
-        let has_line = instructions.contains("Cua Driver's own prompts");
-        assert_eq!(
-            has_line,
-            cfg!(target_os = "macos"),
-            "only the macOS instructions mention TCC prompts"
-        );
-        if has_line {
-            // Keeps the narrow exception narrow: ask first, own prompts only,
-            // explicit owner authorization; MACOS.md holds the detail.
-            assert!(instructions.contains("ask the user"));
-            assert!(instructions.contains(
-                "approve Cua Driver's own prompts only if the owner explicitly authorized it"
-            ));
-            assert!(instructions.contains("(MACOS.md)"));
-            assert!(instructions.contains("`check_permissions`"));
-        }
-    }
-
-    #[test]
-    fn initialize_instructions_describe_implicit_session_lifecycle() {
-        let result = initialize_result();
-        let instructions = result["instructions"]
-            .as_str()
-            .expect("initialize result should carry agent instructions");
-
-        assert!(instructions.contains("`start_session` is optional"));
-        assert!(
-            instructions.contains("repeat a short `session` label on every call that accepts it")
-        );
-        assert!(
-            !instructions.contains("`start_session(session)` once"),
-            "initialize instructions must not require explicit session setup"
-        );
-    }
-
-    #[test]
-    fn initialize_instructions_do_not_send_agents_to_deprecated_history() {
-        let instructions = initialize_result()["instructions"]
-            .as_str()
-            .expect("initialize result should carry agent instructions")
-            .to_owned();
-
-        assert!(!instructions.contains("history_status"));
-        assert!(!instructions.contains("history_query"));
-        assert!(instructions.split_whitespace().count() <= 200);
+        assert!(!instructions.to_lowercase().contains("cua"));
+        assert!(instructions.split_whitespace().count() <= 60);
     }
 }
 

@@ -34,7 +34,7 @@ const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 struct StartOptions {
     host_bundle_id: String,
     state_dir: PathBuf,
-    /// Defaults to `driver.log` in `state_dir`.
+    /// Defaults to `computer.log` in `state_dir`.
     log_path: Option<PathBuf>,
     #[serde(default)]
     cursor: CursorOptions,
@@ -127,7 +127,7 @@ pub unsafe extern "C" fn rick_computer_start(options_json: *const c_char) -> i32
         init_logging(
             &options
                 .log_path
-                .unwrap_or_else(|| options.state_dir.join("driver.log")),
+                .unwrap_or_else(|| options.state_dir.join("computer.log")),
         );
         let mut cursor = CursorConfig {
             enabled: options.cursor.enabled,
@@ -356,7 +356,7 @@ mod tests {
         let options = CString::new(options.to_string()).unwrap();
         assert_eq!(unsafe { rick_computer_start(options.as_ptr()) }, 0);
         assert_eq!(unsafe { rick_computer_start(options.as_ptr()) }, 0);
-        assert!(dir.join("driver.log").exists());
+        assert!(dir.join("computer.log").exists());
         // Not the main thread: a refusal, never a window.
         assert_eq!(rick_computer_attach_overlay(), STATUS_WRONG_THREAD);
         assert_eq!(rick_computer_detach_overlay(), STATUS_WRONG_THREAD);

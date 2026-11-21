@@ -18,7 +18,7 @@ use crate::style::{MotionStyle, ResolvedEffects};
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case", tag = "type"))]
 pub enum PathShape {
     Straight,
-    /// The Cua cubic bezier. A positive `arc_size` bends to the natural side
+    /// The cubic bezier. A positive `arc_size` bends to the natural side
     /// (upward for horizontal moves); a negative one bends the other way.
     Arc(ArcShape),
     /// A gentle quadratic bow; `amount` is the apex offset as a fraction of

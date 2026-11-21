@@ -220,7 +220,15 @@ unsafe fn probe_web_content(app_element: AXUIElementRef) -> WebContent {
 
 fn pump_for(seconds: f64) {
     pump_bounded(seconds, |remaining| {
-        crate::permissions::panel::pump_run_loop_briefly(remaining)
+        if objc2_foundation::MainThreadMarker::new().is_some() {
+            core_foundation::runloop::CFRunLoop::run_in_mode(
+                unsafe { core_foundation::runloop::kCFRunLoopDefaultMode },
+                Duration::from_secs_f64(remaining),
+                false,
+            );
+        } else {
+            std::thread::sleep(Duration::from_secs_f64(remaining));
+        }
     });
 }
 

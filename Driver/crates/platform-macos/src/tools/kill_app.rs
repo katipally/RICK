@@ -119,7 +119,7 @@ impl Tool for KillAppTool {
             let err = std::io::Error::last_os_error();
             ToolResult::error(format!(
                 "kill_app: kill(pid={pid_i}, SIGKILL) failed: {err}. \
-                 The process may not exist, or the daemon lacks permission to signal it \
+                 The process may not exist, or Rick lacks permission to signal it \
                  (cross-user or root-owned processes will return EPERM)."
             ))
         }

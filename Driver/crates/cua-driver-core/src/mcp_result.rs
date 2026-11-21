@@ -79,9 +79,7 @@ pub fn conforming_tool_result(tool: &str, result: Value) -> Value {
 pub fn validate_proxy_output_schema(tool: &str, schema: Option<&Value>) -> Result<(), String> {
     if let Some(schema) = schema {
         if advertised_tool_output_schema(tool).as_ref() != Some(schema) {
-            return Err(format!(
-                "incompatible daemon output schema for {tool}; use matching proxy and daemon versions"
-            ));
+            return Err(format!("incompatible driver output schema for {tool}"));
         }
     }
     Ok(())

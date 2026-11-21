@@ -112,7 +112,7 @@ pub fn note_activity(idle: Duration) {
     });
     drop(guard);
     let spawned = std::thread::Builder::new()
-        .name("cua-display-awake".into())
+        .name("rick-display-awake".into())
         .spawn(move || release_when_idle(idle));
     if spawned.is_err() {
         release_now();
@@ -158,7 +158,7 @@ fn release_now() {
 
 fn create_assertion() -> Option<IOPMAssertionID> {
     let kind = CFString::from_static_string("PreventUserIdleDisplaySleep");
-    let name = CFString::from_static_string("Cua Driver: an agent is working on this Mac");
+    let name = CFString::from_static_string("Rick: an agent is working on this Mac");
     let mut id: IOPMAssertionID = 0;
     let status = unsafe {
         IOPMAssertionCreateWithName(

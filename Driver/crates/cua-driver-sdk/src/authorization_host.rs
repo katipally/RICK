@@ -58,7 +58,7 @@ pub enum DriverAuthorizationHostError {
 
 /// Optional callback implemented by a trusted embedding application.
 ///
-/// Cua invokes this only for a residual boundary whose active permission mode
+/// Rick invokes this only for a residual boundary whose active permission mode
 /// requires a host grant. Routine standard-mode automation and every
 /// in-manifest bounded operation bypass it.
 #[uniffi::export(with_foreign)]

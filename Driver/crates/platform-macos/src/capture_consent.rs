@@ -95,14 +95,14 @@ fn blocked_message(bundle: &Path) -> String {
     format!(
         "{CONSENT_REQUIRED_CODE}: screen capture skipped. macOS has not yet asked whether {} \
          may capture the screen directly, and the first capture would show that system alert \
-         over the user's window and take their keyboard focus. Ask the user to run \
-         `cua-driver permissions grant` and choose Allow once; captures then work. The \
-         accessibility tree is unaffected. Set {ALLOW_ALERT_ENV}=1 on the daemon to capture \
+         over the user's window and take their keyboard focus. Ask the user to allow it in \
+         Rick's permission setup, choosing Allow once; captures then work. The \
+         accessibility tree is unaffected. Set {ALLOW_ALERT_ENV}=1 to capture \
          anyway on a machine where nobody is at the screen.",
         bundle
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("Cua Driver")
+            .unwrap_or("Rick")
     )
 }
 

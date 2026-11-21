@@ -282,7 +282,7 @@ fn permission_source(
         (
             "driver-daemon",
             format!(
-                "These booleans reflect the CuaDriver daemon's own TCC identity \
+                "These booleans reflect the driver's own TCC identity \
                  ({}) because this process is its own responsible process.",
                 driver_bundle_id.expect("driver daemon must have a bundle id")
             ),
@@ -291,10 +291,8 @@ fn permission_source(
         (
             "caller",
             "These booleans reflect the TCC identity of the app that launched \
-             this process (e.g. your terminal/IDE), NOT an installed CuaDriver \
-             app bundle. A standalone check can read `true` here while the \
-             driver's bundle has no grant. To grant for the driver, run \
-             `cua-driver permissions grant`."
+             this process (e.g. your terminal/IDE), not a separate \
+             driver app bundle."
                 .to_owned(),
         )
     };
@@ -329,9 +327,9 @@ fn def() -> &'static ToolDef {
             timeout/probe failure when applicable), `direct_capture_verification` (validated \
             source, UTC time, and bundle identity from an explicit grant probe), and `source` \
             (which TCC identity the \
-            booleans reflect: the CuaDriver daemon vs the launching terminal/IDE). \
-            macOS attributes grants to the responsible process, so a standalone call \
-            from a terminal reports the terminal's grants, not the driver's. The \
+            booleans reflect: the driver's own or the app that launched it). \
+            macOS attributes grants to the responsible process, so a call made \
+            from a terminal reports the terminal's grants. The \
             prompt-capable ScreenCaptureKit probe never runs when `prompt` is false. \
             Pass `probe_direct_capture:false` with `prompt:true` to register/request only \
             the two required TCC grants before separately explaining Tahoe's direct-capture \
@@ -477,7 +475,7 @@ impl Tool for CheckPermissionsTool {
         {
             summary.push_str(
                 "\nℹ️  Direct ScreenCaptureKit readiness was not probed because this is a \
-                 staged or read-only check. Run `cua-driver permissions grant` to request \
+                 staged or read-only check. Ask the host app to request \
                  and verify direct capture explicitly.",
             );
         }
@@ -492,8 +490,8 @@ impl Tool for CheckPermissionsTool {
         }
         if is_caller {
             summary.push_str(
-                "\nℹ️  Status reflects the launching app's TCC identity, not the CuaDriver \
-                 daemon (com.trycua.driver). See `source` for details.",
+                "\nℹ️  Status reflects the launching app's TCC identity, not a separate driver \
+                 app. See `source` for details.",
             );
         }
 

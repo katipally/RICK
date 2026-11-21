@@ -111,7 +111,7 @@ fn screen_sharing_delivery_error(
     Some(
         ToolResult::error(
             "Screen Sharing text input requires delivery_mode:\"foreground\" and window_id \
-             so Cua Driver can deliver physical HID key transitions safely.",
+             so Rick can deliver physical HID key transitions safely.",
         )
         .with_structured(serde_json::json!({
             "code": "SCREEN_SHARING_REQUIRES_FOREGROUND_HID",
@@ -1094,10 +1094,12 @@ fn classify_target_web_area(
         let (start, start_owned) = match element_ptr_and_idx {
             Some((ptr, _)) => (ptr as AXUIElementRef, false),
             None => match window_id {
-                Some(wid) => match crate::ax::exact_target::focused_element_or_inline_editor(pid, wid) {
-                    Some(el) => (el, true),
-                    None => return WebAreaClassification::WindowFocusUnavailable,
-                },
+                Some(wid) => {
+                    match crate::ax::exact_target::focused_element_or_inline_editor(pid, wid) {
+                        Some(el) => (el, true),
+                        None => return WebAreaClassification::WindowFocusUnavailable,
+                    }
+                }
                 None => match focused_element_of_pid(pid) {
                     Some(el) => (el, true),
                     None => return WebAreaClassification::NonWebContent,
@@ -1676,8 +1678,10 @@ fn type_text_in_key_window(
     let ax_target: Option<(AXUIElementRef, bool, Option<usize>)> = match element_ptr_and_idx {
         Some((ptr, idx)) => Some((ptr as AXUIElementRef, /*owns=*/ false, idx)),
         None => match window_id {
-            Some(wid) => unsafe { crate::ax::exact_target::focused_element_or_inline_editor(pid, wid) }
-                .map(|el| (el, /*owns=*/ true, None)),
+            Some(wid) => {
+                unsafe { crate::ax::exact_target::focused_element_or_inline_editor(pid, wid) }
+                    .map(|el| (el, /*owns=*/ true, None))
+            }
             None => {
                 unsafe { focused_element_of_pid(pid) }.map(|el| (el, /*owns=*/ true, None))
             }
@@ -1737,8 +1741,8 @@ fn type_text_in_key_window(
             && unsafe { crate::ax::bindings::is_attribute_settable(element, "AXValue") }
         {
             if let Some(value) = unsafe { copy_string_attr(element, "AXValue") } {
-                let (location, length) = unsafe { selected_range(element) }
-                    .unwrap_or((value.encode_utf16().count(), 0));
+                let (location, length) =
+                    unsafe { selected_range(element) }.unwrap_or((value.encode_utf16().count(), 0));
                 if let Some(replaced) = replace_utf16_range(&value, location, length, ax_text) {
                     err = unsafe { set_string_attr(element, "AXValue", &replaced) };
                 }

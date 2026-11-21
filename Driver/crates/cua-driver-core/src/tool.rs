@@ -314,16 +314,10 @@ impl ToolDef {
         let input_schema = advertised_runtime_input_schema(&self.name, &self.input_schema);
         let caps = advertised_capabilities_for(&self.name, &input_schema);
         let risk = crate::authorization::risk_metadata_json(&self.name);
-        // Tools that most often need a guide point at `get_guide`, so an agent
-        // that never reads the skill still learns where the guidance lives.
         let deprecation = crate::deprecation::lookup(&self.name);
-        let description = match crate::guide::description_hint(&self.name) {
-            Some(hint) => format!("{} {hint}", self.description),
-            None => self.description.clone(),
-        };
         let description = match deprecation {
-            Some(entry) => format!("{} {description}", entry.description_prefix()),
-            None => description,
+            Some(entry) => format!("{} {}", entry.description_prefix(), self.description),
+            None => self.description.clone(),
         };
         let mut entry = serde_json::json!({
             "name": self.name,
@@ -424,10 +418,12 @@ fn unknown_argument(def: &ToolDef, args: &Value) -> Option<String> {
 /// sharing a prefix of five or more characters (`element_id` for
 /// `element_token`). The closest wins.
 fn did_you_mean<'a>(name: &str, accepted: &[&'a str]) -> Option<&'a str> {
-    let (name_chars, shared) = (
-        name.chars().collect::<Vec<_>>(),
-        |candidate: &str| name.chars().zip(candidate.chars()).take_while(|(a, b)| a == b).count(),
-    );
+    let (name_chars, shared) = (name.chars().collect::<Vec<_>>(), |candidate: &str| {
+        name.chars()
+            .zip(candidate.chars())
+            .take_while(|(a, b)| a == b)
+            .count()
+    });
     accepted
         .iter()
         .copied()
@@ -911,7 +907,7 @@ fn deprecated_name_note(old: &str, new: &str) -> String {
 ///   `browser.motion.policy`,
 ///   `browser.input.click`, `browser.input.type`, `browser.input.files`,
 ///   `browser.dialog`
-/// - `driver.guide`, `driver.probe`
+/// - `driver.probe`
 /// - `history.status`, `history.query`
 ///
 /// Tools with no entry get `[]` — that's fine, it just means
@@ -1056,7 +1052,6 @@ pub fn default_capabilities_for(tool_name: &str) -> Vec<String> {
         "browser_pointer" => &["browser.input.pointer"],
 
         // ── driver self-service ──────────────────────────────────────
-        "get_guide" => &["driver.guide"],
         "probe" => &["driver.probe"],
 
         // ── encrypted local Computer History ─────────────────────────
@@ -1635,7 +1630,6 @@ impl ToolRegistry {
         self.register(Box::new(GetSessionTool));
         self.register(Box::new(ListSessionsTool));
         self.register(Box::new(EndSessionTool));
-        self.register(Box::new(crate::guide::GetGuideTool));
         self.register_batch_tools();
     }
 
@@ -2024,7 +2018,7 @@ impl ToolRegistry {
         if crate::session::is_runtime_scope_suspended(&context.runtime_scope_key()) {
             return protected_refusal(
                 "authorization_suspended",
-                "authorization for this Cua runtime has been suspended by revoke-all",
+                "authorization for this Rick runtime has been suspended by revoke-all",
             );
         }
         if context.is_revoked() {
@@ -2041,7 +2035,7 @@ impl ToolRegistry {
         // never appears in tools/list.
         let resolved_name: &str = match name {
             "type_text_chars" => {
-                eprintln!("[cua-driver-rs] deprecated tool name 'type_text_chars' — use 'type_text' instead.");
+                eprintln!("[rick-computer] deprecated tool name 'type_text_chars' — use 'type_text' instead.");
                 "type_text"
             }
             other => renamed_tool(other).unwrap_or(other),
@@ -2207,7 +2201,7 @@ impl ToolRegistry {
         {
             return protected_refusal(
                 "foreign_process_termination_denied",
-                "standard mode may terminate only a process proven to have been launched by this Cua runtime",
+                "standard mode may terminate only a process proven to have been launched by this Rick runtime",
             );
         }
         if runtime_proves_driver_owned {
@@ -2260,8 +2254,7 @@ impl ToolRegistry {
             .find(|key| resolved_name == "set_config" && args.get(key).is_some())
         {
             return ToolResult::error(format!(
-                "config key '{key}' is set by whoever runs cua-driver, in \
-                 ~/.cua-driver/config.json or the environment, not through set_config"
+                "config key '{key}' is set by the host app, not through set_config"
             ))
             .with_structured(serde_json::json!({
                 "code": "config_key_operator_only",
@@ -2372,7 +2365,7 @@ impl ToolRegistry {
                     &public_args,
                     context,
                     runtime_session.as_deref(),
-                    "Allow Cua to resolve this exact page-owned browser dialog",
+                    "Allow Rick to resolve this exact page-owned browser dialog",
                     Duration::from_secs(5 * 60),
                     Duration::from_secs(30 * 60),
                 )
@@ -2410,7 +2403,7 @@ impl ToolRegistry {
                     &public_args,
                     context,
                     runtime_session.as_deref(),
-                    "Allow Cua to control this exact authenticated browser tab",
+                    "Allow Rick to control this exact authenticated browser tab",
                     Duration::from_secs(30 * 60),
                     Duration::from_secs(8 * 60 * 60),
                 )
@@ -2444,7 +2437,7 @@ impl ToolRegistry {
                     &public_args,
                     context,
                     runtime_session.as_deref(),
-                    "Allow Cua to force-terminate this exact process instance",
+                    "Allow Rick to force-terminate this exact process instance",
                     Duration::from_secs(2 * 60),
                     Duration::from_secs(10 * 60),
                 )
@@ -2835,9 +2828,9 @@ impl ToolRegistry {
                 resource,
                 match browser_tab {
                     Some(tab_id) => {
-                        format!("Allow Cua to observe browser target {target_id}, tab {tab_id}")
+                        format!("Allow Rick to observe browser target {target_id}, tab {tab_id}")
                     }
-                    None => format!("Allow Cua to observe browser target {target_id}"),
+                    None => format!("Allow Rick to observe browser target {target_id}"),
                 },
             )
         } else if browser_target.is_some() {
@@ -2854,9 +2847,9 @@ impl ToolRegistry {
                 }),
                 match pid {
                     Some(pid) => {
-                        format!("Allow Cua to observe window {window_id} of process {pid}")
+                        format!("Allow Rick to observe window {window_id} of process {pid}")
                     }
-                    None => format!("Allow Cua to observe window {window_id}"),
+                    None => format!("Allow Rick to observe window {window_id}"),
                 },
             )
         } else if let Some(pid) = args.get("pid").and_then(Value::as_i64) {
@@ -2865,7 +2858,7 @@ impl ToolRegistry {
                     "kind": "application",
                     "pid": pid,
                 }),
-                format!("Allow Cua to observe process {pid}"),
+                format!("Allow Rick to observe process {pid}"),
             )
         } else if tool_name == "start_recording"
             && args.get("record_video").and_then(Value::as_bool) != Some(true)
@@ -2880,7 +2873,7 @@ impl ToolRegistry {
                     "kind": "session_trajectory_recording",
                     "record_video": false,
                 }),
-                "Allow Cua to record separately authorized actions in this session".to_owned(),
+                "Allow Rick to record separately authorized actions in this session".to_owned(),
             )
         } else {
             // Whole-desktop and unfiltered listing calls are scoped to the
@@ -2915,7 +2908,7 @@ impl ToolRegistry {
                     "height": display.get("height").and_then(Value::as_u64),
                     "scale_factor": display.get("scale_factor").and_then(Value::as_f64),
                 }),
-                "Allow Cua to observe the current desktop".to_owned(),
+                "Allow Rick to observe the current desktop".to_owned(),
             )
         };
 
@@ -2974,10 +2967,10 @@ impl ToolRegistry {
                     }),
                     match pid {
                         Some(pid) => format!(
-                            "Allow Cua to control window {window_id} of process {pid} in {delivery_mode} mode"
+                            "Allow Rick to control window {window_id} of process {pid} in {delivery_mode} mode"
                         ),
                         None => format!(
-                            "Allow Cua to control window {window_id} in {delivery_mode} mode"
+                            "Allow Rick to control window {window_id} in {delivery_mode} mode"
                         ),
                     },
                 )
@@ -2988,7 +2981,7 @@ impl ToolRegistry {
                     "pid": pid,
                     "delivery_mode_ceiling": delivery_mode,
                 }),
-                format!("Allow Cua to control process {pid} in {delivery_mode} mode"),
+                format!("Allow Rick to control process {pid} in {delivery_mode} mode"),
             )
         } else {
             let display = self
@@ -3019,7 +3012,7 @@ impl ToolRegistry {
                     "scale_factor": display.get("scale_factor").and_then(Value::as_f64),
                     "delivery_mode_ceiling": delivery_mode,
                 }),
-                format!("Allow Cua to control the current desktop in {delivery_mode} mode"),
+                format!("Allow Rick to control the current desktop in {delivery_mode} mode"),
             )
         };
 
@@ -3063,7 +3056,7 @@ impl ToolRegistry {
                 } else {
                     "types"
                 },
-                "Allow Cua to read the current system clipboard",
+                "Allow Rick to read the current system clipboard",
             )
         } else {
             let kind = if args.get("text").and_then(Value::as_str).is_some() {
@@ -3076,7 +3069,7 @@ impl ToolRegistry {
             (
                 "write",
                 kind,
-                "Allow Cua to replace the current system clipboard",
+                "Allow Rick to replace the current system clipboard",
             )
         };
         self.protected_resource_grants
@@ -3124,7 +3117,7 @@ impl ToolRegistry {
                         "direction": "local_to_browser",
                         "canonical_paths": files,
                     }),
-                    format!("Allow Cua to upload {count} exact local file(s) to this browser tab"),
+                    format!("Allow Rick to upload {count} exact local file(s) to this browser tab"),
                 )
             }
             "browser_download" => {
@@ -3140,7 +3133,7 @@ impl ToolRegistry {
                         "direction": "browser_to_local",
                         "canonical_destination_root": destination,
                     }),
-                    "Allow Cua to download one file from this browser tab to the exact destination directory".to_owned(),
+                    "Allow Rick to download one file from this browser tab to the exact destination directory".to_owned(),
                 )
             }
             "clipboard_write" => {
@@ -3159,7 +3152,9 @@ impl ToolRegistry {
                         "direction": "local_to_clipboard",
                         "canonical_source_path": source,
                     }),
-                    format!("Allow Cua to read this exact local {content_kind} into the clipboard"),
+                    format!(
+                        "Allow Rick to read this exact local {content_kind} into the clipboard"
+                    ),
                 )
             }
             "get_desktop_state" | "get_window_state" => {
@@ -3175,7 +3170,7 @@ impl ToolRegistry {
                         "direction": "driver_to_local",
                         "canonical_output_path": output,
                     }),
-                    "Allow Cua to write this screenshot to the exact local path".to_owned(),
+                    "Allow Rick to write this screenshot to the exact local path".to_owned(),
                 )
             }
             "start_recording" => {
@@ -3188,7 +3183,7 @@ impl ToolRegistry {
                         "canonical_output_directory": output,
                         "record_video": args.get("record_video").and_then(Value::as_bool).unwrap_or(false),
                     }),
-                    "Allow Cua to write trajectory evidence to the exact local directory"
+                    "Allow Rick to write trajectory evidence to the exact local directory"
                         .to_owned(),
                 )
             }
@@ -3206,7 +3201,7 @@ impl ToolRegistry {
                         "direction": "driver_to_local",
                         "canonical_output_directory": output,
                     }),
-                    "Allow Cua to finalize the active recording in its exact local directory"
+                    "Allow Rick to finalize the active recording in its exact local directory"
                         .to_owned(),
                 )
             }
@@ -3219,7 +3214,7 @@ impl ToolRegistry {
                         "direction": "local_to_driver",
                         "canonical_source_directory": source,
                     }),
-                    "Allow Cua to read and replay actions from the exact trajectory directory"
+                    "Allow Rick to read and replay actions from the exact trajectory directory"
                         .to_owned(),
                 )
             }
@@ -3229,7 +3224,7 @@ impl ToolRegistry {
                     "dependency": "ffmpeg",
                     "direction": "network_to_system",
                 }),
-                "Allow Cua to install ffmpeg using the detected system package manager".to_owned(),
+                "Allow Rick to install ffmpeg using the detected system package manager".to_owned(),
             ),
             "install_extension" if args.get("confirm").and_then(Value::as_bool) == Some(true) => (
                 serde_json::json!({
@@ -3237,7 +3232,7 @@ impl ToolRegistry {
                     "extension": "perception",
                     "direction": "local_catalog_to_driver",
                 }),
-                "Allow Cua to install the reviewed perception extension into the Driver home"
+                "Allow Rick to install the reviewed perception extension into the Driver home"
                     .to_owned(),
             ),
             _ => {
@@ -3412,7 +3407,7 @@ impl ToolRegistry {
                     "kind": "driver_configuration",
                     "exact_changes": exact,
                 }),
-                &format!("Allow Cua to change exact driver configuration field(s): {keys}"),
+                &format!("Allow Rick to change exact driver configuration field(s): {keys}"),
                 Duration::from_secs(5 * 60),
                 Duration::from_secs(30 * 60),
             )
@@ -3426,11 +3421,11 @@ fn history_observation_resource(tool_name: &str) -> Option<(Value, &'static str)
     match tool_name {
         "history_status" => Some((
             serde_json::json!({"kind": "computer_history", "operation": "status"}),
-            "Allow Cua to inspect Computer History status",
+            "Allow Rick to inspect Computer History status",
         )),
         "history_query" => Some((
             serde_json::json!({"kind": "computer_history", "operation": "query"}),
-            "Allow Cua to read encrypted Computer History metadata",
+            "Allow Rick to read encrypted Computer History metadata",
         )),
         _ => None,
     }
@@ -3764,12 +3759,7 @@ fn namespace_runtime_args(
 fn session_requiring_tool(tool_name: &str) -> bool {
     !matches!(
         tool_name,
-        "check_permissions"
-            | "health_report"
-            | "get_guide"
-            | "get_session"
-            | "list_sessions"
-            | "end_session"
+        "check_permissions" | "health_report" | "get_session" | "list_sessions" | "end_session"
     )
 }
 
@@ -7575,7 +7565,6 @@ mod capability_tests {
         "install_extension",
         // misc
         "page",
-        "get_guide",
         "probe",
         // browser-tool v1
         "get_browser_state",
@@ -7683,7 +7672,6 @@ mod capability_tests {
         "browser.download",
         "browser.input.pointer",
         // driver self
-        "driver.guide",
         "driver.probe",
         // encrypted local history
         "history.status",
@@ -7991,13 +7979,7 @@ mod capability_tests {
         // Keys old consumers (Swift Hermes, the .NET driver, etc.)
         // already read — must still be present.
         assert_eq!(entry["name"], "click");
-        // `click` also carries the one-line batching pointer.
-        let description = entry["description"].as_str().unwrap();
-        assert!(
-            description.starts_with("Click an element."),
-            "{description}"
-        );
-        assert!(description.contains("run_steps"), "{description}");
+        assert_eq!(entry["description"], "Click an element.");
         assert!(entry["inputSchema"].is_object());
         assert_eq!(entry["annotations"]["readOnlyHint"], false);
         assert_eq!(entry["annotations"]["destructiveHint"], true);

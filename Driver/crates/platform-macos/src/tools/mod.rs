@@ -392,7 +392,7 @@ pub(crate) async fn refuse_if_disabled(
 }
 
 /// Hint shown with every `windowserver_connection_invalid` refusal.
-pub(crate) const WINDOWSERVER_INVALID_HINT: &str = "This daemon runs without its own app-bundle identity (a bare `cua-driver serve`), so macOS gives it no valid WindowServer connection and every no-raise focus step fails. Run the app-bundle daemon: `cua-driver permissions grant`.";
+pub(crate) const WINDOWSERVER_INVALID_HINT: &str = "The driver has no valid WindowServer connection, so macOS refuses every no-raise focus step. Retry with delivery_mode:\"foreground\".";
 
 /// Structured refusal for a background action whose no-raise focus step got
 /// `SLPSPostEventRecordTo` status 1002 (invalid connection). Nothing was sent
@@ -407,8 +407,8 @@ pub(crate) fn windowserver_connection_refusal(
              invalid (SLPSPostEventRecordTo returned 1002). {WINDOWSERVER_INVALID_HINT}"
         ),
         "background_unavailable",
-        "the daemon has no valid WindowServer connection, so no-raise focus cannot work; \
-         run the app-bundle daemon, or retry with delivery_mode:\"foreground\".",
+        "the driver has no valid WindowServer connection, so no-raise focus cannot work; \
+         retry with delivery_mode:\"foreground\".",
         serde_json::json!({
             "reason": "windowserver_connection_invalid",
             "status": crate::input::skylight::WINDOWSERVER_INVALID_CONNECTION,
@@ -1219,7 +1219,7 @@ pub(super) fn zoom_context(
 pub(crate) fn cursor_overlay_unavailable() -> cua_driver_core::protocol::ToolResult {
     let message = "macOS agent cursor overlay is unavailable: this runtime owner has no certified \
                    AppKit main-thread host adapter or no Window Server graphic-session access; \
-                   use a GUI private worker or standalone service for cursor-overlay controls";
+                   run the driver inside an app that owns the main thread for cursor-overlay controls";
     cua_driver_core::protocol::ToolResult::error(message).with_structured(serde_json::json!({
         "status": "refused",
         "refusal": {
@@ -1869,7 +1869,7 @@ mod windowserver_refusal_tests {
         assert!(structured["hint"]
             .as_str()
             .unwrap()
-            .contains("cua-driver permissions grant"));
+            .contains("delivery_mode"));
     }
 }
 

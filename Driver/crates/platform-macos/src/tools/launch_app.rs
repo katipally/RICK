@@ -526,7 +526,7 @@ fn is_cua_driver_bundle_id(bundle_id: &str) -> bool {
 fn protected_host_launch_refusal() -> ToolResult {
     structured_launch_error(
         "PROTECTED_HOST_ENTRYPOINT",
-        "launch_app cannot launch Cua Driver's protected host; operating-system permission UI must originate outside the agent tool stream".to_owned(),
+        "launch_app cannot launch Rick's protected host; operating-system permission UI must originate outside the agent tool stream".to_owned(),
         serde_json::json!({}),
     )
 }

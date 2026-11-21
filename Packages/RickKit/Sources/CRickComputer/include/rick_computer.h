@@ -60,7 +60,7 @@ typedef void (*RickCompletion)(void *context, int32_t status, RickBuffer result,
  *   {
  *     "host_bundle_id": "<the host app's CFBundleIdentifier>",   required
  *     "state_dir": "/absolute/path",                             required
- *     "log_path": "/absolute/path/driver.log",   default <state_dir>/driver.log
+ *     "log_path": "/absolute/path/computer.log",   default <state_dir>/computer.log
  *     "cursor": {
  *       "enabled": false,
  *       "theme_id": "<installed theme id>",

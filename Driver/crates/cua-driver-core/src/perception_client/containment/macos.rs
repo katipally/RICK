@@ -163,7 +163,7 @@ pub(super) async fn spawn(
     command
         .arg("-c")
         .arg(PARENT_DEATH_SENTINEL)
-        .arg("cua-perception-supervisor")
+        .arg("rick-perception-supervisor")
         .arg(SANDBOX_EXEC)
         .arg("-f")
         .arg(&profile_path)
@@ -617,7 +617,7 @@ mod tests {
         command
             .arg("-c")
             .arg(PARENT_DEATH_SENTINEL)
-            .arg("cua-perception-supervisor")
+            .arg("rick-perception-supervisor")
             .arg(SHELL)
             .arg("-c")
             .arg("trap '' TERM INT HUP; while :; do sleep 1; done")

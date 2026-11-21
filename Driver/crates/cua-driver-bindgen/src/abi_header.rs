@@ -20,7 +20,7 @@ fn main() {
         .with_crate(crate_dir)
         .with_config(config)
         .generate()
-        .expect("generate Cua Driver ABI header");
+        .expect("generate Rick ABI header");
     let mut generated = Vec::new();
     bindings.write(&mut generated);
     let generated = String::from_utf8(generated).expect("cbindgen emitted UTF-8");

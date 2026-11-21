@@ -5,8 +5,7 @@
 //!
 //! Mirrors Swift `Permissions.currentStatus()` / `Permissions.requestAccessibility()`
 //! / `Permissions.requestScreenRecording()` — bare booleans, no UI.  Used by
-//! both the `check_permissions` MCP tool and the startup permissions gate
-//! (`super::gate`).
+//! the `check_permissions` and `health_report` tools.
 
 /// Snapshot of which TCC grants are active for the current process.
 ///
@@ -120,7 +119,7 @@ pub fn request_screen_recording() -> bool {
 fn register_with_screen_capture_kit(timeout: std::time::Duration) {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
-        .name("cua-sr-register".into())
+        .name("rick-sr-register".into())
         .spawn(move || {
             let _ = screencapturekit::prelude::SCShareableContent::get();
             let _ = tx.send(());
@@ -130,21 +129,34 @@ fn register_with_screen_capture_kit(timeout: std::time::Duration) {
     }
 }
 
+/// Which TCC grant is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingPermission {
+    Accessibility,
+    ScreenRecording,
+}
+
 /// Which permission to ask macOS for next, one at a time: Accessibility
 /// while it is off; Screen Recording only once Accessibility is on.
-pub fn next_request(status: PermissionsStatus) -> Option<super::gate::MissingPermission> {
-    super::guide::next_request(status, false, false)
+pub fn next_request(status: PermissionsStatus) -> Option<MissingPermission> {
+    if !status.accessibility {
+        Some(MissingPermission::Accessibility)
+    } else if !status.screen_recording {
+        Some(MissingPermission::ScreenRecording)
+    } else {
+        None
+    }
 }
 
 /// Ask macOS for the next missing permission only (see [`next_request`]).
 /// Returns which one was asked for.
-pub fn request_next_missing(status: PermissionsStatus) -> Option<super::gate::MissingPermission> {
+pub fn request_next_missing(status: PermissionsStatus) -> Option<MissingPermission> {
     let next = next_request(status)?;
     match next {
-        super::gate::MissingPermission::Accessibility => {
+        MissingPermission::Accessibility => {
             let _ = request_accessibility();
         }
-        super::gate::MissingPermission::ScreenRecording => {
+        MissingPermission::ScreenRecording => {
             let _ = request_screen_recording();
         }
     }

@@ -678,7 +678,7 @@ static RULES: &[Rule] = &[
         build: |_| {
             RecoveryHint::new(
                 "An argument is missing, misspelled or the wrong type. Check the tool's input schema \
-                 (tools/list, or `cua-driver describe <tool>`) and resend valid arguments.",
+                 and resend valid arguments.",
             )
         },
     },
@@ -942,8 +942,7 @@ fn background_unavailable(c: &Ctx) -> RecoveryHint {
         ))
         .call(c.read_window()),
         (_, Some("windowserver_connection_invalid")) => RecoveryHint::new(
-            "The daemon has no valid WindowServer connection. Run the app-bundle daemon (not a bare \
-             `cua-driver serve`) and retry.",
+            "The driver has no valid WindowServer connection. Retry with delivery_mode:\"foreground\".",
         ),
         ("scroll", Some(reason)) if reason.contains("Electron") => RecoveryHint::new(format!(
             "Electron windows drop background scrolling. Query get_window_state for the item and act by \
@@ -1182,8 +1181,8 @@ fn hint_for_plain_error(message: &str) -> Option<RecoveryHint> {
     let lowered = message.to_ascii_lowercase();
     if lowered.starts_with("missing required parameter") || lowered.contains(": missing required") {
         return Some(RecoveryHint::new(
-            "A required argument is missing. Check the tool's input schema (tools/list, or `cua-driver \
-             describe <tool>`) and resend with every required argument.",
+            "A required argument is missing. Check the tool's input schema \
+             and resend with every required argument.",
         ));
     }
     None

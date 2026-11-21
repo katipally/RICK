@@ -413,7 +413,7 @@ fn with_ffi_guard(
             unsafe {
                 write_error(
                     out_error,
-                    "the native Cua Driver core panicked; no panic crossed the C ABI".into(),
+                    "the native Rick core panicked; no panic crossed the C ABI".into(),
                 )
             };
             CuaDriverStatus::Panic
@@ -481,7 +481,7 @@ fn abi_executor() -> Result<&'static tokio::runtime::Runtime, AbiFailure> {
     match EXECUTOR.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("cua-driver-abi")
+            .thread_name("rick-driver-abi")
             .enable_all()
             .build()
             .map_err(|error| error.to_string())
@@ -489,7 +489,7 @@ fn abi_executor() -> Result<&'static tokio::runtime::Runtime, AbiFailure> {
         Ok(executor) => Ok(executor),
         Err(error) => Err(AbiFailure::new(
             CuaDriverStatus::RuntimeUnavailable,
-            format!("create Cua Driver ABI executor: {error}"),
+            format!("create Rick ABI executor: {error}"),
         )),
     }
 }
@@ -517,18 +517,18 @@ where
                 Ok(result) => result,
                 Err(error) if error.is_panic() => Err(AbiFailure::new(
                     CuaDriverStatus::Panic,
-                    "the native Cua Driver core panicked during an async operation",
+                    "the native Rick core panicked during an async operation",
                 )),
                 Err(error) => Err(AbiFailure::new(
                     CuaDriverStatus::Internal,
-                    format!("native Cua Driver task failed: {error}"),
+                    format!("native Rick task failed: {error}"),
                 )),
             },
             _ = state.cancelled() => {
                 work.abort();
                 Err(AbiFailure::new(
                     CuaDriverStatus::Cancelled,
-                    "Cua Driver operation was cancelled",
+                    "Rick operation was cancelled",
                 ))
             }
         };
@@ -676,7 +676,7 @@ pub unsafe extern "C" fn cua_driver_metadata_json_v1(
         if !driver.runtime.is_running() {
             return Err(AbiFailure::new(
                 CuaDriverStatus::Shutdown,
-                "the Cua Driver SDK has been shut down",
+                "the Rick SDK has been shut down",
             ));
         }
         let out_json = out_json.as_mut().ok_or_else(|| {
@@ -697,10 +697,7 @@ pub unsafe extern "C" fn cua_driver_list_tools_json_v1(
     with_ffi_guard(out_error, || {
         let driver = required_handle(handle)?;
         let tools = driver.runtime.tools_list().ok_or_else(|| {
-            AbiFailure::new(
-                CuaDriverStatus::Shutdown,
-                "the Cua Driver SDK has been shut down",
-            )
+            AbiFailure::new(CuaDriverStatus::Shutdown, "the Rick SDK has been shut down")
         })?;
         let out_json = out_json.as_mut().ok_or_else(|| {
             AbiFailure::new(CuaDriverStatus::NullPointer, "out_json must not be null")
@@ -840,10 +837,7 @@ unsafe fn invoke_tool(
             executor,
             async move {
                 let result = runtime.invoke(&name, arguments).await.ok_or_else(|| {
-                    AbiFailure::new(
-                        CuaDriverStatus::Shutdown,
-                        "the Cua Driver SDK has been shut down",
-                    )
+                    AbiFailure::new(CuaDriverStatus::Shutdown, "the Rick SDK has been shut down")
                 })?;
                 let wire = serde_json::to_value(&result).map_err(|error| {
                     AbiFailure::new(CuaDriverStatus::Internal, error.to_string())
@@ -1014,7 +1008,7 @@ pub unsafe extern "C" fn cua_driver_session_invoke_v1(
                 let result = session.invoke(&name, arguments).await.ok_or_else(|| {
                     AbiFailure::new(
                         CuaDriverStatus::Shutdown,
-                        "the owning Cua Driver runtime has been shut down",
+                        "the owning Rick runtime has been shut down",
                     )
                 })?;
                 serde_json::to_string(&result)
@@ -1696,7 +1690,7 @@ fn runtime_create_failure(error: RuntimeCreateError) -> AbiFailure {
     match error {
         RuntimeCreateError::AlreadyExists => AbiFailure::new(
             CuaDriverStatus::RuntimeConflict,
-            "runtime_already_exists: one direct Cua Driver runtime is already active in this process",
+            "runtime_already_exists: one direct Rick runtime is already active in this process",
         ),
         RuntimeCreateError::Authorization(reason) => {
             AbiFailure::new(CuaDriverStatus::InvalidArgument, reason)

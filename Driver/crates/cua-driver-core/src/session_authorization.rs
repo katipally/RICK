@@ -400,13 +400,13 @@ impl std::fmt::Debug for DelegatedSessionRequest {
 pub enum SessionAuthorizationError {
     #[error("the owning runtime is not accepting new sessions")]
     RuntimeUnavailable,
-    #[error("trusted per-session mode delegation is not enabled for this daemon")]
+    #[error("trusted per-session mode delegation is not enabled for this runtime")]
     DelegationDisabled,
-    #[error("the requested session mode is outside the daemon authorization ceiling")]
+    #[error("the requested session mode is outside the runtime authorization ceiling")]
     ModeOutsideCeiling,
     #[error("unrestricted session mode lacks trusted launch-time risk acceptance")]
     UnrestrictedNotAcknowledged,
-    #[error("the trusted host or action connection belongs to another daemon generation")]
+    #[error("the trusted host or action connection belongs to another runtime generation")]
     GenerationMismatch,
     #[error("the action connection is not owned by this trusted host lease")]
     HostLeaseMismatch,
@@ -420,7 +420,7 @@ pub enum SessionAuthorizationError {
     SessionMismatch,
     #[error("the authorization context expired")]
     Expired,
-    #[error("session and idle TTLs must be non-zero and within the daemon ceiling")]
+    #[error("session and idle TTLs must be non-zero and within the runtime ceiling")]
     InvalidTtl,
     #[error("bounded mode requires an immutable capability manifest")]
     MissingBoundedManifest,

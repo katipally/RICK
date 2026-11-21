@@ -625,83 +625,19 @@ mod tests {
     /// platform does not override must be listed here, and a listed one must
     /// not be overridden, so a new default or a dropped override cannot become
     /// a silent no-op on one platform (trycua/cua#2884).
-    const ACCEPTED_DEFAULTS: &[(&str, &[(&str, &str)])] = &[
-        (
-            "platform-linux/src/browser_platform.rs",
-            &[
-                (
-                    "spawn_isolated_browser",
-                    "the driver launches the isolated browser with its own credentials",
-                ),
-                (
-                    "security_prompt_open",
-                    "isolated launches pass --password-store=basic, so no keyring prompt is raised",
-                ),
-                (
-                    "existing_profile_attach_background_limitation",
-                    "existing-profile attachment does not bring the browser forward",
-                ),
-                (
-                    "guard_background_attach",
-                    "only consulted when an attach background limitation is declared",
-                ),
-                (
-                    "frontmost_app_pid",
-                    "not implemented: a foreground attachment leaves the browser in front",
-                ),
-                (
-                    "restore_frontmost_app",
-                    "not implemented: a foreground attachment leaves the browser in front",
-                ),
-                (
-                    "discover_spawned_endpoint",
-                    "the spawned browser owns its listener; launcher handoff is Windows-only",
-                ),
-            ],
-        ),
-        (
-            "platform-macos/src/browser/platform.rs",
-            &[
-                (
-                    "spawn_isolated_browser",
-                    "the driver launches the isolated browser with its own credentials",
-                ),
-                (
-                    "discover_spawned_endpoint",
-                    "the spawned browser owns its listener; launcher handoff is Windows-only",
-                ),
-            ],
-        ),
-        (
-            "platform-windows/src/browser_platform.rs",
-            &[
-                (
-                    "security_prompt_open",
-                    "Chromium protects its Safe Storage key with DPAPI, which shows no prompt",
-                ),
-                (
-                    "standalone_trusted_input_background_limitation",
-                    "trusted CDP input reaches a background standalone browser without activating it",
-                ),
-                (
-                    "existing_profile_attach_background_limitation",
-                    "existing-profile attachment does not bring the browser forward",
-                ),
-                (
-                    "guard_background_attach",
-                    "only consulted when an attach background limitation is declared",
-                ),
-                (
-                    "frontmost_app_pid",
-                    "not implemented: a foreground attachment leaves the browser in front",
-                ),
-                (
-                    "restore_frontmost_app",
-                    "not implemented: a foreground attachment leaves the browser in front",
-                ),
-            ],
-        ),
-    ];
+    const ACCEPTED_DEFAULTS: &[(&str, &[(&str, &str)])] = &[(
+        "platform-macos/src/browser/platform.rs",
+        &[
+            (
+                "spawn_isolated_browser",
+                "the driver launches the isolated browser with its own credentials",
+            ),
+            (
+                "discover_spawned_endpoint",
+                "the spawned browser owns its listener; launcher handoff is Windows-only",
+            ),
+        ],
+    )];
 
     /// The item block that opens at the first line starting with `header`
     /// and closes at the next column-0 `}`.

@@ -914,7 +914,6 @@ pub fn advertised_risk_for(tool: &str) -> RiskAssessment {
         | "list_sessions"
         | "get_agent_cursor_state"
         | "get_recording_state"
-        | "get_guide"
         | "health_report"
         | "probe" => RiskClass::R0,
 
@@ -1256,7 +1255,7 @@ fn enforce_hard_invariants(
         && args.get("pid").and_then(Value::as_i64) == Some(i64::from(std::process::id()))
     {
         return Err(crate::policy::AuthorizationError::Denied(
-            "Cua Driver refuses operations that target its own authorization process".to_owned(),
+            "Rick refuses operations that target its own authorization process".to_owned(),
         ));
     }
     Ok(())
@@ -1286,16 +1285,14 @@ pub enum PermissionModeError {
     #[error("unknown permission mode '{0}'; expected standard, bounded, or unrestricted")]
     Unknown(String),
     #[error(
-        "permission mode unrestricted requires --dangerously-bypass-approvals at trusted daemon startup"
+        "permission mode unrestricted requires --dangerously-bypass-approvals at trusted startup"
     )]
     MissingDangerAcknowledgement,
     #[error("--dangerously-bypass-approvals cannot be combined with a non-unrestricted --permission-mode")]
     UnexpectedDangerAcknowledgement,
-    #[error(
-        "permission mode bounded requires --capability-manifest <path> at trusted daemon startup"
-    )]
+    #[error("permission mode bounded requires --capability-manifest <path> at trusted startup")]
     MissingSessionPolicy,
-    #[error("a configured capability manifest requires --approve-capability-manifest at trusted daemon startup")]
+    #[error("a configured capability manifest requires --approve-capability-manifest at trusted startup")]
     MissingSessionPolicyApproval,
     #[error("--approve-capability-manifest requires --capability-manifest <path>")]
     UnexpectedSessionPolicy,

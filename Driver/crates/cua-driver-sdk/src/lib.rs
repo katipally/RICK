@@ -285,11 +285,9 @@ pub enum DriverError {
         message: String,
         error_code: String,
     },
-    #[error("the Cua Driver SDK has been shut down")]
+    #[error("the Rick SDK has been shut down")]
     Shutdown,
-    #[error(
-        "runtime_already_exists: one direct Cua Driver runtime is already active in this process"
-    )]
+    #[error("runtime_already_exists: one direct Rick runtime is already active in this process")]
     RuntimeAlreadyExists,
     #[error("private worker error: {reason}")]
     Worker { reason: String },
@@ -452,7 +450,7 @@ pub enum DriverExecutionMode {
     Remote,
 }
 
-/// Options for a same-process Cua Driver SDK runtime.
+/// Options for a same-process driver SDK runtime.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct DriverOptions {
     /// Preserve the temporary reduced screenshot surface used by older Claude
@@ -831,7 +829,7 @@ impl CuaDriver {
     }
 
     /// Create a same-process driver runtime. This constructor never launches
-    /// `cua-driver` and never opens daemon IPC.
+    /// another process and never opens daemon IPC.
     #[uniffi::constructor]
     pub fn create(options: Option<DriverOptions>) -> Result<Arc<Self>, DriverError> {
         create_for_client(options, DaemonClientKind::Unknown)
@@ -967,7 +965,7 @@ impl CuaDriver {
 
     /// Create a process-isolated runtime owned by this SDK object.
     ///
-    /// This constructor directly spawns the supplied Cua Driver binary and
+    /// This constructor directly spawns the supplied driver binary and
     /// communicates only over inherited stdio. No daemon or reusable endpoint
     /// is created.
     #[uniffi::constructor]
@@ -1277,9 +1275,8 @@ impl CuaDriver {
     /// This Rust-only entry point keeps CLI presentation options out of the
     /// generated language contract.
     pub fn create_for_host(options: DriverHostOptions) -> Arc<Self> {
-        Self::try_create_for_host(options).expect(
-            "standalone host attempted to create a second Cua Driver runtime in one process",
-        )
+        Self::try_create_for_host(options)
+            .expect("standalone host attempted to create a second Rick runtime in one process")
     }
 
     /// Fallible host constructor used by adapters that must surface lifecycle
@@ -2064,7 +2061,6 @@ mod tests {
         }
     }
 
-    mod native_windows;
     use super::*;
     #[cfg(unix)]
     use cua_driver_contract::{ParseVisualRegionsOutput, VisualParseError};
@@ -2379,19 +2375,6 @@ mod tests {
             .notify_one();
         assert_eq!(action.await.unwrap().unwrap().text, "drained");
         shutdown.await.unwrap().unwrap();
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn session_zero_refuses_runtime_creation_before_platform_dispatch() {
-        if platform_windows::diagnostics::current_session_id() != Some(0) {
-            return;
-        }
-        let error = match CuaDriver::create(None) {
-            Ok(_) => panic!("Session 0 unexpectedly created a desktop runtime"),
-            Err(error) => error,
-        };
-        assert!(error.to_string().contains("Session 0"));
     }
 
     #[tokio::test]

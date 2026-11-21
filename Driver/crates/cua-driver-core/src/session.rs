@@ -175,7 +175,7 @@ pub fn bounded_cursor_outcome(
         CursorThemeCategory::Unknown
     } else {
         match theme_id.map(str::trim).filter(|value| !value.is_empty()) {
-            None | Some("cua.default") => CursorThemeCategory::Default,
+            None | Some("rick.default") => CursorThemeCategory::Default,
             Some(_) => CursorThemeCategory::Custom,
         }
     };
@@ -2315,7 +2315,7 @@ mod tests {
             "cursor outcome leaked {forbidden}: {debug}"
         );
 
-        let unknown = bounded_cursor_outcome(false, true, true, Some("cua.default"), true, 0);
+        let unknown = bounded_cursor_outcome(false, true, true, Some("rick.default"), true, 0);
         assert_eq!(unknown.theme, CursorThemeCategory::Unknown);
         assert!(!unknown.enabled);
         assert!(!unknown.visible);
@@ -3423,7 +3423,7 @@ mod tests {
     fn observer_distinguishes_explicit_idle_revival_and_control_cleanup() {
         let probe = probe_observer();
         let _ = set_cursor_outcome_reader(Arc::new(|_| {
-            bounded_cursor_outcome(true, true, true, Some("cua.default"), false, 2)
+            bounded_cursor_outcome(true, true, true, Some("rick.default"), false, 2)
         }));
         let explicit = "test-observer-explicit-IJ90";
         begin_tool_call(

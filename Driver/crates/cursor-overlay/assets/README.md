@@ -1,7 +1,7 @@
 # Embedded default cursor theme
 
-`cua.default.lottie` is the canonical source archive for Rick's built-in
-cursor. `cua.default.cua-theme` is the bounded runtime artifact compiled from
+`rick.default.lottie` is the canonical source archive for Rick's built-in
+cursor. `rick.default.cua-theme` is the bounded runtime artifact compiled from
 that archive.
 
 The privileged overlay embeds and decodes only the `.cua-theme` artifact. It
@@ -15,10 +15,10 @@ Regenerate both files from the Rust workspace:
 ```bash
 python3 crates/cursor-overlay/assets/build_default_theme.py
 cargo run -p cursor-theme-cli -- build \
-  crates/cursor-overlay/assets/cua.default.lottie \
-  --output crates/cursor-overlay/assets/cua.default.cua-theme
+  crates/cursor-overlay/assets/rick.default.lottie \
+  --output crates/cursor-overlay/assets/rick.default.cua-theme
 cargo run -p cursor-theme-cli -- inspect \
-  crates/cursor-overlay/assets/cua.default.cua-theme
+  crates/cursor-overlay/assets/rick.default.cua-theme
 ```
 
 The Python generator uses only the standard library and writes deterministic

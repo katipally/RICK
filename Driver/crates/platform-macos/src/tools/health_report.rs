@@ -111,7 +111,7 @@ fn windowserver_connection_entry(unbundled: bool, invalid_seen: bool) -> CheckEn
     if unbundled {
         return CheckEntry::fail(
             NAME_WINDOWSERVER_CONNECTION,
-            "Running unbundled (outside CuaDriver.app): the daemon is its own responsible process and its no-raise focus steps are expected to fail with 1002.",
+            "Running unbundled: the driver is its own responsible process and its no-raise focus steps are expected to fail with 1002.",
             hint,
         );
     }
@@ -214,10 +214,8 @@ fn standalone_bundle_identity(bid: Option<String>, exe: String) -> CheckEntry {
         Some(other) => format!("Bundle is {other}, not {CANONICAL_BUNDLE_ID}."),
     };
     let hint = "This bundle check does not identify the app or executable macOS attributes \
-                this process's permission request to. For standalone CuaDriver, start the \
-                daemon inside CuaDriver.app with `cua-driver permissions grant` and \
-                connect via `cua-driver mcp`. For an embedded or linked driver, use the \
-                host's launch and permission setup instead.";
+                this process's permission request to. Use the host \
+                app's launch and permission setup instead.";
 
     CheckEntry::fail(NAME_BUNDLE_IDENTITY, message, hint).with_data(data)
 }
@@ -244,7 +242,7 @@ fn check_embedded_bundle_identity(
         return CheckEntry::fail(
             NAME_BUNDLE_IDENTITY,
             "Embedded mode is set, but the parent process is not an identifiable macOS application.",
-            "Spawn `cua-driver serve --embedded` directly from the signed host app process. Do not launch it through a shell, gateway, `open`, or NSWorkspace.",
+            "Run the driver directly inside the signed host app process, not through a shell, gateway, `open`, or NSWorkspace.",
         )
         .with_data(data);
     };
@@ -256,7 +254,7 @@ fn check_embedded_bundle_identity(
                 format!(
                     "Observed host bundle is {observed}, but the configured host bundle is {configured}."
                 ),
-                "Spawn the embedded daemon directly from the configured host application, or correct CUA_DRIVER_HOST_BUNDLE_ID.",
+                "Run the driver inside the configured host application, or correct the configured host bundle id.",
             )
             .with_data(data);
         }
@@ -264,7 +262,7 @@ fn check_embedded_bundle_identity(
 
     CheckEntry::pass(
         NAME_BUNDLE_IDENTITY,
-        format!("Embedded daemon is directly hosted by {observed}."),
+        format!("The driver is directly hosted by {observed}."),
     )
     .with_data(data)
 }
@@ -289,9 +287,9 @@ fn accessibility_check(granted: bool, bundle_identifier: Option<String>) -> Chec
         "Accessibility is NOT granted for this process.",
         "Grant Accessibility to the app or executable macOS attributes this process's \
          permission request to in System Settings → Privacy & Security → Accessibility. \
-         For standalone CuaDriver, use CuaDriver.app. For an embedded or linked driver, \
-         follow the host's permission setup; a grant to a separate CuaDriver.app does not \
-         verify this process's access.",
+         Follow the host \
+         app's permission setup; a grant to a different app does not verify this \
+         process's access.",
     )
     .with_data(data)
 }
@@ -314,9 +312,9 @@ fn screen_recording_check(granted: bool, bundle_identifier: Option<String>) -> C
         "Screen Recording is NOT granted for this process.",
         "Grant Screen Recording to the app or executable macOS attributes this process's \
          permission request to in System Settings → Privacy & Security → Screen Recording. \
-         For standalone CuaDriver, use CuaDriver.app. For an embedded or linked driver, \
-         follow the host's permission setup; a grant to a separate CuaDriver.app does not \
-         verify this process's access.",
+         Follow the host \
+         app's permission setup; a grant to a different app does not verify this \
+         process's access.",
     )
     .with_data(data)
 }
@@ -346,7 +344,7 @@ fn check_screen_capture_capability() -> CheckEntry {
     // flow for the app or executable macOS attributes the request to.
     CheckEntry::skip(
         NAME_SCREEN_CAPTURE_CAPABILITY,
-        "Direct ScreenCaptureKit readiness was not probed because health_report is read-only. For standalone CuaDriver, use `cua-driver permissions grant` to request and verify it explicitly. For an embedded or linked driver, use the host's permission flow for the app or executable macOS attributes this process's permission request to; the standalone command does not verify the host's capture readiness.",
+        "Direct ScreenCaptureKit readiness was not probed because health_report is read-only. Use the host app's permission flow for the app or executable macOS attributes this process's permission request to.",
     )
 }
 
@@ -475,7 +473,7 @@ mod tests {
         let seen = windowserver_connection_entry(false, true);
         assert_eq!(seen.status, CheckStatus::Fail);
         assert!(seen.message.contains("1002"));
-        assert!(seen.hint.unwrap().contains("cua-driver permissions grant"));
+        assert!(seen.hint.unwrap().contains("delivery_mode"));
         assert_eq!(
             windowserver_connection_entry(true, false).status,
             CheckStatus::Fail
@@ -538,7 +536,7 @@ mod tests {
                 );
                 let hint = denied.hint.unwrap();
                 if !hint.contains("app or executable macOS attributes")
-                    || !hint.contains("For standalone CuaDriver")
+                    || !hint.contains("host app's permission setup")
                 {
                     wrong_hints.push(format!("{} {bid:?}: {hint}", denied.name));
                 }
@@ -562,7 +560,7 @@ mod tests {
             let entry = standalone_bundle_identity(bid.clone(), "/tmp/host".to_owned());
             assert_eq!(entry.status, CheckStatus::Fail);
             let hint = entry.hint.unwrap();
-            if !hint.contains("For standalone CuaDriver")
+            if !hint.contains("host app's launch and permission setup")
                 || !hint.contains("does not identify")
                 || hint.contains("TCC grants will be attributed to")
             {
@@ -594,15 +592,14 @@ mod tests {
             .unwrap();
         assert_eq!(check["status"], "skip");
         let message = check["message"].as_str().unwrap();
-        assert!(message.contains("For standalone CuaDriver"), "{message}");
-        assert!(message.contains("does not verify"), "{message}");
+        assert!(message.contains("host app's permission flow"), "{message}");
     }
 
     #[test]
     fn screen_capture_capability_is_not_probed_by_read_only_health_report() {
         let entry = check_screen_capture_capability();
         assert_eq!(entry.status, CheckStatus::Skip);
-        assert!(entry.message.contains("permissions grant"));
+        assert!(entry.message.contains("host app's permission flow"));
     }
 
     #[test]

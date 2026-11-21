@@ -34,7 +34,7 @@ const MAX_PATH_POINTS: usize = 512;
 const MAX_TEXT_BYTES: usize = 200;
 const CANVAS: u32 = 128;
 const FPS: u16 = 30;
-const DEFAULT_THEME_BYTES: &[u8] = include_bytes!("../assets/cua.default.cua-theme");
+const DEFAULT_THEME_BYTES: &[u8] = include_bytes!("../assets/rick.default.cua-theme");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum CompiledGeometry {
@@ -322,7 +322,7 @@ pub fn decode_theme(bytes: &[u8]) -> Result<CompiledTheme> {
         );
     }
     if bytes.len() < HEADER_LEN || &bytes[..8] != MAGIC {
-        bail!("not a Cua cursor-theme artifact");
+        bail!("not a cursor-theme artifact");
     }
     if bytes.len() - HEADER_LEN > MAX_COMPRESSED_BYTES {
         bail!("cursor-theme artifact exceeds the compressed size limit");
@@ -371,7 +371,7 @@ pub fn theme_store_root() -> Result<PathBuf> {
         let root = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .ok_or_else(|| anyhow!("LOCALAPPDATA is unavailable"))?;
-        return Ok(root.join("Cua Driver").join("cursor-themes"));
+        return Ok(root.join("Rick").join("cursor-themes"));
     }
     #[cfg(target_os = "macos")]
     {
@@ -381,7 +381,7 @@ pub fn theme_store_root() -> Result<PathBuf> {
         Ok(home
             .join("Library")
             .join("Application Support")
-            .join("Cua Driver")
+            .join("Rick")
             .join("cursor-themes"))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -510,7 +510,7 @@ pub fn embedded_default_theme() -> Arc<CompiledTheme> {
     static DEFAULT: OnceLock<Arc<CompiledTheme>> = OnceLock::new();
     Arc::clone(DEFAULT.get_or_init(|| {
         let theme =
-            decode_theme(DEFAULT_THEME_BYTES).expect("embedded cua.default theme must be valid");
+            decode_theme(DEFAULT_THEME_BYTES).expect("embedded rick.default theme must be valid");
         assert_eq!(
             theme.id,
             crate::DEFAULT_THEME_ID,
@@ -804,7 +804,7 @@ pub fn paint_compiled_theme(
 /// pivot around it so the tip stays put while the artwork turns.
 ///
 /// Custom themes pass `None` and retain their authored colors. Only the
-/// checked-in `cua.default` path passes a tint.
+/// checked-in `rick.default` path passes a tint.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_compiled_theme_with_tint(
     target: &mut tiny_skia::Pixmap,
@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn embedded_default_was_compiled_from_the_checked_in_lottie() {
-        let source = include_bytes!("../assets/cua.default.lottie");
+        let source = include_bytes!("../assets/rick.default.lottie");
         let expected: [u8; 32] = Sha256::digest(source).into();
         assert_eq!(embedded_default_theme().source_hash, expected);
     }

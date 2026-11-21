@@ -122,7 +122,7 @@ async fn an_empty_extra_step_field_is_ignored() {
 async fn a_step_refused_for_background_delivery_says_how_or_falls_back() {
     let harness = Harness::new();
     // v037b: LibreOffice ignores background pixel clicks.
-    let refused = "Background pixel click is not available for pid 2261: its libreoffice-vcl toolkit ignores background (PID-routed) mouse events. Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the window.";
+    let refused = "Background pixel click is not available for pid 2261: its libreoffice-vcl toolkit ignores background (PID-routed) mouse events. Retry this action with delivery_mode:\"foreground\"; Rick will activate the window.";
     let result = harness
         .run(json!({"pid": 2261, "window_id": 181, "steps": [
             {"tool": "click", "args": {"x": 217, "y": 779, "fail_message": refused}}

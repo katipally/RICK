@@ -5,12 +5,12 @@
 //!
 //! ## Architecture
 //!
-//! The MCP/tokio server runs on a **background thread** (spawned in
-//! `cua-driver/src/main.rs`).  AppKit MUST run on the **main thread**.
-//! The two sides communicate through a global lock-free channel:
+//! Tools run on tokio threads; AppKit MUST run on the **main thread**, which
+//! the host app owns. The two sides communicate through a global channel:
 //!
-//! - MCP tool calls → `send_command(OverlayCommand)` → `CMD_TX` (SyncSender)
-//! - main thread → `run_on_main_thread()` → drains `CMD_RX` every frame
+//! - tool calls → `send_command(OverlayCommand)` → `CMD_TX` (SyncSender)
+//! - the render loop thread started by `attach_to_host_app()` drains the
+//!   receiver every frame
 //!
 //! The render loop uses a GCD background thread at ~60 fps.  Each tick it
 //! renders the animation state into a `tiny_skia::Pixmap`, converts to a
@@ -83,16 +83,15 @@ fn arrival_cancel(key: &CursorKey) {
 // ── Global overlay state ──────────────────────────────────────────────────
 
 static CMD_TX: OnceLock<std::sync::mpsc::SyncSender<OverlayMsg>> = OnceLock::new();
-// Single-consumer slot; receiver is moved into run_on_main_thread().
+// Single-consumer slot; the receiver moves into the render loop on attach.
 static CMD_RX_CELL: Mutex<Option<std::sync::mpsc::Receiver<OverlayMsg>>> = Mutex::new(None);
 static RENDER: Mutex<Option<RenderMap>> = Mutex::new(None);
 static OVERLAY_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static DISPLAY_LAYOUT: Mutex<Option<super::display_layout::DisplayLayout>> = Mutex::new(None);
 /// True while the render loop that fires arrival signals runs. Only
-/// [`run_on_main_thread`] (through `run_appkit`) or [`attach_to_host_app`]
-/// starts it: a host that initializes the overlay but never hands it the main
-/// thread has no one to fire an arrival, so [`animate_cursor_to`] must not wait
-/// for one.
+/// [`attach_to_host_app`] starts it: a host that initializes the overlay but
+/// never attaches it has no one to fire an arrival, so [`animate_cursor_to`]
+/// must not wait for one.
 static RENDER_LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
 /// Asks the render loop to return what it owns and exit.
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -103,8 +102,6 @@ static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 /// when it exits.
 static HOST_LOOP: Mutex<Option<std::sync::mpsc::Receiver<LoopExit>>> = Mutex::new(None);
 type LoopExit = (Vec<DisplaySurface>, std::sync::mpsc::Receiver<OverlayMsg>);
-/// An idle bin loop wakes this often to re-read the display layout.
-const DISPLAY_POLL: Duration = Duration::from_millis(250);
 /// The longest [`detach_from_host_app`] waits for the render loop to exit.
 const DETACH_TIMEOUT: Duration = Duration::from_secs(1);
 /// The longest [`animate_cursor_to`] waits for an arrival. A glide across the
@@ -346,7 +343,7 @@ fn paint_tile_for(map: &RenderMap, geometry: SurfaceGeometry) -> Option<PaintTil
 /// Screen-global geometry kept beside the shared keyed render map
 /// ([`cursor_overlay::RenderMap`], which owns the per-session lifecycle:
 /// lazy creation, stable z-order, tombstones, revival, and the default guard).
-/// Written in `run_appkit`, then refitted by the render loop whenever the
+/// Refitted by the render loop whenever the
 /// display geometry is supplied separately to each surface. These dimensions
 /// are retained for the full-frame reference renderer in tests.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -373,7 +370,7 @@ fn apply_msg(map: &mut RenderMap, msg: OverlayMsg) -> Option<CursorKey> {
     outcome.applied_key().cloned()
 }
 
-/// Initialise global overlay state (call once, before run_on_main_thread).
+/// Initialise global overlay state (call once, before attach_to_host_app).
 pub fn init(cfg: CursorConfig) {
     static INITIALIZED: OnceLock<()> = OnceLock::new();
     INITIALIZED.get_or_init(|| {
@@ -618,9 +615,8 @@ pub async fn animate_cursor_to_target(key: CursorKey, x: f64, y: f64, target: Op
     );
 
     // Await arrival signal (fired from render thread when Dubins path ends).
-    // Without a render loop nothing ever fires it (a daemon whose main
-    // thread never entered `run_on_main_thread`): the command stays queued
-    // for a loop that starts later, and the action proceeds now. Bounded
+    // Without a render loop nothing ever fires it (the host never attached
+    // the overlay): the command stays queued for a loop that starts later, and the action proceeds now. Bounded
     // either way.
     await_arrival(rx, RENDER_LOOP_RUNNING.load(Ordering::Acquire)).await;
 }
@@ -675,59 +671,6 @@ pub fn render_loop_running() -> bool {
     RENDER_LOOP_RUNNING.load(Ordering::Acquire)
 }
 
-/// Block the calling thread (must be the OS main thread) running the AppKit
-/// event loop and the overlay window.  Never returns normally.
-///
-/// Call this from `main()` after spawning the tokio background thread.
-pub fn run_on_main_thread() {
-    // Take the receiver.
-    let rx = match CMD_RX_CELL.lock().unwrap().take() {
-        Some(r) => r,
-        None => {
-            // init() was never called — no overlay, just spin.
-            loop {
-                std::thread::park();
-            }
-        }
-    };
-
-    let cfg = {
-        let guard = RENDER.lock().unwrap();
-        match guard.as_ref() {
-            Some(m) => m.template.clone(),
-            None => return,
-        }
-    };
-
-    if !cfg.enabled {
-        loop {
-            std::thread::park();
-        }
-    }
-
-    // AppKit's `+[NSApplication sharedApplication]` registers the process with
-    // the Window Server and ABORTS the whole process (SIGABRT in
-    // `_RegisterApplication`) when there's no graphic-session access — e.g.
-    // `mcp` run as a stdio child from SSH, a LaunchDaemon, or headless CI.
-    // Detect that without touching AppKit and run headless: the MCP server
-    // keeps serving on its background thread while this thread just parks,
-    // exactly as it does when the overlay is disabled. See issue #1724.
-    if !crate::session::has_graphic_access() {
-        tracing::warn!(
-            "no Window Server / graphic-session access — skipping cursor \
-             overlay and running headless (issue #1724)"
-        );
-        loop {
-            std::thread::park();
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // AppKit setup (all on the main thread).
-    // ------------------------------------------------------------------
-    unsafe { run_appkit(cfg, rx) };
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOverlayError {
     NotMainThread,
@@ -777,7 +720,7 @@ pub fn attach_to_host_app() -> Result<(), HostOverlayError> {
     RENDER_LOOP_RUNNING.store(true, Ordering::Release);
     std::thread::spawn(move || {
         contained("render loop", || {
-            let _ = exit_tx.send(render_loop(surfaces, layout, rx, None));
+            let _ = exit_tx.send(render_loop(surfaces, layout, rx));
         });
         RENDER_LOOP_RUNNING.store(false, Ordering::Release);
     });
@@ -1087,47 +1030,13 @@ unsafe fn rebuild_surfaces(
     surfaces
 }
 
-unsafe fn run_appkit(_cfg: CursorConfig, rx: std::sync::mpsc::Receiver<OverlayMsg>) {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-
-    // ---- NSApplication ----
-    // Verify main thread (MainThreadMarker is a zero-size compile-time token).
-    let _mtm = objc2_foundation::MainThreadMarker::new()
-        .expect("run_appkit must be called from the main thread");
-
-    // AppKit uses Text Input Sources on this thread from here on.
-    crate::input::input_source::main_thread_runs_event_loop();
-    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-    // NSApplicationActivationPolicyProhibited = 2 (no Dock icon, no menu bar, never active)
-    // setActivationPolicy: returns BOOL (success), not void.
-    let _: bool = msg_send![app, setActivationPolicy: 2i64];
-    // Finish launching without presenting a UI (needed for NSApp.run())
-    let _: () = msg_send![app, finishLaunching];
-
-    let Ok(layout) = super::display_layout::active_layout(0) else {
-        return;
-    };
-    let surfaces = rebuild_surfaces(&layout, Vec::new());
-    RENDER_LOOP_RUNNING.store(true, Ordering::Release);
-    std::thread::spawn(move || {
-        render_loop(surfaces, layout, rx, Some(DISPLAY_POLL));
-        RENDER_LOOP_RUNNING.store(false, Ordering::Release);
-    });
-
-    // ---- NSApplication run loop (blocks until process exits) ----
-    let _: () = msg_send![app, run];
-    OVERLAY_WINDOW_IDS.lock().unwrap().clear();
-}
-
 /// Runs until `STOP` is set or the channel closes, then hands back what it
-/// owns. `idle_wait` bounds each sleep while nothing animates; `None` sleeps
-/// until a command or [`OverlayMsg::Wake`] arrives.
+/// owns. While nothing animates it sleeps until a command or
+/// [`OverlayMsg::Wake`] arrives.
 fn render_loop(
     mut surfaces: Vec<DisplaySurface>,
     mut layout: super::display_layout::DisplayLayout,
     rx: std::sync::mpsc::Receiver<OverlayMsg>,
-    idle_wait: Option<Duration>,
 ) -> LoopExit {
     let target_frame_ms = Duration::from_millis(16); // ~60 fps while pixels can change
     let hover_poll_ms = Duration::from_millis(80);
@@ -1138,10 +1047,9 @@ fn render_loop(
     // the periodic defensive-repin (every ~60 active frames ≈ 1 s).
     let mut last_pinned: Option<u64> = None;
     let mut repin_frames: u32 = 0;
-    let mut last_display_check = Instant::now();
 
     loop {
-        // When no cursor animation/fade is active, block until the MCP side
+        // When no cursor animation/fade is active, block until a tool
         // sends a command. This is the idle-server fast path: no fullscreen
         // pixmap allocation, no CGImage conversion, no 60fps wakeup.
         let (first_msg, hover_poll_tick) = if frame_tick_needed {
@@ -1153,15 +1061,8 @@ fn render_loop(
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
-            let idle = match idle_wait {
-                Some(wait) => rx.recv_timeout(wait),
-                None => rx
-                    .recv()
-                    .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
-            };
-            match idle {
+            match rx.recv() {
                 Ok(msg) => (Some(msg), false),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (None, false),
                 Err(_) => break,
             }
         };
@@ -1182,10 +1083,7 @@ fn render_loop(
         last_tick = now;
 
         let mut refit = false;
-        if DISPLAYS_CHANGED.swap(false, Ordering::AcqRel)
-            || last_display_check.elapsed() >= DISPLAY_POLL
-        {
-            last_display_check = now;
+        if DISPLAYS_CHANGED.swap(false, Ordering::AcqRel) {
             if let Ok(reading) = super::display_layout::active_layout(layout.generation) {
                 if surfaces.is_empty() || reading != layout {
                     surfaces = on_appkit(move || unsafe { rebuild_surfaces(&reading, surfaces) });

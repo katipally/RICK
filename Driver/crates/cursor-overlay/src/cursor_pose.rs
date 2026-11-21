@@ -123,7 +123,7 @@ pub const ROTATE_MIN_HOP_PT: f64 = 40.0;
 const ROTATE_RAMP_IN_SECS: f64 = 0.15;
 const ROTATE_RAMP_OUT_SECS: f64 = 0.25;
 
-/// Centre of the upright `cua.default` arrow body, in points from the
+/// Centre of the upright `rick.default` arrow body, in points from the
 /// hotspot (x right, y down).
 pub const BODY_OFFSET_PT: (f64, f64) = (2.0, 11.9);
 

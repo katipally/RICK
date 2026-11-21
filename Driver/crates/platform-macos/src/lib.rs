@@ -117,8 +117,8 @@ pub fn register_tools_with_compat(compat: bool) -> ToolRegistry {
 
 /// Register all macOS tools and initialise the cursor overlay channel.
 ///
-/// After calling this, `main()` must call
-/// `platform_macos::cursor::overlay::run_on_main_thread()` on the OS
+/// After calling this, the host must call
+/// `platform_macos::cursor::overlay::attach_to_host_app()` on the OS
 /// main thread to actually display the overlay.
 ///
 /// `compat` is a legacy Claude Code compatibility flag with no current

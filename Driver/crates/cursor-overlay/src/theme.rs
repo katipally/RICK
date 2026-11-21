@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Cua AI, Inc.
 
-//! Canonical cursor-theme semantics and `cua.default` runtime parameters.
+//! Canonical cursor-theme semantics and `rick.default` runtime parameters.
 //!
 //! The default artwork is authored as a checked-in dotLottie archive and
 //! compiled into the bounded artifact embedded by [`crate::theme_artifact`].
@@ -15,7 +15,7 @@ pub use cua_driver_contract::{
     CursorReducedMotion as ReducedMotion, CursorTarget as TargetModifier,
 };
 
-pub const DEFAULT_THEME_ID: &str = "cua.default";
+pub const DEFAULT_THEME_ID: &str = "rick.default";
 pub const DEFAULT_THEME_VERSION: &str = "2.0.0";
 pub const THEME_PROFILE: &str = "cua-driver-actions-v2";
 pub const CANVAS_SIZE: f32 = 128.0;

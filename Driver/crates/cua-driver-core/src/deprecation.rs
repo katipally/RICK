@@ -50,7 +50,7 @@ impl Deprecation {
     /// Plain-text notice appended to every response from the tool.
     pub fn notice(&self) -> String {
         format!(
-            "Deprecated: `{}` still works but will be removed in the first Cua Driver release after {REMOVAL_AFTER}. Instead: {}.",
+            "Deprecated: `{}` still works but will be removed in the first Rick release after {REMOVAL_AFTER}. Instead: {}.",
             self.tool, self.replacement
         )
     }

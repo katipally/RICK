@@ -268,7 +268,7 @@ fn run_state_hook(
     }
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
-        .name("cua-recording-state".into())
+        .name("rick-recording-state".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 hook(window_id, pid, budget)

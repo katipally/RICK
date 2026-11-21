@@ -692,7 +692,7 @@ impl IsolatedLaunchBreaker {
         Err(BrowserRefusal::new(
             BrowserRefusalCode::BrowserRouteUnavailable,
             format!(
-                "Cua Driver stopped launching isolated browsers after {} failed launches in a row \
+                "Rick stopped launching isolated browsers after {} failed launches in a row \
                  (last failure: {last}). Fix the cause before retrying; the next launch is \
                  allowed in {retry_after}s.",
                 state.consecutive_failures
@@ -735,19 +735,19 @@ fn security_prompt_refusal(already_open: bool) -> BrowserRefusal {
     let (reason, message) = if already_open {
         (
             SECURITY_PROMPT_REASON_OPEN,
-            "A Keychain or password prompt is open, so Cua \
-             Driver did not launch a browser: another launch could add another prompt. Cua Driver \
+            "A Keychain or password prompt is open, so Rick \
+             did not launch a browser: another launch could add another prompt. Rick \
              never answers these prompts. Ask the user to deal with it (Deny is safe for a \
              browser's Safe Storage prompt), then retry.",
         )
     } else {
         (
             SECURITY_PROMPT_REASON_APPEARED,
-            "A Keychain or password prompt appeared while Cua \
-             Driver was launching an isolated browser, so it stopped that browser and will not \
-             retry for now. Cua Driver launches isolated browsers with a mock keychain on macOS, \
-             so this browser build ignored that switch or another process raised the prompt. Cua \
-             Driver never answers these prompts. Ask the user to deal with it (Deny is safe for a \
+            "A Keychain or password prompt appeared while Rick \
+             was launching an isolated browser, so it stopped that browser and will not \
+             retry for now. Rick launches isolated browsers with a mock keychain on macOS, \
+             so this browser build ignored that switch or another process raised the prompt. Rick \
+             never answers these prompts. Ask the user to deal with it (Deny is safe for a \
              browser's Safe Storage prompt).",
         )
     };
@@ -1533,7 +1533,7 @@ impl BrowserEngine {
         } else {
             return Err(BrowserRefusal::new(
                 BrowserRefusalCode::BrowserConsentRequired,
-                "existing-profile attachment in standard mode requires --grant existing-profile or an embedding authorization host; bounded mode requires a matching manifest. The running driver was started without the grant, and a grant cannot be added to it: the person who owns this computer can stop it (cua-driver stop) and start it again with the grant, for example by adding --grant existing-profile to the cua-driver mcp command in the MCP client configuration",
+                "existing-profile attachment in standard mode requires --grant existing-profile or an embedding authorization host; bounded mode requires a matching manifest. The running driver was started without the grant, and a grant cannot be added to it: the person who owns this computer has to restart it with the grant",
             )
             .with_detail(serde_json::json!({
                 "reason": "launch_grant_required",
@@ -1669,7 +1669,7 @@ impl BrowserEngine {
                     "endpoint_owner_pid": endpoint.ownership.owner_pid,
                 }),
                 format!(
-                    "Attach Cua Driver to {:?} window {} using its logged-in profile",
+                    "Attach Rick to {:?} window {} using its logged-in profile",
                     classification.product_kind, window_id
                 ),
             );

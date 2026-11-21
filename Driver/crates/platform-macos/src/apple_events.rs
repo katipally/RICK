@@ -170,7 +170,7 @@ fn script_error_refusal(stderr: &str) -> ScriptRefusal {
     if stderr.contains("(-1743)") {
         ScriptRefusal {
             code: "automation_denied",
-            reason: "macOS does not allow Cua Driver to control this app (System Settings > \
+            reason: "macOS does not allow Rick to control this app (System Settings > \
                      Privacy & Security > Automation)"
                 .into(),
         }
@@ -206,7 +206,7 @@ fn check_permission(
         AutomationPermission::Denied => Err(ScriptRefusal {
             code: "automation_denied",
             reason: format!(
-                "macOS does not allow Cua Driver to control {app_name}. The user can allow it in \
+                "macOS does not allow Rick to control {app_name}. The user can allow it in \
                  System Settings > Privacy & Security > Automation"
             ),
         }),

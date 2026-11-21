@@ -195,7 +195,7 @@ impl SecureCapturePath {
         use std::os::unix::fs::DirBuilderExt;
 
         let directory = std::env::temp_dir().join(format!(
-            "cua-driver-rs-capture-{}-{}",
+            "rick-capture-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
@@ -461,7 +461,7 @@ where
     let ticket = permit.ticket;
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
-        .name("cua-sck-window-capture".into())
+        .name("rick-sck-window-capture".into())
         .spawn(move || {
             let result = autoreleasepool(|_| work());
             drop(permit);

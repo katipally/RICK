@@ -159,9 +159,9 @@ const RESOURCE_LIMIT_EXITS: &[u32] = &[
 
 const APP_CONTAINER_NAME_PREFIX: &str = "com.trycua.perception.worker";
 const LEGACY_OVERSIZED_APP_CONTAINER_NAME_PREFIX: &str = "com.trycua.cua-driver.perception.worker";
-const APP_CONTAINER_DISPLAY_NAME: &str = "Cua Driver perception worker";
+const APP_CONTAINER_DISPLAY_NAME: &str = "Rick perception worker";
 const APP_CONTAINER_DESCRIPTION: &str =
-    "Contained inference worker for the optional Cua Driver perception extension.";
+    "Contained inference worker for the optional Rick perception extension.";
 
 // Every type below mirrors a Win32 layout. Fields the operating system fills in
 // are declared for correct size and offset even where this module never reads

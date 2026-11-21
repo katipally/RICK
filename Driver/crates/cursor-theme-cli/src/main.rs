@@ -87,18 +87,18 @@ struct DotLottieAnimation {
 
 fn usage() -> &'static str {
     "Usage:
-  cua-driver cursor-theme validate <source.lottie> [--development]
-  cua-driver cursor-theme build <source.lottie> --output <theme.cua-theme> [--development]
-  cua-driver cursor-theme inspect <theme.cua-theme> [--json]
-  cua-driver cursor-theme preview <theme.cua-theme> --output <directory>
-  cua-driver cursor-theme install <theme.cua-theme>
-  cua-driver cursor-theme list [--json]
-  cua-driver cursor-theme uninstall <theme-id>"
+  rick-cursor-theme validate <source.lottie> [--development]
+  rick-cursor-theme build <source.lottie> --output <theme.cua-theme> [--development]
+  rick-cursor-theme inspect <theme.cua-theme> [--json]
+  rick-cursor-theme preview <theme.cua-theme> --output <directory>
+  rick-cursor-theme install <theme.cua-theme>
+  rick-cursor-theme list [--json]
+  rick-cursor-theme uninstall <theme-id>"
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("cua-driver cursor-theme: {error:#}");
+        eprintln!("rick-cursor-theme: {error:#}");
         std::process::exit(1);
     }
 }

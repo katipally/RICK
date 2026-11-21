@@ -37,9 +37,7 @@ pub(crate) static TEST_RUNTIME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum RuntimeCreateError {
     #[allow(dead_code)]
-    #[error(
-        "runtime_already_exists: one direct Cua Driver runtime is already active in this process"
-    )]
+    #[error("runtime_already_exists: one direct Rick runtime is already active in this process")]
     AlreadyExists,
     #[error("invalid runtime authorization configuration: {0}")]
     Authorization(String),
@@ -56,10 +54,7 @@ pub(crate) struct RuntimeOptions {
     pub host_owns_permission_ux: bool,
     pub host_bundle_id: Option<String>,
     pub compatibility_mode: bool,
-    #[cfg_attr(
-        not(all(target_os = "linux", not(target_env = "musl"))),
-        allow(dead_code)
-    )]
+    #[allow(dead_code)]
     pub prepare_desktop_environment: bool,
     pub register_host_tools: Option<fn(&mut ToolRegistry)>,
     pub authorization_ceiling: Option<SessionModeCeiling>,
@@ -230,12 +225,6 @@ struct LifecycleMaintenance {
 
 impl DriverRuntime {
     pub(crate) fn create(options: RuntimeOptions) -> Result<Arc<Self>, RuntimeCreateError> {
-        #[cfg(target_os = "windows")]
-        if let Err(reason) = platform_windows::diagnostics::interactive_desktop_check() {
-            return Err(RuntimeCreateError::Unavailable(format!(
-                "Cua Driver requires an interactive Windows user session: {reason}"
-            )));
-        }
         let authorization_registry = Arc::new(match options.authorization_ceiling.clone() {
             Some(ceiling) => SessionAuthorizationRegistry::with_ceiling(ceiling),
             None => SessionAuthorizationRegistry::process()
@@ -666,30 +655,7 @@ fn build_registry(options: &RuntimeOptions) -> ToolRegistry {
         )
     };
 
-    #[cfg(target_os = "windows")]
-    let mut registry = {
-        platform_windows::register_tools_with_cursor_and_provider(
-            options.authorization_host.clone(),
-            options.cursor.clone(),
-            options.compatibility_mode,
-        )
-    };
-
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    let mut registry = {
-        configure_linux_runtime(options.prepare_desktop_environment);
-        platform_linux::register_tools_with_cursor_and_provider(
-            options.authorization_host.clone(),
-            options.cursor.clone(),
-            options.compatibility_mode,
-        )
-    };
-
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "windows",
-        all(target_os = "linux", not(target_env = "musl"))
-    )))]
+    #[cfg(not(target_os = "macos"))]
     let mut registry = {
         let _ = options;
         ToolRegistry::new()
@@ -722,20 +688,6 @@ fn build_registry(options: &RuntimeOptions) -> ToolRegistry {
     );
     registry.retain_session_end_hook(recording_session_end);
     registry
-}
-
-#[cfg(all(target_os = "linux", not(target_env = "musl")))]
-fn configure_linux_runtime(prepare_desktop_environment: bool) {
-    if prepare_desktop_environment {
-        platform_linux::xauth::ensure_xauthority_discovered();
-        platform_linux::session_bus::ensure_session_bus_discovered();
-        if std::env::var_os("NO_AT_BRIDGE").as_deref() != Some(std::ffi::OsStr::new("1")) {
-            platform_linux::a11y::ensure_chromium_accessibility_enabled();
-            if let Err(error) = platform_linux::atspi::ensure_listener_active() {
-                tracing::warn!("could not activate the persistent AT-SPI listener: {error}");
-            }
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build the deterministic dotLottie source archive for ``cua.default``.
+"""Build the deterministic dotLottie source archive for ``rick.default``.
 
-The checked-in ``cua.default.lottie`` is the canonical authoring artifact used
-to produce the embedded ``cua.default.cua-theme``.  This script deliberately
+The checked-in ``rick.default.lottie`` is the canonical authoring artifact used
+to produce the embedded ``rick.default.cua-theme``.  This script deliberately
 uses only Python's standard library so contributors can reproduce the source
 archive without a LottieFiles account or a browser editor.
 
@@ -653,10 +653,10 @@ def semantic_manifest() -> dict[str, Any]:
     actions["click"]["still_frame"] = 8
     return {
         "schema": "cua.cursor-theme/2",
-        "id": "cua.default",
-        "name": "Cua Default",
+        "id": "rick.default",
+        "name": "Rick Default",
         "version": "2.0.0",
-        "author": "Cua",
+        "author": "Rick",
         "license": "MIT",
         "compatibility": {"profile": "cua-driver-actions-v2", "semantics": 2},
         "canvas": {"width": CANVAS, "height": CANVAS, "fps": FPS},
@@ -680,7 +680,7 @@ def build(output: Path) -> None:
     animations = all_animations()
     standard_manifest = {
         "version": "2",
-        "generator": "Cua Driver default cursor generator",
+        "generator": "Rick default cursor generator",
         "animations": [
             {"id": animation_id, "name": animation_id}
             for animation_id in animations
@@ -699,7 +699,7 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).with_name("cua.default.lottie"),
+        default=Path(__file__).with_name("rick.default.lottie"),
     )
     args = parser.parse_args()
     build(args.output.resolve())

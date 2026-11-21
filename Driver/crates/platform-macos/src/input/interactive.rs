@@ -114,7 +114,7 @@ impl InteractiveInputSession {
         let (sender, receiver) = mpsc::sync_channel(capacity);
         let (ready_tx, ready_rx) = mpsc::channel();
         let worker = thread::Builder::new()
-            .name(format!("cua-input-{}-{}", config.pid, config.window_id))
+            .name(format!("rick-input-{}-{}", config.pid, config.window_id))
             .spawn(move || run_worker(config, receiver, ready_tx))
             .map_err(|e| InteractiveInputError::Native(e.to_string()))?;
 

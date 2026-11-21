@@ -1058,7 +1058,7 @@ impl HistoryManager {
         let quota_bytes = self.config.quota_bytes;
         let retention_days = self.config.retention_days;
         let join = thread::Builder::new()
-            .name("cua-history-writer".to_owned())
+            .name("rick-history-writer".to_owned())
             .spawn(move || {
                 writer_loop(
                     &mut store,
@@ -3332,7 +3332,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .any(|name| name.as_deref() == Some("cua-history-writer")));
+            .any(|name| name.as_deref() == Some("rick-history-writer")));
 
         let writer_guard = manager.writer.lock().unwrap();
         let producer = manager.clone();

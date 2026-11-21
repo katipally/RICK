@@ -523,7 +523,7 @@ impl ToolInput for SetAgentCursorMotionInput {
 pub struct SetAgentCursorThemeInput {
     /// Public label of the session that owns the cursor.
     pub session: String,
-    /// Id of an installed cursor theme (see `cua-driver cursor-theme list`).
+    /// Id of an installed cursor theme.
     #[schemars(schema_with = "cursor_theme_id_schema")]
     pub theme_id: String,
     /// Theme animation policy: `on` uses the theme's reduced-motion frames, `off` always

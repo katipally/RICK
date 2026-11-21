@@ -891,7 +891,7 @@ fn watch_field_settle(
     let flag = Arc::downgrade(&settled);
     let mut settle = FieldSettle::new(expected, std::time::Instant::now());
     let _ = std::thread::Builder::new()
-        .name("cua-field-settle".into())
+        .name("rick-field-settle".into())
         .spawn(move || loop {
             std::thread::sleep(FIELD_POLL);
             if flag.strong_count() == 0 {

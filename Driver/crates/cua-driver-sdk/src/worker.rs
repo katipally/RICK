@@ -149,7 +149,7 @@ impl ShutdownDeadline {
         let (cancel, cancelled) = std::sync::mpsc::channel();
         let (notify, expired) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
-            .name("cua-private-worker-deadline".into())
+            .name("rick-private-worker-deadline".into())
             .spawn(move || {
                 if matches!(
                     cancelled.recv_timeout(deadline.saturating_duration_since(Instant::now())),
@@ -454,7 +454,7 @@ impl PrivateWorkerClient {
             ));
         }
         std::thread::Builder::new()
-            .name("cua-private-worker-cleanup".into())
+            .name("rick-private-worker-cleanup".into())
             .spawn(body)
             .map(drop)
     }
