@@ -84,6 +84,9 @@ final class SessionKeeper: Sendable {
 
         func keep(_ session: LanguageModelSession) { held.withLock { $0 = session } }
 
+        /// For a round that is rolled back: FoundationModels traps when its response task reads a session whose transcript was cut shorter, so that session is not reused.
+        func discard() { held.withLock { $0 = nil } }
+
         /// Tools loaded after the turn began, which the kept session was not built with.
         private let loaded = OSAllocatedUnfairLock<[YieldShim]>(initialState: [])
 

@@ -221,6 +221,7 @@ private final class Emitted: @unchecked Sendable {
     var details: [(id: String, name: String, arguments: String, result: String, status: ToolCallStatus?)] { lock.withLock { events.compactMap { if case .toolDetail(let id, let name, let arguments, let result, let status) = $0 { (id, name, arguments, result, status) } else { nil } } } }
     var steers: [String] { lock.withLock { events.compactMap { if case .steered(let text) = $0 { text } else { nil } } } }
     var notices: [String] { lock.withLock { events.compactMap { if case .notice(let text) = $0 { text } else { nil } } } }
+    var trimmed: Bool { lock.withLock { events.contains(.contextTrimmed) } }
     var retries: [ModelStreamEvent] { lock.withLock { events.filter { if case .retrying = $0 { true } else { false } } } }
 }
 
@@ -1116,6 +1117,18 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let trimmed = Emitted()
         let outcome = try await run(recovering(ToolScriptModel(rounds: [[call("c1", "big")], [call("c2", "big")], [.say("Done.")]]), [ProbeTool { _ in big }], context: ContextCompactor(limit: 700, count: count), trimmed))
         #expect(output("c2", in: outcome) == "O:c2=" + big, "the first result was trimmed, so the repeat carries its own copy")
+    }
+
+    @Test func aTurnStartsAFreshSessionAfterCompactionShrinksTheTranscript() async throws {
+        let big = String(repeating: "line of output\n", count: RickLimits.Loop.stubFrom)
+        let count: @Sendable ([Transcript.Entry]) async throws -> Int = { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } }
+        let rounds: [[Move]] = [[call("c1", "big")], [call("c2", "big")], [.say("Done.")]]
+        let plain = ToolScriptModel(rounds: rounds)
+        _ = try await run(loop(plain, [ProbeTool { _ in big }]))
+        #expect(plain.log.executors == 1)
+        let trimmed = Emitted(), model = ToolScriptModel(rounds: rounds)
+        _ = try await run(recovering(model, [ProbeTool { _ in big }], context: ContextCompactor(limit: 700, count: count), trimmed))
+        #expect(trimmed.trimmed && model.log.executors > 1)
     }
 
     @Test func aScreenWithTheSameWordsButAChangedPictureIsNotARepeat() async throws {

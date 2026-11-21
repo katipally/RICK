@@ -363,6 +363,7 @@ struct TurnLoop: Sendable {
                         let fitted = try await context.fit(entries, turnStart: turnStart, squeeze: squeeze)
                         if fitted.changed {
                             entries = fitted.entries; turnStart = fitted.turnStart
+                            lease.discard()
                             seen = [:]; ledgerSent = nil
                             if fitted.requestClipped, index == 0, turnStart == entries.count - 1, case .prompt(let request) = entries[turnStart] { next = try LocalTranscript.prompt(forSegments: request.segments) }
                             emit(.contextTrimmed)
@@ -422,6 +423,7 @@ struct TurnLoop: Sendable {
             if let nudge = pendingNudge { addPrompt(nudge); pendingNudge = nil }
             var round = try await modelRound()
             func retry(saying words: String) async throws {
+                lease.discard()
                 addPrompt(words)
                 round = try await modelRound()
             }
