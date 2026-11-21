@@ -121,6 +121,22 @@ fn explicit_session(args: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// Puts a call's pill text under its session's cursor. The dispatch calls it
+/// once the call is authorized and before anything else can refuse or fail it,
+/// so the pill names every attempt, not only the ones that reach the platform.
+/// A step of `run_steps` is its own call and is announced the same way.
+pub fn announce_tool(name: &str, args: &Value) {
+    let Some(session) = explicit_session(args) else {
+        return;
+    };
+    if classify_cursor_semantics(name, args).is_some() {
+        emit(CursorEvent::SetSessionLabel {
+            session,
+            label: pill_label(name, args, element_label(args).as_deref()),
+        });
+    }
+}
+
 pub fn begin_tool(name: &str, args: &Value) -> Option<(String, CursorAction)> {
     let session = explicit_session(args)?;
     if name == "start_session" {
@@ -147,10 +163,6 @@ pub fn begin_tool(name: &str, args: &Value) -> Option<(String, CursorAction)> {
     if semantics.delivery.is_none() && brings_app_to_front(name) {
         semantics.delivery = Some(CursorDelivery::Foreground);
     }
-    emit(CursorEvent::SetSessionLabel {
-        session: session.clone(),
-        label: pill_label(name, args, element_label(args).as_deref()),
-    });
     emit(CursorEvent::Action {
         session: session.clone(),
         phase: CursorEventPhase::Begin,
@@ -224,13 +236,18 @@ fn action_phrase(name: &str, args: &Value, element: Option<&str>) -> Option<Stri
         "invoke_menu" => match args
             .get("path")
             .and_then(Value::as_array)
-            .and_then(|path| path.iter().rev().find_map(Value::as_str))
-            .and_then(trim_label)
+            .map(|path| {
+                path.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" > ")
+            })
+            .and_then(|path| trim_label(&path))
         {
-            Some(item) => format!("menu {item}"),
-            None => "using a menu".to_owned(),
+            Some(path) => format!("choosing {path}"),
+            None => "choosing a menu item".to_owned(),
         },
-        "set_window_frame" => "arranging windows".to_owned(),
+        "set_window_frame" => "moving window".to_owned(),
         "get_desktop_state"
         | "screenshot"
         | "browser_screenshot"
@@ -245,7 +262,7 @@ fn action_phrase(name: &str, args: &Value, element: Option<&str>) -> Option<Stri
         | "browser_tabs"
         | "browser_get_tabs" => "reading window".to_owned(),
         "list_apps" | "list_windows" => "looking around".to_owned(),
-        "move_cursor" => "moving".to_owned(),
+        "move_cursor" => "moving the pointer".to_owned(),
         "browser_navigate" | "browser_go_back" | "browser_go_forward" | "browser_reload"
         | "browser_new_tab" | "browser_close_tab" | "browser_select_tab" => "browsing".to_owned(),
         "upload_file" | "download_file" | "copy_file" | "move_file" => "moving files".to_owned(),
@@ -394,10 +411,9 @@ mod tests {
 
         assert!(begin_tool("click", &json!({"x":1,"y":2})).is_none());
         assert!(begin_tool("unknown", &json!({"session":"run"})).is_none());
-        let active = begin_tool(
-            "click",
-            &json!({"session":"run","x":1,"y":2,"delivery_mode":"background"}),
-        );
+        let args = json!({"session":"run","x":1,"y":2,"delivery_mode":"background"});
+        announce_tool("click", &args);
+        let active = begin_tool("click", &args);
         end_tool(active);
 
         clear_cursor_event_sink();
@@ -466,13 +482,13 @@ mod tests {
             ]
         );
         assert!(matches!(
-            events[1],
+            events[0],
             CursorEvent::Action {
                 phase: CursorEventPhase::Begin,
                 ..
             }
         ));
-        assert!(matches!(events[2], CursorEvent::KeyCombo { .. }));
+        assert!(matches!(events[1], CursorEvent::KeyCombo { .. }));
     }
 
     #[test]
@@ -537,15 +553,14 @@ mod tests {
     fn the_pill_is_branded_and_ignores_the_session_id_and_public_label() {
         let _guard = test_sink_guard();
         let events = capture(|| {
-            let active = begin_tool(
-                "click",
-                &json!({
-                    "session":"__cua_runtime_private:research",
-                    "_public_session_label":"Research run",
-                    "x":1,
-                    "y":2
-                }),
-            );
+            let args = json!({
+                "session":"__cua_runtime_private:research",
+                "_public_session_label":"Research run",
+                "x":1,
+                "y":2
+            });
+            announce_tool("click", &args);
+            let active = begin_tool("click", &args);
             end_tool(active);
         });
         assert_eq!(
@@ -576,8 +591,8 @@ mod tests {
             (args["element_token"] == "s1:4").then(|| "Save".to_owned())
         }));
         let events = capture(|| {
-            begin_tool("click", &json!({"session":"run","element_token":"s1:4"}));
-            begin_tool("click", &json!({"session":"run","element_token":"s1:9"}));
+            announce_tool("click", &json!({"session":"run","element_token":"s1:4"}));
+            announce_tool("click", &json!({"session":"run","element_token":"s1:9"}));
         });
         *resolver_slot().write().unwrap() = None;
         let labels: Vec<_> = events
@@ -588,6 +603,68 @@ mod tests {
             })
             .collect();
         assert_eq!(labels, ["Rick · clicking Save", "Rick · clicking"]);
+    }
+
+    #[test]
+    fn a_call_is_announced_before_it_can_be_refused_and_begins_without_a_second_label() {
+        let _guard = test_sink_guard();
+        let events = capture(|| {
+            announce_tool("hotkey", &json!({"session":"run","keys":["cmd","n"]}));
+            announce_tool("type_text", &json!({"session":"run","text":"hi"}));
+            announce_tool("hotkey", &json!({"keys":["cmd","n"]}));
+            announce_tool("run_steps", &json!({"session":"run","steps":[]}));
+            announce_tool("unknown", &json!({"session":"run"}));
+        });
+        let labels: Vec<_> = events
+            .iter()
+            .map(|event| match event {
+                CursorEvent::SetSessionLabel { label, .. } => label.as_str(),
+                other => panic!("an announcement is only a label: {other:?}"),
+            })
+            .collect();
+        assert_eq!(labels, ["Rick · pressing ⌘N", "Rick · typing"]);
+
+        let begun = capture(|| {
+            begin_tool("click", &json!({"session":"run","x":1,"y":2}));
+        });
+        assert!(
+            begun
+                .iter()
+                .all(|event| !matches!(event, CursorEvent::SetSessionLabel { .. })),
+            "the label is the announcement's, so a call that begins does not repeat it"
+        );
+    }
+
+    #[test]
+    fn every_step_of_a_batch_in_turn_changes_the_pill() {
+        let _guard = test_sink_guard();
+        let events = capture(|| {
+            for (name, args) in [
+                ("click", json!({"session":"run","name":"New page"})),
+                ("type_text", json!({"session":"run"})),
+                ("hotkey", json!({"session":"run","keys":["cmd","s"]})),
+                ("get_window_state", json!({"session":"run"})),
+            ] {
+                announce_tool(name, &args);
+                end_tool(begin_tool(name, &args));
+            }
+        });
+        let labels: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                CursorEvent::SetSessionLabel { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Rick · clicking New page",
+                "Rick · typing",
+                "Rick · pressing ⌘S",
+                "Rick · reading window"
+            ]
+        );
     }
 
     fn pill(name: &str, args: Value) -> String {
@@ -618,12 +695,20 @@ mod tests {
             (
                 "invoke_menu",
                 json!({"path":["File","Save As..."]}),
-                "Rick · menu Save As...",
+                "Rick · choosing File > Save As...",
+            ),
+            ("invoke_menu", json!({}), "Rick · choosing a menu item"),
+            (
+                "invoke_menu",
+                json!({"path":[]}),
+                "Rick · choosing a menu item",
             ),
             ("get_window_state", json!({}), "Rick · reading window"),
             ("zoom", json!({}), "Rick · reading window"),
             ("get_desktop_state", json!({}), "Rick · reading screen"),
-            ("set_window_frame", json!({}), "Rick · arranging windows"),
+            ("set_window_frame", json!({}), "Rick · moving window"),
+            ("list_apps", json!({}), "Rick · looking around"),
+            ("move_cursor", json!({}), "Rick · moving the pointer"),
             ("browser_navigate", json!({}), "Rick · browsing"),
             ("start_session", json!({}), "Rick"),
             ("run_steps", json!({}), "Rick"),

@@ -170,6 +170,18 @@ final class PillStateTests: XCTestCase {
         XCTAssertNil(idle.target, "nothing was running, so there is nothing to end")
     }
 
+    func testACouldNotEndHoldsItsReasonNeutrallyAndNeverReplyReady() async {
+        let pill = closedPill()
+        pill.follow(.working, finishedCleanly: false)
+        pill.follow(nil, finishedCleanly: true, answer: .couldNot("Notion never opened"))
+        XCTAssertEqual(pill.target, .couldNot("Notion never opened"))
+        XCTAssertEqual(PillState.couldNot("Notion never opened").spoken(), "Couldn’t finish: Notion never opened")
+        XCTAssertEqual(PillState.couldNot(nil).spoken(), "Couldn’t finish")
+        XCTAssertTrue(PillState.couldNot(nil).floatsWhenClosed)
+        XCTAssertFalse(PillState.couldNot(nil).isAnswer || PillState.couldNot(nil).isChip)
+        await eventually("could not holds then lets go") { pill.target == nil }
+    }
+
     func testStopFailureAndOtherExitsSkipDone() {
         for from in [PillState.thinking, .approval, .failure, .listening(stop: false)] {
             let pill = closedPill()

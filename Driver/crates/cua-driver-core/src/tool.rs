@@ -2121,6 +2121,7 @@ impl ToolRegistry {
             .get("_session_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        crate::cursor_events::announce_tool(resolved_name, &args);
         if let Some(session) = runtime_session.as_deref() {
             let owner = args
                 .get("_transport_session_id")

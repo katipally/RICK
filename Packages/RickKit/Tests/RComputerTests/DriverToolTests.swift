@@ -4,6 +4,7 @@ import Testing
 @testable import RChat
 @testable import RComputer
 import RMCP
+import os
 
 private let excluded: Set<String> = [
     "kill_app", "install_extension", "parse_visual_regions", "install_ffmpeg", "replay_trajectory", "get_accessibility_tree",
@@ -159,6 +160,39 @@ struct DriverHostTests {
             let click = try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, gate: { _, _ in throw Refused() }).first)
             await #expect(throws: Refused.self) { try await click.call(arguments: GeneratedContent(json: #"{"x":1,"y":1}"#)) }
         }
+    }
+
+    @Test func aCallIsAStepFromItsStartWhetherItRunsFailsOrIsRefused() async throws {
+        func record(_ trace: ToolTrace) -> OSAllocatedUnfairLock<[ToolStepEvent]> {
+            let events = OSAllocatedUnfairLock(initialState: [ToolStepEvent]())
+            _ = trace.subscribe { event in events.withLock { $0.append(event) } }
+            return events
+        }
+        let words: DriverDescribe = { tool, _ in "Clicking Save in Notes" + (tool == "click" ? "" : "?") }
+        let ran = ToolTrace(), refused = ToolTrace(), failed = ToolTrace()
+        let (ranEvents, refusedEvents, failedEvents) = (record(ran), record(refused), record(failed))
+        try await withFakeDriver { host in
+            let click = try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, trace: ran, describe: words).first)
+            _ = try await click.call(arguments: GeneratedContent(json: #"{"x":1,"y":1}"#))
+            let refusing = try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, gate: { _, _ in throw DriverRefusal(code: "missing_target_pid", message: "No input was sent") }, trace: refused, describe: words).first)
+            _ = try await refusing.call(arguments: GeneratedContent(json: #"{"x":1,"y":1}"#))
+        }
+        try await withFakeDriver(reply: #"{"isError":true,"content":[{"type":"text","text":"no window"}],"structuredContent":{"effect":"failed","summary":"no window"}}"#) { host in
+            let click = try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, trace: failed, describe: words).first)
+            _ = try await click.call(arguments: GeneratedContent(json: #"{"x":1,"y":1}"#))
+        }
+        func shape(_ events: [ToolStepEvent]) -> [String] {
+            events.map {
+                switch $0 {
+                case .started(_, let name, let argument): "start \(name) \(argument)"
+                case .finished(_, let status, let result, _): "end \(status.rawValue) \(result)"
+                case .child: "child"
+                }
+            }
+        }
+        #expect(shape(ranEvents.withLock { $0 }) == ["start click Clicking Save in Notes", "end done "])
+        #expect(shape(refusedEvents.withLock { $0 }) == ["start click Clicking Save in Notes", "end failed No input was sent"])
+        #expect(shape(failedEvents.withLock { $0 }) == ["start click Clicking Save in Notes", "end failed no window"])
     }
 
     @Test func aCancelAndAStopReachTheDriver() async {

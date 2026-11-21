@@ -69,10 +69,14 @@ struct NotchView: View {
               let reply = chat?.latestAssistant?.reply, case .reply(let text)? = PillReply.state(for: reply, maxWidth: trayWidth) else { return nil }
         return text
     }
-    /// What a reply that ends cleanly holds in the pill, or nil for Done.
+    /// What a reply that ends cleanly holds in the pill, or nil for Done. A run that used the computer says how it ended, Done or why it could not finish, in place of its reply.
     private var finishedReply: PillState? {
         guard chat?.answerOpensNotch != true, let reply = chat?.latestAssistant?.reply else { return nil }
-        return PillReply.state(for: reply, maxWidth: trayWidth)
+        switch chat?.computerOutcome {
+        case (.done, _)?: return nil
+        case (.couldNot, let reason)?: return .couldNot(PillState.failureCause(reason))
+        default: return PillReply.state(for: reply, maxWidth: trayWidth)
+        }
     }
     /// The finished-task chip is out under the closed notch now, as opposed to merely owed while an approval, question, voice or reply holds the pill.
     private var taskDoneShown: Bool { !isOpen && closedPill.target == .taskDone }

@@ -8,6 +8,7 @@ public struct SpokenProgress: Sendable {
     /// A whole sentence per case, because a translated phrase cannot be dropped into an English frame.
     private static func sentence(for label: String) -> String {
         let comment: StaticString = "Spoken aloud while a long task is still running"
+        if let verb = DriverActivity.verb(of: label) { return sentence(for: verb) }
         switch label {
         case "shell": return String(localized: "Still running a command.", bundle: .module, comment: comment)
         case "files": return String(localized: "Still working with files.", bundle: .module, comment: comment)
@@ -24,9 +25,8 @@ public struct SpokenProgress: Sendable {
         case "brief": return String(localized: "Still gathering your day.", bundle: .module, comment: comment)
         case "contacts": return String(localized: "Still looking up contacts.", bundle: .module, comment: comment)
         case "clipboard": return String(localized: "Still using the clipboard.", bundle: .module, comment: comment)
-        case "verify_state": return String(localized: "Still checking the result.", bundle: .module, comment: comment)
-        case _ where label == "act" || label == "decide" || DriverToolNames.acting.contains(label): return String(localized: "Still using your Mac.", bundle: .module, comment: comment)
-        case _ where label == "observe" || DriverToolNames.observation.contains(label): return String(localized: "Still looking at your screen.", bundle: .module, comment: comment)
+        case _ where DriverToolNames.acting.contains(label): return String(localized: "Still using your Mac.", bundle: .module, comment: comment)
+        case _ where DriverToolNames.observation.contains(label): return String(localized: "Still looking at your screen.", bundle: .module, comment: comment)
         case "browse": return String(localized: "Still using Chrome.", bundle: .module, comment: comment)
         case "schedule": return String(localized: "Still scheduling.", bundle: .module, comment: comment)
         case "task": return String(localized: "Still working with a task.", bundle: .module, comment: comment)
@@ -36,6 +36,26 @@ public struct SpokenProgress: Sendable {
         case "desktop_worker": return String(localized: "Still delegating.", bundle: .module, comment: comment)
         case "read_skill": return String(localized: "Still reading a skill.", bundle: .module, comment: comment)
         default: return label.hasPrefix("mcp_") ? String(localized: "Still calling a tool.", bundle: .module, comment: comment) : String(localized: "Still working on it.", bundle: .module, comment: comment)
+        }
+    }
+
+    private static func sentence(for verb: DriverActivity.Verb) -> String {
+        let comment: StaticString = "Spoken aloud while a long task is still running"
+        return switch verb {
+        case .click: String(localized: "Still clicking.", bundle: .module, comment: comment)
+        case .type: String(localized: "Still typing.", bundle: .module, comment: comment)
+        case .press: String(localized: "Still pressing keys.", bundle: .module, comment: comment)
+        case .scroll: String(localized: "Still scrolling.", bundle: .module, comment: comment)
+        case .drag: String(localized: "Still dragging.", bundle: .module, comment: comment)
+        case .open: String(localized: "Still opening an app.", bundle: .module, comment: comment)
+        case .menu: String(localized: "Still choosing from a menu.", bundle: .module, comment: comment)
+        case .window, .raise: String(localized: "Still arranging windows.", bundle: .module, comment: comment)
+        case .readWindow: String(localized: "Still reading a window.", bundle: .module, comment: comment)
+        case .readScreen: String(localized: "Still looking at your screen.", bundle: .module, comment: comment)
+        case .look: String(localized: "Still looking around.", bundle: .module, comment: comment)
+        case .move: String(localized: "Still moving the pointer.", bundle: .module, comment: comment)
+        case .check: String(localized: "Still checking the result.", bundle: .module, comment: comment)
+        case .replay: String(localized: "Still replaying a skill.", bundle: .module, comment: comment)
         }
     }
 

@@ -67,6 +67,27 @@ struct DriverGateTests {
         await #expect(throws: DriverRefusal.self) { try await rig.call("type_text", #"{"element_token":"s1:7","text":"hunter2"}"#) }
     }
 
+    // MARK: Wording
+
+    @Test func aCallIsWordedByItsAppItsControlAndItsBatch() async throws {
+        let rig = try Rig()
+        let snapshot = try json(#"{"structuredContent":{"snapshot_id":"s1","pid":1,"elements":[{"element_token":"s1:7","role":"AXButton","label":"New page"}]}}"#)
+        await rig.gate.after("get_window_state", try json(#"{"pid":1}"#), snapshot)
+        #expect(rig.gate.describe("click", try json(#"{"element_token":"s1:7"}"#)) == "Clicking New page in Alpha")
+        #expect(rig.gate.describe("click", try json(#"{"pid":1,"x":4,"y":5}"#)) == "Clicking in Alpha")
+        #expect(rig.gate.describe("hotkey", try json(#"{"pid":1,"keys":["cmd","n"]}"#)) == "Pressing ⌘N")
+        #expect(rig.gate.describe("get_window_state", try json(#"{"pid":1,"window_id":3}"#)) == "Reading Alpha")
+        #expect(rig.gate.describe("launch_app", try json(#"{"name":"Notes"}"#)) == "Opening Notes")
+        #expect(rig.gate.describe("run_steps", try json(#"{"pid":1,"steps":[{"tool":"click","args":{"element_token":"s1:7"}},{"tool":"type_text","args":{"text":"hi"}},{"tool":"hotkey","args":{"keys":["cmd","s"]}}]}"#)) == "Clicking New page in Alpha +2")
+        #expect(rig.gate.describe("run_steps", try json(#"{"steps":[]}"#)) == "Running steps")
+    }
+
+    @Test func wordingACallNeverMakesItsAppTheTurnsTarget() async throws {
+        let rig = try Rig()
+        _ = rig.gate.describe("click", try json(#"{"pid":1,"x":4,"y":5}"#))
+        await #expect(throws: DriverRefusal.self) { try await rig.call("type_text", #"{"text":"a"}"#) }
+    }
+
     // MARK: Control switch
 
     @Test func withControlOffEveryActingCallIsRefusedAndAReadIsNot() async throws {

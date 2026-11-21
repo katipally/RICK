@@ -16,6 +16,9 @@ public struct DriverRefusal: Error, Sendable {
 /// Runs after a call that passed its gate, with the driver's result, or nil when the call failed or was cancelled.
 public typealias DriverAfter = @Sendable (_ tool: String, _ arguments: JSONValue, _ result: JSONValue?) async -> Void
 
+/// The line a call is shown as while it runs, such as "Clicking New page in Notion". It reads the host's knowledge of the call's app and control, and changes nothing.
+public typealias DriverDescribe = @Sendable (_ tool: String, _ arguments: JSONValue) async -> String
+
 /// One driver tool, passed through as the driver describes it. The model never sees `session`: the owner's label goes on every call that takes one.
 public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
     public typealias Arguments = GeneratedContent
@@ -30,8 +33,10 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
     private let host: DriverHost
     private let gate: DriverGate
     private let after: DriverAfter
+    private let trace: ToolTrace
+    private let describe: DriverDescribe
 
-    init(entry: DriverToolCatalog.Entry, session: String, host: DriverHost, gate: @escaping DriverGate, after: @escaping DriverAfter) throws {
+    init(entry: DriverToolCatalog.Entry, session: String, host: DriverHost, gate: @escaping DriverGate, after: @escaping DriverAfter, trace: ToolTrace, describe: @escaping DriverDescribe) throws {
         var visible = entry.schema.object ?? [:]
         var properties = visible["properties"]?.object ?? [:]
         takesSession = properties.removeValue(forKey: "session") != nil
@@ -41,12 +46,26 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         parameters = try MCPSchema.generationSchema(name: entry.name, schema: schema)
         schemaVariant = schema.hashValue
         name = entry.name; description = entry.description
-        self.session = session; self.host = host; self.gate = gate; self.after = after
+        self.session = session; self.host = host; self.gate = gate; self.after = after; self.trace = trace; self.describe = describe
     }
 
+    /// The call is a step from the moment it starts, before the gate can refuse it, so the pill names a refused or failed call too.
     public func call(arguments: GeneratedContent) async throws -> PictureResult {
         let sent = try MCPSchema.arguments(from: arguments, schema: schema)
-        do { return DriverRender.picture(try await run(sent)) } catch let refusal as DriverRefusal { return DriverRender.refusal(refusal) }
+        let step = trace.begin(name, await describe(name, sent))
+        let result: JSONValue
+        do { result = try await run(sent) }
+        catch let refusal as DriverRefusal {
+            trace.end(step, .failed, refusal.message)
+            return DriverRender.refusal(refusal)
+        } catch {
+            let status: ToolStep.Status = if case ChatError.declined = error { .denied } else if error is CancellationError { .cancelled } else { .failed }
+            trace.end(step, status, error.localizedDescription)
+            throw error
+        }
+        let verdict = DriverRender.fields(of: result)
+        trace.end(step, ["failed", "refused"].contains(verdict["effect"]?.string) ? .failed : .done, verdict["summary"]?.string ?? "")
+        return DriverRender.picture(result)
     }
 
     /// One call through the gate to the driver, for the model's calls and for Rick's own replay alike. Throws `DriverRefusal` when the gate refuses.

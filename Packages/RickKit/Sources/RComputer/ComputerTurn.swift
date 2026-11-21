@@ -27,7 +27,7 @@ public final class ComputerTurn {
 
     private func driverTools(named names: Set<String>) -> [DriverTool] {
         let hooks = gate.hooks
-        do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after) }
+        do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after, trace: trace, describe: hooks.describe) }
         catch {
             RickLog.fault("The computer driver's tools could not be built: \(error.localizedDescription)")
             return []
@@ -92,7 +92,7 @@ public final class ComputerTurn {
             }
         }
         let byName = Dictionary(uniqueKeysWithValues: driverTools.map { ($0.name, $0) })
-        let replay = DriverReplayTool(skills: skills) { name, arguments in
+        let replay = DriverReplayTool(skills: skills, trace: trace) { name, arguments in
             guard let tool = byName[name] else { throw SoftFailure("The computer driver has no tool \(name).") }
             return try await tool.run(.object(arguments))
         }

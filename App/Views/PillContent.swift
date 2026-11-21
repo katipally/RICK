@@ -167,6 +167,8 @@ struct PillContent: View {
             row(markLed: true) { markLabel() }
         case .limited:
             row { stateLabel("exclamationmark.circle", tint: .rickTextSecondary) }
+        case .couldNot:
+            row { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         case .meetingPrompt:
             meetingPrompt
         case .paused:

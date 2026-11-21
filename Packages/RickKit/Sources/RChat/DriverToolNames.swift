@@ -49,11 +49,13 @@ extension DriverToolNames {
         return (arguments["steps"]?.array ?? []).compactMap(step).map { (tool: $0.tool, arguments: Dictionary(uniqueKeysWithValues: shared).merging($0.args) { $1 }) }
     }
 
-    /// The keys a press_key or hotkey call sends, as `cmd+shift+v`.
-    public static func chord(_ tool: String, _ arguments: [String: JSONValue]) -> String {
-        let keys = tool == "hotkey" ? arguments["keys"]?.array?.compactMap(\.string) ?? [] : (arguments["modifiers"]?.array?.compactMap(\.string) ?? []) + [arguments["key"]?.string].compactMap { $0 }
-        return keys.joined(separator: "+")
+    /// The keys a press_key or hotkey call sends, modifiers first.
+    static func keys(_ tool: String, _ arguments: [String: JSONValue]) -> [String] {
+        tool == "hotkey" ? arguments["keys"]?.array?.compactMap(\.string) ?? [] : (arguments["modifiers"]?.array?.compactMap(\.string) ?? []) + [arguments["key"]?.string].compactMap { $0 }
     }
+
+    /// The keys a press_key or hotkey call sends, as `cmd+shift+v`.
+    public static func chord(_ tool: String, _ arguments: [String: JSONValue]) -> String { keys(tool, arguments).joined(separator: "+") }
 }
 
 extension DriverToolNames {

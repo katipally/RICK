@@ -37,6 +37,8 @@ enum PillState: Equatable {
     case taskDone
     /// The reply stopped at its limit while the notch stayed closed. Neutral: the answer is there, maybe unfinished.
     case limited
+    /// A run that used the computer ended with the model saying it could not finish, and why when it said. Neutral like `limited`: the reply says the rest, and there is nothing to retry.
+    case couldNot(String?)
     /// A call was found: "Record 'Standup'?" with Record and Not now.
     case meetingPrompt
     /// A meeting is recording, or being written up after it, while the notch stayed closed.
@@ -104,6 +106,7 @@ enum PillState: Equatable {
         case .cardReady: String(localized: "Open chat", comment: "Pill: a card too big for the pill waits in the chat; a tap opens it")
         case .taskDone: detail ?? String(localized: "Task done")
         case .limited: String(localized: "Stopped at its limit", comment: "Pill: the reply used up its budget")
+        case .couldNot(let reason): reason.map { String(localized: "Couldn’t finish: \($0)") } ?? String(localized: "Couldn’t finish")
         }
     }
 

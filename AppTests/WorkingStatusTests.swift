@@ -21,8 +21,8 @@ final class WorkingStatusTests: XCTestCase {
 
     func testEveryToolRickRegistersHasAFriendlyLabel() {
         let titles: [String: String] = [
-            "shell": "Running a command", "files": "Working with files", "click": "Using your Mac",
-            "get_window_state": "Reviewing your screen", "desktop_worker": "Delegating",
+            "shell": "Running a command", "files": "Working with files", "click": "Clicking",
+            "get_window_state": "Reading window", "desktop_worker": "Delegating",
             "read_skill": "Reading a skill",
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
             "update_plan": "Planning", "board": "Marking your screen", "something_new": "Working", "generate_image": "Making a picture",
@@ -45,13 +45,62 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertFalse(WorkingStatus.tool("app", argument: "run Notes create-note").onMac)
     }
 
+    func testADriverToolShowsTheLineItReportsAndAnyEmptyOneItsOwnWords() {
+        XCTAssertEqual(WorkingStatus.tool("click", argument: "Clicking New page in Notion").title, "Clicking New page in Notion")
+        XCTAssertEqual(WorkingStatus.tool("hotkey", argument: "Pressing ⌘N").title, "Pressing ⌘N")
+        XCTAssertEqual(WorkingStatus.tool("launch_app", argument: "Opening com.apple.TextEdit").title, "Opening TextEdit", "a bundle id is shown as the app's name")
+        XCTAssertEqual(WorkingStatus.tool("run_steps", argument: "Clicking New page in Notion +2\nsecond line").title, "Clicking New page in Notion +2")
+        XCTAssertEqual(WorkingStatus.tool("invoke_menu", argument: "").title, "Choosing a menu item")
+        XCTAssertEqual(WorkingStatus.tool("run_steps", argument: "").title, "Running steps")
+        for name in DriverToolNames.all {
+            let status = WorkingStatus.tool(name, argument: "")
+            XCTAssertTrue(status.onMac, name)
+            XCTAssertFalse(status.title.isEmpty || status.title == "Working", name)
+        }
+    }
+
+    func testADriverToolStartReachesTheFeedAndTheNarrationAfterItNeverShowsWriting() {
+        let start = ContinuousClock.now
+        var feed = makeFeed(at: start)
+        _ = feed.apply(.textSnapshot(text: String(repeating: "word ", count: 40)), at: start)
+        _ = feed.apply(started("type_text", "Typing in Notion"), at: start)
+        XCTAssertEqual(feed.shown?.title, "Typing in Notion")
+        XCTAssertTrue(feed.shown?.onMac == true)
+        _ = feed.apply(.textSnapshot(text: String(repeating: "word ", count: 80)), at: start)
+        XCTAssertEqual(feed.shown?.title, "Typing in Notion", "text while a driver call runs is not the reply")
+    }
+
+    func testOnlyARunThatUsedTheComputerReportsHowItEndedToThePill() throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func reply(using tool: String?) -> [DisplayMessage] {
+            [DisplayMessage(id: "a", role: .assistant, reply: Reply(blocks: (tool.map { [.tool(ToolStep(name: $0, status: .done))] } ?? []) + [.text("All set.")], end: .complete))]
+        }
+        chat.outcome = (.couldNot, "Notion never opened")
+        chat.messages = reply(using: nil)
+        XCTAssertNil(chat.computerOutcome, "a plain reply keeps the pill it always had")
+        chat.messages = reply(using: "shell")
+        XCTAssertNil(chat.computerOutcome)
+        for tool in ["click", "get_window_state", "run_steps", "desktop_worker"] {
+            chat.messages = reply(using: tool)
+            XCTAssertEqual(chat.computerOutcome?.kind, .couldNot, tool)
+            XCTAssertEqual(chat.computerOutcome?.detail, "Notion never opened", tool)
+        }
+        chat.outcome = nil
+        XCTAssertNil(chat.computerOutcome, "a run with no stated outcome says nothing")
+        chat.outcome = (.done, nil)
+        XCTAssertEqual(chat.computerOutcome?.kind, .done)
+        chat.beginWorking()
+        XCTAssertNil(chat.computerOutcome, "a new run starts without the last one's outcome")
+    }
+
     func testStartingATaskIsToldApartFromManagingOne() {
         XCTAssertEqual(WorkingStatus.tool("task", argument: "start Check the build").title, "Handing off a task")
         XCTAssertEqual(WorkingStatus.tool("task", argument: "steer t_1").title, "Working with a task")
     }
 
     func testOnlyToolsThatWorkInAnAppAskForTheComputerUseLine() {
-        for name in ["act", "observe", "click", "get_window_state"] { XCTAssertTrue(WorkingStatus.tool(name, argument: #"click "Send" in Mail"#).onMac, name) }
+        for name in ["click", "get_window_state"] { XCTAssertTrue(WorkingStatus.tool(name, argument: #"click "Send" in Mail"#).onMac, name) }
         for name in ["shell", "web", "board", "something_new"] { XCTAssertFalse(WorkingStatus.tool(name, argument: "").onMac, name) }
         XCTAssertFalse(WorkingStatus.thinking.onMac)
         XCTAssertFalse(WorkingStatus.writing.onMac)
@@ -68,36 +117,7 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertEqual(WorkingStatus.tool("web", argument: "search " + String(repeating: "b", count: 36)).title.count, "Searching the web: ".count + 36)
     }
 
-    func testMacActionsShowTheOperationAndAppButNeverTheTarget() {
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "hunter2 is in my password" into element s0000002a:11 in Notes"#).title, "Typing in Notes")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"set element s0000002a:4 to "secret" in Mail"#).title, "Setting a value in Mail")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "press CMD+S in Mail").title, "Pressing a key in Mail")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "choose menu Edit > Select All in Pages").title, "Choosing a menu item in Pages")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "scroll down in Safari").title, "Scrolling in Safari")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "drag from 1,2 to 3,4 in Finder").title, "Dragging in Finder")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "launch Safari").title, "Opening Safari")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "launch").title, "Opening an app")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "hover at 10,20 in Safari").title, "Pointing in Safari")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "minimize the window of Safari").title, "Adjusting a window in Safari")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "open the window of a vault" into the focused field in Notes"#).title, "Typing in Notes")
-        XCTAssertEqual(WorkingStatus.tool("type_text", argument: #"{"text":"hunter2"}"#).title, "Using your Mac")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "type \"x\" into the focused field in " + String(repeating: "a", count: 80)).title, "Typing in " + String(repeating: "a", count: 35) + "…")
-    }
-
-    func testAClickNamesTheControlAndTheApp() {
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"click "Save" in Notes"#).title, "Clicking Save in Notes")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"click "Sign in" in Notes"#).title, "Clicking Sign in in Notes")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "click element s0000002a:11 in Notes").title, "Clicking a control in Notes")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "click at 10,20 in Notes").title, "Clicking a control in Notes")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"click "Save" in"#).title, "Clicking Save")
-    }
-
     func testABundleIdShowsAsTheAppsName() {
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "click element s0000000f:19 in com.apple.TextEdit").title, "Clicking a control in TextEdit")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"click "Save" in com.apple.TextEdit"#).title, "Clicking Save in TextEdit")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"click "Learn 'more'" in com.apple.TextEdit"#).title, "Clicking Learn 'more' in TextEdit")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "type \"x\" into the focused field in com.apple.TextEdit").title, "Typing in TextEdit")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "click element s1:2 in com.example.NotInstalled").title, "Clicking a control in com.example.NotInstalled")
         XCTAssertEqual(WorkingStatus.displayName(ofApp: "Google Chrome"), "Google Chrome")
         XCTAssertEqual(WorkingStatus.displayName(ofApp: "com.apple.TextEdit"), "TextEdit")
     }
@@ -109,33 +129,11 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertEqual(WorkingStatus.namingApps(in: ""), "")
     }
 
-    func testAStepWithNoAppNeverTakesAnAppFromInsideTheTarget() {
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "a in secret" into the focused field in"#).title, "Typing")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "a in secret into the focused field in"#).title, "Typing")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "a in b" into the focused field in Notes"#).title, "Typing in Notes")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "press ESC in").title, "Pressing a key")
-    }
-
-    func testTypedTextThatHadQuotesAndAnInStaysHiddenOnceTheIntentStripsTheQuotes() {
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "she said 'pay in cash' ok" into "Memo 'in' red" in Notes"#).title, "Typing in Notes")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "she said 'pay in cash' ok" into the focused field in Notes"#).title, "Typing in Notes")
-    }
-
     func testMemoryAndToolSearchLabelsNeverShowTheirArgument() {
         XCTAssertEqual(WorkingStatus.tool("memory", argument: "save my passport number is 123").title, "Remembering")
         XCTAssertEqual(WorkingStatus.tool("memory", argument: "search passport").title, "Recalling")
         XCTAssertEqual(WorkingStatus.tool("memory", argument: "delete passport").title, "Forgetting")
         XCTAssertEqual(WorkingStatus.tool("board", argument: "clear all").title, "Clearing your screen")
-    }
-
-    func testReadingAnAppNamesTheAppAndNotTheSearchAfterIt() {
-        XCTAssertEqual(WorkingStatus.tool("observe", argument: "get_window_state com.apple.TextEdit").title, "Reading TextEdit")
-        XCTAssertEqual(WorkingStatus.tool("observe", argument: "get_window_state com.apple.TextEdit sign in|password").title, "Reading TextEdit")
-        XCTAssertEqual(WorkingStatus.tool("observe", argument: "windows Safari").title, "Reading Safari")
-        XCTAssertEqual(WorkingStatus.tool("observe", argument: "get_window_state").title, "Reading a window")
-        XCTAssertEqual(WorkingStatus.tool("observe", argument: "apps").title, "Checking your apps")
-        XCTAssertEqual(WorkingStatus.tool("act", argument: "quit Safari").title, "Quitting Safari")
-        XCTAssertTrue(WorkingStatus.tool("observe", argument: "windows Safari").onMac)
     }
 
     func testToolsSayWhatTheyDoByAction() {
@@ -278,10 +276,10 @@ final class WorkingStatusTests: XCTestCase {
     func testTheSameStatusIsNeverShownTwiceAndEachHoldsForTheMinimum() {
         let start = ContinuousClock.now
         var feed = makeFeed(hold: .milliseconds(700), at: start)
-        XCTAssertNil(feed.apply(started("act", #"click "Save" in Notes"#), at: start), "the first real status replaces the opening Thinking at once")
+        XCTAssertNil(feed.apply(started("click", "Clicking Save in Notes"), at: start), "the first real status replaces the opening Thinking at once")
         XCTAssertEqual(feed.shown?.title, "Clicking Save in Notes")
-        XCTAssertNil(feed.apply(started("act", #"click "Save" in Notes"#), at: start + .milliseconds(100)), "the same line again is not a change")
-        XCTAssertEqual(feed.apply(.toolFinished(name: "act", id: "1", status: .done, result: "", ms: 0), at: start + .milliseconds(150)) ?? .zero, .milliseconds(550), "a different status waits out what is left of the minimum")
+        XCTAssertNil(feed.apply(started("click", "Clicking Save in Notes"), at: start + .milliseconds(100)), "the same line again is not a change")
+        XCTAssertEqual(feed.apply(.toolFinished(name: "click", id: "1", status: .done, result: "", ms: 0), at: start + .milliseconds(150)) ?? .zero, .milliseconds(550), "a different status waits out what is left of the minimum")
         XCTAssertEqual(feed.shown?.title, "Clicking Save in Notes")
     }
 

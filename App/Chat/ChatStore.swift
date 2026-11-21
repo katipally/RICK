@@ -207,6 +207,13 @@ final class ChatStore {
         default: false
         }
     }
+    /// How the newest run ended in the model's own words, checked against its tools. Cleared when a run begins.
+    var outcome: (kind: OutcomeKind, detail: String?)?
+    /// How the newest run ended when it used the computer: its reply holds a driver tool's step or a delegated worker's. Nil for any other run, whose reply the pill shows as it is.
+    var computerOutcome: (kind: OutcomeKind, detail: String?)? {
+        guard let outcome, latestAssistant?.reply.parts.contains(where: { if case .tool(let step) = $0 { DriverToolNames.all.contains(step.name) || step.name == "desktop_worker" } else { false } }) == true else { return nil }
+        return outcome
+    }
     /// The newest reply stopped at its budget after its wrap-up round, so it holds a usable answer that may be unfinished.
     var endedAtLimit: Bool {
         guard let last = lastTurnMessage, last.role == .assistant else { return false }
@@ -581,6 +588,7 @@ final class ChatStore {
         if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
         switch event {
         case .notice(let text): contextNotice = text
+        case .outcome(let kind, let detail): outcome = (kind, detail)
         case .retrying(let attempt, let seconds, let reason): contextNotice = String(localized: "Retrying in \(seconds) s, attempt \(attempt): \(reason)."); retryShown = true
         case .steered: queued = steer.pending
         default: break
@@ -591,6 +599,7 @@ final class ChatStore {
         holdTask?.cancel(); holdTask = nil
         statusTask?.cancel(); statusTask = nil
         workingSince = .now
+        outcome = nil
         feed.begin(at: .now)
         foregroundStatus = feed.shown
     }

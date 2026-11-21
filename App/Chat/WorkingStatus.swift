@@ -12,7 +12,7 @@ struct WorkingStatus: Equatable {
     static var writing: WorkingStatus { WorkingStatus(title: String(localized: "Writing answer", comment: "Working status while the answer streams")) }
     static let maxDetailLength = 36
 
-    private enum Detail { case none, whole, afterAction, operation }
+    private enum Detail { case none, whole, afterAction }
 
     private static let appNames = OSAllocatedUnfairLock(initialState: [String: String]())
 
@@ -31,50 +31,6 @@ struct WorkingStatus: Equatable {
     }
 
     private static func clipped(_ text: String) -> String { text.count > maxDetailLength ? String(text.prefix(maxDetailLength - 1)) + "…" : text }
-
-    /// The app a read or launch line starts with: a bundle id by its name, otherwise the longest running app's name the text begins with, so words after it, such as a search, stay out.
-    private static func leadingApp(of text: String) -> String {
-        let word = text.prefix { $0 != " " }
-        if word.contains(".") { return displayName(ofApp: String(word)) }
-        return NSWorkspace.shared.runningApplications.compactMap(\.localizedName).filter { text == $0 || text.hasPrefix($0 + " ") }.max { $0.count < $1.count } ?? text
-    }
-
-    /// The operation and the app, plus the label of a clicked control. Typed text, set values and menu paths are never shown, so the app is read from what is left once quoted text is removed.
-    private static func operation(of line: String) -> String {
-        let verb = line.split(separator: " ").first.map { $0.lowercased() } ?? ""
-        let bare = line.replacingOccurrences(of: "\"[^\"]*(?:\"|$)", with: "", options: .regularExpression)
-        let shown = bare.range(of: " in ", options: .backwards).map { clipped(displayName(ofApp: bare[$0.upperBound...].trimmingCharacters(in: .whitespaces))) } ?? ""
-        let named = !shown.isEmpty
-        if let window = bare.range(of: " the window of ") {
-            let app = clipped(displayName(ofApp: bare[window.upperBound...].trimmingCharacters(in: .whitespaces)))
-            return app.isEmpty ? String(localized: "Adjusting a window") : String(localized: "Adjusting a window in \(app)")
-        }
-        var target: String { clipped(leadingApp(of: line.dropFirst(verb.count).trimmingCharacters(in: .whitespaces))) }
-        switch verb {
-        case "click":
-            let label = line.firstMatch(of: /"([^"]+)"/).map { clipped(String($0.1)) }
-            return switch (label, named) {
-            case (let label?, true): String(localized: "Clicking \(label) in \(shown)")
-            case (let label?, false): String(localized: "Clicking \(label)")
-            case (nil, true): String(localized: "Clicking a control in \(shown)")
-            case (nil, false): String(localized: "Clicking a control")
-            }
-        case "type": return named ? String(localized: "Typing in \(shown)") : String(localized: "Typing")
-        case "set": return named ? String(localized: "Setting a value in \(shown)") : String(localized: "Setting a value")
-        case "drag": return named ? String(localized: "Dragging in \(shown)") : String(localized: "Dragging")
-        case "press": return named ? String(localized: "Pressing a key in \(shown)") : String(localized: "Pressing a key")
-        case "scroll": return named ? String(localized: "Scrolling in \(shown)") : String(localized: "Scrolling")
-        case "choose": return named ? String(localized: "Choosing a menu item in \(shown)") : String(localized: "Choosing a menu item")
-        case "hover": return named ? String(localized: "Pointing in \(shown)") : String(localized: "Pointing")
-        case "open", "launch": return target.isEmpty ? String(localized: "Opening an app") : String(localized: "Opening \(target)")
-        case "quit": return target.isEmpty ? String(localized: "Quitting an app") : String(localized: "Quitting \(target)")
-        case "windows", "get_window_state", "zoom": return target.isEmpty ? String(localized: "Reading a window") : String(localized: "Reading \(target)")
-        case "apps": return String(localized: "Checking your apps")
-        case "wait": return String(localized: "Waiting")
-        case "replay": return String(localized: "Replaying a skill")
-        default: return String(localized: "Using your Mac")
-        }
-    }
 
     /// The title for tools whose action changes what Rick is doing; nil keeps the tool's own. `action` is the first word the tool reports.
     private static func byAction(_ name: String, _ action: Substring) -> String? {
@@ -112,8 +68,12 @@ struct WorkingStatus: Equatable {
     }
 
     /// Tool names are the strings steps report through `ToolTrace`. Tools that report `"<action> <detail>"`
-    /// drop the action word; tools whose argument is private text (mail, clipboard) show none, and Mac actions show the operation, the app and a clicked control's label.
+    /// drop the action word; tools whose argument is private text (mail, clipboard) show none. A driver tool reports its own line, worded by `DriverActivity` as the cursor pill words it.
     static func tool(_ name: String, argument: String) -> WorkingStatus {
+        if DriverToolNames.all.contains(name) {
+            let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            return WorkingStatus(title: line.isEmpty ? DriverActivity.line(name, [:]) : namingApps(in: line), onMac: true)
+        }
         let (base, detail): (String, Detail) = switch name {
         case "shell": (String(localized: "Running a command"), .afterAction)
         case "files": (String(localized: "Working with files"), .afterAction)
@@ -130,12 +90,6 @@ struct WorkingStatus: Equatable {
         case "contacts": (String(localized: "Looking up contacts"), .none)
         case "clipboard": (String(localized: "Using the clipboard"), .none)
         case "notify": (String(localized: "Sending a notification"), .none)
-        case "act": (String(localized: "Using your Mac"), .operation)
-        case "verify_state": (String(localized: "Checking the result"), .none)
-        case _ where DriverToolNames.observation.contains(name): (String(localized: "Reviewing your screen"), .none)
-        case _ where DriverToolNames.acting.contains(name): (String(localized: "Using your Mac"), .none)
-        case "decide": (String(localized: "Using your Mac"), .none)
-        case "observe": (String(localized: "Reviewing your screen"), .operation)
         case "browse": (String(localized: "Using Chrome"), .none)
         case "schedule": (String(localized: "Scheduling"), .none)
         case "task": (argument.hasPrefix("start") ? String(localized: "Handing off a task") : String(localized: "Working with a task"), .none)
@@ -155,16 +109,14 @@ struct WorkingStatus: Equatable {
         }
         let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let title = byAction(name, line.prefix { $0 != " " }) ?? base
-        let onMac = DriverToolNames.all.contains(name) || ["act", "observe"].contains(name)
-        if detail == .operation { return WorkingStatus(title: operation(of: line), onMac: onMac) }
         let text = switch detail {
-        case .none, .operation: ""
+        case .none: ""
         case .whole: line
         case .afterAction: line.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
         }
-        guard !text.isEmpty else { return WorkingStatus(title: title, onMac: onMac) }
+        guard !text.isEmpty else { return WorkingStatus(title: title) }
         let shown = text.count > maxDetailLength ? String(text.prefix(maxDetailLength - 1)) + "…" : text
-        return WorkingStatus(title: String(localized: "\(title): \(shown)", comment: "Working status: what Rick is doing, then its detail"), onMac: onMac)
+        return WorkingStatus(title: String(localized: "\(title): \(shown)", comment: "Working status: what Rick is doing, then its detail"))
     }
 }
 

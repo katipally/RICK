@@ -51,9 +51,17 @@ final class DriverTurnGate {
         self.controlOn = controlOn; self.running = running; self.panes = panes
     }
 
-    /// The gate and the closing hook, in the shapes `DriverToolCatalog.tools` takes.
-    var hooks: (gate: DriverGate, after: DriverAfter) {
-        ({ [self] tool, arguments in try await before(tool, arguments) }, { [self] tool, arguments, result in await after(tool, arguments, result) })
+    /// The gate, the closing hook and the call's wording, in the shapes `DriverToolCatalog.tools` takes.
+    var hooks: (gate: DriverGate, after: DriverAfter, describe: DriverDescribe) {
+        ({ [self] tool, arguments in try await before(tool, arguments) }, { [self] tool, arguments, result in await after(tool, arguments, result) }, { [self] tool, arguments in await describe(tool, arguments) })
+    }
+
+    /// What the call is shown as while it runs: its first call's app and control, as far as this turn has read them, and how many more a `run_steps` batch makes.
+    func describe(_ tool: String, _ arguments: JSONValue) -> String {
+        let calls = DriverToolNames.calls(tool, arguments)
+        guard let first = calls.first else { return DriverActivity.line(tool, arguments.object ?? [:]) }
+        let element = first.arguments["element_token"]?.string.flatMap { rows[$0]?.label }
+        return DriverActivity.line(first.tool, first.arguments, app: appName(of: first), element: element, more: calls.count - 1)
     }
 
     // MARK: Before
@@ -175,11 +183,23 @@ final class DriverTurnGate {
             guard let id = bundle ?? name else { return nil }
             return (id, name ?? id, nil)
         }
-        let token = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
-        let named = arguments["app"]?.string.flatMap(Self.pid(named:))
-        guard let pid = arguments["pid"]?.int.map(pid_t.init) ?? token ?? named ?? target else { return nil }
+        guard let pid = pid(of: call) else { return nil }
         target = pid
         return running(pid).map { ($0.bundleID, $0.name, pid) }
+    }
+
+    /// The process a call is for: its own pid, else its element token's, its app's, or the one this turn last worked in.
+    private func pid(of call: (tool: String, arguments: [String: JSONValue])) -> pid_t? {
+        let arguments = call.arguments
+        let token = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
+        let named = arguments["app"]?.string.flatMap(Self.pid(named:))
+        return arguments["pid"]?.int.map(pid_t.init) ?? token ?? named ?? target
+    }
+
+    /// The app's name as `resolve` would find it, without making it the turn's target.
+    private func appName(of call: (tool: String, arguments: [String: JSONValue])) -> String? {
+        if call.tool == "launch_app" { return call.arguments["name"]?.string ?? call.arguments["bundle_id"]?.string }
+        return pid(of: call).flatMap(running)?.name
     }
 
     private func authorize(_ call: (tool: String, arguments: [String: JSONValue]), _ app: (bundleID: String, name: String, pid: pid_t?)) async throws {
