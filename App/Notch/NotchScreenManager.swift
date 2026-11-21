@@ -79,6 +79,7 @@ final class NotchScreenManager {
         self.voice = voice
         chat.onOpenRequest = { [weak self] run in self?.requestOpen(run: run) }
         rebuild()
+        releaseKeyboardWhenWorking()
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -116,6 +117,17 @@ final class NotchScreenManager {
 
         // Mouse tracking is needed only while expanded. Virtual-notch visibility
         // has its own geometry check. Compact handles use their actual tiny window bounds.
+    }
+
+    /// Each time Rick starts working in an app, a panel that holds the keyboard lets go of it, so the app keeps key.
+    private func releaseKeyboardWhenWorking() {
+        withObservationTracking { _ = core?.computerUse.app } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.core?.computerUse.app != nil { for panel in self.panels.values { panel.window.releaseKeyboardForWork() } }
+                self.releaseKeyboardWhenWorking()
+            }
+        }
     }
 
     /// The pointer monitors drive ONE thing, auto-close, which only matters
@@ -365,6 +377,7 @@ final class NotchScreenManager {
             defer: false
         )
         window.onEscape = { [weak vm] in vm?.escape() }
+        window.yieldsKeyboard = { [weak self] in self?.core?.computerUse.app != nil }
         let root = NotchView(vm: vm, core: core, chat: chat, voice: voice)
         let hosting = NotchHostingView(rootView: root)
         // The view model owns the window frame; SwiftUI min/max sizes would clamp setFrame to the previous render.

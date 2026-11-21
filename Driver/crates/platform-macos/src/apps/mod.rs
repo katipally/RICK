@@ -1052,12 +1052,21 @@ pub fn activate_pid(pid: i32) -> bool {
     reactivate_app(pid)
 }
 
+/// Whether `pid` is the process this driver runs in. When it is Rick, its windows
+/// only show progress, so the front is never handed back to them after an action.
+pub(crate) fn is_own_pid(pid: i32) -> bool {
+    u32::try_from(pid).is_ok_and(|pid| pid == std::process::id())
+}
+
 /// Put the user's app `pid` back in front after a target took it. Not a
 /// driver activation: the watcher that undoes the target's change keeps
 /// running. Best effort: macOS may refuse an activation requested by a
 /// background process.
 pub fn reactivate_app(pid: i32) -> bool {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    if is_own_pid(pid) {
+        return false;
+    }
     unsafe {
         match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
             Some(app) => app.activateWithOptions(NSApplicationActivationOptions(0)),

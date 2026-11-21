@@ -41,6 +41,9 @@ final class NotchWindow: NSPanel {
     /// While either is up the notch drops below dialog level, so the dialog is never hidden behind it.
     private func updateLevel() { level = yieldsToAgent || yieldsToPanel ? .floating : Self.normalLevel }
 
+    /// True while Rick works in another app: the panel then neither activates Rick nor takes the keyboard, so keys and the front stay with that app.
+    var yieldsKeyboard: @MainActor () -> Bool = { false }
+
     /// The panel takes the keyboard only while it's expanded (see
     /// NotchScreenManager.updateKeyboardCapture): opening focuses the composer so
     /// you can type straight in; closing hands the keyboard back to your app.
@@ -50,6 +53,7 @@ final class NotchWindow: NSPanel {
         didSet {
             guard oldValue != keyboardCaptureAllowed else { return }
             if keyboardCaptureAllowed {
+                guard !yieldsKeyboard() else { return }
                 if !NSApp.isActive {
                     previousApp = NSWorkspace.shared.frontmostApplication
                     ComputerTrace.focus("NotchWindow open NSApp.activate")
@@ -98,7 +102,7 @@ final class NotchWindow: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         if closesOnEscape(event) { return onEscape() }
         if movesOutOfReach(event) { return }
-        if event.type == .leftMouseDown, keyboardCaptureAllowed {
+        if event.type == .leftMouseDown, keyboardCaptureAllowed, !yieldsKeyboard() {
             if !NSApp.isActive {
                 previousApp = NSWorkspace.shared.frontmostApplication
                 ComputerTrace.focus("NotchWindow click NSApp.activate")
@@ -116,7 +120,13 @@ final class NotchWindow: NSPanel {
         ComputerTrace.focus("NotchWindow returnFocus", target: previousApp.processIdentifier)
         previousApp.activate()
     }
-    override var canBecomeKey: Bool { keyboardCaptureAllowed }
+    /// Rick started working in another app while this panel held the keyboard: give up key without handing the front to anyone, since the driver has just put that app there.
+    func releaseKeyboardForWork() {
+        guard isKeyWindow else { return }
+        makeFirstResponder(nil)
+        resignKey()
+    }
+    override var canBecomeKey: Bool { keyboardCaptureAllowed && !yieldsKeyboard() }
     override var canBecomeMain: Bool { false }
 }
 

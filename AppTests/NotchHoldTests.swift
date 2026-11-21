@@ -55,6 +55,18 @@ final class NotchHoldTests: XCTestCase {
         return window
     }
 
+    func testThePanelTakesNoKeyWhileRickWorksInAnApp() throws {
+        let window = makeWindow(for: try makeVM())
+        var working = false
+        window.yieldsKeyboard = { working }
+        window.keyboardCaptureAllowed = true
+        XCTAssertTrue(window.canBecomeKey)
+        working = true
+        XCTAssertFalse(window.canBecomeKey, "the app Rick drives keeps the keyboard")
+        working = false
+        XCTAssertTrue(window.canBecomeKey)
+    }
+
     func testAPanelHoldLowersTheNotchBelowModalLevelAndRestoresIt() throws {
         let vm = try makeVM()
         let window = makeWindow(for: vm)

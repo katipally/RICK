@@ -340,6 +340,9 @@ pub(crate) fn activate_exact_window_blocking(pid: i32, window_id: u32) -> bool {
 /// the app's own key window comes forward. Best effort: macOS may refuse an
 /// activation requested by a background process.
 pub(crate) fn reactivate_application(pid: i32) -> bool {
+    if crate::apps::is_own_pid(pid) {
+        return false;
+    }
     let Ok(app) = running_application(pid) else {
         return false;
     };

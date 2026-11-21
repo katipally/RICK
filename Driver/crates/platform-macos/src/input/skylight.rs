@@ -1015,6 +1015,12 @@ pub fn front_process_pid() -> Option<pid_t> {
     Some(pid)
 }
 
+/// Whether Rick's own process is frontmost, which an action never restores: the
+/// panel only shows progress, and restoring it would leave the target unfocused.
+fn front_is_own_process() -> bool {
+    front_process_pid().is_some_and(crate::apps::is_own_pid)
+}
+
 /// Whether the key-focus theft SPIs resolve on this system.
 pub fn key_focus_theft_available() -> bool {
     steal_key_focus_fn().is_some()
@@ -1414,7 +1420,8 @@ pub fn with_foreground_assist(
     let mut prev_psn = [0u8; 8];
     let prev_ok = get_front_process_fn()
         .map(|f| unsafe { f(prev_psn.as_mut_ptr() as *mut c_void) } == 0)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !front_is_own_process();
 
     let mut target_psn = [0u8; 8];
     if !get_process_psn_for_window(target_wid, target_pid, &mut target_psn) {
@@ -1592,7 +1599,8 @@ pub fn with_foreground_hid_activation(
     let mut prev_psn = [0u8; 8];
     let prev_ok = get_front_process_fn()
         .map(|f| unsafe { f(prev_psn.as_mut_ptr() as *mut c_void) } == 0)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !front_is_own_process();
 
     let mut target_psn = [0u8; 8];
     if !get_process_psn_for_window(target_wid, target_pid, &mut target_psn) {
@@ -1684,6 +1692,12 @@ mod tests {
         windowserver_connection_invalid, WINDOWSERVER_INVALID_CONNECTION,
     };
     use crate::ax::exact_target::AxWindowId;
+
+    #[test]
+    fn only_this_process_counts_as_its_own() {
+        assert!(crate::apps::is_own_pid(std::process::id() as i32));
+        assert!(!crate::apps::is_own_pid(std::process::id() as i32 + 1));
+    }
 
     #[test]
     fn a_1002_post_status_is_remembered_and_other_failures_are_not() {
