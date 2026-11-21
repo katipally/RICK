@@ -66,7 +66,7 @@ public struct ComputerPermissions: Sendable, Equatable {
         Task { _ = await refreshed() }
     }
 
-    /// Posted when a verification finds either grant different from the one before. The driver's daemon reads the grants once, so it is restarted on this.
+    /// Posted when a verification finds either grant different from the one before.
     public static let didChange = Notification.Name("rick.computer.permissionsChanged")
 
     /// Not measured: a stale grant is rare and a probe costs one request to the Dock.

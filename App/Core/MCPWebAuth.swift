@@ -28,6 +28,6 @@ enum MCPWebAuth {
     }
 
     private final class Presenter: NSObject, ASWebAuthenticationPresentationContextProviding {
-        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor() }
+        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { NSApp.keyWindow ?? NSApp.windows.first(where: \.canBecomeMain) ?? ASPresentationAnchor() }
     }
 }

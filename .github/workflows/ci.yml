@@ -55,6 +55,8 @@ jobs:
           key: swiftpm-app-${{ runner.os }}-${{ hashFiles('project.yml', 'Packages/RickKit/Package.resolved') }}
           restore-keys: swiftpm-app-${{ runner.os }}-
       - run: brew install xcodegen
+      # The app links the driver, a Rust library that Xcode builds through scripts/build-driver.sh. Driver/rust-toolchain.toml names the version.
+      - run: cd Driver && rustup toolchain install
       - run: xcodegen generate
       - run: |
           xcodebuild test -project Rick.xcodeproj -scheme Rick -destination 'platform=macOS' \

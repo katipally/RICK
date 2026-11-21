@@ -4,7 +4,7 @@ import Testing
 @testable import RChat
 @testable import RComputer
 
-/// In the driver suite because each of these runs a fake driver, and that suite runs one test at a time.
+/// In the driver suite because each of these runs a fake driver.
 extension CuaDriverHostTests {
     private static let state = "{}"
     private static let verify = #"{"pid":1,"expect":[{"element":{"selector":{"role":"AXTextField"},"value_equals":"Ready"}}]}"#

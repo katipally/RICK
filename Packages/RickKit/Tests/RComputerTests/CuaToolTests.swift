@@ -131,7 +131,7 @@ private func verdict(_ json: String) throws -> JSONValue {
 
 // MARK: Through a driver
 
-@Suite(.serialized) struct CuaDriverHostTests {
+struct CuaDriverHostTests {
     @Test func aToolCallCarriesTheOwnersSessionAndReturnsTheDriversPictures() async throws {
         try await withFakeDriver { host in
             let seen = SeenCalls()
@@ -161,18 +161,20 @@ private func verdict(_ json: String) throws -> JSONValue {
         }
     }
 
-    @Test func theDriverComesBackAfterACancelAndAKill() async throws {
-        try await withFakeDriver { host in
-            let apps = try #require(try CuaToolCatalog.bundled.tools(named: ["list_apps"], session: "s", host: host).first)
-            func listed() async throws -> Bool { try await apps.call(arguments: GeneratedContent(json: "{}")).text.contains("list_apps") }
-            #expect(try await listed())
-            await host.cancelInFlight()
-            #expect(try await listed())
-            await host.killNow()
-            #expect(try await listed())
-            await host.restart()
-            #expect(try await listed())
-        }
+    @Test func aCancelAndAStopReachTheDriver() async {
+        let backend = FakeBackend()
+        let host = CuaDriverHost(backend: backend)
+        await host.cancelInFlight()
+        await host.stop()
+        #expect(backend.cancels == 1 && backend.stops == 1)
+    }
+
+    @Test func aCancelledCallEndsWithoutWaitingForTheDriver() async throws {
+        let host = CuaDriverHost(backend: FakeBackend(hold: true))
+        let call = Task { try await host.call(name: "list_apps", arguments: .object([:])) }
+        try await Task.sleep(for: .milliseconds(50))
+        call.cancel()
+        await #expect(throws: CancellationError.self) { try await call.value }
     }
 
     @Test func callsQueueBehindEachOther() async throws {
@@ -186,9 +188,7 @@ private func verdict(_ json: String) throws -> JSONValue {
         }
     }
 
-    @Test func aMissingBinaryIsATypedError() async {
-        setenv("RICK_CUA_DRIVER_PATH", "/nonexistent/cua-driver", 1)
-        defer { unsetenv("RICK_CUA_DRIVER_PATH") }
+    @Test func aBuildWithoutTheDriverIsATypedError() async {
         let host = CuaDriverHost()
         await #expect(throws: ChatError.self) { try await host.call(name: "list_apps", arguments: .object([:])) }
     }

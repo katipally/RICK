@@ -1,0 +1,130 @@
+import CRickComputer
+import Foundation
+import os
+import RChat
+import RComputer
+import RHome
+
+/// The computer driver (librick_computer.a) running inside Rick's own process, so macOS judges its Accessibility and Screen Recording access as Rick's.
+/// Starts when created. Every call waits for the start, so one made at launch never meets a driver that is not up yet.
+public final class RickComputerNative: CuaDriverBackend {
+    private let ready: Task<Void, any Error>
+    private let active = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: Pending]())
+
+    public init() { ready = Task.detached(priority: .userInitiated) { try Self.start() } }
+
+    public func call(name: String, arguments: JSONValue) async throws -> JSONValue {
+        try await ready.value
+        let json = String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)
+        return try await run { completion, context, operation in
+            name.withCString { name in json.withCString { rick_computer_call(name, $0, completion, context, operation) } }
+        }
+    }
+
+    public func cancel() async {
+        let calls = active.withLock { Array($0.values) }
+        for call in calls { call.cancel() }
+    }
+
+    public func stop() async {
+        guard (try? await ready.value) != nil else { return }
+        _ = try? await run { rick_computer_stop($0, $1, $2) }
+    }
+
+    /// The agent cursor, drawn in Rick's own windows.
+    @MainActor public func attachOverlay() {
+        let status = rick_computer_attach_overlay()
+        if status != Int32(RICK_STATUS_OK.rawValue), status != Int32(RICK_STATUS_NOT_IMPLEMENTED.rawValue) { RickLog.error("The agent cursor could not attach (driver status \(status)).") }
+    }
+
+    private static func start() throws {
+        let home = RickHome.resolved()
+        let options = Options(hostBundleID: Bundle.main.bundleIdentifier ?? "", stateDir: home.root.appendingPathComponent("computer", isDirectory: true).path,
+                              logPath: home.logs.appendingPathComponent("computer.log").path)
+        try FileManager.default.createDirectory(at: home.logs, withIntermediateDirectories: true)
+        let status = String(decoding: try JSONEncoder().encode(options), as: UTF8.self).withCString { rick_computer_start($0) }
+        guard status == Int32(RICK_STATUS_OK.rawValue) else { throw ChatError.unavailable("The computer driver did not start (status \(status)). Its log is \(options.logPath).") }
+    }
+
+    private struct Options: Encodable {
+        struct Cursor: Encodable { let enabled = true }
+        let hostBundleID: String, stateDir: String, logPath: String
+        let cursor = Cursor()
+        enum CodingKeys: String, CodingKey { case hostBundleID = "host_bundle_id", stateDir = "state_dir", logPath = "log_path", cursor }
+    }
+
+    /// Starts one driver operation and waits for its completion. Cancelling the task cancels the operation.
+    private func run(_ launch: (RickCompletion, UnsafeMutableRawPointer, UnsafeMutablePointer<OpaquePointer?>) -> Int32) async throws -> JSONValue {
+        let pending = Pending()
+        active.withLock { $0[ObjectIdentifier(pending)] = pending }
+        defer { active.withLock { _ = $0.removeValue(forKey: ObjectIdentifier(pending)) } }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, any Error>) in
+                pending.continuation = continuation
+                let context = Unmanaged.passRetained(pending).toOpaque()
+                var operation: OpaquePointer?
+                let status = launch(Self.completion, context, &operation)
+                if status == Int32(RICK_STATUS_OK.rawValue) { pending.attach(operation) } else {
+                    Unmanaged<Pending>.fromOpaque(context).release()
+                    continuation.resume(throwing: Self.failure(status, ""))
+                }
+            }
+        } onCancel: { pending.cancel() }
+    }
+
+    private static func failure(_ status: Int32, _ detail: String) -> any Error {
+        switch status {
+        case Int32(RICK_STATUS_CANCELLED.rawValue): CancellationError()
+        case Int32(RICK_STATUS_SHUTDOWN.rawValue): ChatError.unavailable("The computer driver has stopped.")
+        default: ChatError.unavailable(detail.isEmpty ? "The computer driver failed (status \(status))." : detail)
+        }
+    }
+
+    /// Runs on a driver thread: copies the bytes out, frees them, and hands the result back. It never touches anything else.
+    private static let completion: RickCompletion = { context, status, result, error in
+        var (result, error) = (result, error)
+        func take(_ buffer: inout RickBuffer) -> Data {
+            defer { rick_computer_buffer_free(&buffer) }
+            return buffer.data.map { Data(bytes: $0, count: buffer.len) } ?? Data()
+        }
+        let (resultBytes, errorBytes) = (take(&result), take(&error))
+        let pending = Unmanaged<Pending>.fromOpaque(context!).takeRetainedValue()
+        pending.finish()
+        guard status == Int32(RICK_STATUS_OK.rawValue) else {
+            pending.continuation?.resume(throwing: failure(status, String(decoding: errorBytes, as: UTF8.self)))
+            return
+        }
+        do { pending.continuation?.resume(returning: try JSONDecoder().decode(JSONValue.self, from: resultBytes)) }
+        catch { pending.continuation?.resume(throwing: ChatError.unavailable("The computer driver sent a result Rick could not read.")) }
+    }
+
+    /// One operation in flight. The driver's token is released once both its completion has fired and the token has arrived, in whichever order.
+    private final class Pending: @unchecked Sendable {
+        var continuation: CheckedContinuation<JSONValue, any Error>?
+        private struct State { var operation: OpaquePointer?; var finished = false; var cancelled = false }
+        private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+        func attach(_ operation: OpaquePointer?) {
+            state.withLockUnchecked {
+                if $0.finished { rick_computer_release(operation) } else {
+                    $0.operation = operation
+                    if $0.cancelled { rick_computer_cancel(operation) }
+                }
+            }
+        }
+
+        func cancel() {
+            state.withLockUnchecked {
+                $0.cancelled = true
+                if let operation = $0.operation { rick_computer_cancel(operation) }
+            }
+        }
+
+        func finish() {
+            state.withLockUnchecked {
+                $0.finished = true
+                if let operation = $0.operation { rick_computer_release(operation); $0.operation = nil }
+            }
+        }
+    }
+}

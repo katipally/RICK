@@ -1,36 +1,36 @@
 import Foundation
+import os
+import RChat
 @testable import RComputer
 
-/// A stand-in for the driver binary: it answers every tool call with `reply` (a whole driver result as JSON) or, without one, with a confirmed echo of the call and one picture.
-private let fakeDriver = #"""
-#!/usr/bin/python3 -u
-import json, os, sys, time
-if sys.argv[1] == "serve":
-    open(sys.argv[sys.argv.index("--socket") + 1], "w").close()
-    time.sleep(600)
-for line in sys.stdin:
-    message = json.loads(line)
-    if "id" not in message:
-        continue
-    if message["method"] == "initialize":
-        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "instructions": "fake driver", "serverInfo": {"name": "fake", "version": "1"}}
-    else:
-        arguments = json.dumps(message["params"]["arguments"], sort_keys=True, separators=(",", ":"))
-        result = {"content": [{"type": "text", "text": message["params"]["name"] + " " + arguments}, {"type": "image", "data": "QUJD", "mimeType": "image/png"}],
-                  "structuredContent": {"effect": "confirmed"}}
-        if os.path.exists(__file__ + ".reply"):
-            result = json.load(open(__file__ + ".reply"))
-    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
-"""#
+/// A stand-in for the driver: it answers every tool call with `reply` (a whole driver result as JSON) or, without one, with a confirmed echo of the call and one picture.
+/// With `hold`, a call stays open until it is cancelled, as a real one does when the driver is slow.
+final class FakeBackend: CuaDriverBackend {
+    private let reply: JSONValue?
+    private let hold: Bool
+    private let counts = OSAllocatedUnfairLock(initialState: (cancels: 0, stops: 0))
+    init(reply: String? = nil, hold: Bool = false) {
+        self.reply = reply.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+        self.hold = hold
+    }
+
+    var cancels: Int { counts.withLock { $0.cancels } }
+    var stops: Int { counts.withLock { $0.stops } }
+
+    func call(name: String, arguments: JSONValue) async throws -> JSONValue {
+        if hold { try await Task.sleep(for: .seconds(60)) }
+        if let reply { return reply }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let echo = name + " " + String(decoding: try encoder.encode(arguments), as: UTF8.self)
+        return .object(["content": .array([.object(["type": .string("text"), "text": .string(echo)]), .object(["type": .string("image"), "data": .string("QUJD"), "mimeType": .string("image/png")])]),
+                        "structuredContent": .object(["effect": .string("confirmed")])])
+    }
+
+    func cancel() async { counts.withLock { $0.cancels += 1 } }
+    func stop() async { counts.withLock { $0.stops += 1 } }
+}
 
 func withFakeDriver(reply: String? = nil, isolation: isolated (any Actor)? = #isolation, _ body: (CuaDriverHost) async throws -> Void) async throws {
-    let path = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cua-\(UUID().uuidString)")
-    try Data(fakeDriver.utf8).write(to: path)
-    if let reply { try Data(reply.utf8).write(to: URL(fileURLWithPath: path.path + ".reply")) }
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
-    setenv("RICK_CUA_DRIVER_PATH", path.path, 1)
-    let host = CuaDriverHost()
-    defer { unsetenv("RICK_CUA_DRIVER_PATH"); try? FileManager.default.removeItem(at: path); try? FileManager.default.removeItem(atPath: path.path + ".reply") }
-    do { try await body(host) } catch { await host.killNow(); throw error }
-    await host.killNow()
+    try await body(CuaDriverHost(backend: FakeBackend(reply: reply)))
 }
