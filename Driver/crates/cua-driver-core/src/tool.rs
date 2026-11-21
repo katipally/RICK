@@ -406,11 +406,49 @@ fn unknown_argument(def: &ToolDef, args: &Value) -> Option<String> {
     } else {
         String::new()
     };
+    let unknown: Vec<String> = unknown
+        .into_iter()
+        .map(|name| match did_you_mean(name, &accepted) {
+            Some(meant) => format!("{name} (did you mean {meant}?)"),
+            None => name.to_owned(),
+        })
+        .collect();
     Some(format!(
         "{noun} {}; accepted: {}{hint}",
         unknown.join(", "),
         accepted.join(", ")
     ))
+}
+
+/// The accepted name `name` most likely meant: within two edits (a typo), or
+/// sharing a prefix of five or more characters (`element_id` for
+/// `element_token`). The closest wins.
+fn did_you_mean<'a>(name: &str, accepted: &[&'a str]) -> Option<&'a str> {
+    let (name_chars, shared) = (
+        name.chars().collect::<Vec<_>>(),
+        |candidate: &str| name.chars().zip(candidate.chars()).take_while(|(a, b)| a == b).count(),
+    );
+    accepted
+        .iter()
+        .copied()
+        .map(|candidate| {
+            let candidate_chars: Vec<char> = candidate.chars().collect();
+            let mut row: Vec<usize> = (0..=candidate_chars.len()).collect();
+            for (i, a) in name_chars.iter().enumerate() {
+                let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+                for (j, b) in candidate_chars.iter().enumerate() {
+                    let above = row[j + 1];
+                    row[j + 1] = (diagonal + usize::from(a != b))
+                        .min(row[j] + 1)
+                        .min(above + 1);
+                    diagonal = above;
+                }
+            }
+            (row[candidate_chars.len()], candidate)
+        })
+        .filter(|(distance, candidate)| *distance <= 2 || shared(candidate) >= 5)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, candidate)| candidate)
 }
 
 /// Rewrite argument spellings models guess into the advertised ones, before
@@ -8161,8 +8199,8 @@ mod capability_tests {
 #[cfg(test)]
 mod argument_shape_tests {
     use super::{
-        coerce_string_scalars, normalize_argument_aliases, normalize_zoom_args, unknown_argument,
-        ToolDef,
+        coerce_string_scalars, did_you_mean, normalize_argument_aliases, normalize_zoom_args,
+        unknown_argument, ToolDef,
     };
     use serde_json::json;
 
@@ -8461,6 +8499,15 @@ mod argument_shape_tests {
             assert!(object.keys().all(|name| !name.starts_with('_')), "{args}");
             assert!(object.get(key).is_none(), "{key} was written: {args}");
         }
+    }
+
+    #[test]
+    fn a_guessed_argument_name_points_at_the_accepted_one() {
+        let accepted = ["pid", "window_id", "element_token", "text"];
+        assert_eq!(did_you_mean("element_id", &accepted), Some("element_token"));
+        assert_eq!(did_you_mean("windowid", &accepted), Some("window_id"));
+        assert_eq!(did_you_mean("txt", &accepted), Some("text"));
+        assert_eq!(did_you_mean("height", &accepted), None);
     }
 
     #[test]

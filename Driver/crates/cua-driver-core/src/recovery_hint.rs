@@ -280,6 +280,26 @@ static RULES: &[Rule] = &[
         build: background_unavailable,
     },
     Rule {
+        codes: &["background_drag_unsupported"],
+        build: |c| {
+            RecoveryHint::new(
+                "A background drag cannot drop on macOS. Use invoke_menu (Edit > Copy, then paste in the \
+                 destination), a Move control or set_value instead. Foreground drag only if the user allows.",
+            )
+            .call(c.read_window())
+        },
+    },
+    Rule {
+        codes: &["target_not_frontmost"],
+        build: |c| {
+            RecoveryHint::new(
+                "The app did not come to the front, so no key was sent. Act by element_token, invoke_menu, or \
+                 send the key in the background with pid and window_id.",
+            )
+            .call(c.read_window())
+        },
+    },
+    Rule {
         codes: &["foreground_unavailable"],
         build: |c| {
             RecoveryHint::new(
@@ -406,6 +426,26 @@ static RULES: &[Rule] = &[
             RecoveryHint::new(
                 "The app has several windows. Choose the window_id you mean from the candidates (or \
                  list_windows) and retry with it.",
+            )
+            .call(c.list_windows())
+        },
+    },
+    Rule {
+        codes: &["window_on_other_space"],
+        build: |c| {
+            RecoveryHint::new(format!(
+                "That window is on another Space, so its frame cannot change. Bring it here (bring_to_front \
+                 {FOREGROUND_CONDITION}), then retry."
+            ))
+            .call(c.list_windows())
+        },
+    },
+    Rule {
+        codes: &["window_frame_not_settable"],
+        build: |c| {
+            RecoveryHint::new(
+                "The app does not let this window be moved or resized. Work with its current frame \
+                 (list_windows).",
             )
             .call(c.list_windows())
         },

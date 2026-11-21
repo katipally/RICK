@@ -1136,8 +1136,22 @@ impl ClickTool {
                     } else {
                         "ax"
                     };
-                    let structured =
-                        ax_click_structured(path, selection_verified, suspicion, &changes);
+                    // A press on Electron web content is neither reliably advertised
+                    // nor reflected in the AX tree, so "no change" proves nothing.
+                    let electron = suspicion.is_some()
+                        && changes.new_windows.is_empty()
+                        && crate::browser::electron_js::ElectronJs::is_electron(pid);
+                    let mut structured = ax_click_structured(
+                        path,
+                        selection_verified,
+                        suspicion.filter(|_| !electron),
+                        &changes,
+                    );
+                    if electron {
+                        msg.push_str(ELECTRON_PRESS_NOTE);
+                        structured["unverifiable_reason"] =
+                            serde_json::json!("electron_web_content_not_diffable");
+                    }
                     ToolResult::text(msg).with_structured(structured)
                 }
                 Ok(Err(e)) if e.downcast_ref::<ObservedIdentityChanged>().is_some() => {
@@ -1147,8 +1161,9 @@ impl ClickTool {
                     Some(disabled) => {
                         super::element_disabled_result(pid, wid, disabled, foreground)
                     }
-                    None => crate::security_prompt::tool_result(&e)
-                        .unwrap_or_else(|| ToolResult::error(format!("AX action failed: {e}"))),
+                    None => press_error_that_opened_window(&e, &changes, pid, foreground)
+                        .or_else(|| crate::security_prompt::tool_result(&e))
+                        .unwrap_or_else(|| ToolResult::error(press_error_text(&e))),
                 },
                 Err(e) => ToolResult::error(format!("Task error: {e}")),
             }
@@ -1825,6 +1840,61 @@ struct AxDelivery {
     watch_page: bool,
 }
 
+/// The app answered the AX action with an error. Apps return one while still
+/// acting (Excel opening a workbook), so the error alone does not say it failed.
+#[derive(Debug, thiserror::Error)]
+#[error("AXUIElementPerformAction({action}) returned {code}")]
+struct PressDispatchError {
+    action: String,
+    code: crate::ax::bindings::AXError,
+}
+
+/// A press the app answered with an error although it opened a window of its
+/// own: the window is the evidence it acted.
+fn press_error_that_opened_window(
+    error: &anyhow::Error,
+    changes: &crate::window_change_detector::Changes,
+    pid: i32,
+    foreground: bool,
+) -> Option<ToolResult> {
+    let dispatch = error.downcast_ref::<PressDispatchError>()?;
+    changes.new_windows.iter().find(|window| window.pid == pid)?;
+    let mut structured = ax_click_structured(
+        if foreground { "ax_fg" } else { "ax" },
+        false,
+        None,
+        changes,
+    );
+    structured["ax_error"] = serde_json::json!(dispatch.code);
+    Some(
+        ToolResult::text(format!(
+            "✅ Performed {} and the app opened a new window, although it returned AX error {}.{}",
+            dispatch.action,
+            dispatch.code,
+            changes.result_suffix()
+        ))
+        .with_structured(structured),
+    )
+}
+
+/// What to tell the caller when the app answered an AX action with `error`
+/// and no window evidence: whether it may still have acted.
+fn press_error_text(error: &anyhow::Error) -> String {
+    use crate::ax::bindings::kAXErrorCannotComplete;
+    match error.downcast_ref::<PressDispatchError>() {
+        Some(dispatch)
+            if press_error_may_have_acted(dispatch.code)
+                || dispatch.code == kAXErrorCannotComplete =>
+        {
+            format!(
+                "AX action returned an error ({error}); the app may still have performed it \
+                 (busy or window-creating apps answer this way). Read the window before retrying."
+            )
+        }
+        _ => format!("AX action failed: {error}"),
+    }
+}
+
 /// What a dispatched AX click did, as far as the driver can tell.
 struct AxClickOutcome {
     summary: String,
@@ -2240,7 +2310,11 @@ fn perform_ax_click(
                 ));
             }
         }
-        anyhow::bail!("AXUIElementPerformAction({ax_action}) returned {err}");
+        return Err(PressDispatchError {
+            action: ax_action.to_owned(),
+            code: err,
+        }
+        .into());
     }
 
     let mut summary = format!("✅ Performed {ax_action} on [{idx}] {role} \"{title}\".");
@@ -2436,6 +2510,11 @@ fn watches_page_after_press() -> bool {
         != cua_driver_core::post_action_wait::PostActionWait::None
 }
 
+/// Text added to an Electron press the driver cannot judge either way.
+const ELECTRON_PRESS_NOTE: &str = "\nThe press was delivered. Electron web content does not \
+     reliably advertise or reflect AX presses, so its effect is unverifiable here: check the \
+     window before repeating it.";
+
 /// Text added to a background web press whose page did not change.
 const BACKGROUND_WEB_NOOP_NOTE: &str = "\n⚠️ The page did not change after this background press. \
      Some web controls act only for a focused page. Check the window before retrying; if it \
@@ -2458,11 +2537,12 @@ fn ax_click_structured(
     suspicion: Option<NoopSuspicion>,
     changes: &crate::window_change_detector::Changes,
 ) -> Value {
-    let suspicion = suspicion.filter(|_| !selection_verified && changes.new_windows.is_empty());
+    let opened_window = !selection_verified && !changes.new_windows.is_empty();
+    let suspicion = suspicion.filter(|_| !selection_verified && !opened_window);
     let mut structured = serde_json::json!({
         "path": path,
-        "verified": selection_verified,
-        "effect": if selection_verified {
+        "verified": selection_verified || opened_window,
+        "effect": if selection_verified || opened_window {
             "confirmed"
         } else if suspicion.is_some() {
             "suspected_noop"
@@ -2473,6 +2553,9 @@ fn ax_click_structured(
     changes.add_window_identity(&mut structured);
     if selection_verified {
         structured["evidence"] = serde_json::json!([{ "kind": "accessibility_readback" }]);
+    } else if opened_window {
+        structured["evidence"] =
+            serde_json::json!([{ "kind": "window_change", "detail": "new window appeared" }]);
     }
     match suspicion {
         Some(NoopSuspicion::UnadvertisedAction) => {
@@ -2540,7 +2623,7 @@ mod tests {
     const UNADVERTISED: Option<NoopSuspicion> = Some(NoopSuspicion::UnadvertisedAction);
 
     /// A late window from the previous action must not turn this press's
-    /// suspected no-op into `unverifiable` and drop the pixel escalation.
+    /// suspected no-op into a confirmation and drop the pixel escalation.
     #[test]
     fn ax_click_result_ignores_the_previous_actions_late_window() {
         use crate::window_change_detector::Changes;
@@ -2559,7 +2642,8 @@ mod tests {
             ..Changes::no_change()
         };
         let r = ax_click_structured("ax", false, UNADVERTISED, &opened_now);
-        assert_eq!(r["effect"], "unverifiable");
+        assert_eq!(r["effect"], "confirmed");
+        assert_eq!(r["evidence"][0]["kind"], "window_change");
         assert!(r.get("escalation").is_none());
         assert_eq!(r["new_windows"][0]["window_id"], 8);
         assert!(r.get("earlier_new_windows").is_none());
@@ -2578,7 +2662,7 @@ mod tests {
 
     /// #4243: a background press on web content that left the page unchanged
     /// is a suspected no-op that points at foreground delivery, the rung that
-    /// reaches focus-gated controls. A window it opened lifts the suspicion.
+    /// reaches focus-gated controls. A window it opened confirms it.
     #[test]
     fn unchanged_background_web_press_escalates_to_foreground() {
         use crate::window_change_detector::Changes;
@@ -2595,8 +2679,39 @@ mod tests {
             ..Changes::no_change()
         };
         let r = ax_click_structured("ax", false, web, &opened_now);
-        assert_eq!(r["effect"], "unverifiable");
+        assert_eq!(r["effect"], "confirmed");
         assert!(r.get("escalation").is_none());
+    }
+
+    /// Excel answers the Blank Workbook press with an AX error while it opens
+    /// the workbook: the window is the proof, and a press with none stays an
+    /// error that says the app may still have acted.
+    #[test]
+    fn an_error_answered_press_that_opened_a_window_is_a_success() {
+        use crate::window_change_detector::Changes;
+        let error: anyhow::Error = PressDispatchError {
+            action: "AXPress".into(),
+            code: -25204,
+        }
+        .into();
+        let opened = Changes {
+            new_windows: vec![window(8)],
+            ..Changes::no_change()
+        };
+        let result = press_error_that_opened_window(&error, &opened, 1, false).expect("success");
+        assert_ne!(result.is_error, Some(true));
+        let structured = result.structured_content.expect("structured");
+        assert_eq!(structured["effect"], "confirmed");
+        assert_eq!(structured["ax_error"], -25204);
+        assert!(press_error_that_opened_window(&error, &Changes::no_change(), 1, false).is_none());
+        assert!(press_error_that_opened_window(&error, &opened, 2, false).is_none());
+        assert!(press_error_text(&error).contains("may still have performed it"));
+        let refused: anyhow::Error = PressDispatchError {
+            action: "AXPress".into(),
+            code: -25201,
+        }
+        .into();
+        assert!(press_error_text(&refused).starts_with("AX action failed"));
     }
 
     /// A press the driver confirmed, or one it has no evidence against, never

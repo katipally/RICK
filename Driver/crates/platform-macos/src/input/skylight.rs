@@ -1479,6 +1479,57 @@ fn await_window_focused(pid: libc::pid_t, window_id: u32) -> bool {
     }
 }
 
+/// A keystroke bound for the global HID queue was not sent because the target
+/// process was not frontmost: the queue reaches whatever is, which would be the
+/// user's own app.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "pid {pid} (window {window_id}) did not become the frontmost app, so the keystroke was not \
+     sent: the global key queue would have reached another app"
+)]
+pub struct TargetNotFrontmost {
+    pub pid: i32,
+    pub window_id: u32,
+}
+
+impl TargetNotFrontmost {
+    pub fn result(&self) -> cua_driver_core::protocol::ToolResult {
+        cua_driver_core::protocol::ToolResult::error(self.to_string()).with_structured(
+            serde_json::json!({
+                "code": "target_not_frontmost",
+                "effect": "refused",
+                "pid": self.pid,
+                "window_id": self.window_id,
+            }),
+        )
+    }
+}
+
+/// Block until WindowServer reports the process `target_psn` as the front
+/// process, or the timeout expires. Unlike [`await_window_focused`], which an
+/// app answers even while it is behind another app (its remembered focused
+/// window stays focused), this is the process that receives global HID events.
+/// The process serial number, not the pid, is compared: a window hosted by a
+/// service (an Open/Save panel) fronts through its owning app.
+fn await_front_process(target_psn: &[u8; 8]) -> bool {
+    let Some(get_front) = get_front_process_fn() else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + ACTIVATION_WAIT_TIMEOUT;
+    loop {
+        let mut front_psn = [0u8; 8];
+        if unsafe { get_front(front_psn.as_mut_ptr() as *mut c_void) } == 0
+            && front_psn == *target_psn
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(ACTIVATION_POLL_INTERVAL);
+    }
+}
+
 /// Why `target_wid` could not take focus, as a caller-actionable suffix for
 /// the refusal: another window of the app holds focus (an open modal dialog,
 /// e.g. LibreOffice "Delete Contents"), or the target is not a visible window
@@ -1590,8 +1641,19 @@ pub fn with_foreground_hid_activation(
         );
     }
 
-    let result = action();
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    // Focus is no proof of frontmost-ness: set_front is asynchronous, and the
+    // HID queue delivers to whichever process is in front when the event posts.
+    let result = if await_front_process(&target_psn) {
+        let result = action();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        result
+    } else {
+        Err(TargetNotFrontmost {
+            pid: target_pid,
+            window_id: target_wid,
+        }
+        .into())
+    };
 
     if prev_ok {
         unsafe { set_front(prev_psn.as_ptr() as *const c_void, 0, 0x400) };

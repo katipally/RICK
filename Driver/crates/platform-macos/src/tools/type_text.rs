@@ -1027,7 +1027,7 @@ fn read_axvalue_bound(
     }
     match window_id {
         Some(wid) => unsafe {
-            let el = crate::ax::exact_target::focused_element_in_window(pid, wid)?;
+            let el = crate::ax::exact_target::focused_element_or_inline_editor(pid, wid)?;
             let v = copy_string_attr(el, "AXValue");
             CFRelease(el as _);
             v
@@ -1094,7 +1094,7 @@ fn classify_target_web_area(
         let (start, start_owned) = match element_ptr_and_idx {
             Some((ptr, _)) => (ptr as AXUIElementRef, false),
             None => match window_id {
-                Some(wid) => match crate::ax::exact_target::focused_element_in_window(pid, wid) {
+                Some(wid) => match crate::ax::exact_target::focused_element_or_inline_editor(pid, wid) {
                     Some(el) => (el, true),
                     None => return WebAreaClassification::WindowFocusUnavailable,
                 },
@@ -1676,7 +1676,7 @@ fn type_text_in_key_window(
     let ax_target: Option<(AXUIElementRef, bool, Option<usize>)> = match element_ptr_and_idx {
         Some((ptr, idx)) => Some((ptr as AXUIElementRef, /*owns=*/ false, idx)),
         None => match window_id {
-            Some(wid) => unsafe { crate::ax::exact_target::focused_element_in_window(pid, wid) }
+            Some(wid) => unsafe { crate::ax::exact_target::focused_element_or_inline_editor(pid, wid) }
                 .map(|el| (el, /*owns=*/ true, None)),
             None => {
                 unsafe { focused_element_of_pid(pid) }.map(|el| (el, /*owns=*/ true, None))
@@ -1729,7 +1729,21 @@ fn type_text_in_key_window(
                     let (location, length) = unsafe { selected_range(element)? };
                     replace_utf16_range(value, location, length, body)
                 });
-        let err = unsafe { set_string_attr(element, "AXSelectedText", ax_text) };
+        let mut err = unsafe { set_string_attr(element, "AXSelectedText", ax_text) };
+        // A single-line field that refuses the selection write (Finder's inline
+        // rename) can still take its value: replace the selection in it.
+        if err != kAXErrorSuccess
+            && role == "AXTextField"
+            && unsafe { crate::ax::bindings::is_attribute_settable(element, "AXValue") }
+        {
+            if let Some(value) = unsafe { copy_string_attr(element, "AXValue") } {
+                let (location, length) = unsafe { selected_range(element) }
+                    .unwrap_or((value.encode_utf16().count(), 0));
+                if let Some(replaced) = replace_utf16_range(&value, location, length, ax_text) {
+                    err = unsafe { set_string_attr(element, "AXValue", &replaced) };
+                }
+            }
+        }
         // Classify the atomic write before considering synthesis. Complete AX
         // delivery returns immediately. Partial delivery is surfaced as such
         // instead of appending the full payload again. When synthesis would

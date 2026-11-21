@@ -157,6 +157,41 @@ fn clamped_frames(requested: Frame, visible: &[Frame]) -> Vec<Frame> {
     vec![slid, below_top, kept_size]
 }
 
+/// A refusal with a stable code, or an uncoded failure.
+#[derive(Debug)]
+struct FrameError {
+    code: Option<&'static str>,
+    message: String,
+}
+
+impl From<String> for FrameError {
+    fn from(message: String) -> Self {
+        Self {
+            code: None,
+            message,
+        }
+    }
+}
+
+impl FrameError {
+    fn coded(code: &'static str, message: String) -> Self {
+        Self {
+            code: Some(code),
+            message,
+        }
+    }
+}
+
+/// The size an app held a window to instead of the requested one, per axis.
+/// A bound is only set on an axis the app actually moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SizeLimit {
+    min_width: Option<f64>,
+    min_height: Option<f64>,
+    max_width: Option<f64>,
+    max_height: Option<f64>,
+}
+
 #[derive(Debug)]
 struct FrameOutcome {
     requested: Frame,
@@ -165,7 +200,69 @@ struct FrameOutcome {
     /// Confirmed at the visible-area equivalent, not at the request itself.
     clamped: bool,
     changed: bool,
+    /// The window landed where asked but at a size the app limits.
+    size_limit: Option<SizeLimit>,
     mutation_errors: Vec<String>,
+}
+
+/// How `observed` differs from `requested` in size when the position is where
+/// it should be: the app held an axis at its minimum (observed larger than
+/// asked) or maximum (smaller). `None` when the position is off or the size
+/// matches.
+fn size_limit(requested: Frame, observed: Frame, reachable: &[Frame]) -> Option<SizeLimit> {
+    const TOLERANCE: f64 = 2.0;
+    let positioned = requested.position_approximately_eq(observed, TOLERANCE)
+        || reachable
+            .iter()
+            .any(|frame| frame.position_approximately_eq(observed, TOLERANCE));
+    if !positioned || requested.size_approximately_eq(observed, TOLERANCE) {
+        return None;
+    }
+    let axis = |asked: f64, got: f64| {
+        if got > asked + TOLERANCE {
+            (Some(got), None)
+        } else if got < asked - TOLERANCE {
+            (None, Some(got))
+        } else {
+            (None, None)
+        }
+    };
+    let (min_width, max_width) = axis(requested.width, observed.width);
+    let (min_height, max_height) = axis(requested.height, observed.height);
+    Some(SizeLimit {
+        min_width,
+        min_height,
+        max_width,
+        max_height,
+    })
+}
+
+impl SizeLimit {
+    fn describe(self) -> String {
+        let bound = |label: &str, width: Option<f64>, height: Option<f64>| {
+            let parts: Vec<String> = [("width", width), ("height", height)]
+                .into_iter()
+                .filter_map(|(axis, value)| value.map(|value| format!("{axis} {value}")))
+                .collect();
+            (!parts.is_empty()).then(|| format!("{label} {}", parts.join(", ")))
+        };
+        [
+            bound("minimum", self.min_width, self.min_height),
+            bound("maximum", self.max_width, self.max_height),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("; ")
+    }
+
+    fn code(self) -> &'static str {
+        if self.min_width.is_some() || self.min_height.is_some() {
+            "min_size_enforced"
+        } else {
+            "max_size_enforced"
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +325,31 @@ fn is_self_process_target(pid: u32) -> bool {
     pid == std::process::id()
 }
 
-fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String> {
+fn other_space(window_id: u32) -> FrameError {
+    FrameError::coded(
+        "window_on_other_space",
+        format!(
+            "window_id {window_id} is on another Space, so macOS does not let its frame change \
+             from here. Bring it to the current Space first (bring_to_front, only if the user \
+             allows the window to come forward), then retry."
+        ),
+    )
+}
+
+fn unsettable(attribute: &str, window_id: u32, off_space: bool) -> FrameError {
+    if off_space {
+        return other_space(window_id);
+    }
+    FrameError::coded(
+        "window_frame_not_settable",
+        format!(
+            "window_id {window_id} does not expose a settable {attribute}; the app does not let \
+             this window be moved or resized through accessibility."
+        ),
+    )
+}
+
+fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, FrameError> {
     use crate::{
         ax::bindings::{
             ax_get_window_id, copy_ax_windows_including, element_screen_rect,
@@ -244,7 +365,9 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
         .map_err(|_| format!("window_id {} is out of range on macOS", input.window_id))?;
     let requested = Frame::from_input(input);
     if !requested.is_valid() {
-        return Err("x/y must be finite and width/height must be finite positive numbers".into());
+        return Err("x/y must be finite and width/height must be finite positive numbers"
+            .to_owned()
+            .into());
     }
 
     // Same-process AX writes run inline on this `spawn_blocking` worker thread,
@@ -254,7 +377,8 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
         return Err(format!(
             "refusing to move window_id {window_id} in the driver's own process (pid {}): AppKit window writes must run on the main thread",
             input.pid
-        ));
+        )
+        .into());
     }
 
     match crate::windows::resolve_window_owner(pid, window_id) {
@@ -265,12 +389,14 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
         } => {
             return Err(format!(
                 "window_id {window_id} belongs to pid {owner_pid} ({owner_app_name}), not pid {pid}"
-            ));
+            )
+            .into());
         }
         WindowOwner::Unknown => {
             return Err(format!(
                 "window_id {window_id} is closed, stale, or unknown to WindowServer"
-            ));
+            )
+            .into());
         }
     }
 
@@ -279,7 +405,8 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
         if app.is_null() {
             return Err(format!(
                 "could not create an accessibility element for pid {pid}"
-            ));
+            )
+            .into());
         }
         AXUIElementSetMessagingTimeout(app, 2.0);
         let windows = copy_ax_windows_including(app, pid, window_id);
@@ -288,6 +415,7 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
             .copied()
             .find(|window| ax_get_window_id(*window) == Some(window_id));
 
+        let off_space = crate::windows::window_on_current_space_by_id(window_id) == Some(false);
         let result = if let Some(target) = target {
             AXUIElementSetMessagingTimeout(target, 2.0);
             let before = window_server_frame(window_id);
@@ -295,20 +423,16 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
                 initial_mutations(requested, before)
             });
             if !is_attribute_settable(target, "AXPosition") {
-                Err(format!(
-                    "window_id {window_id} does not expose a settable AXPosition"
-                ))
+                Err(unsettable("AXPosition", window_id, off_space))
             } else if mutations.contains(&FrameMutation::Size)
                 && !is_attribute_settable(target, "AXSize")
             {
-                Err(format!(
-                    "window_id {window_id} does not expose a settable AXSize"
-                ))
+                Err(unsettable("AXSize", window_id, off_space))
             } else {
                 let before = before.ok_or_else(|| {
-                    format!(
+                    FrameError::from(format!(
                         "could not read the current WindowServer frame of window_id {window_id}"
-                    )
+                    ))
                 });
                 before.map(|before| {
                     let mut mutation_errors = Vec::new();
@@ -373,20 +497,34 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
                         confirmed && observed.is_some_and(|frame| !frame.approximately_eq(requested, 2.0));
                     let changed =
                         observed.is_some_and(|frame| !frame.approximately_eq(before, 2.0));
+                    let size_limit = observed
+                        .filter(|_| !confirmed)
+                        .and_then(|frame| size_limit(requested, frame, &clamped_to));
                     FrameOutcome {
                         requested,
                         observed,
                         confirmed,
                         clamped,
                         changed,
+                        size_limit,
                         mutation_errors,
                     }
                 })
+                .and_then(|outcome| {
+                    if off_space && !outcome.confirmed && !outcome.changed {
+                        Err(other_space(window_id))
+                    } else {
+                        Ok(outcome)
+                    }
+                })
             }
+        } else if off_space {
+            Err(other_space(window_id))
         } else {
             Err(format!(
                 "window_id {window_id} belongs to pid {pid} in WindowServer but has no matching AXWindow"
-            ))
+            )
+            .into())
         };
 
         for window in windows {
@@ -399,7 +537,7 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
 
 fn action_record(outcome: &FrameOutcome) -> ActionExecutionRecord {
     let effect = effect_from_value_readback(
-        outcome.confirmed,
+        outcome.confirmed || outcome.size_limit.is_some(),
         outcome.changed,
         outcome.observed.is_some(),
     );
@@ -416,7 +554,13 @@ fn action_record(outcome: &FrameOutcome) -> ActionExecutionRecord {
     if outcome.observed.is_some() {
         builder = builder.evidence(ActionEvidence {
             kind: EvidenceKind::ValueReadback,
-            detail: if outcome.clamped {
+            detail: if let Some(limit) = outcome.size_limit {
+                format!(
+                    "{}: the position matches and the app held the size to the closest frame it allows ({})",
+                    limit.code(),
+                    limit.describe()
+                )
+            } else if outcome.clamped {
                 "WindowServer matched the requested frame clamped to the visible area".into()
             } else if outcome.confirmed {
                 "WindowServer matched the requested frame within 2 points".into()
@@ -442,24 +586,43 @@ impl Tool for SetWindowFrameTool {
             };
         let outcome = match tokio::task::spawn_blocking(move || mutate_and_verify(&input)).await {
             Ok(Ok(outcome)) => outcome,
-            Ok(Err(error)) => return ToolResult::error(format!("set_window_frame: {error}")),
+            Ok(Err(error)) => {
+                let result = ToolResult::error(format!("set_window_frame: {}", error.message));
+                return match error.code {
+                    Some(code) => result.with_structured(
+                        serde_json::json!({ "code": code, "effect": "refused" }),
+                    ),
+                    None => result,
+                };
+            }
             Err(error) => {
                 return ToolResult::error(format!(
                     "set_window_frame: blocking task failed: {error}"
                 ));
             }
         };
-        ToolResult::text(if let (true, Some(applied)) = (outcome.clamped, outcome.observed) {
+        ToolResult::text(if let (Some(limit), Some(applied)) = (outcome.size_limit, outcome.observed) {
+            format!(
+                "{}: the app limits this window's size, so the closest frame it allows was applied instead of the request ({}): applied x={} y={} width={} height={}. Choose a layout that fits within this limit.",
+                limit.code(),
+                limit.describe(),
+                applied.x, applied.y, applied.width, applied.height
+            )
+        } else if let (true, Some(applied)) = (outcome.clamped, outcome.observed) {
             format!(
                 "Set and verified the window frame, clamped by macOS to the visible area (menu bar/dock): applied x={} y={} width={} height={}.",
                 applied.x, applied.y, applied.width, applied.height
             )
         } else if outcome.confirmed {
             "Set and verified the requested window frame.".into()
-        } else if outcome.observed.is_none() {
-            "The native window mutation was attempted, but its resulting frame could not be read back.".into()
         } else {
-            "The window frame did not settle at the requested geometry.".into()
+            match outcome.observed {
+                None => "The native window mutation was attempted, but its resulting frame could not be read back.".into(),
+                Some(applied) => format!(
+                    "The window frame did not settle at the requested geometry; it is x={} y={} width={} height={}.",
+                    applied.x, applied.y, applied.width, applied.height
+                ),
+            }
         })
         .with_action_record(action_record(&outcome))
     }
@@ -613,8 +776,9 @@ mod tests {
         };
         let error = mutate_and_verify(&input).expect_err("own-process target must be refused");
         assert!(
-            error.contains("own process"),
-            "unexpected refusal message: {error}"
+            error.message.contains("own process"),
+            "unexpected refusal message: {}",
+            error.message
         );
     }
 
@@ -632,6 +796,7 @@ mod tests {
             confirmed: false,
             clamped: false,
             changed: false,
+            size_limit: None,
             mutation_errors: vec!["AXPosition timed out".into()],
         });
         let projection = record.stable_projection().expect("valid projection");
@@ -649,6 +814,27 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn a_minimum_width_is_reported_with_the_applied_size() {
+        let requested = frame(0.0, 30.0, 560.0, 870.0);
+        let applied = frame(0.0, 30.0, 800.0, 870.0);
+        let limit = size_limit(requested, applied, &[]).expect("size is limited");
+        assert_eq!(limit.min_width, Some(800.0));
+        assert_eq!(limit.min_height, None);
+        assert_eq!(limit.code(), "min_size_enforced");
+        assert_eq!(limit.describe(), "minimum width 800");
+    }
+
+    #[test]
+    fn a_maximum_height_and_a_wrong_position_are_told_apart() {
+        let requested = frame(0.0, 30.0, 560.0, 2000.0);
+        let limit = size_limit(requested, frame(0.0, 30.0, 560.0, 1200.0), &[]).unwrap();
+        assert_eq!(limit.code(), "max_size_enforced");
+        assert_eq!(limit.max_height, Some(1200.0));
+        assert_eq!(size_limit(requested, frame(40.0, 30.0, 560.0, 1200.0), &[]), None);
+        assert_eq!(size_limit(requested, requested, &[]), None);
     }
 
     #[test]

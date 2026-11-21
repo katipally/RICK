@@ -733,10 +733,11 @@ that window-routed events started soon after it starts, dropping at the last
 dragged point, so the driver moves straight to the drop point once the drag
 image shows and holds it there until the session ends. The result then says
 `drag_session: true`. If the session is still open when the hold runs out,
-no drop landed and the result is `background_unavailable` with
+no drop landed and the result is `background_drag_unsupported` with
 `reason: "drag_and_drop_session"`. Then look for a non-drag route (Move
-Up/Down, a menu or context-menu command, a shortcut, cut and paste), and
-use foreground only if the user allows it.
+Up/Down, a menu or context-menu command, a shortcut, cut and paste; in
+Finder, `invoke_menu` Edit > Copy, then `hotkey` cmd+option+v with the pid in
+the destination folder), and use foreground only if the user allows it.
 
 In an Electron window, `drag` is sent from the app's main process
 (CDP `Input.dispatchMouseEvent` with the button held, or

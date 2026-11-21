@@ -71,7 +71,8 @@ fn def() -> &'static ToolDef {
              there. Elsewhere, a drag that starts a macOS drag-and-drop session (reordering a list \
              by drag and drop, moving a file) holds the drop point until the session ends \
              there. If the session is still open after that, the drop did not land and the \
-             result is background_unavailable with reason drag_and_drop_session. For a page in a browser \
+             result is background_drag_unsupported: use an accessibility route (invoke_menu, \
+             hotkey, set_value) instead of the drag. For a page in a browser \
              tab already bound with get_browser_state, browser_pointer action:\"drag\" \
              drives the same gesture through CDP with page refs. The result is not \
              driver-verified: confirm with a screenshot or the accessibility tree, and only \
@@ -174,6 +175,7 @@ impl Tool for DragTool {
             );
             let prompt = PromptInput::from_args(&args);
             let result = tokio::task::spawn_blocking(move || {
+                let _pointer = crate::input::mouse::PointerRestore::capture();
                 let modifier_refs: Vec<&str> = modifiers.iter().map(String::as_str).collect();
                 crate::input::mouse::drag_at_xy_foreground_observed(
                     prompt,
@@ -457,6 +459,7 @@ impl Tool for DragTool {
                             pid as libc::pid_t,
                             wid,
                             || {
+                                let _pointer = crate::input::mouse::PointerRestore::capture();
                                 crate::input::mouse::drag_at_xy_observed(
                                     prompt,
                                     pid,
@@ -890,25 +893,23 @@ fn drag_image_windows(pid: i32) -> std::collections::HashSet<u32> {
 }
 
 fn drag_and_drop_session_result(pid: i32, wid: u32, suffix: String) -> ToolResult {
-    cua_driver_core::delivery::background_unavailable_result(
-        format!(
-            "The background drag in pid {pid} window {wid} started a macOS drag-and-drop \
-             session (for example reordering a list, moving a file or dragging page content), \
-             and the session did not end at the drop point while the driver held it there, so \
-             the drop did not land at the requested point. Look for a route that is not a drag \
-             (a Move Up/Down button or menu item, a context-menu command, a keyboard shortcut, \
-             cut and paste). If the drag is the only route and the user allows the window to \
-             come forward, retry with delivery_mode:\"foreground\".{suffix}"
-        ),
-        "background_unavailable",
-        "drag-and-drop sessions follow the hardware pointer on macOS",
-        serde_json::json!({
-            "effect": "no_drop",
-            "event_kind": "mouse_drag",
-            "reason": "drag_and_drop_session",
-            "requires": ["delivery_mode:foreground", "window_id"],
-        }),
-    )
+    let message = format!(
+        "background_drag_unsupported: the background drag in pid {pid} window {wid} started a macOS \
+         drag-and-drop session (reordering a list, moving a file, dragging page content). macOS \
+         tracks that session with the real pointer, so it cannot drop at the requested point in \
+         the background. Use an accessibility route instead of a drag: for Finder, select the item \
+         and use invoke_menu (Edit > Copy), open the destination folder, then paste with \
+         hotkey cmd+option+v and pid (Move Item Here); a Move Up/Down button, a context-menu \
+         command or set_value also work elsewhere. Only if the user allows the window to come \
+         forward and the real pointer to move, retry with delivery_mode:\"foreground\".{suffix}"
+    );
+    ToolResult::error(message).with_structured(serde_json::json!({
+        "code": "background_drag_unsupported",
+        "effect": "no_drop",
+        "event_kind": "mouse_drag",
+        "reason": "drag_and_drop_session",
+        "alternatives": ["invoke_menu", "hotkey", "set_value", "click"],
+    }))
 }
 
 fn window_id_required(foreground: bool) -> ToolResult {

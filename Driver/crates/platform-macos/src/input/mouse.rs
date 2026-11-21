@@ -287,6 +287,31 @@ fn click_at_xy_desktop_inner(
     result
 }
 
+/// Puts the hardware pointer back where it was when the guard was made, when
+/// it drops. A foreground gesture drives the real pointer; the user's own
+/// position is theirs to keep.
+pub struct PointerRestore(Option<CGPoint>);
+
+impl PointerRestore {
+    pub fn capture() -> Self {
+        Self(
+            CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+                .ok()
+                .and_then(|source| CGEvent::new(source).ok())
+                .map(|event| event.location()),
+        )
+    }
+}
+
+impl Drop for PointerRestore {
+    fn drop(&mut self) {
+        if let Some(point) = self.0 {
+            let _ = warp_cursor(point);
+            unsafe { CGAssociateMouseAndMouseCursorPosition(true) };
+        }
+    }
+}
+
 /// Move the real hardware cursor to a logical desktop point.
 ///
 /// A warp alone posts no mouse event. AppKit then only re-evaluates tracking

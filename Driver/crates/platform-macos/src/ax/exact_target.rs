@@ -376,6 +376,21 @@ pub unsafe fn focused_element_in_window(pid: i32, window_id: u32) -> Option<AXUI
     }
 }
 
+/// [`focused_element_in_window`], or else the inline editor open in that
+/// window. Finder's rename field is drawn in its own child window, so it is
+/// not "in" the window by AX membership although it is the window's field.
+///
+/// # Safety
+///
+/// Caller must `CFRelease` the returned element.
+pub unsafe fn focused_element_or_inline_editor(pid: i32, window_id: u32) -> Option<AXUIElementRef> {
+    focused_element_in_window(pid, window_id).or_else(|| {
+        crate::ax::bindings::inline_editor_open(pid, window_id)
+            .then(|| focused_element_of_pid(pid))
+            .flatten()
+    })
+}
+
 /// One fresh `AXWindows` row: the mapped CGWindowID plus its minimized state.
 /// `minimized: None` means the attribute could not be read — unknown, not
 /// "not minimized".

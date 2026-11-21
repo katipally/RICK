@@ -39,12 +39,20 @@ impl PromptProtected {
     }
 }
 
-/// The refusal carried by a primitive's error, if that is why it failed.
+/// The refusal carried by a primitive's error, if that is why it failed: a
+/// consent prompt in the way, or a global key event that was not sent because
+/// the target was not frontmost.
 pub fn tool_result(error: &anyhow::Error) -> Option<ToolResult> {
-    error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<PromptProtected>())
-        .map(PromptProtected::result)
+    error.chain().find_map(|cause| {
+        cause
+            .downcast_ref::<PromptProtected>()
+            .map(PromptProtected::result)
+            .or_else(|| {
+                cause
+                    .downcast_ref::<crate::input::skylight::TargetNotFrontmost>()
+                    .map(crate::input::skylight::TargetNotFrontmost::result)
+            })
+    })
 }
 
 /// Refuse input addressed to a window or element of `pid` when `pid` draws
