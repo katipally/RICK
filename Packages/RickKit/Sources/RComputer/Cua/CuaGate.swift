@@ -16,7 +16,7 @@ final class CuaTurnGate {
     }
 
     /// Reads that say nothing about an app or a screen, so they need no audit row.
-    private static let unaudited: Set<String> = ["check_permissions", "health_report", "get_config", "get_guide", "get_recording_state", "get_cursor_position"]
+    private static let unaudited: Set<String> = ["get_cursor_position"]
     /// Apps whose composer sends on Return.
     private static let chatApps: Set<String> = ["com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "ru.keepcoder.telegram", "org.telegram.desktop", "net.whatsapp.whatsapp",
                                                 "desktop.whatsapp", "com.microsoft.teams2", "com.microsoft.teams", "org.whispersystems.signal-desktop", "com.facebook.archon"]
@@ -304,12 +304,11 @@ final class CuaTurnGate {
             }
             if ComputerSafety.isDestructive(texts) { facts.risk = label?.label }
             if let label, ComputerSafety.isPasswordLike(text: label.label) { facts.risk = "\(label.label) (\(text.count) characters)" }
-            if shell { facts.risk = facts.risk ?? "text typed into a terminal"; facts.detail = "Keys sent to a terminal can run commands. Exact text:\n\(text)" }
+            if shell, call.tool == "set_value" { facts.risk = facts.risk ?? "text typed into a terminal"; facts.detail = "Keys sent to a terminal can run commands. Exact text:\n\(text)" }
         case "press_key", "hotkey":
             let chord = CuaToolNames.chord(call.tool, arguments)
             facts.quits = facts.quits || ComputerSafety.isQuitChord(chord)
             if risksChord(chord, armed: texts, bundleID: bundleID) { facts.risk = "shortcut \(chord.uppercased())" }
-            if shell { facts.risk = facts.risk ?? "shortcut \(chord.uppercased())"; facts.detail = "Keys sent to a terminal can run commands." }
         case "invoke_menu":
             let path = arguments["path"]?.array?.compactMap(\.string) ?? []
             if ComputerSafety.isDestructive(path) || shell { facts.risk = "menu \(path.joined(separator: " > "))" }

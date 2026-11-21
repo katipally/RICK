@@ -16,7 +16,6 @@ members = [
     "crates/cua-cursor-motion",
     "crates/cursor-theme-cli",
     "crates/cua-home",
-    "crates/cua-telemetry",
     "crates/cua-agent-setup",
 ]
 

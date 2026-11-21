@@ -18,7 +18,6 @@ fn driver(home: &Path, args: &[&str]) -> Command {
     command
         .args(args)
         .stdin(Stdio::null())
-        .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false")
         .env("CUA_DRIVER_RS_PERMISSIONS_GATE", "0")
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -111,10 +110,6 @@ fn misspelled_options_exit_64_without_touching_the_daemon() {
         exit_code(home.path(), &["sessions", "--socket", &socket, "--json"]),
         Some(0)
     );
-    assert_eq!(
-        exit_code(home.path(), &["channel", "status", "--json"]),
-        Some(0)
-    );
 
     assert_usage_error(
         home.path(),
@@ -130,11 +125,6 @@ fn misspelled_options_exit_64_without_touching_the_daemon() {
     assert_usage_error(
         home.path(),
         &["sessions", "--socket", &socket, "--bogus-flag"],
-        "--bogus-flag",
-    );
-    assert_usage_error(
-        home.path(),
-        &["channel", "status", "--bogus-flag"],
         "--bogus-flag",
     );
     assert_usage_error(

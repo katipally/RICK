@@ -7,7 +7,9 @@ import RMCP
 
 private let excluded: Set<String> = [
     "kill_app", "install_extension", "parse_visual_regions", "install_ffmpeg", "replay_trajectory", "get_accessibility_tree",
-    "check_for_update", "set_config", "start_recording", "stop_recording", "run_script",
+    "check_for_update", "set_config", "start_recording", "stop_recording", "run_script", "get_recording_state",
+    "browser_prepare", "browser_navigate", "browser_motion_policy", "browser_click", "browser_type", "browser_select", "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer",
+    "page", "get_browser_state", "get_guide", "get_config", "health_report", "check_permissions", "clipboard_read", "clipboard_write",
 ]
 
 /// The snapshot keeps these, which the host calls itself, so the model is never offered them.
@@ -20,7 +22,7 @@ private let hostOwned: Set<String> = [
 @Test func theSnapshotHoldsEveryExposedToolAndNothingExcluded() {
     let catalog = CuaToolCatalog.bundled
     let names = Set(catalog.entries.map(\.name))
-    #expect(names.subtracting(hostOwned) == CuaToolNames.all && CuaToolNames.all.isDisjoint(with: hostOwned))
+    #expect(names.subtracting(hostOwned) == CuaToolNames.all.subtracting(["replay_demo"]) && CuaToolNames.all.isDisjoint(with: hostOwned))
     #expect(names.isDisjoint(with: excluded))
     #expect(!catalog.driverVersion.isEmpty && !catalog.instructions.isEmpty)
     #expect(catalog.entries.map(\.name) == catalog.entries.map(\.name).sorted(), "a stable order keeps the cached prompt prefix the same bytes")
@@ -28,8 +30,7 @@ private let hostOwned: Set<String> = [
 
 @Test func theNameSetsAgreeWithEachOther() {
     #expect(CuaToolNames.observation.isDisjoint(with: CuaToolNames.acting))
-    #expect(CuaToolNames.core.isSubset(of: CuaToolNames.all) && CuaToolNames.workerAllowed.isSubset(of: CuaToolNames.all))
-    #expect(CuaToolNames.observation.isSubset(of: CuaToolNames.workerAllowed))
+    #expect(CuaToolNames.core.isSubset(of: CuaToolNames.all))
     #expect(CuaToolNames.core.isDisjoint(with: CuaToolNames.observation.subtracting(["list_apps", "list_windows", "get_window_state"])))
 }
 
@@ -37,7 +38,7 @@ private let hostOwned: Set<String> = [
 
 @Test func everyToolBuildsASchemaWithoutASessionField() throws {
     let tools = try CuaToolCatalog.bundled.tools(session: "rick-t")
-    #expect(tools.count == CuaToolNames.all.count)
+    #expect(Set(tools.map(\.name)) == CuaToolNames.all.subtracting(["replay_demo"]))
     for tool in tools {
         let json = String(decoding: try JSONEncoder().encode(tool.parameters), as: UTF8.self)
         #expect(!json.contains("\"session\""), "\(tool.name) shows the model a session field")
@@ -46,9 +47,9 @@ private let hostOwned: Set<String> = [
 }
 
 @Test func aRequiredSessionIsDroppedFromTheModelSchema() throws {
-    let download = try #require(try CuaToolCatalog.bundled.tools(named: ["browser_download"], session: "s").first)
-    let json = String(decoding: try JSONEncoder().encode(download.parameters), as: UTF8.self)
-    #expect(json.contains("destination_root") && !json.contains("session"))
+    let cursor = try #require(try CuaToolCatalog.bundled.tools(named: ["set_agent_cursor_enabled"], session: "s").first)
+    let json = String(decoding: try JSONEncoder().encode(cursor.parameters), as: UTF8.self)
+    #expect(json.contains("\"enabled\"") && !json.contains("\"session\""))
 }
 
 @Test func runStepsKeepsItsStepsAndTheToolsAStepCanName() throws {
@@ -94,17 +95,38 @@ private let hostOwned: Set<String> = [
     #expect(text.hasSuffix("\ndegraded: ax_tree_empty: the walk found nothing") && !text.contains(" size="))
 }
 
+private func verdict(_ json: String) throws -> JSONValue {
+    let text = CuaRender.picture(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))).text
+    return try JSONDecoder().decode(JSONValue.self, from: Data(text.split(separator: "\n").first!.utf8))
+}
+
 @Test func aFailureAndAnOsPromptCarryTheCodesTheLoopReads() throws {
-    func verdict(_ json: String) throws -> JSONValue {
-        let text = CuaRender.picture(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))).text
-        return try JSONDecoder().decode(JSONValue.self, from: Data(text.split(separator: "\n").first!.utf8))
-    }
     let failed = try verdict(#"{"content":[{"type":"text","text":"no"}],"isError":true,"structuredContent":{"code":"window_id_not_found","hint":"list windows"}}"#)
     #expect(failed["effect"]?.string == "failed" && failed["error_code"]?.string == "window_id_not_found")
     let prompt = try verdict(#"{"content":[],"isError":true,"structuredContent":{"status":"refused","refusal":{"code":"security_prompt_protected"}}}"#)
     #expect(prompt["effect"]?.string == "refused" && prompt["error_code"]?.string == "system_prompt")
     #expect(try verdict(#"{"content":[{"type":"text","text":"apps"}]}"#)["effect"]?.string == "read")
     #expect(try verdict(#"{"content":[],"structuredContent":{"status":"unknown"}}"#)["effect"]?.string == "unknown")
+}
+
+@Test func theDriversNewCodesReachTheVerdictLine() throws {
+    for code in ["window_on_other_space", "window_frame_not_settable", "target_not_frontmost"] {
+        let refused = try verdict(#"{"content":[{"type":"text","text":"no"}],"isError":true,"structuredContent":{"code":"\#(code)","effect":"refused"}}"#)
+        #expect(refused["effect"]?.string == "refused" && refused["error_code"]?.string == code && refused["note"] == nil, "\(code)")
+    }
+    let drag = try verdict(#"{"content":[{"type":"text","text":"no"}],"isError":true,"structuredContent":{"code":"background_drag_unsupported","effect":"no_drop"}}"#)
+    #expect(drag["effect"]?.string == "no_drop" && drag["error_code"]?.string == "background_drag_unsupported")
+    for code in ["min_size_enforced", "max_size_enforced"] {
+        let held = try verdict(#"{"content":[{"type":"text","text":"\#(code): the app limits this window's size"}],"structuredContent":{"effect":"confirmed"}}"#)
+        #expect(held["effect"]?.string == "confirmed" && held["note"]?.string == code && held["error_code"] == nil, "\(code)")
+        let coded = try verdict(#"{"content":[],"structuredContent":{"effect":"confirmed","code":"\#(code)"}}"#)
+        #expect(coded["note"]?.string == code && coded["error_code"] == nil, "\(code)")
+    }
+    let electron = try verdict(#"{"content":[],"structuredContent":{"effect":"unverifiable","unverifiable_reason":"electron_web_content_not_diffable"}}"#)
+    #expect(electron["effect"]?.string == "unverifiable" && electron["note"]?.string == "electron_web_content_not_diffable")
+    let opened = try verdict(#"{"content":[],"structuredContent":{"effect":"confirmed","ax_error":-25204}}"#)
+    #expect(opened["effect"]?.string == "confirmed" && opened["note"]?.string == "ax_error -25204")
+    #expect(try verdict(#"{"content":[],"structuredContent":{"effect":"failed","ax_error":-25204}}"#)["note"] == nil)
 }
 
 // MARK: Through a driver

@@ -46,8 +46,6 @@ fn desktop_capture_does_not_require_sbin_on_path() {
                 "-g",
                 "--env",
                 &format!("PATH={path}"),
-                "--env",
-                "CUA_DRIVER_RS_TELEMETRY_ENABLED=false"
             ])
             .arg(app)
             .args(["--args", "serve", "--socket"])

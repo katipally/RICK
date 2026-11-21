@@ -4,6 +4,7 @@ import RCore
 
 /// A driver result as the loop reads it: one line of JSON verdict, then the driver's text, with its screenshots beside.
 /// The loop finds a macOS prompt that needs the person by `effect` "refused" and `error_code` "system_prompt", which the driver calls `security_prompt_protected`.
+/// What a result says beside its verdict, which changes the next step but is no error, goes in `note`.
 enum CuaRender {
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -54,14 +55,24 @@ enum CuaRender {
         let code = structured?["error"]?["code"]?.string ?? structured?["refusal"]?["code"]?.string ?? structured?["code"]?.string
         let failed = result["isError"] == .bool(true)
         let promptBlocked = code == "security_prompt_protected"
+        let clamp = code.flatMap { CuaToolNames.clamped.contains($0) ? $0 : nil }
         // verify_state has no effect, only a status of satisfied, unsatisfied or unknown.
         let checked = structured?["status"]?.string.flatMap { ["satisfied", "unsatisfied", "unknown"].contains($0) ? $0 : nil }
         var fields: [String: JSONValue] = [
             "effect": .string(promptBlocked ? "refused" : structured?["effect"]?.string ?? checked ?? (structured?["refusal"] != nil ? "refused" : failed ? "failed" : "read")),
         ]
-        if let code = promptBlocked ? "system_prompt" : code { fields["error_code"] = .string(code) }
+        if let code = promptBlocked ? "system_prompt" : code, clamp == nil { fields["error_code"] = .string(code) }
+        if let note = clamp ?? note(of: result, structured, effect: fields["effect"]?.string) { fields["note"] = .string(note) }
         if let summary = structured?["summary"]?.string { fields["summary"] = .string(summary) }
         return fields
+    }
+
+    /// A size the app held a frame to (the call worked, and says so first in its text), a press the driver cannot see in Electron web content, or an AX error on a press that was confirmed anyway.
+    private static func note(of result: JSONValue, _ structured: JSONValue?, effect: String?) -> String? {
+        if let reason = structured?["unverifiable_reason"]?.string { return reason }
+        if effect == "confirmed", let code = structured?["ax_error"]?.int { return "ax_error \(code)" }
+        let text = (result["content"]?.array ?? []).lazy.compactMap { $0["text"]?.string }.first ?? ""
+        return CuaToolNames.clamped.first { text.hasPrefix($0 + ":") }
     }
 
     private static func line(_ fields: [String: JSONValue]) -> String {

@@ -1229,7 +1229,6 @@ dependencies = [
  "cua-driver-core",
  "cua-driver-sdk",
  "cua-driver-testkit",
- "cua-telemetry",
  "cursor-overlay",
  "embed-resource",
  "flate2",
@@ -1417,20 +1416,6 @@ dependencies = [
  "libc",
  "tempfile",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "cua-telemetry"
-version = "0.28.2"
-dependencies = [
- "hex",
- "rand 0.9.5",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "toml_edit 0.25.12+spec-1.1.0",
- "ureq",
 ]
 
 [[package]]

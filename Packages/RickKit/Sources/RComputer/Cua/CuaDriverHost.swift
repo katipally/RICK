@@ -98,8 +98,8 @@ public actor CuaDriverHost {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let process = Process()
         process.executableURL = binary
-        process.arguments = ["serve", "--embedded", "--socket", socket]
-        process.environment = ProcessInfo.processInfo.environment.merging(Self.environment) { $1 }
+        process.arguments = ["serve", "--embedded", "--permission-mode", "standard", "--socket", socket]
+        process.environment = ProcessInfo.processInfo.environment.filter { !Self.authorization.contains($0.key) }.merging(Self.environment) { $1 }
         let log = Self.logHandle()
         process.standardOutput = log; process.standardError = log
         do { try process.run() } catch {
@@ -129,10 +129,14 @@ public actor CuaDriverHost {
         return found
     }
 
-    /// Embedded mode, the host's identity for permission checks, and no telemetry or update check of the driver's own.
+    /// Embedded mode and the host's identity for permission checks.
     private static var environment: [String: String] {
-        ["CUA_DRIVER_EMBEDDED": "1", "CUA_DRIVER_HOST_BUNDLE_ID": Bundle.main.bundleIdentifier ?? "", "DO_NOT_TRACK": "1", "CUA_DRIVER_RS_UPDATE_CHECK": "0"]
+        ["CUA_DRIVER_EMBEDDED": "1", "CUA_DRIVER_HOST_BUNDLE_ID": Bundle.main.bundleIdentifier ?? ""]
     }
+
+    /// What picks the driver's permission mode or narrows it with a manifest. Rick launches the standard mode and its own gate is the only approval, so a value left in Rick's environment never reaches the daemon.
+    private static let authorization: Set<String> = ["CUA_DRIVER_PERMISSION_MODE", "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "CUA_DRIVER_SESSION_POLICY_FILE", "CUA_DRIVER_SESSION_POLICY_APPROVED",
+                                                    "CUA_DRIVER_CAPABILITY_MANIFEST_FILE", "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"]
 
     private static func logHandle() -> FileHandle? {
         let logs = RickHome.resolved().logs

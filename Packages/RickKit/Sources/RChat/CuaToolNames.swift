@@ -6,30 +6,28 @@ public protocol ScreenCall: Tool {}
 
 /// The cua-driver tools Rick exposes, by what they do. Names are the driver's own, except `replay_demo`, which Rick owns; the snapshot in RComputer holds the driver's schemas.
 /// Left out on purpose, because the host owns sessions and the cursor: start_session, end_session, list_sessions, get_session, get_agent_cursor_state, set_agent_cursor_enabled, set_agent_cursor_motion, set_agent_cursor_theme.
-/// Also left out: kill_app, install_extension, install_ffmpeg, parse_visual_regions, replay_trajectory, run_script, set_config, start_recording, stop_recording,
-/// check_for_update, and get_accessibility_tree (deprecated).
+/// Also left out: kill_app, install_extension, install_ffmpeg, parse_visual_regions, replay_trajectory, run_script, set_config, start_recording, stop_recording, get_recording_state and get_accessibility_tree (deprecated).
+/// Left out because Rick has its own: every browser_* tool, page and get_browser_state (the browse tool and the extension are the one browser path), get_guide (the skills are the guidance), and clipboard_read and clipboard_write (the clipboard tool).
+/// Left out because only Rick's diagnostics need them, through the host: check_permissions, health_report and get_config.
 public enum CuaToolNames {
     public static let observation: Set<String> = [
-        "get_window_state", "list_apps", "list_windows", "zoom", "get_screen_size", "get_cursor_position", "verify_state", "check_permissions",
-        "health_report", "get_desktop_state", "get_browser_state", "clipboard_read",
-        "get_config", "get_guide", "get_recording_state",
+        "get_window_state", "list_apps", "list_windows", "zoom", "get_screen_size", "get_cursor_position", "verify_state", "get_desktop_state",
     ]
 
     public static let acting: Set<String> = [
         "launch_app", "bring_to_front", "set_window_frame", "invoke_menu", "click", "double_click", "right_click", "drag", "type_text", "press_key",
-        "hotkey", "set_value", "scroll", "move_cursor", "clipboard_write", "run_steps", "page", "browser_prepare", "browser_navigate", "browser_motion_policy",
-        "browser_click", "browser_type", "browser_select", "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer", "replay_demo",
+        "hotkey", "set_value", "scroll", "move_cursor", "run_steps", "replay_demo",
     ]
 
     public static let all = observation.union(acting)
+
+    /// Codes a driver result carries that name a limit the call met and still worked within: set_window_frame held the size to the app's own bound. They are no refusal.
+    public static let clamped: Set<String> = ["min_size_enforced", "max_size_enforced"]
 
     /// What a turn offers up front; the rest stays behind tool search.
     public static let core: Set<String> = [
         "list_apps", "launch_app", "list_windows", "get_window_state", "click", "type_text", "press_key", "hotkey", "scroll", "set_value", "run_steps",
     ]
-
-    /// A worker drives apps and reads, but does not write the clipboard or move files in and out of a browser.
-    public static let workerAllowed = all.subtracting(["clipboard_write", "browser_download", "browser_set_input_files"])
 }
 
 extension CuaToolNames {

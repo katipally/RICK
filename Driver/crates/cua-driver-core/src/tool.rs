@@ -911,7 +911,7 @@ fn deprecated_name_note(old: &str, new: &str) -> String {
 ///   `browser.motion.policy`,
 ///   `browser.input.click`, `browser.input.type`, `browser.input.files`,
 ///   `browser.dialog`
-/// - `driver.update_check`, `driver.guide`, `driver.probe`
+/// - `driver.guide`, `driver.probe`
 /// - `history.status`, `history.query`
 ///
 /// Tools with no entry get `[]` — that's fine, it just means
@@ -1056,7 +1056,6 @@ pub fn default_capabilities_for(tool_name: &str) -> Vec<String> {
         "browser_pointer" => &["browser.input.pointer"],
 
         // ── driver self-service ──────────────────────────────────────
-        "check_for_update" => &["driver.update_check"],
         "get_guide" => &["driver.guide"],
         "probe" => &["driver.probe"],
 
@@ -7576,7 +7575,6 @@ mod capability_tests {
         "install_extension",
         // misc
         "page",
-        "check_for_update",
         "get_guide",
         "probe",
         // browser-tool v1
@@ -7685,7 +7683,6 @@ mod capability_tests {
         "browser.download",
         "browser.input.pointer",
         // driver self
-        "driver.update_check",
         "driver.guide",
         "driver.probe",
         // encrypted local history

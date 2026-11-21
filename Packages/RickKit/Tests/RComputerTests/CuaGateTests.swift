@@ -91,7 +91,7 @@ struct CuaGateTests {
         let rig = try Rig(readOnly: true)
         for (tool, arguments) in [("click", #"{"pid":1,"x":1,"y":1}"#), ("type_text", #"{"pid":1,"text":"a"}"#), ("set_value", #"{"pid":1,"element_token":"s:1","value":"a"}"#),
                                   ("press_key", #"{"pid":1,"key":"a"}"#), ("invoke_menu", #"{"pid":1,"path":["File","Save"]}"#), ("drag", #"{"pid":1,"x":1,"y":1,"to_x":2,"to_y":2}"#),
-                                  ("launch_app", #"{"name":"Mail","additional_arguments":["--x"]}"#), ("clipboard_write", #"{"text":"a"}"#),
+                                  ("launch_app", #"{"name":"Mail","additional_arguments":["--x"]}"#),
                                   ("run_steps", #"{"pid":1,"steps":[{"tool":"scroll","args":{"direction":"down"}},{"tool":"type_text","args":{"text":"a"}}]}"#)] {
             await #expect(throws: CuaRefusal.self, "\(tool) \(arguments)") { try await rig.call(tool, arguments) }
         }
@@ -157,7 +157,6 @@ struct CuaGateTests {
             ("invoke_menu", #"{"pid":1,"path":["File","New"]}"#, "menu", .system), ("launch_app", #"{"name":"Notes"}"#, "launch", .system),
             ("set_window_frame", #"{"pid":1,"window_id":3,"x":0,"y":0,"width":9,"height":9}"#, "window", .system), ("bring_to_front", #"{"pid":1,"window_id":3}"#, "window", .system),
             ("scroll", #"{"pid":1,"direction":"down"}"#, "scroll", .system), ("drag", #"{"pid":1,"x":1,"y":1,"to_x":2,"to_y":2}"#, "drag", .system),
-            ("clipboard_write", #"{"pid":1,"text":"a"}"#, "act", .system),
         ]
         for item in cases {
             let rig = try Rig()
@@ -172,9 +171,9 @@ struct CuaGateTests {
         #expect(rig.log.verbs == ["click", "type", "key", "hotkey"])
     }
 
-    @Test func theDriversOwnHousekeepingReadsAreNotAudited() async throws {
+    @Test func aCursorPositionReadIsNotAudited() async throws {
         let rig = try Rig()
-        for tool in ["check_permissions", "health_report", "get_config", "get_guide", "get_recording_state", "get_cursor_position"] { try await rig.call(tool, "{}") }
+        try await rig.call("get_cursor_position", "{}")
         #expect(rig.log.rows.isEmpty)
     }
 

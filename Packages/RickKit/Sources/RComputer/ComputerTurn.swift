@@ -44,7 +44,7 @@ public final class ComputerTurn {
             return { ownership.release(id) }
         }, parentTaskID: parentTaskID, role: .mac) { [weak self] meter in
             guard let self else { throw CancellationError() }
-            var tools: [any Tool] = cuaTools(named: CuaToolNames.workerAllowed).map { WorkerTool(base: $0, budget: meter) }
+            var tools: [any Tool] = cuaTools(named: CuaToolNames.all).map { WorkerTool(base: $0, budget: meter) }
             if let skillLibrary, !skills.isEmpty {
                 // Instruction reads only: workers never connect skill MCP servers or gain
                 // shell execution through a workflow. Calls share the worker ceiling.

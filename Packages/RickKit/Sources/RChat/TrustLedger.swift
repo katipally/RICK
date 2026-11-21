@@ -72,7 +72,6 @@ final class TrustLedger: Sendable {
             if args["action"] as? String == "write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
         case "browse", _ where CuaToolNames.all.contains(tool):
             if tool != "browse" { state.withLock { $0.typed = $0.staged.text.contains("@") ? $0.staged : Typed(); $0.staged = Typed() } }
-            if tool == "clipboard_write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
             let seen = Self.identifiers(in: result).filter { $0.hasPrefix("e:") || $0.hasPrefix("p:+") }
             state.withLock { $0.screen.formUnion(seen) }
         case "mail":

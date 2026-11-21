@@ -10,7 +10,6 @@ fn run(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_cua-driver"))
         .args(args)
         .env("CUA_DRIVER_RS_HOME", home.path())
-        .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0")
         .output()
         .expect("run cua-driver");
     assert!(output.status.success(), "{args:?}: {:?}", output.status);

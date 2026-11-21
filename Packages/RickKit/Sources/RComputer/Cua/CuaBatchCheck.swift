@@ -7,7 +7,7 @@ enum CuaBatchCheck {
     private static let batchable: Set = ["click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor"]
     /// Names the driver maps onto a batchable tool, and the reads it skips between steps, so they are no fault.
     private static let tolerated: Set = ["press", "key", "keypress", "type", "set", "hover", "mouse_move", "triple_click", "return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right",
-                                         "home", "end", "pageup", "pagedown", "get_window_state", "zoom", "list_windows", "verify_state", "get_desktop_state", "get_browser_state"]
+                                         "home", "end", "pageup", "pagedown", "get_window_state", "zoom", "list_windows", "verify_state", "get_desktop_state"]
     private static let stepKeys: Set = ["tool", "args", "wait_for", "expect", "timeout_ms"]
     /// Beside a tool's own arguments, a step may name its target by these.
     private static let targeting: Set = ["role", "name", "label", "nth", "app", "window"]

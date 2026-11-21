@@ -43,7 +43,6 @@ fn connect_reports_an_agent_that_uses_the_driver_inside_cua_spaces() {
             .env("HOME", &home)
             .env("PATH", &bin)
             .env("CUA_DRIVER_RS_HOME", &home)
-            .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0")
             .env_remove("CLAUDE_CONFIG_DIR")
             .output()
             .unwrap()

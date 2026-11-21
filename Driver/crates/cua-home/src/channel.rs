@@ -246,15 +246,6 @@ impl CuaChannel {
         }
     }
 
-    /// The `channel` telemetry property: `prod` or `local`. Telemetry only,
-    /// never a gate (clients are open source and can claim anything).
-    pub fn telemetry_channel(self) -> &'static str {
-        match self {
-            Self::Stable => "prod",
-            Self::Local => "local",
-        }
-    }
-
     /// Whether this is the Local channel.
     pub fn is_local(self) -> bool {
         self == Self::Local
@@ -1043,7 +1034,6 @@ mod tests {
         assert_eq!(s.lume_dir(), user_home().join(".lume"));
         assert_eq!(s.lume_daemon_label(), "com.trycua.lume_daemon");
         assert_eq!(s.lume_bin_name(), "lume");
-        assert_eq!(s.telemetry_channel(), "prod");
         for env in [CuaEnv::Prod, CuaEnv::Staging] {
             assert_eq!(s.keychain_service(env), env.keyring_service());
             assert_eq!(
@@ -1111,7 +1101,6 @@ mod tests {
         assert_eq!(l.lume_dir(), user_home().join(".lume-local"));
         assert_eq!(l.lume_daemon_label(), "com.trycua.lume_daemon.local");
         assert_eq!(l.lume_bin_name(), "lume-local");
-        assert_eq!(l.telemetry_channel(), "local");
         assert_eq!(l.keychain_service(CuaEnv::Prod), "ai.cua.session.local");
         assert_eq!(
             l.keychain_service(CuaEnv::Staging),

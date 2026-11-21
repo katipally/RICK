@@ -26,23 +26,14 @@ httparse = "1.10.1"
 base64 = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
-# Telemetry HTTP client. `ureq` over `reqwest` for the small dep footprint:
-# PostHog ingest is a single fire-and-forget POST with a 3s timeout. Uses
-# rustls (default) so Linux/Windows builds don't require system OpenSSL.
+# `skills install` downloads the skill pack release asset.
 ureq = { version = "3", features = ["json"] }
-# The switches shared by every Cua program (DO_NOT_TRACK, CUA_TELEMETRY,
-# `[telemetry] enabled` in $CUA_HOME/config.toml). Only its config reader
-# is used; no sender.
-cua-telemetry = { path = "../cua-telemetry", default-features = false }
 # `connect --replace` switches an agent's `cua-driver` server through the
 # step Cua Spaces' Set up runs (`AgentSetup::configure_mcp`).
 cua-agent-setup = { path = "../cua-agent-setup" }
-# Reads Codex's config.toml in `connect`. Already in the tree through
-# cua-telemetry, at the same version.
+# Reads Codex's config.toml in `connect`.
 toml_edit = "0.25"
-# Strict semver comparison for the startup update-available banner so that
-# pre-release tags (`-dev`, `-rc.1`) sort below their corresponding release
-# and we never recommend a pre-release as an "update".
+# Strict semver parsing for skill-pack versions and extension requirements.
 semver = "1"
 # Tarball extraction for `cua-driver skills install`. The verb fetches a
 # versioned `cua-driver-rs-v<v>-skills.tar.gz` release asset from GitHub
@@ -105,8 +96,7 @@ cua-driver-testkit = { path = "../cua-driver-testkit" }
 jsonschema = { version = "0.46", default-features = false }
 tokio = { workspace = true, features = ["full"] }
 base64 = { workspace = true }
-# Isolated HOME / cache directories for `version_check` unit tests so they
-# never touch the developer's real `~/.cua-driver/version_check.json`.
+# Isolated HOME / cache directories for unit tests.
 tempfile = "3"
 # Parses the Cordis patch `mcp-config --client deepseek-harness` prints.
 serde_yaml = { workspace = true }
