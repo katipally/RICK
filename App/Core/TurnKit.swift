@@ -241,6 +241,7 @@ extension RickCore {
         // One hop off the main actor and one back. An `async let` here would not do: its body starts on the main actor, so it waits for a frame to begin.
         let read = if let gathered { gathered } else { await Self.read(inputs) }
         let (notes, recall, snapshot, states, words, apps, intent, memoryWindow) = (read.notes, read.recall, read.snapshot, read.states, read.words, read.apps, read.intent, read.memoryWindow)
+        let restriction = ToolRestriction(words)
         if gathered == nil { noteDependencyStatus(read.dependencies) }
 
         let results = ResultBudget(contextTokens: memoryWindow, spill: ResultSpill(folder: home.results))
@@ -296,6 +297,9 @@ extension RickCore {
             }
             // A crew helper is built with its role's tools only, before the split, so `find` cannot reach the rest.
             if let role { sized = sized.filter { role.allows($0.name) } }
+            // A tool the person ruled out is left out of the list and the search index alike, so it can be neither called nor found.
+            sized = sized.filter { restriction.allows($0.name) }
+            let appCLIs = role == nil && restriction.allows("app") ? appMaps.map(\.capability) : []
             if role == nil {
                 sized += computer.tools
                 if boardOffered { sized += RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + RickTools.walkthrough(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, say: speakStep, stopSpeech: stopSpeakingStep) }
@@ -304,8 +308,8 @@ extension RickCore {
             if !onDemand.isEmpty { system += "\n" + onDemand }
             let skillTools = direct.filter { role?.allows($0.name) ?? true }
             func indexed(_ everything: [any Tool]) -> CapabilityCatalog {
-                Self.catalogs.catalog(for: .init(tools: everything.map(\.name), skills: available.map { [$0.name, $0.description] + $0.mcp.map(\.server) }, servers: states, snapshot: snapshot, appCLIs: role == nil ? appMaps.map(\.capability) : [])) {
-                    CapabilityCatalog(tools: everything, skills: available, servers: states, snapshot: snapshot, appCLIs: role == nil ? appMaps.map(\.capability) : [])
+                Self.catalogs.catalog(for: .init(tools: everything.map(\.name), skills: available.map { [$0.name, $0.description] + $0.mcp.map(\.server) }, servers: states, snapshot: snapshot, appCLIs: appCLIs)) {
+                    CapabilityCatalog(tools: everything, skills: available, servers: states, snapshot: snapshot, appCLIs: appCLIs)
                 }
             }
             let bridge: (tools: [any Tool], catalog: CapabilityCatalog)
@@ -355,6 +359,7 @@ extension RickCore {
         var parts = [context]
         // A model that only chats reads nothing that names a tool, route or playbook.
         if !chatOnly {
+            parts.append(restriction.note)
             if boardOffered, DesktopRequestPolicy.wantsWalkthrough(intentText) { parts.append(DesktopRequestPolicy.walkthroughGuidance) }
             if readOnly { parts.append(DesktopRequestPolicy.guidance) }
             if role == nil, skill?.name != DesktopWorkflows.usingTheComputer.name { parts.append(Self.computerMethod(for: intent, launches: TurnIntent.launchesAnApp(words, apps: apps), since: earlier)) }
