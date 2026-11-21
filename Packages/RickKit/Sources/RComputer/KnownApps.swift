@@ -24,6 +24,6 @@ enum KnownApps {
     /// Apps whose text is a pseudo-terminal, so what is typed into them runs as a command.
     static let terminals: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty",
-        "dev.warp.warp-stable", "com.github.wez.wezterm", "co.zeit.hyper", "com.raphaelamorim.rio", "org.tabby"
+        "dev.warp.warp-stable", "com.stablyai.orca", "com.github.wez.wezterm", "co.zeit.hyper", "com.raphaelamorim.rio", "org.tabby"
     ]
 }

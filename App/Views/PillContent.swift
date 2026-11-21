@@ -621,9 +621,6 @@ struct PillApproval: View {
             if !request.askEveryTime {
                 Button("Always allow") { if approvals.isArmed { approvals.decide(.alwaysAllow, for: pending.id) } }
             }
-            if request.canDenyAlways {
-                Button("Never allow") { approvals.decide(.denyAlways, for: pending.id) }
-            }
             if request.isGrantable {
                 ForEach(scopeChoices, id: \.title) { choice in
                     Button("Allow for \(choice.title)") { if approvals.isArmed { approvals.decide(choice.decision, for: pending.id) } }
@@ -729,10 +726,6 @@ struct PillApproval: View {
         HStack(spacing: RickSpacing.sm) {
             if request.isGrantable { scopes }
             if !choosingScope {
-                if request.canDenyAlways {
-                    Button("Never") { approvals.decide(.denyAlways, for: pending.id) }
-                        .buttonStyle(.rick())
-                }
                 if !request.askEveryTime {
                     Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
                         .buttonStyle(.rick())

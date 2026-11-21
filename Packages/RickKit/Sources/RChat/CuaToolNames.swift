@@ -33,16 +33,22 @@ public enum CuaToolNames {
 }
 
 extension CuaToolNames {
-    /// The calls one tool call makes: itself, or for `run_steps` each of its steps, whichever of the three forms the model wrote ({tool, args}, {tool, fields beside it} or {<tool>: args}).
-    /// A step that names no window takes the batch's `pid`, `window_id`, `app` and `window`. A step that is only a wait or a check makes no call.
+    /// Names the driver maps onto press_key or type_text inside a batch.
+    private static let keyAliases: Set = ["press", "key", "keypress", "return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+
+    /// One step of a `run_steps` call, whichever of the three forms the model wrote ({tool, args}, {tool, fields beside it} or {<tool>: args}): the name as written, the tool it runs as, and its own arguments.
+    /// Nil for a step that is only a wait or a check.
+    public static func step(_ raw: JSONValue) -> (name: String, tool: String, args: [String: JSONValue])? {
+        guard let step = raw.object, let name = step["tool"]?.string ?? step.keys.first(where: all.contains) else { return nil }
+        let args = step["args"]?.object ?? step[name]?.object ?? step.filter { !["tool", "wait_for", "expect", "timeout_ms"].contains($0.key) }
+        return (name, keyAliases.contains(name) ? "press_key" : name == "type" ? "type_text" : name, args)
+    }
+
+    /// The calls one tool call makes: itself, or for `run_steps` each of its steps. A step that names no window takes the batch's `pid`, `window_id`, `app` and `window`. A step that is only a wait or a check makes no call.
     public static func calls(_ tool: String, _ arguments: JSONValue) -> [(tool: String, arguments: [String: JSONValue])] {
         guard tool == "run_steps" else { return [(tool, arguments.object ?? [:])] }
         let shared = ["pid", "window_id", "app", "window"].compactMap { key in arguments[key].map { (key, $0) } }
-        return (arguments["steps"]?.array ?? []).compactMap { step in
-            guard let step = step.object, let name = step["tool"]?.string ?? step.keys.first(where: all.contains) else { return nil }
-            let own = step["args"]?.object ?? step[name]?.object ?? step.filter { $0.key != "tool" }
-            return (name, Dictionary(uniqueKeysWithValues: shared).merging(own) { $1 })
-        }
+        return (arguments["steps"]?.array ?? []).compactMap(step).map { (tool: $0.tool, arguments: Dictionary(uniqueKeysWithValues: shared).merging($0.args) { $1 }) }
     }
 
     /// The keys a press_key or hotkey call sends, as `cmd+shift+v`.

@@ -308,13 +308,13 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 }
 
 @Test func removedComputerUseTogglesInOldSettingsFilesAreIgnored() throws {
-    let old = #"{"computer_use_enabled":true,"visual_computer_use_enabled":true,"session_gap_minutes":15,"always_allow":["files.write"]}"#
+    let old = #"{"computer_use_enabled":true,"visual_computer_use_enabled":true,"session_gap_minutes":15,"always_allow":["files.write"],"never_allow":["computer.real"]}"#
     let settings = try RickSettings.decode(Data(old.utf8))
     #expect(settings.sessionGapMinutes == 15)
     #expect(settings.alwaysAllow == ["files.write"])
     let rewritten = String(decoding: try settings.encoded(), as: UTF8.self)
     #expect(!rewritten.contains("computer_use"))
-    #expect(!rewritten.contains("visual"))
+    #expect(!rewritten.contains("visual") && !rewritten.contains("never_allow"))
 }
 
 @MainActor @Test func unknownTopLevelKeysSurviveEditsFromTheApp() throws {

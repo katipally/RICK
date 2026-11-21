@@ -78,28 +78,6 @@ struct ApproverPolicyTests {
         await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "Open vault", approver: approver, taskID: TaskID()) }
         #expect(presenter.asked.count == 1 && presenter.asked[0].alwaysAsk)
     }
-
-    @Test func neverOnARememberedKeyDeclinesWithoutACard() async throws {
-        let file = try settings()
-        try file.update { $0.neverAllow = ["computer.real#system@com.t.a"] }
-        let presenter = AnsweringPresenter(.allowOnce)
-        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
-        await #expect(throws: ChatError.self) { try await approver.authorize(ApprovalRequest(tool: "computer", action: "real", summary: "x", scope: "com.t.a")) }
-        #expect(presenter.asked.isEmpty)
-        #expect(!approver.allowsWithoutCard(ApprovalRequest(tool: "computer", action: "real", summary: "x", scope: "com.t.a")))
-        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .read, summary: "x", approver: approver)
-        #expect(presenter.asked.isEmpty)
-    }
-
-    @Test func aNeverAnswerIsRememberedAndThenDeclinesWithoutAsking() async throws {
-        let file = try settings()
-        let presenter = AnsweringPresenter(.denyAlways)
-        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
-        let request = ApprovalRequest(tool: "computer", action: "real", summary: "x", scope: "com.t.a")
-        await #expect(throws: ChatError.self) { try await approver.authorize(request) }
-        await #expect(throws: ChatError.self) { try await approver.authorize(request) }
-        #expect(presenter.asked.count == 1 && file.value.neverAllow == [request.key])
-    }
 }
 
 @MainActor

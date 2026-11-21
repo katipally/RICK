@@ -114,8 +114,6 @@ public struct ApprovalGrant: Codable, Sendable, Equatable, Identifiable {
 extension ApprovalRequest {
     /// Only a request that Settings does not insist on asking about can be granted beyond once.
     public var isGrantable: Bool { !askEveryTime }
-    /// Whether a card may offer Never: taking over the real mouse and keyboard in one app, which a person may want refused for good.
-    public var canDenyAlways: Bool { tool == "computer" && action == "real" && scope != nil && !askEveryTime }
 }
 
 /// What an unattended run asked for and was declined, with the grant that would have let it through.

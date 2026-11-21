@@ -158,16 +158,6 @@ struct SessionPassTests {
         #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 2)
     }
 
-    @Test func aStoredNeverStillBlocksUnderThePass() async throws {
-        let file = settings()
-        try file.update { $0.neverAllow = ["computer.real#system@com.t.a"] }
-        let presenter = Answering(.allowOnce)
-        let approver = Approver(settings: file, presenter: presenter, sessionPass: .granted)
-        let blocked = ApprovalRequest(tool: "computer", action: "real", summary: "x", scope: "com.t.a")
-        await #expect(throws: ChatError.self) { try await approver.authorize(blocked) }
-        #expect(!approver.allowsWithoutCard(blocked) && presenter.asked.isEmpty)
-    }
-
     @Test func thePassNeverCoversSelfConfigCardsButCoversOtherAskEveryTimeOnes() async throws {
         let presenter = Answering(.deny)
         let approver = Approver(settings: settings(), presenter: presenter, sessionPass: .granted)

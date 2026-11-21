@@ -207,7 +207,7 @@ public final class PlanState: Sendable {
         let (items, recheck, judge) = state.withLock { ($0.items, $0.recheck, $0.judge) }
         if let at = Self.current(items) {
             let open = items.filter(Self.isOpen).count
-            return "Your plan still has \(open) open step\(open == 1 ? "" : "s"), next: step \(at + 1) (\(items[at].step)). Continue it, or revise the plan if it no longer fits. If a step failed, try the next route (\(Self.routeOrder)). Finish with a final answer only when every step is done, or you are blocked by a permission, a login, a CAPTCHA or an action the user must confirm: then say which step and why."
+            return "Your plan still has \(open) open step\(open == 1 ? "" : "s"), next: step \(at + 1) (\(items[at].step)). Continue it, or mark it blocked or cancelled with update_plan if it cannot be done. If a step failed, try the next route (\(Self.routeOrder)). Finish with a final answer only when every step is done, or you are blocked by a permission, a login, a CAPTCHA or an action the user must confirm: then say which step and why."
         }
         guard claimsDone, !items.isEmpty, let recheck else { return nil }
         let readings = await recheck(items)
@@ -224,7 +224,7 @@ public final class PlanState: Sendable {
     private static let ledgerGoalCharacters = 240, ledgerStepCharacters = 100, ledgerFactCharacters = 100, ledgerFacts = 3, ledgerRoutes = 3
 
     /// The tag is random per process, so tool, web or file text that opens with the same words is not taken for the ledger.
-    package static let ledgerOpening = "Progress ledger \(UUID().uuidString.prefix(8)), kept by the app and current as of this round. Do not repeat it to the user."
+    package static let ledgerOpening = "Progress ledger \(UUID().uuidString.prefix(8)), kept by the app. Never repeat it to the user; set a step blocked or cancelled with update_plan to move on."
 
     /// `transcript` without the ledger `TurnLoop.carrying` put at the end of its last prompt or tool output, and that ledger's text, for a provider that sends it after its cache marks.
     /// Ledger-like text anywhere else is data and stays where it is. O(entries) to copy.
@@ -250,7 +250,7 @@ public final class PlanState: Sendable {
         var status: String
         switch item.status {
         case .completed:
-            if holds == false { status = "done, but its file check no longer holds" } else if case .checked = item.proof { status = "done, verified" } else { status = "done, unverified" }
+            if holds == false { status = "done, but its file check no longer holds" } else if case .checked = item.proof { status = "done, verified" } else { status = "marked done, not checked" }
         case .in_progress: status = "doing"
         case .pending: status = "todo"
         case .blocked: status = "blocked"

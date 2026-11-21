@@ -113,7 +113,7 @@ private let hostOwned: Set<String> = [
     @Test func aToolCallCarriesTheOwnersSessionAndReturnsTheDriversPictures() async throws {
         try await withFakeDriver { host in
             let seen = SeenCalls()
-            let click = try #require(try CuaToolCatalog.bundled.tools(named: ["click"], session: "rick-7", host: host, gate: { name, arguments in await seen.add(name, arguments) }).first)
+            let click = try #require(try CuaToolCatalog.bundled.tools(named: ["click"], session: "rick-7", host: host, gate: { name, arguments in await seen.add(name, arguments); return arguments }).first)
             let result = try await click.call(arguments: GeneratedContent(json: #"{"x":3,"y":4,"session":"model-made-this-up"}"#))
             #expect(result.text.contains(#"click {"session":"rick-7","x":3,"y":4}"#), Comment(rawValue: result.text))
             #expect(result.images.count == 1 && result.text.hasPrefix(#"{"effect":"confirmed"}"#))

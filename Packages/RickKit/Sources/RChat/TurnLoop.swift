@@ -220,6 +220,8 @@ struct TurnLoop: Sendable {
     static let reviewTail = " Your last reply is already shown: do not repeat it. If only the plan is out of date, update it and end with STATUS: DONE."
     /// Nudges per turn, shared by every kind, so a model that ignores them cannot stretch the turn. A round carries at most one.
     static let nudgeCap = 3
+    /// Rounds between two sends of an unchanged ledger: about the span of one step's work, so the plan stays in view without being read back every round.
+    static let ledgerEvery = 6
     /// Nudges per turn from the completion review, which has a cap of its own.
     static let reviewCap = 2
     /// Nudges per turn from the review of a question the person already answered by asking for the work, which has a cap of its own.
@@ -296,6 +298,7 @@ struct TurnLoop: Sendable {
         if let context { entries = context.repeatingPrunes(entries) }
         var turnStart = history.count
         var text = "", thinking = "", tokens = 0, spent = 0, rounds = 0
+        var ledgerSent: (round: Int, text: String)?
         var ran: [String] = []
         var streak: (key: String, result: Int, count: Int) = ("", 0, 0), looping = false
         var looks: (result: Int, count: Int) = (0, 0), promptNoticed = false
@@ -360,7 +363,7 @@ struct TurnLoop: Sendable {
                         let fitted = try await context.fit(entries, turnStart: turnStart, squeeze: squeeze)
                         if fitted.changed {
                             entries = fitted.entries; turnStart = fitted.turnStart
-                            seen = [:]
+                            seen = [:]; ledgerSent = nil
                             if fitted.requestClipped, index == 0, turnStart == entries.count - 1, case .prompt(let request) = entries[turnStart] { next = try LocalTranscript.prompt(forSegments: request.segments) }
                             emit(.contextTrimmed)
                         }
@@ -368,8 +371,11 @@ struct TurnLoop: Sendable {
                     let visible = VisibleText()
                     let sent = Self.keepingRecentPictures(carriesPrompt ? Array(entries.dropLast()) : entries)
                     // The ledger rides the request only: the transcript, the replay and every compaction never hold it, so it is always the host's current state.
+                    // It is sent when it changed or `ledgerEvery` rounds passed, and the same round again after a retry; an unchanged one is never sent two rounds running.
                     let steps = plan?.items ?? []
-                    let ledger = usedComputer || !steps.isEmpty ? PlanState.ledger(goal: goal, items: steps, holds: plan?.glance?(steps) ?? []).map(Self.note) : nil
+                    let current = usedComputer || !steps.isEmpty ? PlanState.ledger(goal: goal, items: steps, holds: plan?.glance?(steps) ?? []).map(Self.note) : nil
+                    let ledger = current.flatMap { words in ledgerSent.map { $0.text != words || rounds - $0.round >= Self.ledgerEvery || $0.round == rounds } ?? true ? words : nil }
+                    if let ledger, ledgerSent?.round != rounds { ledgerSent = (rounds, ledger) }
                     let (request, live) = carriesPrompt ? (sent, ledger.map { words in Prompt { next; words } } ?? next) : (ledger.map { Self.carrying($0, on: sent) } ?? sent, next)
                     do { return try await TurnTag.$current.withValue(TurnTag(turn: turn, round: rounds)) { try await step(request, prompt: live, text: text + gap, thinking: thinking, clock: clock, lease: lease, visible: visible, steer: restarts < SteerQueue.maxItems ? steer : nil, allowsTools: toolsAllowed) } }
                     catch is StepInterrupt {

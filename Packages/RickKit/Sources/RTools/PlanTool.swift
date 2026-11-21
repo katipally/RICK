@@ -97,7 +97,7 @@ public struct UpdatePlanTool: Tool, PlanCarrying {
     let gate: ToolGate
     public var plan = PlanState()
     var checks = PlanChecks()
-    public let description = "Step list for a goal of 2+ dependent steps. Send every step each time, one in_progress at most. A step may carry done_when (value: app, control label and the text it holds; element: app and label; file: path; frontmost: app is running, never proof); after a step drives an app, give it a value or file check. The host checks it before the step can be completed, and a failed check keeps it open."
+    public let description = "Step list for a goal of 2+ dependent steps. Send every step each time, one in_progress at most; mark a step that cannot be done blocked or cancelled so the plan moves on. A step may carry done_when (value: app, control label and the text it holds; element: app and label; file: path; frontmost: app is running, never proof); after a step drives an app, give it a value or file check. The host checks it before the step can be completed, and a failed check keeps it open."
 
     public func call(arguments a: UpdatePlanArguments) async throws -> String {
         try await gate.run(name, "update", "\(a.plan.count) steps", ask: { nil }) {

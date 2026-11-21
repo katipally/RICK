@@ -1363,37 +1363,42 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(try await !nudged({ [PlanProbe(), ticking("probe", $0)] }, first: [[planCall([("Read", "in_progress")])]], tool: "probe"))
     }
 
-    @Test func theLedgerRidesEveryRequestOnceAPlanExistsAndIsNeverStored() async throws {
+    @Test func theLedgerRidesTheRequestWhenItChangesOrEverySixthRoundAndIsNeverStoredNorRepeatedBackToBack() async throws {
         let model = ToolScriptModel(rounds: [[planCall([("Open the file", "completed"), ("Save it", "blocked")])], [call("c1", "a")], [call("c2", "b")], [.say("Done.")]], byRequest: true)
         let outcome = try await run(loop(model, [PlanProbe(), ProbeTool()]))
         let requests = model.log.all.map(shape)
         #expect(requests.count == 4 && !requests[0].joined().contains("Progress ledger"))
-        for request in requests.dropFirst() {
-            #expect(request.filter { $0.contains("Progress ledger") }.count == 1, "one ledger, on the last entry only")
-            let last = request.last ?? ""
-            #expect(last.contains(SystemPrompt.notePrefix + " Progress ledger") && last.contains("Goal: \(userPrompt)") && last.contains("1. [done, unverified] Open the file") && last.contains("2. [blocked] Save it"))
-        }
+        #expect(requests[1].filter { $0.contains("Progress ledger") }.count == 1, "one ledger, on the last entry only")
+        let last = requests[1].last ?? ""
+        #expect(last.contains(SystemPrompt.notePrefix + " Progress ledger") && last.contains("Goal: \(userPrompt)") && last.contains("1. [marked done, not checked] Open the file") && last.contains("2. [blocked] Save it"))
+        #expect(requests[2...].allSatisfy { !$0.joined().contains("Progress ledger") }, "an unchanged ledger is not sent again within \(TurnLoop.ledgerEvery) rounds")
         #expect(!shape(outcome.added).contains { $0.contains("Progress ledger") }, "the transcript the turn keeps and records never holds it")
+    }
+
+    @Test func anUnchangedLedgerReturnsEverySixthRoundAndAChangedOneAtOnce() async throws {
+        let calls = (1...8).map { [call("c\($0)", "q\($0)")] }
+        let model = ToolScriptModel(rounds: [[planCall([("Open the file", "in_progress")])]] + calls + [[planCall([("Open the file", "completed")])], [.say("Done.")]], byRequest: true)
+        _ = try await run(loop(model, [PlanProbe(), ProbeTool()]))
+        let sent = model.log.all.map(shape).map { $0.joined().contains("Progress ledger") }
+        #expect(sent == [false, true, false, false, false, false, false, true, false, false, true], "\(sent)")
     }
 
     @Test func aTurnThatDrivesTheComputerCarriesTheGoalEvenWithoutAPlanAndOtherTurnsCarryNothing() async throws {
         let driving = ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [call("c2", "b", tool: "click")], [.say("Done.")]], byRequest: true)
         _ = try await run(loop(driving, [ProbeTool(name: "click")]))
         let seen = driving.log.all.map(shape)
-        #expect(!seen[0].joined().contains("Progress ledger") && seen.dropFirst().allSatisfy { ($0.last ?? "").contains("Goal: \(userPrompt)") && !($0.last ?? "").contains("Plan:") })
+        #expect(!seen[0].joined().contains("Progress ledger") && ((seen[1].last ?? "").contains("Goal: \(userPrompt)") && !(seen[1].last ?? "").contains("Plan:")) && !seen[2].joined().contains("Progress ledger"))
         let plain = ToolScriptModel(rounds: [[call("c1", "a")], [call("c2", "b")], [.say("Done.")]], byRequest: true)
         _ = try await run(loop(plain, [ProbeTool()]))
         #expect(plain.log.all.map(shape).allSatisfy { !$0.joined().contains("Progress ledger") })
     }
 
-    @Test func theLedgerOfEveryRoundCarriesTheDisksReadingOfAFileCheck() async throws {
+    @Test func theLedgerCarriesTheDisksReadingOfAFileCheck() async throws {
         let probe = PlanProbe()
         probe.plan.glance = { items in items.map { _ in true } }
         let model = ToolScriptModel(rounds: [[planCall([("Make the folder", "in_progress")])], [call("c1", "a")], [.say("I am blocked: sign in needed.")]], byRequest: true)
         _ = try await run(loop(model, [probe, ProbeTool()]))
-        for request in model.log.all.dropFirst() {
-            #expect((request.last.map { "\($0)" } ?? "").contains("1. [doing; its file check holds now, so complete it if the step is done] Make the folder"))
-        }
+        #expect((model.log.all[1].last.map { "\($0)" } ?? "").contains("1. [doing; its file check holds now, so complete it if the step is done] Make the folder"))
     }
 
     @Test func theLedgerNamesFailedRoutesAndTheLastVerifiedFactsAndStaysBoundedWhateverThePlanHolds() {
@@ -1408,7 +1413,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(PlanState.ledger(goal: "", items: []) == nil && PlanState.ledger(goal: "Go", items: []) == "\(PlanState.ledgerOpening)\nGoal: Go")
     }
 
-    @Test func theLedgerOutlivesAFoldBecauseItIsBuiltFromTheHostsPlanEveryRound() async throws {
+    @Test func theLedgerIsSentAgainAfterAFoldBecauseItIsBuiltFromTheHostsPlan() async throws {
         let count: @Sendable ([Transcript.Entry]) async throws -> Int = { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } }
         let big = String(repeating: "line of output\n", count: 120)
         let model = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "pending")])], [call("c1", "a")], [call("c2", "b")], [call("c3", "c")], [.say("Done.")]], byRequest: true)

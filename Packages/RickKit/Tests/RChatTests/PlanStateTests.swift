@@ -92,7 +92,7 @@ private func open(_ steps: Int = 2) -> PlanState {
     #expect(ledger.contains("1. [doing; its file check holds now, so complete it if the step is done] Make folder"))
     #expect(ledger.contains("2. [todo; its file check holds now, so complete it if the step is done] Write a"))
     #expect(ledger.contains("3. [done, but its file check no longer holds] Read it"))
-    #expect(ledger.contains("4. [done, unverified] Move it") && ledger.contains("5. [doing] Tidy") && ledger.contains("6. [doing] Plain"))
+    #expect(ledger.contains("4. [marked done, not checked] Move it") && ledger.contains("5. [doing] Tidy") && ledger.contains("6. [doing] Plain"))
     #expect(PlanState.ledger(goal: "", items: items) == PlanState.ledger(goal: "", items: items, holds: []), "no reading is no annotation")
 }
 

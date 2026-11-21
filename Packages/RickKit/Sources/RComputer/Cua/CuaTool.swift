@@ -3,8 +3,8 @@ import FoundationModels
 import RChat
 import RMCP
 
-/// Runs before a call reaches the driver. Throw to refuse it; the error is what the model reads.
-public typealias CuaGate = @Sendable (_ tool: String, _ arguments: JSONValue) async throws -> Void
+/// Runs before a call reaches the driver. Throw to refuse it; the error is what the model reads. Returns the arguments to send, which may add what the call left implicit.
+public typealias CuaGate = @Sendable (_ tool: String, _ arguments: JSONValue) async throws -> JSONValue
 
 /// A refusal the gate makes that the model reads as the driver's own: a verdict with `effect` refused and this `code`, not an error.
 public struct CuaRefusal: Error, Sendable {
@@ -54,7 +54,7 @@ public struct CuaTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         var sent = arguments.object ?? [:]
         sent["session"] = nil
         let asked = JSONValue.object(sent)
-        try await gate(name, asked)
+        sent = try await gate(name, asked).object ?? sent
         if takesSession, !session.isEmpty { sent["session"] = .string(session) }
         let result: JSONValue
         do { result = try await host.call(name: name, arguments: .object(sent)) }

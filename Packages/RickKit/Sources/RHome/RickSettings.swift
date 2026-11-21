@@ -13,8 +13,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var disabledSkills: [String] = []
     /// `tool.action` keys the user chose to stop being asked about.
     public var alwaysAllow: [String] = []
-    /// `tool.action` keys the user chose to refuse without asking, the mirror of `alwaysAllow`.
-    public var neverAllow: [String] = []
     /// Bundle IDs of apps Rick asks about on every computer-use action, in addition to its built-in list of password managers, banks, brokerages and crypto apps. Never remembered.
     public var sensitiveApps: [String] = []
     /// `askOnce` (the default) prompts for an action that is not remembered. `auto` never prompts in an attended turn, including for computer use, so Settings says plainly what it risks.
@@ -99,7 +97,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, neverAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, cursorCompanion, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, meetingsRetentionDays
+        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, cursorCompanion, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case fanOutLimit, longJobMinutes
@@ -114,7 +112,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public static var keyNames: [String] { CodingKeys.allCases.map { IgnoredKeys.snakeCased($0.rawValue) } }
 
     /// Switches that no longer exist; a rewrite drops them.
-    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode", "computerRealPointer", "contextTokens", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "localReplyTokens", "modelIdleMinutes", "naturalVoice", "timelineEnabled", "timelinePaused", "timelineRetentionDays", "timelineExcludedApps", "timelineRedactEmails", "timelinePowerProfile", "timelineCloudAccess", "timelineSiteIcons", "timelineDigest", "timelineCaptions", "route", "fallbackToLocal", "helperModel", "imageRoute", "modelChain", "cloudModels", "auxModels", "crewModels"]
+    private static let retiredKeys: Set<String> = ["neverAllow", "computerUseEnabled", "visualComputerUseEnabled", "deepMode", "computerRealPointer", "contextTokens", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "localReplyTokens", "modelIdleMinutes", "naturalVoice", "timelineEnabled", "timelinePaused", "timelineRetentionDays", "timelineExcludedApps", "timelineRedactEmails", "timelinePowerProfile", "timelineCloudAccess", "timelineSiteIcons", "timelineDigest", "timelineCaptions", "route", "fallbackToLocal", "helperModel", "imageRoute", "modelChain", "cloudModels", "auxModels", "crewModels"]
 
     public init() {}
 
@@ -130,7 +128,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&customInstructions, .customInstructions)
         try c.fill(&disabledSkills, .disabledSkills)
         try c.fill(&alwaysAllow, .alwaysAllow)
-        try c.fill(&neverAllow, .neverAllow)
         try c.fill(&sensitiveApps, .sensitiveApps)
         c.fillRaw(&approvalMode, .approvalMode)
         try c.fill(&voiceEnabled, .voiceEnabled)

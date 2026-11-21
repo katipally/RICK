@@ -106,7 +106,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
     /// A card passes its own `id` so a click on one that is fading out cannot answer the next request.
     public func decide(_ decision: ApprovalDecision, for id: UUID? = nil) {
         guard let head = queue.first, id == nil || id == head.id else { return }
-        if decision == .deny || decision == .denyAlways { resolve(head.id, decision); return }
+        if decision == .deny { resolve(head.id, decision); return }
         guard isArmed else { return }
         resolve(head.id, decision)
     }

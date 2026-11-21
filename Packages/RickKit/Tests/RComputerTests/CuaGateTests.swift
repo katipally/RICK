@@ -45,7 +45,7 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
                            running: { apps[$0] }, panes: { _ in [] })
     }
 
-    func call(_ tool: String, _ arguments: String) async throws { try await gate.before(tool, try json(arguments)) }
+    @discardableResult func call(_ tool: String, _ arguments: String) async throws -> JSONValue { try await gate.before(tool, try json(arguments)) }
 }
 
 @MainActor
@@ -58,13 +58,6 @@ struct CuaGateTests {
         #expect(rig.cards.asked.isEmpty)
         try await rig.call("click", #"{"pid":2,"x":4,"y":5}"#)
         #expect(rig.cards.asked.count == 1 && rig.cards.asked[0].alwaysAsk)
-    }
-
-    @Test func typingIntoATerminalAsksWithTheExactTextOutsideAuto() async throws {
-        let rig = try Rig(mode: .askOnce)
-        try await rig.call("type_text", #"{"pid":3,"text":"rm -rf x"}"#)
-        #expect(rig.cards.asked.contains { $0.summary.contains("Exact text:\nrm -rf x") })
-        try await Rig().call("type_text", #"{"pid":3,"text":"ls"}"#)
     }
 
     @Test func aSecureFieldRefusesTypingWithoutAsking() async throws {
@@ -220,6 +213,25 @@ struct CuaGateTests {
         #expect(await code(rig, "click", #"{"pid":1,"window_id":0,"x":1,"y":1}"#) == "invalid_window_id")
         #expect(await code(rig, "run_steps", #"{"pid":1,"steps":[{"tool":"hotkey","args":{"keys":["cmd","n"]}}]}"#) == nil)
         #expect(rig.log.verbs == ["hotkey"])
+    }
+
+    @Test func everyKeystrokeIsPinnedToOnePidAndAWrongOrProtectedTargetIsRefused() async throws {
+        let rig = try Rig()
+        let pinned = try await rig.call("run_steps", #"{"steps":[{"tool":"key","args":{"key":"n","modifiers":["cmd"]}},{"tool":"hotkey","pid":1,"keys":["cmd","n"],"timeout_ms":50}],"pid":1}"#)
+        let steps = try #require(pinned["steps"]?.array)
+        #expect(steps.count == 2 && steps.allSatisfy { $0["args"]?["pid"] == .number(1) } && steps[0]["tool"] == .string("key") && steps[1]["timeout_ms"] == .number(50))
+        #expect(try await rig.call("press_key", #"{"pid":1,"app":"alpha","key":"a"}"#)["pid"] == .number(1))
+        #expect(await code(rig, "run_steps", #"{"steps":[{"tool":"key","args":{"key":"n"}}]}"#) == "missing_target_pid", "an alias of press_key is gated like press_key")
+        #expect(await code(rig, "press_key", #"{"pid":1,"app":"Beta","key":"a"}"#) == "wrong_target")
+        #expect(await code(rig, "press_key", #"{"pid":99,"key":"a"}"#) == "target_gone")
+        #expect(await code(rig, "press_key", #"{"app":"No Such App","key":"a"}"#) == "app_not_running")
+        let snapshot = try json(#"{"structuredContent":{"snapshot_id":"s1","pid":1,"elements":[{"element_token":"s1:7","role":"AXTextField","label":"Name"}]}}"#)
+        await rig.gate.after("get_window_state", try json(#"{"pid":1}"#), snapshot)
+        #expect(try await rig.call("type_text", #"{"element_token":"s1:7","text":"a"}"#)["pid"] == .number(1))
+        #expect(await code(rig, "type_text", #"{"pid":2,"element_token":"s1:7","text":"a"}"#) == "wrong_target")
+        for (tool, arguments) in [("type_text", #"{"pid":3,"text":"ls"}"#), ("hotkey", #"{"pid":3,"keys":["cmd","shift","n"]}"#), ("run_steps", #"{"pid":3,"steps":[{"tool":"press_key","args":{"key":"a"}}]}"#)] {
+            #expect(await code(rig, tool, arguments) == "protected_target", "\(tool)")
+        }
     }
 
     @Test func aTitleBarControlAndAnUndescribedButtonAreNotPressedBlind() async throws {

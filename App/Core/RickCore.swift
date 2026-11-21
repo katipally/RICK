@@ -591,8 +591,8 @@ final class RickCore {
         let ids = settingsFile.value.sensitiveApps
         Self.sensitiveMirror.withLock { $0 = ids }
     }
-    func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key }; $0.neverAllow.removeAll { $0 == key } } }
-    func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = []; $0.neverAllow = [] } }
+    func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key } } }
+    func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = [] } }
     func setSearchInsideFiles(_ enabled: Bool) throws { try settingsFile.update { $0.searchInsideFiles = enabled }; FileSearch.apply(settingsFile.value) }
     /// Consent to start Rick's browser from a copy of the user's browser logins. Turning it off deletes the copy.
     func setBrowserUseRealProfile(_ enabled: Bool) async throws {

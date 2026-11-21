@@ -63,15 +63,6 @@ public struct RememberedPermission: Identifiable, Equatable, Sendable {
     }
 }
 
-extension RememberedPermission {
-    /// Whether this saved key names `request`. A shorter key covers more: `files` every files action, `files.trash` any risk and scope, `files.trash#destructive` any scope.
-    /// A key with a scope but no risk is a reversible write's own full key, so it names only that.
-    func names(_ request: ApprovalRequest) -> Bool {
-        guard tool == request.tool, action.isEmpty || action == request.action, scope == nil || scope == request.scope else { return false }
-        return risk.map { $0 == request.badge } ?? (scope == nil || request.badge == .reversibleWrite)
-    }
-}
-
 /// Limits what "Always allow" covers for an approval asked through a closure that carries only a message, such as one app or one MCP server.
 /// The asker sets it around the call, and `Approver.approval` reads it.
 /// The one-time question that every caller of one `Approver` shares, so parallel calls, chats and tasks raise a single card. `id` tells a question from the one that replaced it.
@@ -324,14 +315,13 @@ public final class Approver {
         return .accepted
     }
 
-    /// `alwaysAllow` and the scoped answers mean allow once, and `denyAlways` means deny, when the answer was spoken or the request cannot be remembered, and a scope the request does not have means once too.
+    /// `alwaysAllow` and the scoped answers mean allow once when the answer was spoken or the request cannot be remembered, and a scope the request does not have means once too.
     private static func settled(_ decision: ApprovalDecision, for request: ApprovalRequest, by surface: Surface) -> ApprovalDecision {
         switch decision {
         case .alwaysAllow: surface == .voice || request.askEveryTime ? .allowOnce : decision
         case .allowTask: surface == .voice || !request.isGrantable || (request.parentTaskID ?? request.taskID) == nil ? .allowOnce : decision
         case .allowRoutine: surface == .voice || !request.isGrantable || request.routineID == nil ? .allowOnce : decision
         case .allowHour: surface == .voice || !request.isGrantable ? .allowOnce : decision
-        case .denyAlways: surface == .voice || !request.canDenyAlways ? .deny : decision
         case .allowOnce, .deny: decision
         }
     }
@@ -347,16 +337,14 @@ public final class Approver {
     /// The session pass covers every card but an `alwaysAsk` one and an ask-every-time one that edits Rick itself.
     private func passCovers(_ request: ApprovalRequest) -> Bool { sessionPass == .granted && !request.alwaysAsk && !(request.askEveryTime && Self.selfConfigTools.contains(request.tool)) }
 
-    private func isNeverAllowed(_ request: ApprovalRequest) -> Bool { !request.askEveryTime && settings.value.neverAllow.contains { RememberedPermission(key: $0).names(request) } }
-
     private func allowsWithoutCard(_ request: ApprovalRequest, unattended: Bool) -> Bool {
-        !isNeverAllowed(request) && !request.alwaysAsk && ((request.risk == .reversibleWrite && request.inWorkspace) || isAuto(request) || (!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) || grantAllows(request))
+        !request.alwaysAsk && ((request.risk == .reversibleWrite && request.inWorkspace) || isAuto(request) || (!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) || grantAllows(request))
     }
 
     /// Whether `authorize` would let `request` through now without showing a card, as `authorize` decides it but with no effect: nothing is logged, shown or saved.
     /// A request that would be declined at once, because the run is unattended, also answers false.
     public func allowsWithoutCard(_ request: ApprovalRequest) -> Bool {
-        allowsWithoutCard(request, unattended: isUnattended(request.taskID)) || (passCovers(request) && !isNeverAllowed(request))
+        allowsWithoutCard(request, unattended: isUnattended(request.taskID)) || passCovers(request)
     }
 
     /// The one card that stands for every card of a launch. Callers that arrive while it is open wait on it, and the answer is kept in `sessionPass` by `authorize`.
@@ -385,10 +373,6 @@ public final class Approver {
         if let reason = Hardline.violation(tool: request.tool, text: request.summary) {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
-        }
-        if isNeverAllowed(request) {
-            await log(request, .denied, by: .policy)
-            throw ChatError.declined("The user chose Never for this. Nothing was changed. Do not retry it unless the user asks.")
         }
         let auto = isAuto(request)
         if allowsWithoutCard(request, unattended: nobodyHere) {
@@ -446,14 +430,10 @@ public final class Approver {
         await announced?.value
         clock?.resume()
         let (decision, surface) = answered
-        await emit(request, .approvalResolved(id: id, decision: decision == .denyAlways ? .deny : decision, by: surface), status: waiting.values.contains { $0.request.taskID == request.taskID } ? nil : .running)
+        await emit(request, .approvalResolved(id: id, decision: decision, by: surface), status: waiting.values.contains { $0.request.taskID == request.taskID } ? nil : .running)
         try Task.checkCancellation()
-        if decision == .denyAlways {
-            do { try settings.update { if !$0.neverAllow.contains(request.key) { $0.neverAllow.append(request.key) } } }
-            catch { RickLog.error("Could not save never for \(request.key): \(error.localizedDescription)") }
-        }
         if request.tool == Self.passTool { sessionPass = decision == .deny ? (surface == .timeout || surface == .policy ? .notAsked : .declined) : .granted }
-        guard decision != .deny, decision != .denyAlways else {
+        guard decision != .deny else {
             await log(request, surface == .timeout ? .timedOut : .denied, by: surface)
             throw ChatError.declined(surface == .timeout ? "No one answered in time, so it was declined. Nothing was changed. Do not retry unless asked."
                                                          : "Declined by the user. Nothing was changed. Do not retry unless asked.")

@@ -284,15 +284,10 @@ private struct RememberedPermissionsView: View {
     }
 
     var body: some View {
-        let refused = core.settingsFile.value.neverAllow.map(RememberedPermission.init)
         let remembered = core.settingsFile.value.alwaysAllow.map(RememberedPermission.init)
-        SettingsSection("Remembered permissions", actionTitle: remembered.isEmpty && refused.isEmpty && grants.isEmpty ? nil : "Reset all", action: { confirmingReset = true }) {
-            if remembered.isEmpty && refused.isEmpty && grants.isEmpty {
-                Text("Nothing yet. Always allow, Never and Allow for 1 hour on an approval card add it here, and Rick asks again once you remove it.").settingsFootnote()
-            }
-            ForEach(refused) { entry in
-                let title = entry.title.isEmpty ? entry.key : entry.title
-                row(title: title, detail: Text("Never, \(place(entry.scope, tool: entry.tool))"), warn: false, help: entry.key) { report.attempt { try core.forgetPermission(entry.key) } }
+        SettingsSection("Remembered permissions", actionTitle: remembered.isEmpty && grants.isEmpty ? nil : "Reset all", action: { confirmingReset = true }) {
+            if remembered.isEmpty && grants.isEmpty {
+                Text("Nothing yet. Always allow and Allow for 1 hour on an approval card add it here, and Rick asks again once you remove it.").settingsFootnote()
             }
             ForEach(remembered) { entry in
                 let title = entry.title.isEmpty ? entry.key : entry.title

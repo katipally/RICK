@@ -345,7 +345,7 @@ enum InboxText {
 
     static func resolved(_ decision: ApprovalDecision, by surface: Surface) -> String {
         let source = approvalSource(surface)
-        return decision == .deny || decision == .denyAlways ? String(localized: "Denied by \(source)") : String(localized: "Allowed by \(source)")
+        return decision == .deny ? String(localized: "Denied by \(source)") : String(localized: "Allowed by \(source)")
     }
 
     static func helperEnded(_ outcome: TaskOutcome, summary: String) -> String {

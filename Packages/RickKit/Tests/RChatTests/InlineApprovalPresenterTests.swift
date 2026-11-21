@@ -93,7 +93,7 @@ struct InlineApprovalPresenterTests {
         #expect(await safe.value == .alwaysAllow)
     }
 
-    @Test func highRiskIgnoresAllowUntilArmedButDenyAlwaysWorks() async {
+    @Test func highRiskIgnoresAllowUntilArmedButDenyWorks() async {
         let presenter = InlineApprovalPresenter(armingDelay: .milliseconds(250))
         let risky = await ask(presenter, high())
         #expect(!presenter.isArmed)

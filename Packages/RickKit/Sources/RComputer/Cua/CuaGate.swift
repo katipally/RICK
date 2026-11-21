@@ -58,13 +58,13 @@ final class CuaTurnGate {
 
     // MARK: Before
 
-    func before(_ tool: String, _ arguments: JSONValue) async throws {
+    func before(_ tool: String, _ arguments: JSONValue) async throws -> JSONValue {
         if tool == "run_steps", let invalid = CuaBatchCheck.refusal(arguments) { throw invalid }
         used = true
         awake.on()
         let calls = CuaToolNames.calls(tool, arguments)
         if readOnly { try refuseChanges(calls) }
-        try refuseBlind(calls)
+        let pins = try refuseBlind(calls)
         var opened: [Open] = []
         do {
             for call in calls {
@@ -91,6 +91,7 @@ final class CuaTurnGate {
             throw error
         }
         if !opened.isEmpty { open[Self.key(tool, arguments), default: []].append(opened) }
+        return Self.pinning(tool, arguments, pins)
     }
 
     private func refuseChanges(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
@@ -99,25 +100,56 @@ final class CuaTurnGate {
     }
 
     /// Refuses what a model gets wrong blind: window id 0, a key or typing with no app to receive it, which would go to the frontmost app, and a press on a title-bar control or on a button nothing describes.
-    private func refuseBlind(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
-        for call in calls {
+    /// Returns the pid each keystroke call is pinned to, by the call's place in `calls`.
+    private func refuseBlind(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws -> [Int: pid_t] {
+        var pins: [Int: pid_t] = [:]
+        for (index, call) in calls.enumerated() {
             if call.arguments["window_id"]?.int == 0 { throw CuaRefusal(code: "invalid_window_id", message: "window_id 0 is not a window. Take window_id from list_windows for the app's pid.") }
             switch call.tool {
-            case "press_key", "hotkey", "type_text": try requireTarget(call)
+            case "press_key", "hotkey", "type_text": pins[index] = try keystrokePid(call)
             case "click", "double_click", "right_click": try refuseBlindPress(call)
             default: break
             }
         }
+        return pins
     }
 
-    private func requireTarget(_ call: (tool: String, arguments: [String: JSONValue])) throws {
+    /// The one process a keystroke goes to, from its pid, its element token or its app name, which must all agree. Keys sent without a pid land in the frontmost app, which may be the user's terminal.
+    private func keystrokePid(_ call: (tool: String, arguments: [String: JSONValue])) throws -> pid_t {
         let arguments = call.arguments
+        let given = arguments["pid"]?.int.map(pid_t.init).flatMap { $0 > 0 ? $0 : nil }
         let owner = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
-        guard let pid = arguments["pid"]?.int.map(pid_t.init).flatMap({ $0 > 0 ? $0 : nil }) ?? owner else {
-            if arguments["app"]?.string != nil { return }
+        let name = arguments["app"]?.string, named = name.flatMap(Self.pid(named:))
+        guard let pid = given ?? owner ?? named else {
+            if let name { throw CuaRefusal(code: "app_not_running", message: "No input was sent: \(name) is not running. Launch it with launch_app and pass the pid it returns.") }
             throw CuaRefusal(code: "missing_target_pid", message: "No input was sent: \(call.tool) names no app, so it would go to whatever app is in front, which may be the user's terminal. Pass the app's pid (from list_apps or launch_app) on the call, or on run_steps for its steps.")
         }
         guard pid != getpid() else { throw CuaRefusal(code: "own_process", message: "No input was sent: pid \(pid) is Rick itself, not the app to drive. Use the target app's pid.") }
+        guard let app = running(pid) else { throw CuaRefusal(code: "target_gone", message: "No input was sent: pid \(pid) is not a running app. Read it again with list_apps or launch_app.") }
+        if let owner, owner != pid { throw CuaRefusal(code: "wrong_target", message: "No input was sent: element_token belongs to pid \(owner), not pid \(pid). Pass the pid the token came from.") }
+        if let name, ![app.bundleID, app.name].contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            throw CuaRefusal(code: "wrong_target", message: "No input was sent: pid \(pid) is \(app.name), not \(name). Pass the pid of the app you mean.")
+        }
+        if KnownApps.terminals.contains(app.bundleID.lowercased()) || app.bundleID == Bundle.main.bundleIdentifier {
+            throw CuaRefusal(code: "protected_target", message: "No input was sent: pid \(pid) is \(app.name), a terminal or Rick itself, where keys can run commands or land in the user's own session. Use the shell tool for commands; if the user really wants keys sent to \(app.name), ask them to do it themselves.")
+        }
+        return pid
+    }
+
+    /// `arguments` with the pid each keystroke call was pinned to written into it, so the driver never has to guess the target.
+    private static func pinning(_ tool: String, _ arguments: JSONValue, _ pins: [Int: pid_t]) -> JSONValue {
+        guard !pins.isEmpty, var fields = arguments.object else { return arguments }
+        func pinned(_ args: [String: JSONValue], _ pid: pid_t) -> JSONValue { .object(args.merging(["pid": .number(Double(pid))]) { $1 }) }
+        guard tool == "run_steps" else { return pinned(fields, pins.values.first ?? 0) }
+        var call = 0
+        fields["steps"] = .array((fields["steps"]?.array ?? []).map { raw in
+            guard let step = CuaToolNames.step(raw) else { return raw }
+            defer { call += 1 }
+            guard let pid = pins[call] else { return raw }
+            let checks = raw.object?.filter { ["wait_for", "expect", "timeout_ms"].contains($0.key) } ?? [:]
+            return .object(checks.merging(["tool": .string(step.name), "args": pinned(step.args, pid)]) { $1 })
+        })
+        return .object(fields)
     }
 
     private func refuseBlindPress(_ call: (tool: String, arguments: [String: JSONValue])) throws {
