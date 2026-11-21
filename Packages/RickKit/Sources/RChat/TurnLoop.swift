@@ -58,7 +58,7 @@ struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
     }
 }
 
-/// What one turn may spend. It is checked between rounds and between calls, never inside one, so a call that started always finishes.
+/// What one turn may spend. Rounds, tool calls and tokens are checked between rounds and between calls, so a call that started finishes. Working time also cancels a call still running when it runs out, except a nested loop, which keeps its own.
 public struct TurnBudget: Equatable, Codable, Sendable {
     /// Rounds bound a turn whose rounds make few calls, and tool calls bound a round that makes many. A tool gate counts against `toolCalls` too.
     public var rounds = 48
@@ -488,9 +488,9 @@ struct TurnLoop: Sendable {
             func settle() async throws {
                 let batch = queued
                 queued = []; queuedRuns = 0
-                let scopes = batch.map { _ in ToolTrace.CallScope() }
+                let scopes = batch.map { _ in ToolTrace.CallScope() }, wallClock = budget.wallClock
                 let outputs = try await withThrowingTaskGroup(of: (Int, (text: String, images: [ImageSource])).self) { group in
-                    for (position, item) in batch.enumerated() where item.notRun == nil { group.addTask { (position, try await ToolTrace.CallScope.$current.withValue(scopes[position]) { try await self.output(of: item.call, clock: clock) }) } }
+                    for (position, item) in batch.enumerated() where item.notRun == nil { group.addTask { (position, try await ToolTrace.CallScope.$current.withValue(scopes[position]) { try await self.output(of: item.call, clock: clock, until: wallClock) }) } }
                     return try await group.reduce(into: [Int: (text: String, images: [ImageSource])]()) { $0[$1.0] = $1.1 }
                 }
                 for (position, item) in batch.enumerated() {
@@ -956,7 +956,7 @@ struct TurnLoop: Sendable {
 
     /// Runs one call through the tool itself, which holds the gate, approval and failure ledger. A denial, a failure
     /// or arguments that do not decode become the output the model reads; only cancellation ends the turn.
-    private func output(of call: Transcript.ToolCall, clock: TurnClock) async throws -> (text: String, images: [ImageSource]) {
+    private func output(of call: Transcript.ToolCall, clock: TurnClock, until wallClock: Duration) async throws -> (text: String, images: [ImageSource]) {
         let everything = tools + loadedTools
         guard let tool = everything.first(where: { $0.name == call.toolName }) else {
             ToolTrace.CallScope.current?.fail()
@@ -965,11 +965,16 @@ struct TurnLoop: Sendable {
         let span = Perf.begin(.toolCall)
         defer { Perf.end(span, "tool=\(call.toolName)") }
         let grace = Self.nestedLoops.contains(call.toolName) ? .zero : budget.steerGrace
-        do { return try await TaskControl.$task.withValue(turn ?? TaskControl.task) { try await stallGuarded(clock, limit: budget.toolStall, onStall: ToolStall(limit: budget.toolStall), steer: steer, steerGrace: grace) { try await Self.invoke(tool, call.arguments, trust: trust) } } }
+        do { return try await TaskControl.$task.withValue(turn ?? TaskControl.task) { try await stallGuarded(clock, limit: budget.toolStall, onStall: ToolStall(limit: budget.toolStall), steer: steer, steerGrace: grace, deadline: Self.nestedLoops.contains(call.toolName) ? nil : wallClock) { try await Self.invoke(tool, call.arguments, trust: trust) } } }
         catch is CancellationError { throw CancellationError() }
         catch is StepInterrupt {
             ToolTrace.CallScope.current?.stall()
             return ("Interrupted: the user sent a new message while \(call.toolName) was running, so Rick stopped waiting for it. It may have partly or fully taken effect. Verify the current state before repeating it; do not repeat it blindly.", [])
+        }
+        catch is WallClockSpent {
+            ToolTrace.CallScope.current?.stall()
+            emit(.notice("The \(call.toolName) call was stopped: the turn used its working time."))
+            return ("Stopped: this turn used its working time, so Rick cancelled \(call.toolName) while it ran. It may have partly run. Check the current state before repeating it, and do not repeat it blindly.", [])
         }
         catch let stall as ToolStall {
             ToolTrace.CallScope.current?.stall()

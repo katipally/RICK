@@ -163,7 +163,7 @@ struct AutomationToolTests {
     @Test func aScriptTheAppNeverAnswersReturnsTheTypedUnresponsiveResult() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        let message = "effect: app_unresponsive\nhint: com.apple.Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use get_window_state to read its window, or tell the user."
+        let message = "effect: app_unresponsive\nhint: com.apple.Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet, or a macOS permission prompt (Automation) may be waiting for the user to answer it. Do not retry scripts against it; use get_window_state to read its window, or tell the user."
         for reply in [ProcessResult(status: 137, timedOut: true), ProcessResult(status: 1, output: "execution error: Notes got an error: AppleEvent timed out. (-1712)")] {
             h.process.reply { _ in reply }
             #expect(try await tool(h).call(arguments: .init(action: .script, app: "com.apple.Notes", script: "get name")) == message)

@@ -66,7 +66,7 @@ public struct AutomationTool: Tool, ReadOnlyCall {
     static let killGrace = Duration.seconds(2)
 
     static func unanswered(_ app: String, seconds: Int) -> String {
-        reply(.appUnresponsive, hint: "\(app) did not answer AppleEvents in \(seconds) s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use get_window_state to read its window, or tell the user.")
+        reply(.appUnresponsive, hint: "\(app) did not answer AppleEvents in \(seconds) s; it may be blocked by a dialog or sheet, or a macOS permission prompt (Automation) may be waiting for the user to answer it. Do not retry scripts against it; use get_window_state to read its window, or tell the user.")
     }
 
     static func reply(_ effect: Effect, _ body: String = "", hint: String? = nil) -> String {

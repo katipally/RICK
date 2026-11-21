@@ -42,11 +42,16 @@ public enum ComputerDriverDiagnostics {
         }
     }
 
+    /// The driver's own verdict is `overall`: `failed` when a core check failed, `degraded` when only a grant or the host identity did. A missing grant is reported on its own line, so only `failed` stops the report.
     static func report(health: JSONValue, permissions: JSONValue, identity: ComputerAppIdentity) -> String {
         func allowed(_ key: String) -> Bool { permissions["structuredContent"]?[key] == .bool(true) }
         let ax = allowed("accessibility"), capture = allowed("screen_recording")
-        guard health["structuredContent"]?["status"] == .string("pass") else {
-            return "Computer driver check failed: the embedded driver did not report healthy."
+        let failing = (health["structuredContent"]?["checks"]?.array ?? []).filter { $0["status"] == .string("fail") }
+        let reasons = failing.compactMap { check in check["message"]?.string.map { $0 + (check["hint"]?.string.map { " " + $0 } ?? "") } }
+        switch health["structuredContent"]?["overall"]?.string {
+        case "ok", "degraded": break
+        case "failed": return "Computer driver check failed: " + (reasons.isEmpty ? "the embedded driver reported failed." : reasons.joined(separator: " "))
+        default: return "Computer driver check failed: the embedded driver sent no health verdict."
         }
         guard (permissions["structuredContent"]?["source"]?["attribution"]?.string ?? "host") == "host" else {
             return "Computer driver check failed: the driver is judged by another app's grants, not Rick's, so the grants it reports are not Rick's. Quit Rick and open it from Finder or the Dock, not from a terminal or an IDE."
@@ -55,6 +60,9 @@ public enum ComputerDriverDiagnostics {
         if !ax || !capture {
             message += "\nGrant the missing access to this exact running copy of Rick; restart it after a Screen Recording change if macOS requests it."
         }
+        let grants: Set<String> = ["tcc_accessibility", "tcc_screen_recording", "ax_capability"]
+        let other = failing.filter { !grants.contains($0["name"]?.string ?? "") }.compactMap { $0["message"]?.string }
+        if !other.isEmpty { message += "\nDriver notes: " + other.joined(separator: " ") }
         return message
     }
 }

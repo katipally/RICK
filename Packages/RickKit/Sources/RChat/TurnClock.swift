@@ -102,11 +102,14 @@ struct ToolStall: Error {
     var limit: Duration
 }
 
-/// Runs `work` under `clock` and gives up with `onStall` once the clock has seen no progress for `limit`.
+/// The turn's working time ran out while a tool was still running.
+struct WallClockSpent: Error {}
+
+/// Runs `work` under `clock` and gives up with `onStall` once the clock has seen no progress for `limit`, or with `WallClockSpent` once the clock's working time reaches `deadline`.
 /// The caller is released even when `work` ignores cancellation. O(1) per check, one check per `limit / 10`, at most once a second.
 /// With `steer`, a message that waits for `steerGrace` of working time (not counting a wait on a person) ends `work` with `StepInterrupt`.
 /// The child is then given up to 2 seconds to unwind, so two model requests never overlap.
-func stallGuarded<T: Sendable>(_ clock: TurnClock, limit: Duration, onStall: Error, steer: SteerQueue? = nil, steerGrace: Duration = .zero, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+func stallGuarded<T: Sendable>(_ clock: TurnClock, limit: Duration, onStall: Error, steer: SteerQueue? = nil, steerGrace: Duration = .zero, deadline: Duration? = nil, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
     let race = StallRace<T>()
     let owner = ObjectIdentifier(race)
     clock.touch()
@@ -115,8 +118,9 @@ func stallGuarded<T: Sendable>(_ clock: TurnClock, limit: Duration, onStall: Err
     let watchdog = Task {
         while !Task.isCancelled {
             try? await Task.sleep(for: tick)
-            guard clock.idle >= limit else { continue }
-            race.resolve(.failure(onStall))
+            let spent = deadline.map { clock.elapsed >= $0 } ?? false
+            guard spent || clock.idle >= limit else { continue }
+            race.resolve(.failure(spent ? WallClockSpent() : onStall))
             task.cancel()
             return
         }

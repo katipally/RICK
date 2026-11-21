@@ -142,7 +142,7 @@ final class AppEngine {
             DoctorCheck("accessibility", permissions.accessibility ? .ok : .warn, permissions.accessibility ? "granted to Rick" : "not granted: computer control is off"),
             DoctorCheck("screen", permissions.screenRecording ? .ok : .warn, permissions.screenRecording ? "granted to Rick" : "not granted: screen reading is off"),
             DoctorCheck("signing", identity.adHoc == false ? .ok : .warn, "\(identity.signingSummary) Running copy: \(identity.path)"),
-            DoctorCheck("driver probe", driverProbe.contains("failed") ? .warn : .ok, driverProbe.replacingOccurrences(of: "\n", with: " ")),
+            DoctorCheck("driver probe", driverProbe.hasPrefix("Computer driver check failed") ? .warn : .ok, driverProbe.replacingOccurrences(of: "\n", with: " ")),
             DoctorCheck("capabilities", blocked.isEmpty ? .ok : .warn, blocked.isEmpty ? "nothing is known to be blocked" : blocked.map { "\($0.name): \($0.status.reason ?? "unavailable")" }.joined(separator: "; ")),
             DoctorCheck("login", .ok, await LoginItem.perform(.status))
         ] + probes

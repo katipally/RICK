@@ -2194,6 +2194,15 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(shape(outcome.added).contains("O:c2=Not run: this turn used its working time."))
     }
 
+    @Test func theWallClockCancelsAToolStillRunningAndTheTurnEndsOnIt() async throws {
+        let tool = ProbeTool { _ in try await Task.sleep(for: .seconds(30)); return "late" }
+        let model = ToolScriptModel(rounds: [[call("c1", "hang")], [.say("Unreachable.")]])
+        let started = ContinuousClock.now
+        let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .milliseconds(300))))
+        #expect(ContinuousClock.now - started < .seconds(10) && outcome.limit == .wallClock)
+        #expect(shape(outcome.added).contains { $0.hasPrefix("O:c1=Stopped: this turn used its working time") })
+    }
+
     @Test func aMessageSentDuringAToolLandsAfterTheToolAndBeforeTheNextRound() async throws {
         let steer = SteerQueue()
         let tool = ProbeTool { _ in steer.push("also check beta"); return "RESULT" }

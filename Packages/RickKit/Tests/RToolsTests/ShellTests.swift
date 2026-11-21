@@ -166,7 +166,7 @@ struct ShellToolTests {
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(status: 137, timedOut: true) }
         let result = try await osascriptTool(h, granted: true).call(arguments: .init(command: "osascript -e 'tell application \"Notes\" to get name'"))
-        #expect(result == "effect: app_unresponsive\nhint: Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use get_window_state to read its window, or tell the user.")
+        #expect(result == "effect: app_unresponsive\nhint: Notes did not answer AppleEvents in 10 s; it may be blocked by a dialog or sheet, or a macOS permission prompt (Automation) may be waiting for the user to answer it. Do not retry scripts against it; use get_window_state to read its window, or tell the user.")
     }
 
     @Test func savingClosingOrMakingADocumentThroughShellIsRefusedWithTheSaveSheetRoute() async throws {

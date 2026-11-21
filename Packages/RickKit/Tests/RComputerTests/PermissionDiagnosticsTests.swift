@@ -7,7 +7,7 @@ import os
 
 @Test func driverDiagnosticsReportRicksOwnGrantsAndIdentity() {
     let identity = ComputerAppIdentity(path: "/fixture/current/Rick.app", bundleID: "com.rick.app", adHoc: true, codeHash: "abc", teamID: "")
-    let healthy = JSONValue.object(["structuredContent": .object(["status": .string("pass")])])
+    let healthy = JSONValue.object(["structuredContent": .object(["overall": .string("ok"), "checks": .array([])])])
     func grants(_ ax: Bool, _ capture: Bool) -> JSONValue {
         .object(["structuredContent": .object(["accessibility": .bool(ax), "screen_recording": .bool(capture)])])
     }
@@ -20,7 +20,16 @@ import os
     let report = ComputerDriverDiagnostics.report(health: healthy, permissions: grants(true, true), identity: stable)
     #expect(report.contains("Certificate signed (team fixture-team)") && !report.contains("Grant the missing access"))
     let unhealthy = ComputerDriverDiagnostics.report(health: .object([:]), permissions: grants(true, true), identity: stable)
-    #expect(unhealthy.contains("failed"))
+    #expect(unhealthy.hasPrefix("Computer driver check failed"))
+    func health(_ overall: String, _ checks: [(String, String)]) -> JSONValue {
+        .object(["structuredContent": .object(["overall": .string(overall), "checks": .array(checks.map { .object(["name": .string($0.0), "status": .string("fail"), "message": .string($0.1), "hint": .string("Fix it.")]) })])])
+    }
+    let degraded = ComputerDriverDiagnostics.report(health: health("degraded", [("tcc_accessibility", "Accessibility is not granted."), ("bundle_identity", "Host bundle differs.")]), permissions: grants(false, true), identity: stable)
+    #expect(degraded.hasPrefix("Computer driver runs inside Rick") && degraded.contains("Accessibility: not allowed") && degraded.contains("Driver notes: Host bundle differs.") && !degraded.contains("Driver notes: Accessibility"))
+    let failed = ComputerDriverDiagnostics.report(health: health("failed", [("session_active", "No session.")]), permissions: grants(true, true), identity: stable)
+    #expect(failed == "Computer driver check failed: No session. Fix it.")
+    let elsewhere = JSONValue.object(["structuredContent": .object(["accessibility": .bool(true), "screen_recording": .bool(true), "source": .object(["attribution": .string("caller")])])])
+    #expect(ComputerDriverDiagnostics.report(health: healthy, permissions: elsewhere, identity: stable).contains("another app's grants"))
 }
 
 @Test func staleAccessibilityGrantIsReportedAsOff() {
