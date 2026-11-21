@@ -503,7 +503,7 @@ unsafe fn scope_top_level(
     })
 }
 
-unsafe fn top_level_candidate(child: AXUIElementRef) -> TopLevelCandidate {
+pub(super) unsafe fn top_level_candidate(child: AXUIElementRef) -> TopLevelCandidate {
     set_messaging_timeout(child);
     let [role, subrole, identifier] =
         copy_string_attrs(child, ["AXRole", "AXSubrole", "AXIdentifier"]);

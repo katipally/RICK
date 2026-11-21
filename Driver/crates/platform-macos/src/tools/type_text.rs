@@ -431,6 +431,22 @@ impl Tool for TypeTextTool {
             Err(error) => Err(error),
         };
 
+        // A file panel's field lives in another process and its AX value lags the
+        // keystrokes, so a count read back from it proves nothing either way.
+        let result = match result {
+            Ok(Ok(mut outcome))
+                if outcome.delivered_chars.is_some_and(|n| n < char_count)
+                    && window_id.is_some_and(|wid| {
+                        super::window_takes_only_foreground_input(pid.into(), wid.into())
+                    }) =>
+            {
+                outcome.delivered_chars = None;
+                outcome.verified = false;
+                Ok(Ok(outcome))
+            }
+            other => other,
+        };
+
         match result {
             Ok(Ok(outcome)) if outcome.delivered_chars.is_some_and(|n| n < char_count) => {
                 let delivered_chars = outcome.delivered_chars.unwrap_or_default();

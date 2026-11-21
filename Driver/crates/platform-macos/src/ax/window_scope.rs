@@ -84,16 +84,19 @@ impl TopLevelCandidate {
         self
     }
 
-    fn is_dialog_like(&self) -> bool {
+    pub(crate) fn is_dialog_like(&self) -> bool {
         self.role == "AXSheet"
             || self
                 .subrole
                 .as_deref()
                 .is_some_and(|s| matches!(s, "AXDialog" | "AXSystemDialog" | "AXSheet"))
-            || self
-                .identifier
-                .as_deref()
-                .is_some_and(|id| matches!(id, "open-panel" | "save-panel"))
+            || self.is_file_panel()
+    }
+
+    pub(crate) fn is_file_panel(&self) -> bool {
+        self.identifier
+            .as_deref()
+            .is_some_and(|id| matches!(id, "open-panel" | "save-panel"))
     }
 }
 

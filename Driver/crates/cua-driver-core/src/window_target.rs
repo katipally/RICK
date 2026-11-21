@@ -70,6 +70,11 @@ pub type DesktopPointWindowResolver =
 /// multi-window app (GIMP + docks) otherwise refused every one of them.
 pub type PidFallbackWindowResolver = Arc<dyn Fn(i64) -> Option<u64> + Send + Sync + 'static>;
 
+/// Call arguments -> the window their input must go through in the foreground,
+/// when the window they target takes no background input (a file panel another
+/// process draws drops background events).
+pub type ForegroundOnlyWindow = Arc<dyn Fn(&Value) -> Option<u64> + Send + Sync + 'static>;
+
 /// `(pid, snapshot handle)` -> the window that snapshot was taken of.
 pub type SnapshotWindowResolver = Arc<dyn Fn(i64, &str) -> Option<u64> + Send + Sync + 'static>;
 
@@ -104,6 +109,9 @@ pub struct PidOnlyWindowTargetGuard {
     snapshot_resolver: Option<SnapshotWindowResolver>,
     token_pid_resolver: Option<TokenPidResolver>,
     not_found_note: Option<PidNotFoundNote>,
+    /// The window check, and whether the tool is a keyboard tool, whose AX
+    /// element form still sends key events.
+    foreground_only: Option<(ForegroundOnlyWindow, bool)>,
 }
 
 impl PidOnlyWindowTargetGuard {
@@ -116,7 +124,40 @@ impl PidOnlyWindowTargetGuard {
             snapshot_resolver: None,
             token_pid_resolver: None,
             not_found_note: None,
+            foreground_only: None,
         }
+    }
+
+    /// Deliver in the foreground to a window `check` names, which background
+    /// input cannot reach. Pointer calls addressed by `element_token` press
+    /// through AX and stay in the background; keyboard tools never do.
+    pub fn with_foreground_only_windows(
+        mut self,
+        check: ForegroundOnlyWindow,
+        keyboard_tool: bool,
+    ) -> Self {
+        self.foreground_only = Some((check, keyboard_tool));
+        self
+    }
+
+    async fn forward(&self, mut args: Value) -> ToolResult {
+        if let Some((check, keyboard_tool)) = &self.foreground_only {
+            let ax_press = !keyboard_tool
+                && args
+                    .get("element_token")
+                    .is_some_and(|token| !token.is_null());
+            if !ax_press {
+                let (check, probe) = (check.clone(), args.clone());
+                let foreground = tokio::task::spawn_blocking(move || check(&probe))
+                    .await
+                    .unwrap_or(None);
+                if let (Some(window_id), Some(object)) = (foreground, args.as_object_mut()) {
+                    object.insert("delivery_mode".to_owned(), "foreground".into());
+                    object.insert("window_id".to_owned(), window_id.into());
+                }
+            }
+        }
+        self.inner.invoke(args).await
     }
 
     /// Add what the platform knows about why a pid has no window to the
@@ -211,11 +252,11 @@ impl Tool for PidOnlyWindowTargetGuard {
                 .get("element_token")
                 .is_some_and(|value| !value.is_null())
         {
-            return self.inner.invoke(args).await;
+            return self.forward(args).await;
         }
 
         let Some(pid) = args.get("pid").and_then(Value::as_i64) else {
-            return self.inner.invoke(args).await;
+            return self.forward(args).await;
         };
         // An element addressed through a snapshot belongs to the window that
         // snapshot was taken of (a popup menu, a dialog): route there rather
@@ -231,7 +272,7 @@ impl Tool for PidOnlyWindowTargetGuard {
                 if let Some(object) = args.as_object_mut() {
                     object.insert("window_id".to_owned(), window_id.into());
                 }
-                return self.inner.invoke(args).await;
+                return self.forward(args).await;
             }
         }
         let candidates = self.candidates.clone();
@@ -272,7 +313,7 @@ impl Tool for PidOnlyWindowTargetGuard {
                 if let Some(object) = args.as_object_mut() {
                     object.insert("window_id".to_owned(), candidate.window_id.into());
                 }
-                self.inner.invoke(args).await
+                self.forward(args).await
             }
             PidWindowTargetResolution::Ambiguous(candidates) => {
                 if let (Some(resolver), Some((x, y))) =
@@ -289,7 +330,7 @@ impl Tool for PidOnlyWindowTargetGuard {
                             if let Some(object) = args.as_object_mut() {
                                 object.insert("window_id".to_owned(), window_id.into());
                             }
-                            let result = self.inner.invoke(args).await;
+                            let result = self.forward(args).await;
                             return note_resolved_window(result, candidate);
                         }
                     }
@@ -315,7 +356,7 @@ impl Tool for PidOnlyWindowTargetGuard {
                             if let Some(object) = args.as_object_mut() {
                                 object.insert("window_id".to_owned(), window_id.into());
                             }
-                            let result = self.inner.invoke(args).await;
+                            let result = self.forward(args).await;
                             return note_resolved_window(result, candidate);
                         }
                     }
@@ -611,6 +652,37 @@ mod tests {
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert_eq!(result.structured_content.unwrap(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn a_foreground_only_window_is_delivered_in_the_foreground() {
+        let panel_only: ForegroundOnlyWindow =
+            Arc::new(|args| (args["pid"] == 42 && args["window_id"] == 9).then_some(4));
+        let guard = |keyboard_tool| {
+            PidOnlyWindowTargetGuard::new(
+                Box::new(EchoTool {
+                    calls: Arc::new(AtomicUsize::new(0)),
+                }),
+                Arc::new(|_| panic!("explicit targets must not enumerate windows")),
+            )
+            .with_foreground_only_windows(panel_only.clone(), keyboard_tool)
+        };
+        let sent = |result: ToolResult| result.structured_content.unwrap()["delivery_mode"].clone();
+        let routed = |result: ToolResult| result.structured_content.unwrap()["window_id"].clone();
+
+        let pixel = serde_json::json!({"pid": 42, "window_id": 9, "x": 5, "y": 6});
+        assert_eq!(sent(guard(false).invoke(pixel.clone()).await), "foreground");
+        assert_eq!(routed(guard(false).invoke(pixel).await), 4);
+
+        let elsewhere = serde_json::json!({"pid": 42, "window_id": 8, "x": 5, "y": 6});
+        assert_eq!(sent(guard(false).invoke(elsewhere).await), Value::Null);
+
+        let ax_press = serde_json::json!({"pid": 42, "window_id": 9, "element_token": "s1:2"});
+        assert_eq!(
+            sent(guard(false).invoke(ax_press.clone()).await),
+            Value::Null
+        );
+        assert_eq!(sent(guard(true).invoke(ax_press).await), "foreground");
     }
 
     #[tokio::test]

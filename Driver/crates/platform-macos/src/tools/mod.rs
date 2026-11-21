@@ -233,10 +233,70 @@ mod pid_window_target_tests {
 
 /// The window a pid-only keyboard action means when several visible windows
 /// remain: the app's key window (`AXFocusedWindow`), which is where AppKit
-/// sends process-scoped key events anyway. `None` leaves the call refused.
+/// sends process-scoped key events anyway. A sheet is its own key window, not
+/// the window it hangs off. `None` leaves the call refused.
 fn pid_focused_window(pid: i64) -> Option<u64> {
     let pid = i32::try_from(pid).ok()?;
-    crate::ax::bindings::focused_window_id_of_pid(pid).map(|window| u64::from(window.root))
+    let window = crate::ax::bindings::focused_window_id_of_pid(pid)?;
+    let own_is_visible = crate::windows::describe_window(window.own)
+        .is_some_and(|own| own.pid == pid && own.is_on_screen);
+    Some(u64::from(if own_is_visible {
+        window.own
+    } else {
+        window.root
+    }))
+}
+
+/// The window foreground input to `window_id` of `pid` goes through when it is,
+/// or is modal under, a file panel whose UI another process draws; `None` when
+/// background delivery reaches it.
+fn foreground_window(pid: i64, window_id: u64) -> Option<u64> {
+    let (Ok(pid), Ok(window_id)) = (i32::try_from(pid), u32::try_from(window_id)) else {
+        return None;
+    };
+    crate::ax::dialogs::foreground_root(&crate::ax::dialogs::dialogs_of_pid(pid), window_id)
+        .map(u64::from)
+}
+
+fn window_takes_only_foreground_input(pid: i64, window_id: u64) -> bool {
+    foreground_window(pid, window_id).is_some()
+}
+
+/// [`foreground_window`] for a call's target: its `pid` and `window_id`, either
+/// of which an `element_token` can supply. A pointer call stays on its own
+/// window, whose pixels it addresses; a keyboard call goes through the root.
+fn call_foreground_window(
+    snapshots: &Snapshots,
+    args: &serde_json::Value,
+    keyboard_tool: bool,
+) -> Option<u64> {
+    let token = snapshots.window_for_token(args);
+    let pid = args
+        .get("pid")
+        .and_then(serde_json::Value::as_i64)
+        .or(token.map(|(pid, _)| i64::from(pid)))?;
+    let window = args
+        .get("window_id")
+        .and_then(serde_json::Value::as_u64)
+        .or(token.map(|(_, window)| window))?;
+    foreground_window(pid, window).map(|root| if keyboard_tool { root } else { window })
+}
+
+/// [`pid_window_guarded`] for pointer tools: a pixel action on a file panel
+/// goes in the foreground, since a background click never reaches it.
+fn pid_pointer_guarded<T: Tool + 'static>(
+    tool: T,
+    candidates: &WindowTargetCandidates,
+    state: &ToolState,
+) -> Box<dyn Tool> {
+    let snapshots = state.snapshots.clone();
+    Box::new(
+        PidOnlyWindowTargetGuard::new(Box::new(tool), candidates.clone())
+            .with_foreground_only_windows(
+                Arc::new(move |args| call_foreground_window(&snapshots, args, false)),
+                false,
+            ),
+    )
 }
 
 fn pid_window_guarded<T: Tool + 'static>(
@@ -255,10 +315,16 @@ fn pid_window_guarded<T: Tool + 'static>(
 fn pid_keyboard_guarded<T: Tool + 'static>(
     tool: T,
     candidates: &WindowTargetCandidates,
+    state: &ToolState,
 ) -> Box<dyn Tool> {
+    let snapshots = state.snapshots.clone();
     Box::new(
         PidOnlyWindowTargetGuard::new(Box::new(tool), candidates.clone())
-            .with_fallback_resolver(Arc::new(pid_focused_window)),
+            .with_fallback_resolver(Arc::new(pid_focused_window))
+            .with_foreground_only_windows(
+                Arc::new(move |args| call_foreground_window(&snapshots, args, true)),
+                true,
+            ),
     )
 }
 
@@ -1360,17 +1426,20 @@ pub fn register_all(
     ));
     registry.register(Box::new(set_window_frame::SetWindowFrameTool));
     registry.register(Box::new(invoke_menu::InvokeMenuTool));
-    registry.register(pid_window_guarded(
+    registry.register(pid_pointer_guarded(
         click::ClickTool::new(state.clone()),
         &pid_window_candidates,
+        &state,
     ));
-    registry.register(pid_window_guarded(
+    registry.register(pid_pointer_guarded(
         double_click::DoubleClickTool::new(state.clone()),
         &pid_window_candidates,
+        &state,
     ));
-    registry.register(pid_window_guarded(
+    registry.register(pid_pointer_guarded(
         right_click::RightClickTool::new(state.clone()),
         &pid_window_candidates,
+        &state,
     ));
     registry.register(pid_window_guarded(
         drag::DragTool::new(state.clone()),
@@ -1379,22 +1448,26 @@ pub fn register_all(
     registry.register(pid_keyboard_guarded(
         type_text::TypeTextTool::new(state.clone()),
         &pid_window_candidates,
+        &state,
     ));
     registry.register(pid_keyboard_guarded(
         press_key::PressKeyTool::new(state.clone()),
         &pid_window_candidates,
+        &state,
     ));
     registry.register(pid_keyboard_guarded(
         hotkey::HotkeyTool::new(state.clone()),
         &pid_window_candidates,
+        &state,
     ));
     registry.register(pid_window_guarded(
         set_value::SetValueTool::new(state.clone()),
         &pid_window_candidates,
     ));
-    registry.register(pid_window_guarded(
+    registry.register(pid_pointer_guarded(
         scroll::ScrollTool::new(state.clone()),
         &pid_window_candidates,
+        &state,
     ));
     cua_driver_core::clipboard::register_clipboard_tools(
         registry,

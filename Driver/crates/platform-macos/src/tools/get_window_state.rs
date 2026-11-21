@@ -38,6 +38,8 @@ fn def() -> &'static ToolDef {
             \n\
             A new snapshot of the same (pid, window_id) replaces this session's previous one and stales its tokens (`invalidated_snapshot_ids`); another session's read leaves them valid. `include_screenshot:false` returns the tree only and keeps the last screenshot's pixel frame while the window keeps its size; `include_accessibility_tree:false` returns only the screenshot and keeps the current snapshot's rows and tokens valid (use it, not `max_elements:1`, when you just need to look); adding `display_only:true` (live previews) also leaves the pixel frame alone. The tree can lie on some surfaces (Electron, Catalyst, virtualized rows with `h:1` frames): cross-check the screenshot, and use pixel x,y at action time only for elements missing from the tree.\n\
             \n\
+            A sheet, dialog or Open/Save panel over the window is its own window and not in this screenshot: when one is up, the text opens with `Dialog open:` and structuredContent has `dialogs` (window_id, pid, title, parent_window_id, file_panel). Read and act on that window_id; keys and pixel clicks to a file panel go in the foreground by themselves.\n\
+            \n\
             Refusals: `window_id_not_found`; `window_owner_pid_mismatch` names the real `owner_pid` (sandboxed Open/Save panels belong to a panel service). `degraded_reason` `ax_window_unresolved` or `ax_app_launching` (the latter with `truncation_reason: app_lookup_timeout`) means an empty tree: re-snapshot, or act with `delivery_mode:\"foreground\"`. `degraded_reason` `screen_locked` means the screen saver, display sleep or a lock hid every window from accessibility: wake and unlock the Mac, then re-snapshot; foreground input would reach the lock screen. `px_frame_mismatch` / `px_capture_unavailable` omit the unprovable screenshot; the AX payload stays valid.".into(),
         input_schema: cua_driver_core::window_state_view::extend_input_schema(serde_json::json!({
             "type": "object",
@@ -360,6 +362,10 @@ impl Tool for GetWindowStateTool {
         let prefetched_capture = prefetch_capture(should_capture, want_tree, move || {
             crate::capture::screenshot_window_image(window_id)
         });
+        // A sheet or file panel is not in this window's screenshot, and a
+        // truncated tree can stop before it: name it from its own read.
+        let dialogs_read = (!observation_only)
+            .then(|| tokio::task::spawn_blocking(move || crate::ax::dialogs::dialogs_of_pid(pid)));
         let (tree_result, prepared_snapshot) = if want_tree {
             let q = query.clone();
             // `timeout_ms` bounds the walk itself: it returns the partial tree
@@ -951,6 +957,21 @@ impl Tool for GetWindowStateTool {
                 &mut structured,
             );
         }
+        let dialogs: Vec<_> = match dialogs_read {
+            Some(read) => read.await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+        .into_iter()
+        .filter(|dialog| dialog.window_id != window_id)
+        .collect();
+        if let Some(note) = crate::ax::dialogs::dialogs_note(pid, &dialogs) {
+            let first_text = content
+                .iter()
+                .position(|part| matches!(part, Content::Text { .. }))
+                .unwrap_or(content.len());
+            content.insert(first_text, Content::text(note));
+            structured["dialogs"] = crate::ax::dialogs::dialogs_json(pid, &dialogs);
+        }
         ToolResult {
             content,
             is_error: None,
@@ -1042,28 +1063,59 @@ fn window_scope_refusal(
         WindowScope::OwnerPidMismatch {
             owner_pid,
             owner_app_name,
-        } => Some(
-            ToolResult::error(format!(
-                "window_id {window_id} is owned by pid {owner_pid} (\"{owner_app_name}\"), \
-                 not pid {pid}. macOS hosts a sandboxed app's Open/Save panel \
-                 out-of-process, so the panel's CGWindowID belongs to the panel service \
-                 rather than the app that opened it. Refusing to return pid {pid}'s \
-                 accessibility tree for it. Re-call get_window_state with pid={owner_pid} \
-                 and the same window_id."
-            ))
-            .with_structured(serde_json::json!({
-                "code": "window_owner_pid_mismatch",
-                "pid": pid,
-                "window_id": window_id,
-                "owner_pid": owner_pid,
-                "owner_app_name": owner_app_name,
-                "suggestion": format!(
-                    "window_id {window_id} is owned by pid {owner_pid}, not pid {pid} \
-                     (macOS hosts sandboxed Open/Save panels out-of-process). Re-call \
-                     get_window_state with pid={owner_pid} and the same window_id."
-                )
-            })),
-        ),
+        } => {
+            // The panel's content window belongs to the service, but the app
+            // keeps the dialog window that frames it: that is the one to read
+            // and act on, under the app's own pid.
+            let hosted = crate::ax::dialogs::dialogs_of_pid(pid)
+                .into_iter()
+                .find(|dialog| dialog.remote_pid == Some(*owner_pid));
+            if let Some(dialog) = hosted {
+                return Some(
+                    ToolResult::error(format!(
+                        "window_id {window_id} is the content of pid {pid}'s dialog window_id \
+                         {} (\"{}\"), drawn by pid {owner_pid} (\"{owner_app_name}\"). \
+                         Re-call get_window_state with pid={pid} and window_id={}: it reads \
+                         the panel, and keys and clicks to it go through pid {pid}.",
+                        dialog.window_id, dialog.title, dialog.window_id
+                    ))
+                    .with_structured(serde_json::json!({
+                        "code": "window_owner_pid_mismatch",
+                        "pid": pid,
+                        "window_id": window_id,
+                        "owner_pid": owner_pid,
+                        "owner_app_name": owner_app_name,
+                        "dialog_window_id": dialog.window_id,
+                        "suggestion": format!(
+                            "Re-call get_window_state with pid={pid} and window_id={}.",
+                            dialog.window_id
+                        )
+                    })),
+                );
+            }
+            Some(
+                ToolResult::error(format!(
+                    "window_id {window_id} is owned by pid {owner_pid} (\"{owner_app_name}\"), \
+                     not pid {pid}. macOS hosts a sandboxed app's Open/Save panel \
+                     out-of-process, so the panel's CGWindowID belongs to the panel service \
+                     rather than the app that opened it. Refusing to return pid {pid}'s \
+                     accessibility tree for it. Re-call get_window_state with pid={owner_pid} \
+                     and the same window_id."
+                ))
+                .with_structured(serde_json::json!({
+                    "code": "window_owner_pid_mismatch",
+                    "pid": pid,
+                    "window_id": window_id,
+                    "owner_pid": owner_pid,
+                    "owner_app_name": owner_app_name,
+                    "suggestion": format!(
+                        "window_id {window_id} is owned by pid {owner_pid}, not pid {pid} \
+                         (macOS hosts sandboxed Open/Save panels out-of-process). Re-call \
+                         get_window_state with pid={owner_pid} and the same window_id."
+                    )
+                })),
+            )
+        }
     }
 }
 
