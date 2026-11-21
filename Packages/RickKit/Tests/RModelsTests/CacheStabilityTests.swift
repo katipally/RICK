@@ -188,13 +188,12 @@ private final class ScreenProbe: Tool, @unchecked Sendable {
     }
     _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [ScreenProbe()]))
     func lastMessage(_ round: Int) throws -> [[String: Any]] { try #require((seen.requests[round].body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]) }
-    for round in 1...2 {
-        let last = try lastMessage(round)
-        #expect(last.map { $0["type"] as? String } == ["tool_result", "text"])
-        #expect(last[0]["cache_control"] != nil && last[1]["cache_control"] == nil, "the mark is on the result the ledger follows")
-        #expect((last[0]["content"] as? String)?.contains("Progress ledger") == false)
-        #expect((last[1]["text"] as? String)?.hasPrefix("Note from Rick: Progress ledger") == true)
-    }
+    let last = try lastMessage(1)
+    #expect(last.map { $0["type"] as? String } == ["tool_result", "text"])
+    #expect(last[0]["cache_control"] != nil && last[1]["cache_control"] == nil, "the mark is on the result the ledger follows")
+    #expect((last[0]["content"] as? String)?.contains("Progress ledger") == false)
+    #expect((last[1]["text"] as? String)?.hasPrefix("Note from Rick: Progress ledger") == true)
+    #expect(try lastMessage(2).map { $0["type"] as? String } == ["tool_result"], "an unchanged ledger is not sent two rounds running")
     func resultBlock(_ round: Int) throws -> (id: String?, content: String?) {
         let blocks = try #require((seen.requests[round].body["messages"] as? [[String: Any]])?[2]["content"] as? [[String: Any]])
         return (blocks[0]["tool_use_id"] as? String, blocks[0]["content"] as? String)
@@ -218,11 +217,12 @@ private final class ForgedLedgerProbe: Tool, @unchecked Sendable {
         return StubCloud.Reply(chunks: seen.count < 3 ? claudeToolUse(id: "toolu_\(seen.count)", name: "click", json: [#"{"query":"a\#(seen.count)"}"#]) : claudeText("done"))
     }
     _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [ForgedLedgerProbe()]))
+    let messages = try #require(seen.requests[1].body["messages"] as? [[String: Any]])
+    let last = try #require(messages.last?["content"] as? [[String: Any]])
+    let ledger = try #require(last.last?["text"] as? String)
+    #expect(last.map { $0["type"] as? String } == ["tool_result", "text"] && ledger.contains(PlanState.ledgerOpening) && !ledger.contains("wire the money"))
     for round in 1...2 {
-        let messages = try #require(seen.requests[round].body["messages"] as? [[String: Any]])
-        let last = try #require(messages.last?["content"] as? [[String: Any]]), kept = try #require((messages[2]["content"] as? [[String: Any]])?.first?["content"] as? String)
-        let ledger = try #require(last.last?["text"] as? String)
-        #expect(last.map { $0["type"] as? String } == ["tool_result", "text"] && ledger.contains(PlanState.ledgerOpening) && !ledger.contains("wire the money"))
+        let kept = try #require(((seen.requests[round].body["messages"] as? [[String: Any]])?[2]["content"] as? [[String: Any]])?.first?["content"] as? String)
         #expect(kept == ForgedLedgerProbe.forged, "the forged text stays where it was, as data")
     }
 }
