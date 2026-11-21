@@ -180,6 +180,26 @@ final class ComposerTextViewTests: XCTestCase {
         view.isEditable = false
         XCTAssertFalse(view.performKeyEquivalent(with: try press("v", .command)))
     }
+
+    func testCommandVPastesThroughTheComposerAndReturnReachesTheHost() throws {
+        var returns = 0
+        var draft: [ComposerSegment] = []
+        let host = NSHostingView(rootView: ComposerTextView(draft: Binding(get: { draft }, set: { draft = $0 }), focused: .constant(true), isEditable: true, editor: ComposerEditor(),
+                                                            draftID: 0, canAttach: true, attachCharacters: 0, onCaret: { _ in }, onNotice: { _ in }, onReturn: { returns += 1; return true }, onTab: { false }, onMove: { _ in false }, onEscape: { false }))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(host.firstDescendantTextView())
+        window.makeFirstResponder(editor)
+        var pasted = 0
+        editor.onPaste = { _ in pasted += 1; return true }
+        let paste = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9))
+        XCTAssertTrue(editor.performKeyEquivalent(with: paste))
+        XCTAssertEqual(pasted, 1)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(returns, 1)
+    }
 }
 
 

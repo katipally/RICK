@@ -125,6 +125,15 @@ final class SpotlightIntentsTests: XCTestCase {
         XCTAssertEqual(RoutineEntity(secret).prompt, "")
     }
 
+    func testALinkOpensWhateverTheCaseOfItsSchemeAndHost() {
+        for text in ["rick://open", "RICK://OPEN", "rick://open/", "rick://open?from=shortcut"] {
+            XCTAssertEqual(DeepLink(url: URL(string: text)!), .open, text)
+        }
+        XCTAssertEqual(DeepLink(url: URL(string: "Rick://Chat/AbC")!), .chat("AbC"), "the id keeps its case")
+        XCTAssertNil(DeepLink(url: URL(string: "rick:open")!))
+        XCTAssertNil(DeepLink(url: URL(string: "https://open")!))
+    }
+
     func testAnAppCommandLinkRoundTrips() {
         let link = DeepLink.app(bundleID: "com.example.app", command: "do-it")
         XCTAssertEqual(link.url.absoluteString, "rick://app/com.example.app/do-it")

@@ -17,7 +17,7 @@ enum DeepLink: Equatable {
     private static let segment = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
 
     init?(url: URL) {
-        guard url.scheme == Self.scheme, let host = url.host() else { return nil }
+        guard url.scheme?.lowercased() == Self.scheme, let host = url.host()?.lowercased() else { return nil }
         let path = url.pathComponents.dropFirst()
         let id = path.first
         switch host {
