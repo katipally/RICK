@@ -18,7 +18,7 @@ struct TypedKey: Equatable, Sendable {
     /// Return and Tab are real keys, Return with its character as press_key sends it; a character with a stroke is typed on it; anything else is a payload on key code 0.
     /// `keymap` nil means every printable character is a payload.
     static func resolve(_ character: Character, keymap: KeyboardKeymap?) -> TypedKey {
-        if let code = ComputerKeys.controlKey(for: character) { return TypedKey(character: character, code: code, text: NativeComputerInput.enterCharacters[code]) }
+        if let code = ComputerKeys.controlKey(for: character) { return TypedKey(character: character, code: code, text: ComputerKeys.enterCharacters[code]) }
         if let stroke = keymap?.stroke(for: character) {
             return TypedKey(character: character, code: stroke.code, shift: stroke.shift, option: stroke.option)
         }
@@ -173,69 +173,5 @@ enum HumanTyping {
         guard let row = rows.first(where: { $0.contains(code) }), let at = row.firstIndex(of: code) else { return nil }
         let sides = [at - 1, at + 1].filter { row.indices.contains($0) }
         return sides.isEmpty ? nil : row[sides[Int(rng.next() % UInt64(sides.count))]]
-    }
-}
-
-/// Plans a fast typing run for an app that drops nothing at speed: letters and spaces go out as Unicode payloads of several characters per key event, and every other
-/// character, such as a digit, a sign or a point, goes alone on its own key with Shift or Option pressed as real keys. Pure: no clock, no events.
-enum BurstTyping {
-    /// Seconds between one key event and the next. Unmeasured: chosen inside the 8 to 12 ms Chromium needs between a key's down and up.
-    static let gap = 0.010
-    /// Most characters one event carries. Unmeasured.
-    static let chunk = 4
-
-    /// Seconds one character takes at worst, a key on its own, for budgets.
-    static let perCharacter = 2 * gap
-
-    /// Letters and spaces are payloads, and anything else follows the layout like `TypedKey.resolve`.
-    static func resolve(_ character: Character, keymap: KeyboardKeymap?) -> TypedKey {
-        TypedKey.resolve(character, keymap: character.isLetter || character == " " ? nil : keymap)
-    }
-
-    /// Each character as `resolve` has it, except the space that ends a line's marker (`# `, `- `, `[] `, `1. `): it is a key of its own, because a block editor turns the marker into
-    /// a block on that keystroke, which a payload joined to the next letters never is. O(text).
-    static func resolve(_ text: String, keymap: KeyboardKeymap?) -> [TypedKey] {
-        var marker = true, length = 0
-        return text.map { character in
-            defer {
-                if character.isNewline { (marker, length) = (true, 0) }
-                else if character.isLetter || (character == " " && length > 0) { marker = false }
-                else if character != " " { length += 1 }
-            }
-            return character == " " && marker && length > 0 ? TypedKey.resolve(character, keymap: keymap) : resolve(character, keymap: keymap)
-        }
-    }
-
-    /// O(keys).
-    static func plan(_ keys: [TypedKey]) -> [KeyEvent] {
-        var events: [KeyEvent] = []
-        var time = 0.05
-        var at = 0
-        var held: Set<CGKeyCode> = []
-        var flags = CGEventFlags()
-        func modifier(_ code: CGKeyCode, down: Bool, index: Int) {
-            let flag: CGEventFlags = code == KeyboardKeymap.shiftCode ? .maskShift : .maskAlternate
-            if down { flags.insert(flag) } else { flags.remove(flag) }
-            events.append(KeyEvent(at: time, code: code, down: down, flags: flags, text: nil, isModifier: true, index: index))
-            time += gap
-        }
-        while at < keys.count {
-            var end = at + 1
-            if keys[at].chunks {
-                while end < keys.count, end - at < chunk, keys[end].chunks { end += 1 }
-            }
-            let needed = Set([keys[at].shift ? KeyboardKeymap.shiftCode : nil, keys[at].option ? KeyboardKeymap.optionCode : nil].compactMap { $0 })
-            for code in held.subtracting(needed).sorted() { modifier(code, down: false, index: at) }
-            for code in needed.subtracting(held).sorted() { modifier(code, down: true, index: at) }
-            held = needed
-            let text = keys[at].text == nil ? nil : keys[at..<end].compactMap(\.text).joined()
-            for down in [true, false] {
-                events.append(KeyEvent(at: time, code: keys[at].code, down: down, flags: flags, text: text, isModifier: false, index: at, span: end - at))
-                time += gap
-            }
-            at = end
-        }
-        for code in held.sorted() { modifier(code, down: false, index: max(keys.count - 1, 0)) }
-        return events
     }
 }

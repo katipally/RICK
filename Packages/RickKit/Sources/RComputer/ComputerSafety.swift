@@ -47,13 +47,6 @@ enum ComputerSafety {
 
     static func isDestructive(_ texts: String...) -> Bool { isDestructive(texts) }
 
-    private static let trashTitles = Set(["Trash", FileManager.default.displayName(atPath: NSHomeDirectory() + "/.Trash")])
-
-    /// A drop on the Trash: its Dock item, or a Finder window that shows it.
-    static func isTrashDrop(subrole: String, bundleID: String, windowTitle: String) -> Bool {
-        subrole == "AXTrashDockItem" || (bundleID == "com.apple.finder" && trashTitles.contains(windowTitle))
-    }
-
     static func isDestructive(_ texts: [String]) -> Bool {
         matches(texts, stems: stems, words: words, phrases: phrases, scripts: scriptStems)
     }
@@ -92,14 +85,6 @@ enum ComputerSafety {
         return passwordWords.contains { folded.contains($0.folded) }
     }
 
-    private static let addressFieldNames = ["address and search", "address_and_search", "address bar", "location bar", "urlbar", "smart search"]
-
-    /// The field a browser takes a web address in, which no page field is called.
-    static func isAddressField(_ node: UINode) -> Bool {
-        let folded = [node.title, node.desc, node.identifier].joined(separator: " ").folded
-        return addressFieldNames.contains { folded.contains($0) }
-    }
-
     static func isQuitChord(_ chord: String) -> Bool {
         let parts = Set(chord.uppercased().split(separator: "+").map(String.init))
         return parts.contains("Q") && (parts.contains("CMD") || parts.contains("COMMAND"))
@@ -121,11 +106,6 @@ enum ComputerSafety {
     static func isShellApp(_ bundleID: String) -> Bool {
         let id = bundleID.lowercased()
         return shellApps.contains(id) || id.hasPrefix("dev.warp.")
-    }
-
-    /// Embedded terminals, such as an editor's panel, are only visible through the focused element.
-    static func isShellInput(bundleID: String, node: UINode?) -> Bool {
-        isShellApp(bundleID) || (node.map { [$0.title, $0.desc, $0.identifier].joined(separator: " ").folded.contains("terminal") } ?? false)
     }
 }
 
@@ -191,11 +171,6 @@ public final class AppConsent {
         let extra = detail.isEmpty ? "" : "\n\n" + detail
         let summary = destructiveTarget.map { String(localized: "Rick wants to \(action) in \(appName).\n\nTarget: \($0)\n\nThis looks destructive or irreversible, or can run commands.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app") } ?? String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app")
         try await gate.authorize(bundleID: bundleID, appName: appName, risk: destructiveTarget == nil ? .write : .destructive, summary: summary + extra, payment: payment, quits: quits)
-    }
-
-    /// Returns when Rick may bring the app forward and use the user's mouse and keyboard for `action`. A sensitive app asks every time.
-    func authorizeReal(bundleID: String, appName: String, action: String) async throws {
-        try await gate.authorize(bundleID: bundleID, appName: appName, risk: .write, summary: String(localized: "Rick wants to take over your mouse and keyboard to \(action).", bundle: .module, comment: "Approval prompt shown before Rick uses the real mouse and keyboard in a sensitive app"))
     }
 
     /// Whether the app is asked about every time, so no remembered or automatic answer covers it.

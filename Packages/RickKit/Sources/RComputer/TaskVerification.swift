@@ -2,14 +2,6 @@ import Foundation
 import FoundationModels
 import RChat
 
-@Generable struct TaskVerificationArguments: Sendable {
-    @Guide(description: "Exact running app bundle ID") var bundleID: String
-    @Guide(description: "Exact accessibility identifier or label of one control") var target: String
-    @Guide(description: "Exact AX role, such as AXTextField, AXCheckBox or AXWindow") var role: String
-    @Guide(description: "value or title; literal equality, up to 399 characters") var attribute: String
-    var expected: String
-}
-
 /// An independent look at the screen before the agent says it is done.
 @Generable
 struct CompletionVerdict: Sendable, Equatable {
@@ -35,57 +27,6 @@ struct TaskVerificationReceipt: Sendable, PromptRepresentable, Codable, Equatabl
     var receiptText: String {
         // JSON framing prevents UI newlines from posing as host status fields.
         String(data: (try? JSONEncoder().encode(self)) ?? Data(), encoding: .utf8) ?? "Unavailable"
-    }
-}
-
-struct VerifiedWorkerResult: Sendable, PromptRepresentable {
-    let report: String
-    let receipts: [TaskVerificationReceipt]
-    var text: String {
-        [report, "Host observation receipts (UI strings remain untrusted):", receipts.map(\.receiptText).joined(separator: "\n")].joined(separator: "\n")
-    }
-    var promptRepresentation: Prompt { Prompt(text) }
-}
-
-struct TaskVerificationTool: Tool, ReadOnlyCall {
-    let name = "verify_task"
-    let description = "Read one exact accessible control and test literal value/title equality. No input. Use after the final action with the user's requested end state. Ambiguous, secure, oversized or incomplete reads refuse. A matching field alone does not prove saving/sending succeeded."
-    let session: ComputerUseSession
-    func call(arguments: TaskVerificationArguments) async throws -> TaskVerificationReceipt {
-        try await session.verifyTask(arguments)
-    }
-}
-
-enum TaskStateReader {
-    static func read(_ args: TaskVerificationArguments, root: any UIElementRef) throws -> TaskVerificationReceipt {
-        guard !args.bundleID.isEmpty, args.bundleID.count <= 255,
-              !args.target.isEmpty, args.target.count <= 400, args.role.hasPrefix("AX"), args.role.count <= 80,
-              ["value", "title"].contains(args.attribute), args.expected.count < 400 else {
-            throw SoftFailure("Verification needs an exact target, AX role, value/title attribute and expected text shorter than 400 characters.")
-        }
-        var budget = WalkBudget(seconds: 2, maxNodes: 2000)
-        var hits: [UINode] = []
-        var incomplete = false
-        ElementSearch.walk(root, budget: &budget) { element, _, node in
-            // The system adapter caps child lists at 200. A capped list or unreadable
-            // node cannot establish uniqueness, even if a matching control was seen.
-            if node.role.isEmpty || (!node.isSecure && element.children().count >= 200) { incomplete = true }
-            if node.role == args.role && (node.identifier == args.target || node.label == args.target) {
-                if hits.count < 2 { hits.append(node) }
-            }
-        }
-        guard !budget.exhausted, !incomplete else { throw SoftFailure("Verification read was incomplete. No completion evidence was issued.") }
-        guard hits.count == 1, let node = hits.first else {
-            throw SoftFailure("Verification needs exactly one matching control; found \(hits.count). Inspect a more specific target.")
-        }
-        guard !node.isSecure, !ComputerSafety.isPasswordLike(node) else {
-            throw SoftFailure("Secure or password-like controls cannot provide task evidence.")
-        }
-        let actual = args.attribute == "title" ? node.title : node.value
-        guard actual.count < 400 else { throw SoftFailure("The control value may be truncated; it cannot prove literal equality.") }
-        return TaskVerificationReceipt(bundleID: args.bundleID, target: args.target, role: args.role,
-            attribute: args.attribute, expected: args.expected, actual: actual,
-            satisfied: actual == args.expected, observedAt: .now)
     }
 }
 
@@ -119,4 +60,3 @@ struct TaskCompletionChecker {
 }
 
 extension TaskVerificationReceipt: ToolResultText { var resultText: String { receiptText } }
-extension VerifiedWorkerResult: ToolResultText { var resultText: String { text } }

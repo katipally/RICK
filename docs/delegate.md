@@ -148,9 +148,8 @@ Code: `PK/RHome/AgentProfiles.swift`, `PK/RChat/WorkerRole.swift`, `PK/REngine/E
 ```
 
 - **Pause points.** `TurnLoop` before each tool call, for the task and for its desktop worker (same task local). A call in flight finishes first. The banner says "Pausing after this step" until the task parks, then "You have control".
-- **Auto-detect.** Computer use has one input path, chosen by Rick: it takes the real mouse and keyboard, with no per-action ask. While it does, `UserTakeover` refuses an action when the person moves the mouse or presses a key. For a delegated task `RickComputerDriver.call` then holds the task (reason `hand`) and tells the model to continue with its next call, instead of leaving it to give up. A chat turn waits in the pill for Resume or Stop.
 - **Only delegated tasks.** `Engine.launch` calls `TaskControl.begin`, `finished` calls `end`. A chat turn has no hold, so its behavior is unchanged.
-- **Live view.** `RickComputerDriver.call` notes the window each call names. `TaskLiveView` captures it with `WindowCapture` every 2 seconds while the detail is open; apps on the sensitive list (`SensitiveAppList`, with the user's `sensitive_apps`) and the sign-in screen are refused by the capture itself.
+- **Live view.** `CuaTurnGate` notes the window each driver call names. `TaskLiveView` captures it with `WindowCapture` every 2 seconds while the detail is open; apps on the sensitive list (`SensitiveAppList`, with the user's `sensitive_apps`) and the sign-in screen are refused by the capture itself.
 - Stop, Stop Everything and quit cancel a parked task; the wait ends with cancellation.
 
 ## Sentinel
@@ -182,7 +181,7 @@ Code: `PK/RHome/AgentProfiles.swift`, `PK/RChat/WorkerRole.swift`, `PK/REngine/E
 - Skipped: Rick's own windows, password managers and banking apps (`SensitiveAppList`), password fields (only "a secret was entered" is kept), and text that looks like a key or code. Page addresses lose their query and fragment.
 - Typing needs Input Monitoring. Without it the bar says so and clicks, menus and addresses still record.
 - One recording holds 300 steps. A recording bar floats on every Space with Stop and Cancel.
-- Replay: saving also writes `procedure.json` beside `SKILL.md`. The `computer` tool's `replay` operation (`text`: the skill name) plays it back as ordinary `computer` actions, each control found by title and role in a fresh `get_window_state`, never by position. Every action keeps the usual path: the "Let Rick control apps" switch, sensitive-app and destructive asks, a check. A refusal, a failure, a no-change result or a control that is missing or ambiguous stops the replay and says which step. Password and uncaptured fields, page addresses and keys the tool cannot press are not replayed; a step that needs the person stops the replay. The skills list has a Replay button that starts it as a background task, so Stop Everything ends it.
+- Replay: saving also writes `procedure.json` beside `SKILL.md`. The `replay_demo` tool (`name`: the skill name) plays it back as ordinary driver actions, each control found by title and role in a fresh `get_window_state`, never by position. Every action keeps the usual path: the "Let Rick control apps" switch, sensitive-app and destructive asks, a check. A refusal, a failure, a no-change result or a control that is missing or ambiguous stops the replay and says which step. Password and uncaptured fields, page addresses and keys the tool cannot press are not replayed; a step that needs the person stops the replay. The skills list has a Replay button that starts it as a background task, so Stop Everything ends it.
 
 ## Verification
 

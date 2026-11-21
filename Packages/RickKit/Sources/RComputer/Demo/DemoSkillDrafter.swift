@@ -24,7 +24,7 @@ public enum DemoSkillDrafter {
 
         The user showed this task once. Do the same job with their apps. Look at the screen before each step and match controls by their names, because windows and labels can differ. \
         Where a step shows typed text as an example, use the value the user gives for this run, and ask if none was given. Never type passwords or codes: stop and tell the user what is left. \
-        If the computer tool offers the replay action, call it first with this skill's name as the text: it plays the steps below by control name. If it stops, tell the user which step and why, and do not improvise or finish by hand. Without it, do the steps by hand.
+        If the replay_demo tool is available, call it first with this skill's name: it plays the steps below by control name. If it stops, tell the user which step and why, and do not improvise or finish by hand. Without it, do the steps by hand.
 
         ## Steps
 

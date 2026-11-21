@@ -226,7 +226,7 @@ private struct PrivacySettingsView: View {
                 Text("Rick never types into password fields. Unless you let Rick act freely until you quit, it asks before anything that looks destructive and before sensitive apps. Stop ends a task, and Command–Escape stops everything.")
                     .settingsFootnote()
                 SettingsToggle("Let Rick control apps",
-                               footnote: "Rick works in an app in the background first and checks that something changed. If nothing did, it brings the app to the front and uses your own mouse and keyboard, after you have been idle for 3 seconds, and stops if you touch them. While this is off, Rick does not operate apps at all.",
+                               footnote: "Rick works in apps in the background by default, so your pointer and the front app stay where they are. It brings an app forward only when an action cannot work otherwise. While this is off, Rick does not operate apps at all.",
                                isOn: Binding(get: { core.settingsFile.value.appControl }, set: { value in report.attempt { try core.setAppControl(value) } }))
                 SettingsToggle("Give me 5 seconds to cancel",
                                footnote: "When you chat with Rick and it is about to send, post or delete something you already allowed, a countdown shows in the notch first. Click Cancel, press Escape or say stop to call it off. Tasks and routines run without it.",

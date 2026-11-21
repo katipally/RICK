@@ -21,9 +21,6 @@ enum KnownApps {
         "com.apple.safari", "com.apple.safaritechnologypreview", "company.thebrowser.browser", "org.mozilla.firefox", "com.operasoftware.opera", "com.vivaldi.vivaldi"
     ])
 
-    /// Apps that drop keys at the burst rate and are typed into at a person's pace instead. Empty until one is measured to need it.
-    static let slowTypers: Set<String> = []
-
     /// Apps whose text is a pseudo-terminal, so what is typed into them runs as a command.
     static let terminals: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty",

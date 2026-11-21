@@ -1638,7 +1638,6 @@
 				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.rick.app;
 				PRODUCT_NAME = Rick;
-				RICK_BACKGROUND_EVALUATION_OUT = "/tmp/rick-background-evaluation-$(USER).json";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
@@ -1703,7 +1702,6 @@
 				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.rick.app;
 				PRODUCT_NAME = Rick;
-				RICK_BACKGROUND_EVALUATION_OUT = "/tmp/rick-background-evaluation-$(USER).json";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;

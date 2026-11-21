@@ -4,13 +4,13 @@ import Testing
 @testable import RComputer
 
 @Test func keyboardChordsAreParsedAndUnknownKeysRejected() throws {
-    let chord = try DesktopKey.parse("cmd+shift+l")
+    let chord = try ComputerKeys.chord(key: "l", modifiers: ["cmd", "shift"])
     #expect(chord.code == 37)
     #expect(chord.flags.contains(.maskCommand))
     #expect(chord.flags.contains(.maskShift))
-    #expect(try DesktopKey.parse("RETURN").code == 36)
-    #expect(throws: ChatError.self) { try DesktopKey.parse("CMD+made-up-key") }
-    #expect(throws: ChatError.self) { try DesktopKey.parse("SHELL+L") }
+    #expect(try ComputerKeys.chord(key: "RETURN", modifiers: []).code == 36)
+    #expect(throws: ComputerKeyError.self) { try ComputerKeys.chord(key: "made-up-key", modifiers: ["CMD"]) }
+    #expect(throws: ComputerKeyError.self) { try ComputerKeys.chord(key: "L", modifiers: ["SHELL"]) }
 }
 
 @Test func screenshotsScaleToTheModelBudgetWithoutUpscaling() throws {

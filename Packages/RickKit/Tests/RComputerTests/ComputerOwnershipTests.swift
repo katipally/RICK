@@ -46,11 +46,13 @@ private struct OwnershipWorker: ChatModel {
     #expect(throws: SoftFailure.self) { try gate.acquire(.worker) }
 }
 
+@Generable private struct SuspendedArguments: Sendable { var note: String }
+
 private struct SuspendedComputerTool: Tool {
     let name = "computer"
     let description = "Fixture"
     let started: @MainActor @Sendable () -> Void
-    func call(arguments: ComputerAction) async throws -> String {
+    func call(arguments: SuspendedArguments) async throws -> String {
         await started()
         try await Task.sleep(for: .seconds(60))
         return "No input"
@@ -61,7 +63,7 @@ private struct SuspendedComputerTool: Tool {
     let gate = ComputerOwnership()
     var entered = false
     let tool = TurnComputerTool(base: SuspendedComputerTool(started: { entered = true }), validate: {}, ownership: gate)
-    let task = Task { try await tool.call(arguments: ComputerAction(action: .get_window_state)) }
+    let task = Task { try await tool.call(arguments: SuspendedArguments(note: "")) }
     for _ in 0..<100 { if entered { break }; await Task.yield() }
     #expect(entered)
     #expect(throws: SoftFailure.self) { try gate.acquire(.worker) }

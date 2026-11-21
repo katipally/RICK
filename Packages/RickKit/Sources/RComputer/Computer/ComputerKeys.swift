@@ -109,6 +109,9 @@ enum ComputerKeys {
         return "Unknown key name: \(key). A key name is one key, not a combination. Use hotkey with keys: \(parts.map { "\"\($0.lowercased())\"" }.joined(separator: ", "))."
     }
 
+    /// Return and keypad Enter carry their character as well as their code: Chromium's address bar submits on the character.
+    static let enterCharacters: [CGKeyCode: String] = [36: "\r", 76: "\u{3}"]
+
     /// Return and Tab in typed text are real key presses: as a Unicode payload on the A key they do nothing in an omnibox or a name box.
     static func controlKey(for character: Character) -> CGKeyCode? {
         switch character {

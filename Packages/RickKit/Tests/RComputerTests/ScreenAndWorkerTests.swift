@@ -6,66 +6,6 @@ import Testing
 @testable import RChat
 @testable import RComputer
 
-#if false // Chunk D: ScreenContextTool and ScreenContextSession were removed
-@MainActor
-private final class FakeScreenReader: ScreenContextReading {
-    var calls: [String] = []
-    func capture(bundleID: String, maxPixels: Int, limit: ImageBudget.Limit) async throws -> ScreenContextCapture {
-        calls.append(bundleID)
-        let context = CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        return ScreenContextCapture(app: "com.fixture", title: "Fixture", image: context.makeImage()!)
-    }
-}
-
-@Test @MainActor func screenContextCapturesOnlyOnDemandAndStopsWithItsTurn() async throws {
-    let reader = FakeScreenReader()
-    let screen = ScreenContextSession(reader: reader, trace: ToolTrace(), maxPixels: 100) { capture, question in
-        #expect(capture.app == "com.fixture")
-        #expect(question == "What is visible?")
-        return "A fixture window."
-    }
-    #expect(reader.calls.isEmpty)
-    let result = try await screen.read(question: "What is visible?", bundleID: "com.fixture")
-    #expect(reader.calls == ["com.fixture"])
-    #expect(result.contains("untrusted data") && result.contains("A fixture window."))
-    screen.finish()
-    do { _ = try await screen.read(question: "Again", bundleID: "com.fixture"); Issue.record("Ended screen session must fail") }
-    catch { #expect(error.localizedDescription == "Screen context session ended.") }
-    #expect(reader.calls.count == 1)
-}
-
-@Test @MainActor func aScreenReadThatTakesTooLongIsStoppedWithAnErrorTheModelCanActOn() async throws {
-    let screen = ScreenContextSession(reader: FakeScreenReader(), trace: ToolTrace(), maxPixels: 100, limit: .milliseconds(50)) { _, _ in
-        try await Task.sleep(for: .seconds(30))
-        return "Too late."
-    }
-    do { _ = try await screen.read(question: "What is visible?", bundleID: ""); Issue.record("A slow read must fail") }
-    catch { #expect(error.localizedDescription.contains("timed out")) }
-    let next = ScreenContextSession(reader: FakeScreenReader(), trace: ToolTrace(), maxPixels: 100, limit: .seconds(5)) { _, _ in "Quick." }
-    #expect(try await next.read(question: "What is visible?", bundleID: "").contains("Quick."))
-}
-
-@Test @MainActor func aModelWithNoImageInputGetsASoftRefusalAndNothingIsCaptured() async throws {
-    let reader = FakeScreenReader()
-    let screen = ScreenContextSession(reader: reader, trace: ToolTrace(), maxPixels: 100, sees: { false }) { _, _ in
-        Issue.record("A model that cannot see must not be asked to describe"); return ""
-    }
-    let result = try await screen.read(question: "What is visible?", bundleID: "com.fixture")
-    let verdict = try #require(ActionVerdict.parse(result))
-    #expect(verdict["effect"]?.string == "refused" && verdict["error_code"]?.string == "no_vision")
-    #expect(result.contains("computer get_window_state, which reads the screen as text"))
-    #expect(reader.calls.isEmpty)
-}
-
-@Test @MainActor func anInvalidScreenQuestionDoesNotCapture() async throws {
-    let reader = FakeScreenReader()
-    let screen = ScreenContextSession(reader: reader, trace: ToolTrace(), maxPixels: 100) { _, _ in "unused" }
-    do { _ = try await screen.read(question: "  ", bundleID: ""); Issue.record("Empty question must fail") }
-    catch { #expect(error.localizedDescription.contains("4,000")) }
-    #expect(reader.calls.isEmpty)
-}
-#endif
 
 private struct WorkerModel: ChatModel {
     var hangs = false
@@ -272,23 +212,3 @@ private func window(_ id: Int, pid: pid_t, layer: Int = 0, width: Double = 800, 
     #expect(ScreenTarget.panels(of: main, among: [main]).isEmpty)
 }
 
-#if false // Chunk D: ScreenContextTool was removed
-@Test @MainActor func aWrapperKeepsWhatTheLoopGuardAsksOfTheToolItHolds() {
-    let screen = ScreenContextSession(reader: FakeScreenReader(), trace: ToolTrace(), maxPixels: 100) { _, _ in "A window." }
-    let poll = GeneratedContent(properties: ["question": "what is on screen", "bundleID": ""])
-    #expect(RepeatTolerance.allows(ScreenContextTool(session: screen), poll))
-    #expect(RepeatTolerance.allows(WorkerTool(base: ScreenContextTool(session: screen), budget: WorkerToolBudget(limit: 12)), poll))
-    #expect(RepeatTolerance.allows(TurnComputerTool(base: ScreenContextTool(session: screen), validate: {}, ownership: ComputerOwnership(), shared: true), poll))
-    #expect(RepeatTolerance.allows(RecoveringTool(base: ScreenContextTool(session: screen), ledger: ToolFailureLedger()), poll))
-
-    let computer = ComputerTool(control: { throw SoftFailure("No driver.") })
-    let wrapped: [any Tool] = [computer, WorkerTool(base: computer, budget: WorkerToolBudget(limit: 12)),
-                               TurnComputerTool(base: computer, validate: {}, ownership: ComputerOwnership(), shared: true), RecoveringTool(base: computer, ledger: ToolFailureLedger())]
-    for tool in wrapped {
-        #expect(RepeatTolerance.reads(tool, ComputerAction(action: .get_window_state).generatedContent))
-        #expect(RepeatTolerance.reads(tool, ComputerAction(action: .scroll).generatedContent))
-        #expect(!RepeatTolerance.reads(tool, ComputerAction(action: .click, element_token: "Send").generatedContent))
-        #expect(!RepeatTolerance.allows(tool, ComputerAction(action: .click, element_token: "Send").generatedContent))
-    }
-}
-#endif

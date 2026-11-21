@@ -44,9 +44,6 @@
     "I can't find %@ in %@, so I'm stopping here." : {
       "comment" : "Spoken when a walkthrough step's control is not in its app at all and the walkthrough ends"
     },
-    "Drag" : {
-      "comment" : "Label beside Rick's cursor while it drags"
-    },
     "Edit" : {
       "comment" : "Label beside Rick's cursor while it sets a field's value"
     },
@@ -96,9 +93,6 @@
         }
       }
     },
-    "Rick is using your mouse and keyboard. Move the mouse to stop." : {
-      "comment" : "Notch pill while Rick holds the real mouse and keyboard to work in an app"
-    },
     "request.teaching" : {
       "comment" : "Openings of a request to be taught how to do something rather than to have it done, separated by |, lowercase, no punctuation. Matched as whole words anywhere in the request.",
       "extractionState" : "manual",
@@ -119,9 +113,6 @@
     },
     "Rick wants to %@." : {
       "comment" : "Approval prompt shown before Rick acts in a sensitive app"
-    },
-    "Rick wants to take over your mouse and keyboard to %@." : {
-      "comment" : "Approval prompt shown before Rick uses the real mouse and keyboard in a sensitive app"
     },
     "Sensitive app: %@\n\n%@\n\nThis can expose passwords, move money or change what Rick may control, so Rick asks every time. Use Stop to cancel." : {
       "comment" : "Approval prompt shown before Rick acts in a sensitive app; the second argument says what Rick will do"

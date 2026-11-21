@@ -112,21 +112,3 @@ private func cpuSeconds() -> Double {
     print("PERF warm=\(Int(warm))ms rss \(Int(beforeMemory))->\(Int(afterMemory))MB idleCPU3s=\(String(format: "%.3f", idle))s firstRead=\(clock.now - start)")
     #expect(warm < 30_000)
 }
-
-private func reply(_ image: CGImage) -> JSONValue {
-    .object(["structuredContent": .object(["snapshot_id": .string("s1"), "capture_id": .string("c1")]),
-             "content": .array([.object(["type": .string("image"), "data": .string(png(image).base64EncodedString())])])])
-}
-
-@Test func aNoisyNativeScreenshotOverSixMegabytesIsStillDecoded() async {
-    let image = syntheticWindow(width: 3200, height: 1800, noisy: true)
-    #expect(png(image).count > 6_000_000)
-    let read = WindowRead(reply(image))
-    #expect(read?.image?.width == 3200 && read?.capture?.size == CGSize(width: 3200, height: 1800))
-}
-
-@Test func aScreenshotPastTheCapturePixelCapIsNotDecoded() async {
-    let image = syntheticWindow(width: 4200, height: 4000)
-    #expect(4200 * 4000 > WindowCapture.maxCapturePixels)
-    #expect(WindowRead(reply(image))?.image == nil)
-}

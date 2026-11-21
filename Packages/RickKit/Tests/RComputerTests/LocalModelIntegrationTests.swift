@@ -7,5 +7,4 @@ import Testing
 struct LocalModelIntegrationTests {
     @Test func realAppleTaskCompletionReview() async throws { try await checkAppleTaskCompletionReview() }
     @Test func realAppleBrowserAndVisualCompletionReview() async throws { try await checkAppleBrowserAndVisualCompletionReview() }
-    @Test func realAppleLocalToolCalling() async throws { try await checkAppleLocalToolCalling() }
 }

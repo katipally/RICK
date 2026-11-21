@@ -53,24 +53,6 @@ extension SCStreamConfiguration {
     }
 }
 
-/// Screenshots that were just taken in this process, by capture id. The reader of the reply takes its image from here, so it does not decode the PNG that was encoded from it a moment before.
-/// A reply nobody here reads leaves its image behind, so only the newest `capacity` are kept.
-enum LocalShots {
-    static let capacity = 2
-    private static let held = OSAllocatedUnfairLock(initialState: [(id: String, image: CGImage)]())
-
-    static func put(_ id: String, _ image: CGImage) {
-        held.withLock { shots in
-            shots.append((id, image))
-            if shots.count > capacity { shots.removeFirst() }
-        }
-    }
-
-    static func take(_ id: String) -> CGImage? {
-        held.withLock { shots in shots.firstIndex { $0.id == id }.map { shots.remove(at: $0).image } }
-    }
-}
-
 enum WindowCapture {
     /// Longest side of a screenshot, in pixels. Larger images cost the model more than they tell it.
     static let defaultMaxEdge = 1568
@@ -78,8 +60,6 @@ enum WindowCapture {
     static let maxBytes = 6_000_000
     /// Most pixels SCK is asked for, even at native resolution: a huge window would otherwise be rendered in full before the PNG shrink loop.
     static let maxCapturePixels = 16_000_000
-    /// The most bytes of an encoded screenshot Rick decodes: a PNG is never more than the 4 bytes a pixel of the raw image takes, so a window within `maxCapturePixels` always fits, noisy photos included.
-    static let maxDecodedBytes = maxCapturePixels * 4
     /// Points a window's size may differ between the list a capture was sized from and the list read after it before the capture counts as taken during a resize.
     static let frameTolerance: CGFloat = 1
     private static let smallestEdge = 256

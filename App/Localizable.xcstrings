@@ -3715,7 +3715,7 @@
     "Rick works best with a cloud model you choose. Add a provider and key, or stay on this Mac. You can change this any time in Settings." : {
 
     },
-    "Rick works in an app in the background first and checks that something changed. If nothing did, it brings the app to the front and uses your own mouse and keyboard, after you have been idle for 3 seconds, and stops if you touch them. While this is off, Rick does not operate apps at all." : {
+    "Rick works in apps in the background by default, so your pointer and the front app stay where they are. It brings an app forward only when an action cannot work otherwise. While this is off, Rick does not operate apps at all." : {
 
     },
     "Rick works without these. Each one unlocks something, and you can change them later in Settings." : {

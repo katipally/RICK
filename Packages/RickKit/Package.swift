@@ -27,7 +27,7 @@ let package = Package(
         .testTarget(name: "RHomeTests", dependencies: ["RHome"]),
         .testTarget(name: "RCoreTests", dependencies: ["RCore"]),
         .testTarget(name: "RChatTests", dependencies: ["RTestSupport", "RChat", "RCore", "RHome", "RStore"]),
-        .testTarget(name: "RComputerTests", dependencies: ["RTestSupport", "RComputer", "RChat", "RMCP", "RHome", "RStore"], resources: [.copy("Sources")]),
+        .testTarget(name: "RComputerTests", dependencies: ["RTestSupport", "RComputer", "RChat", "RMCP", "RHome", "RStore"]),
         .testTarget(name: "RMCPTests", dependencies: ["RTestSupport", "RMCP", "RChat", "RHome"], resources: [.copy("examples")]),
         .testTarget(name: "RToolsTests", dependencies: ["RTestSupport", "RTools", "RChat", "RHome", "RComputer", "RMCP"]),
         .testTarget(name: "RModelsTests", dependencies: ["RTestSupport", "RModels", "RChat", "RCore", "RHome", "RTools", "RComputer", "RMCP", "RApps"], resources: [.copy("evals")]),

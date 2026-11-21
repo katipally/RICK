@@ -185,3 +185,19 @@ private final class EventHost: RealPointerHost, @unchecked Sendable {
         #expect(held.releases.allSatisfy { !$0.down && $0.flags.isEmpty })
     }
 }
+
+/// A pasteboard held in memory, with the change count the real one keeps.
+private final class FakeClipboard: ClipboardHost, @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: (items: [[String: Data]](), count: 0, writes: 0))
+    init(_ items: [[String: Data]] = []) { lock.withLock { $0.items = items } }
+    var changeCount: Int { lock.withLock { $0.count } }
+    var items: [[String: Data]] { lock.withLock { $0.items } }
+    /// Writes since the start, which a paste makes two of: the text and the restore.
+    var writes: Int { lock.withLock { $0.writes } }
+    /// Set to make the pasteboard unreadable in whole, as one holding a file promise is.
+    var unreadable = false
+    func contents() -> [[String: Data]]? { unreadable ? nil : items }
+    func write(_ items: [[String: Data]]) -> Int {
+        lock.withLock { $0.items = items; $0.count += 1; $0.writes += 1; return $0.count }
+    }
+}

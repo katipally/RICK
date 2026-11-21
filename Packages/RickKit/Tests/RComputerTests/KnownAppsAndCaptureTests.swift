@@ -14,16 +14,17 @@ import Testing
     }
 
     @Test func launchableChromiumKeepsItsOrderAndCase() {
-        #expect(ChromiumHost.bundleIDs == ["com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium"])
+        #expect(KnownApps.launchableChromium == ["com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium"])
     }
 
     @Test func terminalsCoverBothOldListsAndShellAppsAddScriptRunners() {
         let typed = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "dev.warp.Warp-Stable", "com.github.wez.wezterm", "co.zeit.hyper"]
         let shell = ["com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "co.zeit.hyper",
                      "com.github.wez.wezterm", "com.raphaelamorim.rio", "org.tabby", "com.apple.scripteditor2", "com.apple.automator"]
-        #expect(typed.allSatisfy(TextInput.isTerminal))
+        let isTerminal = { (id: String) in KnownApps.terminals.contains(id.lowercased()) }
+        #expect(typed.allSatisfy(isTerminal))
         #expect((shell + typed).allSatisfy(ComputerSafety.isShellApp))
-        #expect(ComputerSafety.isShellApp("dev.warp.Warp") && !TextInput.isTerminal("com.apple.scripteditor2") && !TextInput.isTerminal("com.apple.TextEdit"))
+        #expect(ComputerSafety.isShellApp("dev.warp.Warp") && !isTerminal("com.apple.scripteditor2") && !isTerminal("com.apple.TextEdit"))
     }
 
     @Test func finderAndDockIDsAreTheSystemOnes() {

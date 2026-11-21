@@ -106,7 +106,6 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         ENABLE_DEBUG_DYLIB: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-        RICK_BACKGROUND_EVALUATION_OUT: /tmp/rick-background-evaluation-$(USER).json
   RickCLI:
     type: tool
     platform: macOS
@@ -158,8 +157,6 @@ schemes:
       config: Debug
       environmentVariables:
         RICK_HOME: /tmp/rick-apphost-tests-$(USER)
-        RICK_RUN_BACKGROUND_FIXTURE_TESTS: $(RICK_RUN_BACKGROUND_FIXTURE_TESTS)
-        RICK_BACKGROUND_EVALUATION_OUT: $(RICK_BACKGROUND_EVALUATION_OUT)
         RICK_RECORD_PROMPT_SURFACE: $(RICK_RECORD_PROMPT_SURFACE)
       targets:
         - RickAppTests

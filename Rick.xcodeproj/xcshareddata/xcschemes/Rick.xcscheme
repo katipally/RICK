@@ -176,11 +176,6 @@
       </CommandLineArguments>
       <EnvironmentVariables>
          <EnvironmentVariable
-            key = "RICK_BACKGROUND_EVALUATION_OUT"
-            value = "$(RICK_BACKGROUND_EVALUATION_OUT)"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-         <EnvironmentVariable
             key = "RICK_HOME"
             value = "/tmp/rick-apphost-tests-$(USER)"
             isEnabled = "YES">
@@ -188,11 +183,6 @@
          <EnvironmentVariable
             key = "RICK_RECORD_PROMPT_SURFACE"
             value = "$(RICK_RECORD_PROMPT_SURFACE)"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-         <EnvironmentVariable
-            key = "RICK_RUN_BACKGROUND_FIXTURE_TESTS"
-            value = "$(RICK_RUN_BACKGROUND_FIXTURE_TESTS)"
             isEnabled = "YES">
          </EnvironmentVariable>
       </EnvironmentVariables>
