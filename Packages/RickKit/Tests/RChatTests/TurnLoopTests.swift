@@ -1416,10 +1416,14 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     @Test func theLedgerIsSentAgainAfterAFoldBecauseItIsBuiltFromTheHostsPlan() async throws {
         let count: @Sendable ([Transcript.Entry]) async throws -> Int = { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } }
         let big = String(repeating: "line of output\n", count: 120)
-        let model = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "pending")])], [call("c1", "a")], [call("c2", "b")], [call("c3", "c")], [.say("Done.")]], byRequest: true)
-        let outcome = try await run(recovering(model, [PlanProbe(), ProbeTool { _ in big }], budget: TurnBudget(), context: ContextCompactor(limit: 900, count: count)))
-        #expect(model.log.all.dropFirst().allSatisfy { ($0.last.map { "\($0)" } ?? "").contains("2. [todo] Write") })
-        _ = outcome
+        func sends(_ context: ContextCompactor?) async throws -> [Bool] {
+            let model = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "pending")])], [call("c1", "a")], [call("c2", "b")], [call("c3", "c")], [.say("Done.")]], byRequest: true)
+            _ = try await run(recovering(model, [PlanProbe(), ProbeTool { _ in big }], budget: TurnBudget(), context: context))
+            return model.log.all.map { ($0.last.map { "\($0)" } ?? "").contains("2. [todo] Write") }
+        }
+        let quiet = try await sends(nil), folded = try await sends(ContextCompactor(limit: 900, count: count))
+        #expect(quiet.contains(false), "an unchanged ledger is not sent every round")
+        #expect(folded.filter { $0 }.count > quiet.filter { $0 }.count, "a fold sends it again")
     }
 
     @Test func lookingAtOneUnchangedScreenAgainAndAgainEscalatesAndLooksBetweenActsDoNot() async throws {
