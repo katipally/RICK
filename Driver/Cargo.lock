@@ -3898,6 +3898,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rick-computer"
+version = "0.53.0"
+dependencies = [
+ "cua-driver-sdk",
+ "cursor-overlay",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

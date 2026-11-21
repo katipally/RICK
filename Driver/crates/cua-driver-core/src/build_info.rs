@@ -47,7 +47,12 @@ pub fn normalize_sha(value: &str) -> String {
 }
 
 /// sha256 (lowercase hex) of the running executable, computed once.
+///
+/// `None` in an in-process host: the running image is the whole host app.
 pub fn exe_sha256() -> Option<String> {
+    if crate::in_process_host().is_some() {
+        return None;
+    }
     EXE_SHA256
         .get_or_init(|| {
             #[cfg(target_os = "linux")]

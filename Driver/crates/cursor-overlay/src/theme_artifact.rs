@@ -362,6 +362,9 @@ pub fn theme_store_root() -> Result<PathBuf> {
         }
         return Ok(path);
     }
+    if let Some(host_state) = cua_driver_core::config_file::host_state_dir() {
+        return Ok(host_state.join("cursor-themes"));
+    }
     #[cfg(target_os = "windows")]
     #[allow(clippy::needless_return)]
     {

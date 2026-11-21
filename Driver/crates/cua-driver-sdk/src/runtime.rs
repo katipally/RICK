@@ -106,6 +106,28 @@ impl RuntimeOptions {
     }
 }
 
+impl RuntimeOptions {
+    /// A runtime linked into the host app's own process: the host owns the
+    /// permission UX and the compatibility context is the given ceiling's
+    /// `standard` mode, with no environment fallback.
+    pub(crate) fn in_host_process(
+        host_bundle_id: String,
+        cursor: CursorConfig,
+        authorization_ceiling: SessionModeCeiling,
+    ) -> Self {
+        Self {
+            cursor,
+            host_bundle_id: Some(host_bundle_id),
+            ..Self::embedded_with_ceiling(
+                false,
+                authorization_ceiling,
+                PermissionMode::Standard,
+                None,
+            )
+        }
+    }
+}
+
 pub(crate) struct RuntimeSession {
     runtime: Arc<DriverRuntime>,
     authorization_registry: Arc<SessionAuthorizationRegistry>,

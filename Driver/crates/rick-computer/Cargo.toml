@@ -1,0 +1,20 @@
+[package]
+name = "rick-computer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The computer-use driver as a static library linked into Rick's own process"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+cua-driver-sdk = { path = "../cua-driver-sdk" }
+cursor-overlay = { path = "../cursor-overlay" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

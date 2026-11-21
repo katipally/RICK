@@ -40,9 +40,25 @@ pub const HOST_BUNDLE_ID_ENV: &str = "CUA_DRIVER_HOST_BUNDLE_ID";
 /// continue to use stdin for JSON-RPC and never set it.
 pub const PARENT_LIVENESS_STDIN_ENV: &str = "CUA_DRIVER_PARENT_LIVENESS_STDIN";
 
-/// Only the exact value `1` counts — fail-safe for anything else.
+static IN_PROCESS_HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Declare that the host app linked this driver into its own process and owns
+/// its TCC identity. Set once at startup, before any tool runs; later calls
+/// are ignored. Like the env sentinel it only removes capability claims.
+pub fn set_in_process_host(host_bundle_id: &str) {
+    let _ = IN_PROCESS_HOST.set(host_bundle_id.to_owned());
+}
+
+/// Bundle id of the in-process host, or `None` when the driver is not linked
+/// into a host app.
+pub fn in_process_host() -> Option<&'static str> {
+    IN_PROCESS_HOST.get().map(String::as_str)
+}
+
+/// True for an in-process host, or when the env sentinel is exactly `1`
+/// (fail-safe for anything else).
 pub fn embedded_mode() -> bool {
-    is_embedded_sentinel(std::env::var_os(EMBEDDED_ENV).as_deref())
+    in_process_host().is_some() || is_embedded_sentinel(std::env::var_os(EMBEDDED_ENV).as_deref())
 }
 
 /// The [`EMBEDDED_ENV`] rule on an already-read value.

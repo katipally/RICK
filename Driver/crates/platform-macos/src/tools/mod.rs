@@ -946,8 +946,7 @@ impl Default for DriverConfig {
 
 /// Path to the persistent JSON config file shared by the CLI and MCP session.
 pub fn config_file_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    std::path::PathBuf::from(format!("{home}/.cua-driver/config.json"))
+    cua_driver_core::config_file::default_config_path().unwrap_or_default()
 }
 
 /// Load `DriverConfig` from `~/.cua-driver/config.json`, falling back to

@@ -17,6 +17,7 @@ members = [
     "crates/cursor-theme-cli",
     "crates/cua-home",
     "crates/cua-agent-setup",
+    "crates/rick-computer",
 ]
 
 [workspace.package]
@@ -78,3 +79,12 @@ codegen-units = 1
 # every crate using a derive fails to build. Only the shipped artifacts strip.
 [profile.release.build-override]
 strip = "none"
+
+# Rick's day-to-day build of the in-process staticlib: Xcode relinks it on
+# every change, so skip the fat-LTO single-unit link of [profile.release].
+[profile.rick-dev]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+opt-level = 2

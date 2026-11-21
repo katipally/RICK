@@ -178,6 +178,23 @@ CuaDriverStatus cua_driver_invoke_v1(CuaDriverHandle *handle,
                                      CuaDriverBuffer *out_error);
 
 /**
+ * [`cua_driver_invoke_v1`] with the result the MCP `tools/call` method
+ * returns: reserved `_` arguments are stripped, a `browser_download` carries
+ * the host's approval (the host must have gated it before this call), and the
+ * result is held to the tool's advertised `outputSchema`.
+ */
+CUA_DRIVER_API
+CuaDriverStatus cua_driver_invoke_mcp_v1(CuaDriverHandle *handle,
+                                         const uint8_t *name,
+                                         size_t name_len,
+                                         const uint8_t *arguments_json,
+                                         size_t arguments_len,
+                                         CuaDriverCompletionV1 callback,
+                                         void *context,
+                                         CuaDriverOperation **out_operation,
+                                         CuaDriverBuffer *out_error);
+
+/**
  * Create a trusted, immutable session binding below this runtime's ceiling.
  *
  * This is a host API, not an agent tool. The returned handle carries its

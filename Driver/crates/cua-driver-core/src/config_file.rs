@@ -4,18 +4,37 @@
 //! Helpers for the persisted `~/.cua-driver/config.json` file that the
 //! per-platform `set_config` / `get_config` tools read and write.
 
-/// Canonical `~/.cua-driver/config.json` path matching what the per-platform
-/// `set_config` tools write to. Resolves `$HOME` first (Unix/macOS) and falls
-/// back to `%USERPROFILE%` (Windows, where `HOME` is usually unset). Returns
-/// `None` when neither is set (sandboxed CI).
+static STATE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Make `dir` the driver's state directory instead of `~/.cua-driver`. An
+/// in-process host sets it once at startup; later calls are ignored.
+pub fn set_state_dir(dir: std::path::PathBuf) {
+    let _ = STATE_DIR.set(dir);
+}
+
+/// The directory an in-process host chose with [`set_state_dir`], if any.
+/// Stores that have their own platform default (themes, browser profiles)
+/// move under it only when this is set.
+pub fn host_state_dir() -> Option<std::path::PathBuf> {
+    STATE_DIR.get().cloned()
+}
+
+/// The directory driver state lives in: the host's override, else
+/// `~/.cua-driver`. Resolves `$HOME` first (Unix/macOS) and falls back to
+/// `%USERPROFILE%` (Windows, where `HOME` is usually unset). Returns `None`
+/// when no override is set and neither is set (sandboxed CI).
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    host_state_dir().or_else(|| {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|h| std::path::PathBuf::from(h).join(".cua-driver"))
+    })
+}
+
+/// Canonical `config.json` path in the [`state_dir`], matching what the
+/// per-platform `set_config` tools write to.
 pub fn default_config_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| {
-            std::path::PathBuf::from(h)
-                .join(".cua-driver")
-                .join("config.json")
-        })
+    state_dir().map(|dir| dir.join("config.json"))
 }
 
 /// Read a single key from `~/.cua-driver/config.json` as a raw JSON value,

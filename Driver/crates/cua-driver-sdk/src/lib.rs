@@ -27,7 +27,7 @@ use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
-mod abi;
+pub mod abi;
 mod activity_observer;
 mod authorization_host;
 mod cursor_motion;
@@ -36,6 +36,7 @@ pub mod remote;
 pub mod remote_foreign;
 pub mod remote_mcp;
 pub mod remote_receiver;
+pub mod rick_host;
 mod runtime;
 mod service_session;
 #[doc(hidden)]

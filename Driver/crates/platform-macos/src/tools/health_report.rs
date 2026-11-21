@@ -145,6 +145,10 @@ pub(crate) fn check_bundle_identity() -> CheckEntry {
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or_default();
 
+    if let Some(host_bundle_id) = cua_driver_core::in_process_host() {
+        return check_in_process_bundle_identity(bid, host_bundle_id, exe);
+    }
+
     if cua_driver_core::embedded_mode() {
         let parent_process_id = unsafe { libc::getppid() } as u32;
         let observed_host_bundle_id = application_bundle_identifier_for_pid(parent_process_id);
@@ -160,6 +164,35 @@ pub(crate) fn check_bundle_identity() -> CheckEntry {
     }
 
     standalone_bundle_identity(bid, exe)
+}
+
+fn check_in_process_bundle_identity(
+    bundle_identifier: Option<String>,
+    configured_host_bundle_id: &str,
+    executable_path: String,
+) -> CheckEntry {
+    let data = CheckData {
+        bundle_identifier: bundle_identifier.clone(),
+        configured_bundle_identifier: Some(configured_host_bundle_id.to_owned()),
+        executable_path: Some(executable_path).filter(|path| !path.is_empty()),
+        identity_source: Some("current_process".to_owned()),
+        ..Default::default()
+    };
+    match bundle_identifier.as_deref() {
+        Some(own) if own == configured_host_bundle_id => CheckEntry::pass(
+            NAME_BUNDLE_IDENTITY,
+            format!("Driver runs inside the host app {own}."),
+        ),
+        own => CheckEntry::fail(
+            NAME_BUNDLE_IDENTITY,
+            format!(
+                "Process bundle is {}, but the configured host bundle is {configured_host_bundle_id}.",
+                own.unwrap_or("missing")
+            ),
+            "Pass the host app's own CFBundleIdentifier as host_bundle_id when starting the driver.",
+        ),
+    }
+    .with_data(data)
 }
 
 fn standalone_bundle_identity(bid: Option<String>, exe: String) -> CheckEntry {

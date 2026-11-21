@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Cua AI, Inc.
+
+//! The driver linked into Rick's own process: no daemon, socket or MCP proxy.
+//! Rick's TCC grants apply, and Rick keeps the main thread and `NSApplication`.
+//!
+//! The C surface is `include/rick_computer.h`. Every function catches panics
+//! and answers with a status code (`0` is success). Results arrive in the
+//! completion callback on a driver thread, shaped like an MCP `tools/call`
+//! result.
+
+use cua_driver_sdk::abi::{
+    cua_driver_buffer_free_v1, cua_driver_destroy_v1, cua_driver_invoke_mcp_v1,
+    cua_driver_operation_cancel_v1, cua_driver_operation_release_v1, cua_driver_shutdown_v1,
+    CuaDriverBuffer, CuaDriverCompletionV1, CuaDriverHandle, CuaDriverOperation, CuaDriverStatus,
+};
+use cua_driver_sdk::rick_host::{self, RickHostOptions};
+use cursor_overlay::{CursorConfig, ReducedMotion};
+use serde::Deserialize;
+use std::ffi::{c_char, c_void, CStr};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Status of an entry point whose feature is not built yet.
+const STATUS_NOT_IMPLEMENTED: i32 = 9;
+/// A log file past this size is truncated when the driver starts.
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartOptions {
+    host_bundle_id: String,
+    state_dir: PathBuf,
+    /// Defaults to `driver.log` in `state_dir`.
+    log_path: Option<PathBuf>,
+    #[serde(default)]
+    cursor: CursorOptions,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CursorOptions {
+    enabled: bool,
+    theme_id: Option<String>,
+    reduced_motion: ReducedMotion,
+}
+
+enum Lifecycle {
+    Idle,
+    Running(*mut CuaDriverHandle),
+    Stopped,
+}
+
+// The handle is only touched under the `LIFECYCLE` lock.
+unsafe impl Send for Lifecycle {}
+
+static LIFECYCLE: Mutex<Lifecycle> = Mutex::new(Lifecycle::Idle);
+
+fn status(status: CuaDriverStatus) -> i32 {
+    status as i32
+}
+
+fn guarded(operation: impl FnOnce() -> i32) -> i32 {
+    catch_unwind(AssertUnwindSafe(operation)).unwrap_or(status(CuaDriverStatus::Panic))
+}
+
+fn lifecycle() -> std::sync::MutexGuard<'static, Lifecycle> {
+    LIFECYCLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+unsafe fn c_str<'a>(value: *const c_char) -> Option<&'a CStr> {
+    (!value.is_null()).then(|| CStr::from_ptr(value))
+}
+
+fn init_logging(path: &std::path::Path) {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    if file.metadata().is_ok_and(|meta| meta.len() > MAX_LOG_BYTES) {
+        let _ = file.set_len(0);
+    }
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(Mutex::new(file))
+        .try_init();
+}
+
+/// Start the driver in this process. Idempotent while running; a failure is
+/// logged to `log_path`. After `rick_computer_stop` it answers
+/// `CUA_DRIVER_STATUS_SHUTDOWN`: the process-wide driver state is single-use.
+///
+/// `options_json` is a NUL-terminated UTF-8 object:
+/// `{"host_bundle_id": str, "state_dir": abs path, "log_path"?: abs path,
+///   "cursor"?: {"enabled"?: bool, "theme_id"?: str,
+///               "reduced_motion"?: "auto"|"on"|"off"}}`.
+#[no_mangle]
+pub unsafe extern "C" fn rick_computer_start(options_json: *const c_char) -> i32 {
+    guarded(|| {
+        let Some(json) = c_str(options_json) else {
+            return status(CuaDriverStatus::NullPointer);
+        };
+        let Ok(options) = serde_json::from_slice::<StartOptions>(json.to_bytes()) else {
+            return status(CuaDriverStatus::InvalidArgument);
+        };
+        if options.host_bundle_id.is_empty() || !options.state_dir.is_absolute() {
+            return status(CuaDriverStatus::InvalidArgument);
+        }
+        let mut state = lifecycle();
+        match *state {
+            Lifecycle::Running(_) => return status(CuaDriverStatus::Ok),
+            Lifecycle::Stopped => return status(CuaDriverStatus::Shutdown),
+            Lifecycle::Idle => {}
+        }
+        let _ = std::fs::create_dir_all(&options.state_dir);
+        init_logging(
+            &options
+                .log_path
+                .unwrap_or_else(|| options.state_dir.join("driver.log")),
+        );
+        let mut cursor = CursorConfig {
+            enabled: options.cursor.enabled,
+            reduced_motion: options.cursor.reduced_motion,
+            ..CursorConfig::default()
+        };
+        if let Some(theme_id) = options.cursor.theme_id {
+            cursor.theme_id = theme_id;
+        }
+        match rick_host::start(RickHostOptions {
+            host_bundle_id: options.host_bundle_id,
+            state_dir: options.state_dir,
+            cursor,
+        }) {
+            Ok(handle) => {
+                *state = Lifecycle::Running(Box::into_raw(handle));
+                tracing::info!("rick-computer started");
+                status(CuaDriverStatus::Ok)
+            }
+            Err(error) => {
+                tracing::error!("rick-computer failed to start: {error}");
+                status(CuaDriverStatus::RuntimeUnavailable)
+            }
+        }
+    })
+}
+
+/// Run tool `name` with `args_json` (NUL-terminated JSON object, null for
+/// `{}`). On `0` the callback fires exactly once with the MCP `tools/call`
+/// result, or an error buffer, and `out_op` receives a token to cancel and
+/// then release.
+#[no_mangle]
+pub unsafe extern "C" fn rick_computer_call(
+    name: *const c_char,
+    args_json: *const c_char,
+    callback: Option<CuaDriverCompletionV1>,
+    context: *mut c_void,
+    out_op: *mut *mut CuaDriverOperation,
+) -> i32 {
+    guarded(|| {
+        let Some(name) = c_str(name) else {
+            return status(CuaDriverStatus::NullPointer);
+        };
+        let args = c_str(args_json).map_or(&b"{}"[..], CStr::to_bytes);
+        let handle = match *lifecycle() {
+            Lifecycle::Running(handle) => handle,
+            Lifecycle::Idle => return status(CuaDriverStatus::RuntimeUnavailable),
+            Lifecycle::Stopped => return status(CuaDriverStatus::Shutdown),
+        };
+        let mut error = CuaDriverBuffer::empty();
+        let code = cua_driver_invoke_mcp_v1(
+            handle,
+            name.as_ptr().cast(),
+            name.to_bytes().len(),
+            args.as_ptr(),
+            args.len(),
+            callback,
+            context,
+            out_op,
+            &mut error,
+        );
+        cua_driver_buffer_free_v1(&mut error);
+        code as i32
+    })
+}
+
+/// Ask an in-flight call to stop. Its callback still fires, with
+/// `CUA_DRIVER_STATUS_CANCELLED`.
+#[no_mangle]
+pub unsafe extern "C" fn rick_computer_cancel(op: *mut CuaDriverOperation) {
+    let _ = catch_unwind(AssertUnwindSafe(|| cua_driver_operation_cancel_v1(op)));
+}
+
+/// Free an operation token after its callback fired.
+#[no_mangle]
+pub unsafe extern "C" fn rick_computer_release(op: *mut CuaDriverOperation) {
+    let mut op = op;
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        cua_driver_operation_release_v1(&mut op)
+    }));
+}
+
+/// Stop taking calls, drain admitted ones and finalize recordings. The
+/// callback fires once with `null` as the result.
+#[no_mangle]
+pub unsafe extern "C" fn rick_computer_stop(
+    callback: Option<CuaDriverCompletionV1>,
+    context: *mut c_void,
+    out_op: *mut *mut CuaDriverOperation,
+) -> i32 {
+    guarded(|| {
+        let mut state = lifecycle();
+        let Lifecycle::Running(mut handle) = *state else {
+            return status(match *state {
+                Lifecycle::Stopped => CuaDriverStatus::Shutdown,
+                _ => CuaDriverStatus::RuntimeUnavailable,
+            });
+        };
+        let mut error = CuaDriverBuffer::empty();
+        let code = cua_driver_shutdown_v1(handle, callback, context, out_op, &mut error);
+        cua_driver_buffer_free_v1(&mut error);
+        if code == CuaDriverStatus::Ok {
+            // The shutdown task owns its own reference to the runtime.
+            cua_driver_destroy_v1(&mut handle);
+            *state = Lifecycle::Stopped;
+        }
+        code as i32
+    })
+}
+
+/// Free a result or error buffer from a completion callback.
+#[no_mangle]
+pub unsafe extern "C" fn rick_computer_buffer_free(buffer: *mut CuaDriverBuffer) {
+    cua_driver_buffer_free_v1(buffer);
+}
+
+/// Show the agent cursor in Rick's own `NSApplication`. Not built yet.
+#[no_mangle]
+pub extern "C" fn rick_computer_attach_overlay() -> i32 {
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// Remove the agent cursor from Rick's `NSApplication`. Not built yet.
+#[no_mangle]
+pub extern "C" fn rick_computer_detach_overlay() -> i32 {
+    STATUS_NOT_IMPLEMENTED
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::ffi::CString;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    type Completion = (i32, String, String);
+
+    unsafe fn take(buffer: &mut CuaDriverBuffer) -> String {
+        let text = if buffer.data.is_null() {
+            String::new()
+        } else {
+            String::from_utf8_lossy(std::slice::from_raw_parts(buffer.data, buffer.len))
+                .into_owned()
+        };
+        rick_computer_buffer_free(buffer);
+        text
+    }
+
+    extern "C" fn complete(
+        context: *mut c_void,
+        status: CuaDriverStatus,
+        mut result: CuaDriverBuffer,
+        mut error: CuaDriverBuffer,
+    ) {
+        let sender = unsafe { Box::from_raw(context.cast::<mpsc::Sender<Completion>>()) };
+        let completion = unsafe { (status as i32, take(&mut result), take(&mut error)) };
+        let _ = sender.send(completion);
+    }
+
+    fn call(name: &str, args: &str) -> Completion {
+        let (sender, receiver) = mpsc::channel();
+        let (name, args) = (CString::new(name).unwrap(), CString::new(args).unwrap());
+        let mut op = std::ptr::null_mut();
+        let code = unsafe {
+            rick_computer_call(
+                name.as_ptr(),
+                args.as_ptr(),
+                Some(complete),
+                Box::into_raw(Box::new(sender)).cast(),
+                &mut op,
+            )
+        };
+        assert_eq!(code, 0);
+        let completion = receiver.recv_timeout(Duration::from_secs(60)).unwrap();
+        unsafe { rick_computer_release(op) };
+        completion
+    }
+
+    fn mcp_result(name: &str, args: &str) -> Value {
+        let (status, result, error) = call(name, args);
+        assert_eq!((status, error.as_str()), (0, ""), "{name} failed");
+        serde_json::from_str(&result).unwrap()
+    }
+
+    /// One test: the driver's process-wide state is single-use.
+    #[test]
+    fn runs_tools_in_process_with_mcp_shaped_results() {
+        let dir = std::env::temp_dir().join(format!("rick-computer-test-{}", std::process::id()));
+        let options = serde_json::json!({
+            "host_bundle_id": "com.rick.test",
+            "state_dir": dir,
+            "cursor": {"enabled": true, "reduced_motion": "on"},
+        });
+        let options = CString::new(options.to_string()).unwrap();
+        assert_eq!(unsafe { rick_computer_start(options.as_ptr()) }, 0);
+        assert_eq!(unsafe { rick_computer_start(options.as_ptr()) }, 0);
+        assert!(dir.join("driver.log").exists());
+        assert_eq!(rick_computer_attach_overlay(), STATUS_NOT_IMPLEMENTED);
+
+        let screen = mcp_result("get_screen_size", "{}");
+        assert_ne!(screen["isError"], true, "{screen}");
+        assert!(screen["content"].as_array().is_some_and(|c| !c.is_empty()));
+        assert!(screen["structuredContent"].is_object(), "{screen}");
+
+        let apps = mcp_result("list_apps", "{}");
+        assert_ne!(apps["isError"], true, "{apps}");
+        assert!(apps["structuredContent"].is_object(), "{apps}");
+
+        // Reserved `_` arguments never reach the tool.
+        let reserved = mcp_result("get_screen_size", r#"{"_session_id": "spoof"}"#);
+        assert_ne!(reserved["isError"], true, "{reserved}");
+
+        // The host's TCC grants answer, and the driver never prompts.
+        let permissions = mcp_result("check_permissions", r#"{"prompt": false}"#);
+        assert_eq!(
+            permissions["structuredContent"]["source"]["attribution"],
+            "host"
+        );
+
+        // A refusal is conformed into the MCP error arm.
+        let refused = mcp_result("no_such_tool", "{}");
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(refused["structuredContent"].is_object(), "{refused}");
+
+        let bad = CString::new("{").unwrap();
+        let name = CString::new("list_apps").unwrap();
+        let mut op = std::ptr::null_mut();
+        let code = unsafe {
+            rick_computer_call(
+                name.as_ptr(),
+                bad.as_ptr(),
+                Some(complete),
+                std::ptr::null_mut(),
+                &mut op,
+            )
+        };
+        assert_eq!(code, status(CuaDriverStatus::InvalidArgument));
+
+        let (sender, receiver) = mpsc::channel::<Completion>();
+        let mut op = std::ptr::null_mut();
+        let code = unsafe {
+            rick_computer_stop(
+                Some(complete),
+                Box::into_raw(Box::new(sender)).cast(),
+                &mut op,
+            )
+        };
+        assert_eq!(code, 0);
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(30)).unwrap().0, 0);
+        unsafe { rick_computer_release(op) };
+        let name = CString::new("list_apps").unwrap();
+        let code = unsafe {
+            rick_computer_call(
+                name.as_ptr(),
+                std::ptr::null(),
+                None,
+                std::ptr::null_mut(),
+                &mut op,
+            )
+        };
+        assert_eq!(code, status(CuaDriverStatus::Shutdown));
+        assert_eq!(
+            unsafe { rick_computer_start(options.as_ptr()) },
+            status(CuaDriverStatus::Shutdown)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

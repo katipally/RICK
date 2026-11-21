@@ -78,9 +78,7 @@ impl SavedMotionDefaults {
 
 /// `~/.cua-driver/config.json`, the file `set_config` writes everywhere.
 pub fn default_config_path() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".cua-driver").join("config.json"))
+    cua_driver_core::config_file::default_config_path()
 }
 
 fn allowed_styles() -> String {

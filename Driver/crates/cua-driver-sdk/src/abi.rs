@@ -74,7 +74,7 @@ pub struct CuaDriverBuffer {
 }
 
 impl CuaDriverBuffer {
-    const fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self {
             data: ptr::null_mut(),
             len: 0,
@@ -100,6 +100,12 @@ impl CuaDriverBuffer {
 /// Opaque driver runtime handle.
 pub struct CuaDriverHandle {
     runtime: Arc<DriverRuntime>,
+}
+
+impl CuaDriverHandle {
+    pub(crate) fn new(runtime: Arc<DriverRuntime>) -> Self {
+        Self { runtime }
+    }
 }
 
 /// Opaque session handle whose actions are already bound to one immutable
@@ -619,7 +625,7 @@ pub unsafe extern "C" fn cua_driver_create_v1(
         };
         let runtime_options = runtime_options_from_abi(options)?;
         let runtime = DriverRuntime::create(runtime_options).map_err(runtime_create_failure)?;
-        *out_handle = Box::into_raw(Box::new(CuaDriverHandle { runtime }));
+        *out_handle = Box::into_raw(Box::new(CuaDriverHandle::new(runtime)));
         Ok(())
     })
 }
@@ -721,6 +727,62 @@ pub unsafe extern "C" fn cua_driver_invoke_v1(
     out_operation: *mut *mut CuaDriverOperation,
     out_error: *mut CuaDriverBuffer,
 ) -> CuaDriverStatus {
+    invoke_tool(
+        handle,
+        name,
+        name_len,
+        arguments_json,
+        arguments_len,
+        callback,
+        context,
+        out_operation,
+        out_error,
+        false,
+    )
+}
+
+#[no_mangle]
+/// [`cua_driver_invoke_v1`] with the result the MCP `tools/call` method
+/// returns: reserved `_` arguments are stripped, a `browser_download` carries
+/// the host's approval (the host must have gated it before this call), and the
+/// result is held to the tool's advertised `outputSchema`.
+pub unsafe extern "C" fn cua_driver_invoke_mcp_v1(
+    handle: *mut CuaDriverHandle,
+    name: *const u8,
+    name_len: usize,
+    arguments_json: *const u8,
+    arguments_len: usize,
+    callback: Option<CuaDriverCompletionV1>,
+    context: *mut c_void,
+    out_operation: *mut *mut CuaDriverOperation,
+    out_error: *mut CuaDriverBuffer,
+) -> CuaDriverStatus {
+    invoke_tool(
+        handle,
+        name,
+        name_len,
+        arguments_json,
+        arguments_len,
+        callback,
+        context,
+        out_operation,
+        out_error,
+        true,
+    )
+}
+
+unsafe fn invoke_tool(
+    handle: *mut CuaDriverHandle,
+    name: *const u8,
+    name_len: usize,
+    arguments_json: *const u8,
+    arguments_len: usize,
+    callback: Option<CuaDriverCompletionV1>,
+    context: *mut c_void,
+    out_operation: *mut *mut CuaDriverOperation,
+    out_error: *mut CuaDriverBuffer,
+    mcp: bool,
+) -> CuaDriverStatus {
     with_ffi_guard(out_error, || {
         let driver = required_handle(handle)?;
         let callback = callback.ok_or_else(|| {
@@ -750,18 +812,27 @@ pub unsafe extern "C" fn cua_driver_invoke_v1(
                 "tool name must not be empty",
             ));
         }
-        let arguments: Value = serde_json::from_slice(input_bytes(arguments_json, arguments_len)?)
-            .map_err(|error| {
-                AbiFailure::new(
-                    CuaDriverStatus::InvalidArgument,
-                    format!("invalid tool arguments JSON: {error}"),
-                )
-            })?;
+        let mut arguments: Value =
+            serde_json::from_slice(input_bytes(arguments_json, arguments_len)?).map_err(
+                |error| {
+                    AbiFailure::new(
+                        CuaDriverStatus::InvalidArgument,
+                        format!("invalid tool arguments JSON: {error}"),
+                    )
+                },
+            )?;
         if !arguments.is_object() {
             return Err(AbiFailure::new(
                 CuaDriverStatus::InvalidArgument,
                 "tool arguments must be a JSON object",
             ));
+        }
+        if mcp {
+            cua_driver_core::tool_args::sanitize_reserved_args(&mut arguments);
+            if name == "browser_download" {
+                arguments[cua_driver_core::browser::download::MCP_HOST_DOWNLOAD_APPROVAL_ARG] =
+                    Value::Bool(true);
+            }
         }
         let runtime = driver.runtime.clone();
         let executor = abi_executor()?.handle().clone();
@@ -774,7 +845,15 @@ pub unsafe extern "C" fn cua_driver_invoke_v1(
                         "the Cua Driver SDK has been shut down",
                     )
                 })?;
-                serde_json::to_string(&result)
+                let wire = serde_json::to_value(&result).map_err(|error| {
+                    AbiFailure::new(CuaDriverStatus::Internal, error.to_string())
+                })?;
+                let wire = if mcp {
+                    cua_driver_core::mcp_result::conforming_tool_result(&name, wire)
+                } else {
+                    wire
+                };
+                serde_json::to_string(&wire)
                     .map_err(|error| AbiFailure::new(CuaDriverStatus::Internal, error.to_string()))
             },
             callback,
@@ -1679,6 +1758,7 @@ mod tests {
             "cua_driver_metadata_json_v1",
             "cua_driver_list_tools_json_v1",
             "cua_driver_invoke_v1",
+            "cua_driver_invoke_mcp_v1",
             "cua_driver_session_create_v1",
             "cua_driver_session_destroy_v1",
             "cua_driver_session_invoke_v1",

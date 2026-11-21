@@ -457,6 +457,9 @@ fn profile_root() -> Result<PathBuf, BrowserRefusal> {
     if let Some(root) = std::env::var_os("CUA_DRIVER_BROWSER_PROFILE_ROOT") {
         return Ok(PathBuf::from(root));
     }
+    if let Some(host_state) = crate::config_file::host_state_dir() {
+        return Ok(host_state.join("browser-profiles"));
+    }
     #[cfg(target_os = "windows")]
     let root = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)

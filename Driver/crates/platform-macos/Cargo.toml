@@ -19,7 +19,8 @@ time = { workspace = true }
 # Insertion-ordered map for the keyed per-session cursor render collection.
 # IndexMap gives deterministic iteration order = stable cursor z-order frame
 # to frame (a plain HashMap would flicker overlapping cursors).
-cua-driver-core = { path = "../cua-driver-core" }
+# No `script` (QuickJS): run_script is not part of the in-process host surface.
+cua-driver-core = { path = "../cua-driver-core", default-features = false, features = ["yaml", "rego"] }
 cua-driver-contract = { path = "../cua-driver-contract" }
 cursor-overlay = { path = "../cursor-overlay" }
 
