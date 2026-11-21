@@ -26,6 +26,8 @@ final class NotchScreenManager {
     /// Previous pointer sample per panel, so we can tell whether the pointer is
     /// moving TOWARD the panel (intent) versus drifting away.
     private var lastPointer: [CGDirectDisplayID: CGPoint] = [:]
+    /// Panels whose pointer has been inside the close zone since they opened. A panel opened without the pointer (menu, link, Shortcuts) stays until it has.
+    private var pointerEntered: Set<CGDirectDisplayID> = []
     /// Fires a delayed pointerMoved so a stationary-while-outside pointer still
     /// triggers the close. One pending task at a time.
     private var outsideRecheckTask: Task<Void, Never>?
@@ -231,6 +233,7 @@ final class NotchScreenManager {
         pressTask?.cancel()
         outsideSince.removeAll()
         lastPointer.removeAll()
+        pointerEntered.removeAll()
     }
 
     /// Keep the monitors installed exactly while at least one panel is open, and
@@ -242,7 +245,8 @@ final class NotchScreenManager {
         } else {
             removeMouseMonitors()
         }
-        for panel in panels.values {
+        for (id, panel) in panels {
+            if panel.vm.state != .open { pointerEntered.remove(id) } else if Self.closeZone(panel.vm).contains(NSEvent.mouseLocation) { pointerEntered.insert(id) }
             panel.window.keyboardCaptureAllowed = panel.vm.state == .open && !panel.vm.isAutoOpened
             panel.vm.otherPanelOpen = panels.values.contains { $0.vm !== panel.vm && $0.vm.state == .open }
         }
@@ -473,8 +477,10 @@ final class NotchScreenManager {
             if zone.contains(pointer) {
                 outsideSince[id] = nil
                 lastPointer[id] = pointer
+                pointerEntered.insert(id)
                 continue
             }
+            guard pointerEntered.contains(id) || panel.vm.isAutoOpened else { continue }
 
             let prev = lastPointer[id] ?? pointer
             lastPointer[id] = pointer
