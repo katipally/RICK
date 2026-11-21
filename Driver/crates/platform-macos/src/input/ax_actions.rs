@@ -282,11 +282,12 @@ pub fn map_action(action: &str) -> anyhow::Result<&'static str> {
         "confirm" => "AXConfirm",
         "cancel" => "AXCancel",
         "open" => "AXOpen",
+        "raise" => "AXRaise",
         "showalternateui" => "AXShowAlternateUI",
         "showdefaultui" => "AXShowDefaultUI",
         _ => anyhow::bail!(
             "unknown action \"{action}\": use press, show_menu, pick, confirm, cancel, open, \
-             show_alternate_ui or show_default_ui"
+             raise, show_alternate_ui or show_default_ui"
         ),
     })
 }
@@ -352,6 +353,7 @@ mod tests {
         assert_eq!(map_action("showalternateui").unwrap(), "AXShowAlternateUI");
         assert_eq!(map_action("AXShowDefaultUI").unwrap(), "AXShowDefaultUI");
         assert_eq!(map_action("right_click").unwrap(), "AXShowMenu");
+        assert_eq!(map_action("raise").unwrap(), "AXRaise");
         // An unknown name must not fall back to pressing the control.
         assert!(map_action("hover").is_err());
     }

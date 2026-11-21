@@ -85,11 +85,85 @@ impl Frame {
     }
 }
 
+/// Each display's usable area (below the menu bar, clear of the Dock) in the
+/// top-left coordinates window frames use.
+fn visible_frames() -> Vec<Frame> {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use objc2_foundation::NSRect;
+    unsafe {
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        if screens.is_null() {
+            return Vec::new();
+        }
+        let count: usize = msg_send![screens, count];
+        let rects: Vec<(NSRect, NSRect)> = (0..count)
+            .map(|index| {
+                let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                (msg_send![screen, frame], msg_send![screen, visibleFrame])
+            })
+            .collect();
+        // AppKit's origin is the primary display's bottom left, listed first.
+        let Some((primary, _)) = rects.first() else {
+            return Vec::new();
+        };
+        let top = primary.size.height;
+        rects
+            .iter()
+            .map(|(_, visible)| Frame {
+                x: visible.origin.x,
+                y: top - visible.origin.y - visible.size.height,
+                width: visible.size.width,
+                height: visible.size.height,
+            })
+            .collect()
+    }
+}
+
+/// The frames macOS may land a window on when asked for `requested`: it keeps
+/// a window below the menu bar and inside the visible area of the display the
+/// request overlaps most, either by sliding the window or by cutting its size.
+fn clamped_frames(requested: Frame, visible: &[Frame]) -> Vec<Frame> {
+    let overlap = |area: &Frame| {
+        let across = (requested.x + requested.width).min(area.x + area.width)
+            - requested.x.max(area.x);
+        let down = (requested.y + requested.height).min(area.y + area.height)
+            - requested.y.max(area.y);
+        across.max(0.0) * down.max(0.0)
+    };
+    let Some(area) = visible
+        .iter()
+        .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))
+    else {
+        return Vec::new();
+    };
+    let width = requested.width.min(area.width);
+    let height = requested.height.min(area.height);
+    let slid = Frame {
+        x: requested.x.clamp(area.x, area.x + area.width - width),
+        y: requested.y.clamp(area.y, area.y + area.height - height),
+        width,
+        height,
+    };
+    let top = requested.y.max(area.y);
+    let below_top = Frame {
+        y: top,
+        height: (requested.y + requested.height - top).min(area.y + area.height - top),
+        ..requested
+    };
+    let kept_size = Frame {
+        y: top,
+        ..requested
+    };
+    vec![slid, below_top, kept_size]
+}
+
 #[derive(Debug)]
 struct FrameOutcome {
     requested: Frame,
     observed: Option<Frame>,
     confirmed: bool,
+    /// Confirmed at the visible-area equivalent, not at the request itself.
+    clamped: bool,
     changed: bool,
     mutation_errors: Vec<String>,
 }
@@ -265,6 +339,11 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
                     };
                     mutation_errors.extend(apply_mutations(mutations));
 
+                    let clamped_to = clamped_frames(requested, &visible_frames());
+                    let lands_on = |frame: Frame| {
+                        frame.approximately_eq(requested, 2.0)
+                            || clamped_to.iter().any(|ok| frame.approximately_eq(*ok, 2.0))
+                    };
                     let mut observed = None;
                     for attempt in 0..20 {
                         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -284,19 +363,21 @@ fn mutate_and_verify(input: &SetWindowFrameInput) -> Result<FrameOutcome, String
                         // above. This is also the coordinate source exposed by list_windows.
                         if let Some(frame) = window_server_frame(window_id) {
                             observed = Some(frame);
-                            if frame.approximately_eq(requested, 2.0) {
+                            if lands_on(frame) {
                                 break;
                             }
                         }
                     }
-                    let confirmed =
-                        observed.is_some_and(|frame| frame.approximately_eq(requested, 2.0));
+                    let confirmed = observed.is_some_and(lands_on);
+                    let clamped =
+                        confirmed && observed.is_some_and(|frame| !frame.approximately_eq(requested, 2.0));
                     let changed =
                         observed.is_some_and(|frame| !frame.approximately_eq(before, 2.0));
                     FrameOutcome {
                         requested,
                         observed,
                         confirmed,
+                        clamped,
                         changed,
                         mutation_errors,
                     }
@@ -335,7 +416,9 @@ fn action_record(outcome: &FrameOutcome) -> ActionExecutionRecord {
     if outcome.observed.is_some() {
         builder = builder.evidence(ActionEvidence {
             kind: EvidenceKind::ValueReadback,
-            detail: if outcome.confirmed {
+            detail: if outcome.clamped {
+                "WindowServer matched the requested frame clamped to the visible area".into()
+            } else if outcome.confirmed {
                 "WindowServer matched the requested frame within 2 points".into()
             } else {
                 "WindowServer returned a frame that did not match the request".into()
@@ -366,12 +449,17 @@ impl Tool for SetWindowFrameTool {
                 ));
             }
         };
-        ToolResult::text(if outcome.confirmed {
-            "Set and verified the requested window frame."
+        ToolResult::text(if let (true, Some(applied)) = (outcome.clamped, outcome.observed) {
+            format!(
+                "Set and verified the window frame, clamped by macOS to the visible area (menu bar/dock): applied x={} y={} width={} height={}.",
+                applied.x, applied.y, applied.width, applied.height
+            )
+        } else if outcome.confirmed {
+            "Set and verified the requested window frame.".into()
         } else if outcome.observed.is_none() {
-            "The native window mutation was attempted, but its resulting frame could not be read back."
+            "The native window mutation was attempted, but its resulting frame could not be read back.".into()
         } else {
-            "The window frame did not settle at the requested geometry."
+            "The window frame did not settle at the requested geometry.".into()
         })
         .with_action_record(action_record(&outcome))
     }
@@ -542,6 +630,7 @@ mod tests {
             requested: frame,
             observed: None,
             confirmed: false,
+            clamped: false,
             changed: false,
             mutation_errors: vec!["AXPosition timed out".into()],
         });
@@ -551,5 +640,49 @@ mod tests {
             cua_driver_core::action_record::ActionEffect::Unverifiable
         );
         assert_eq!(projection.evidence, None);
+    }
+
+    fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+        Frame {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_full_height_request_is_met_by_the_frame_below_the_menu_bar() {
+        // 1440x900 display: menu bar 30pt, Dock 60pt, both in visible.
+        let visible = [frame(0.0, 30.0, 1440.0, 810.0)];
+        let requested = frame(0.0, 0.0, 800.0, 900.0);
+        let reachable = clamped_frames(requested, &visible);
+        let lands = |observed: Frame| reachable.iter().any(|ok| observed.approximately_eq(*ok, 2.0));
+        assert!(lands(frame(0.0, 30.0, 800.0, 810.0)));
+        assert!(lands(frame(0.0, 30.0, 800.0, 900.0)));
+        assert!(!lands(frame(0.0, 100.0, 800.0, 810.0)));
+        assert!(!lands(frame(40.0, 30.0, 800.0, 810.0)));
+    }
+
+    #[test]
+    fn a_request_inside_the_visible_area_has_no_other_frame_to_land_on() {
+        let visible = [frame(0.0, 30.0, 1440.0, 810.0)];
+        let requested = frame(100.0, 100.0, 800.0, 600.0);
+        assert!(clamped_frames(requested, &visible)
+            .iter()
+            .all(|ok| ok.approximately_eq(requested, 2.0)));
+    }
+
+    #[test]
+    fn the_display_the_request_overlaps_most_sets_the_clamp() {
+        let visible = [
+            frame(0.0, 30.0, 1440.0, 810.0),
+            frame(1440.0, 0.0, 1920.0, 1050.0),
+        ];
+        let requested = frame(1500.0, 0.0, 800.0, 1080.0);
+        let reachable = clamped_frames(requested, &visible);
+        assert!(reachable
+            .iter()
+            .any(|ok| ok.approximately_eq(frame(1500.0, 0.0, 800.0, 1050.0), 2.0)));
     }
 }

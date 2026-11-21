@@ -3,7 +3,7 @@
 
 //! Find an installed `.app` bundle by any name it ships.
 
-use super::{plist_string, read_bundle_plist};
+use super::{plist_string, plist_value, read_bundle_plist};
 use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::{CFType, TCFType},
@@ -15,6 +15,31 @@ use std::path::{Path, PathBuf};
 
 /// The metadata keys that hold a bundle's shown name, display name first.
 const NAME_KEYS: [&str; 2] = ["CFBundleDisplayName", "CFBundleName"];
+
+/// Names a bundle answers to without showing them: ChatGPT.app is `Codex` by
+/// its bundle id and alternate names.
+fn hidden_names(info: &CFDictionary) -> Vec<AppName> {
+    let alternates = plist_value(info, "CFBundleAlternateNames")
+        .and_then(|value| value.downcast::<CFArray>())
+        .into_iter()
+        .flat_map(|list| {
+            list.get_all_values()
+                .into_iter()
+                .filter_map(|item| {
+                    let item = unsafe { CFType::wrap_under_get_rule(item as _) };
+                    item.downcast::<CFString>().map(|name| name.to_string())
+                })
+                .collect::<Vec<_>>()
+        });
+    let id_tail = plist_string(info, "CFBundleIdentifier")
+        .and_then(|id| id.rsplit('.').next().map(str::to_owned));
+    plist_string(info, "CFBundleExecutable")
+        .into_iter()
+        .chain(id_tail)
+        .chain(alternates)
+        .map(|text| AppName::new(text, ""))
+        .collect()
+}
 
 /// The language each pre-ISO `.lproj` folder name stands for.
 const LEGACY_LANGUAGES: [(&str, &str); 19] = [
@@ -124,11 +149,13 @@ fn load_bundle(path: PathBuf) -> Bundle {
         .as_ref()
         .map(|info| named(info, ""))
         .unwrap_or_default();
+    let hidden = info.as_ref().map(hidden_names).unwrap_or_default();
     let title = own
         .first()
         .map_or_else(|| stem.clone(), |name| name.text.clone());
     let mut names = vec![AppName::new(stem, "")];
     names.extend(own);
+    names.extend(hidden);
     names.extend(localized_names(&path.join("Contents/Resources")));
     Bundle {
         path,
@@ -236,10 +263,7 @@ mod tests {
             find("Adobe InDesign 2026", &roots, &[]),
             Ok(indesign.clone())
         );
-        assert_eq!(
-            find("indesign", &roots, &[]).unwrap_err().suggestions,
-            ["Adobe InDesign 2026"]
-        );
+        assert_eq!(find("indesign", &roots, &[]), Ok(indesign.clone()));
         assert_eq!(find("adobe indesign", &roots, &[]), Ok(indesign));
     }
 
@@ -259,6 +283,49 @@ mod tests {
         let roots = [root.path().to_path_buf()];
         assert_eq!(find("bambustudio", &roots, &[]), Ok(bambu));
         assert_eq!(find("photo viewer", &roots, &[]), Ok(viewer));
+    }
+
+    /// ChatGPT.app's real Info.plist: shown as ChatGPT, answers to Codex.
+    #[test]
+    fn a_bundle_answers_to_its_alternate_names_executable_and_id() {
+        let root = tempfile::tempdir().unwrap();
+        let chatgpt = bundle(
+            &root.path().join("ChatGPT.app"),
+            "com.openai.codex",
+            "<key>CFBundleDisplayName</key><string>ChatGPT</string>\
+             <key>CFBundleName</key><string>ChatGPT</string>\
+             <key>CFBundleExecutable</key><string>ChatGPT</string>\
+             <key>CFBundleAlternateNames</key><array><string>Codex Desktop</string></array>",
+        );
+        let roots = [root.path().to_path_buf()];
+        for query in ["Codex", "CODEX", "chatgpt", "codex desktop", "desktop"] {
+            assert_eq!(find(query, &roots, &[]), Ok(chatgpt.clone()), "{query}");
+        }
+        assert!(find("claude", &roots, &[]).is_err());
+    }
+
+    #[test]
+    fn the_executable_names_a_bundle_whose_shown_name_differs() {
+        let root = tempfile::tempdir().unwrap();
+        let zoom = bundle(
+            &root.path().join("zoom.us.app"),
+            "us.zoom.xos",
+            "<key>CFBundleExecutable</key><string>zoom.us</string>",
+        );
+        let roots = [root.path().to_path_buf()];
+        assert_eq!(find("zoom.us", &roots, &[]), Ok(zoom.clone()));
+        assert_eq!(find("xos", &roots, &[]), Ok(zoom));
+    }
+
+    #[test]
+    fn a_later_word_of_one_name_finds_the_app_unless_several_share_it() {
+        let root = tempfile::tempdir().unwrap();
+        let bambu = bundle(&root.path().join("Bambu Studio.app"), "com.bambulab.studio", "");
+        bundle(&root.path().join("Adobe Animate.app"), "com.adobe.animate", "");
+        bundle(&root.path().join("Adobe Audition.app"), "com.adobe.audition", "");
+        let roots = [root.path().to_path_buf()];
+        assert_eq!(find("studio", &roots, &[]), Ok(bambu));
+        assert!(find("adobe", &roots, &[]).unwrap_err().ambiguous);
     }
 
     #[test]

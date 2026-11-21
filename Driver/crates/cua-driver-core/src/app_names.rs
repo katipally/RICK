@@ -5,10 +5,12 @@
 //! ships, in any language, so "Échecs" finds Chess on any Mac.
 //!
 //! Platform adapters read the names (macOS: the bundle's file name,
-//! `CFBundleDisplayName` / `CFBundleName` and their localizations); this
+//! `CFBundleDisplayName` / `CFBundleName` and their localizations, the
+//! executable, the bundle id's last part and alternate names); this
 //! module only ranks them. Names compare without case but otherwise as
 //! shipped: forgiving how a user spells a name (accents, spaces) is the
-//! client's job. An exact name wins over a name the query starts, a name in
+//! client's job. An exact name wins over a name the query starts, which wins over a
+//! name with a word the query starts, a name in
 //! one of the user's languages wins over the same rank in another, and a tie
 //! at the top is refused with suggestions instead of guessed.
 
@@ -59,6 +61,8 @@ pub struct NameMiss {
 enum Rank {
     NoMatch,
     Contains,
+    /// The query starts one of the name's later words ("studio" in "Bambu Studio").
+    Word,
     Prefix,
     PrefixPreferred,
     Exact,
@@ -121,6 +125,8 @@ fn rank(query: &str, app: &NamedApp, languages: &[String]) -> Rank {
                 } else {
                     Rank::Prefix
                 }
+            } else if starts_a_word(&folded, query) {
+                Rank::Word
             } else if folded.contains(query) {
                 Rank::Contains
             } else {
@@ -129,6 +135,15 @@ fn rank(query: &str, app: &NamedApp, languages: &[String]) -> Rank {
         })
         .max()
         .unwrap_or(Rank::NoMatch)
+}
+
+fn starts_a_word(name: &str, query: &str) -> bool {
+    name.match_indices(query).any(|(at, _)| {
+        name[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| !before.is_alphanumeric())
+    })
 }
 
 /// The app's name in the first of the user's languages it has one for,
@@ -144,8 +159,8 @@ fn display_name<'a>(app: &'a NamedApp, languages: &[String]) -> &'a str {
         .map_or(app.title.as_str(), |name| name.text.as_str())
 }
 
-/// The index of the one app `query` names, by an exact name or the start of
-/// one, or why there is none.
+/// The index of the one app `query` names, by an exact name, the start of
+/// one or the start of one of its words, or why there is none.
 pub fn lookup(query: &str, apps: &[NamedApp], languages: &[String]) -> Result<usize, NameMiss> {
     let query = fold(query);
     if query.is_empty() {
@@ -191,9 +206,9 @@ pub fn lookup(query: &str, apps: &[NamedApp], languages: &[String]) -> Result<us
         }
     }
     match best.as_slice() {
-        [one] if top >= Rank::Prefix => Ok(*one),
+        [one] if top >= Rank::Word => Ok(*one),
         _ => Err(NameMiss {
-            ambiguous: top >= Rank::Prefix,
+            ambiguous: top >= Rank::Word,
             suggestions,
         }),
     }
@@ -323,6 +338,20 @@ mod tests {
                 suggestions: Vec::new(),
             })
         );
+    }
+
+    #[test]
+    fn a_word_the_query_starts_beats_a_substring_but_loses_to_a_prefix() {
+        let apps = [
+            app("Bambu Studio", &[("Bambu Studio", "")]),
+            app("Photostudio", &[("Photostudio", "")]),
+        ];
+        assert_eq!(lookup("studio", &apps, &[]), Ok(0));
+        let apps = [
+            app("Bambu Studio", &[("Bambu Studio", "")]),
+            app("Studio One", &[("Studio One", "")]),
+        ];
+        assert_eq!(lookup("studio", &apps, &[]), Ok(1));
     }
 
     #[test]
