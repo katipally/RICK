@@ -46,6 +46,14 @@ use std::sync::Arc;
 
 pub const SESSION_BADGE_HOLD_SECS: f64 = 2.0;
 pub const SESSION_BADGE_FADE_SECS: f64 = 0.4;
+/// An action whose end never arrives (a cancelled call) stops holding the
+/// pill open after this long.
+pub const ACTION_STALE_SECS: f64 = 120.0;
+/// Turn rate of the pill's Rick mark while Rick acts: one turn in six seconds.
+const MARK_RADIANS_PER_SEC: f64 = std::f64::consts::TAU / 6.0;
+/// The click ripple is a hint, not a flare.
+const RIPPLE_ALPHA_SCALE: f64 = 0.6;
+const EFFECT_RGB: (u8, u8, u8) = (255, 255, 255);
 
 /// Key-combo chip timeline (verbose badge), in seconds of the cursor at rest: a short
 /// delay (so a cue that is about to move the cursor does not flash first), a
@@ -171,8 +179,15 @@ pub struct RenderStateCore {
     pub idle_alpha: f64,
     /// Window id the overlay should be pinned above (for z-ordering).
     pub pinned_wid: Option<u64>,
-    /// Sanitized caller-facing label painted below the cursor.
+    /// Sanitized pill text painted below the cursor, such as
+    /// `Rick · clicking Save`.
     pub session_label: Option<String>,
+    /// Actions begun and not yet ended. The pill stays open while any run.
+    pub actions_inflight: u32,
+    /// Seconds since the first of the in-flight actions began.
+    pub inflight_secs: f64,
+    /// Turn of the pill's Rick mark in radians; advances only while acting.
+    pub mark_angle: f64,
     /// Elapsed time since the session label was revealed with the cursor.
     pub session_badge_secs: f64,
     /// Whether the user's hardware pointer is currently over this synthetic
@@ -256,6 +271,9 @@ impl RenderStateCore {
             pinned_wid: None,
             pinned_target_off_workspace: false,
             session_label: None,
+            actions_inflight: 0,
+            inflight_secs: 0.0,
+            mark_angle: 0.0,
             session_badge_secs: SESSION_BADGE_HOLD_SECS + SESSION_BADGE_FADE_SECS,
             session_badge_hovered: false,
             badge_modifiers: None,
@@ -568,35 +586,25 @@ impl RenderStateCore {
             .unwrap_or_else(crate::badge_mode::active)
     }
 
-    /// Opacity of the session name.
+    /// Opacity of the pill text. It is open while Rick acts and for
+    /// [`SESSION_BADGE_HOLD_SECS`] after the last action ends, then fades.
+    /// With another agent cursor on screen the minimal pill also stays up at
+    /// rest.
     pub fn session_badge_alpha(&self) -> f32 {
-        if self.session_label.is_none() {
+        let mode = self.badge_mode();
+        if self.session_label.is_none() || mode == BadgeMode::Off {
             return 0.0;
         }
-        match self.badge_mode() {
-            BadgeMode::Off => return 0.0,
-            BadgeMode::Minimal => {
-                // Text never shows while the cursor moves.
-                if self.is_moving() {
-                    return 0.0;
-                }
-                if self.session_badge_hovered {
-                    return 1.0;
-                }
-                return self.minimal_name_presence;
-            }
-            BadgeMode::Verbose => {}
-        }
-        if self.session_badge_hovered {
-            return 1.0;
-        }
-        if self.session_badge_secs <= SESSION_BADGE_HOLD_SECS {
+        if self.session_badge_hovered || self.session_badge_secs <= SESSION_BADGE_HOLD_SECS {
             return 1.0;
         }
         let fade = ((self.session_badge_secs - SESSION_BADGE_HOLD_SECS) / SESSION_BADGE_FADE_SECS)
             .clamp(0.0, 1.0);
-        let smooth = fade * fade * (3.0 - 2.0 * fade);
-        (1.0 - smooth) as f32
+        let timed = (1.0 - fade * fade * (3.0 - 2.0 * fade)) as f32;
+        match mode {
+            BadgeMode::Minimal => timed.max(self.minimal_name_presence),
+            _ => timed,
+        }
     }
 
     /// Opacity of the badge chips.
@@ -638,22 +646,24 @@ impl RenderStateCore {
             return false;
         }
         let acting = self.visual.resolved_action != CursorAction::Idle;
+        let pill_open = self.session_label.is_some()
+            && (self.actions_inflight > 0
+                || self.session_badge_secs < SESSION_BADGE_HOLD_SECS + SESSION_BADGE_FADE_SECS);
         match self.badge_mode() {
             BadgeMode::Verbose => {
-                (self.session_label.is_some()
-                    && self.session_badge_secs < SESSION_BADGE_HOLD_SECS + SESSION_BADGE_FADE_SECS)
+                pill_open
                     || self.badge_modifier_fade_secs.is_some()
                     || self.key_chip.is_some()
                     || acting
             }
             BadgeMode::Minimal => {
-                self.minimal_name_presence != self.minimal_name_target() || acting
+                pill_open || self.minimal_name_presence != self.minimal_name_target() || acting
             }
             BadgeMode::Off => acting,
         }
     }
 
-    /// Where the minimal badge's session name is heading: shown at rest while
+    /// Where the minimal pill's rest presence is heading: shown at rest while
     /// another agent cursor is on screen, hidden otherwise.
     fn minimal_name_target(&self) -> f32 {
         if self.session_label.is_some() && self.peer_cursors_visible && !self.is_moving() {
@@ -680,6 +690,11 @@ impl RenderStateCore {
             label_alpha: 0.0,
             chip_alpha: 0.0,
             clip,
+            mark_angle: if self.reduced_motion() {
+                0.0
+            } else {
+                self.mark_angle as f32
+            },
         };
         match self.badge_mode() {
             BadgeMode::Off => {}
@@ -850,6 +865,16 @@ impl RenderStateCore {
         if self.session_label.is_some() {
             self.session_badge_secs = (self.session_badge_secs + dt)
                 .min(SESSION_BADGE_HOLD_SECS + SESSION_BADGE_FADE_SECS);
+        }
+        if self.actions_inflight > 0 {
+            self.inflight_secs += dt;
+            if self.inflight_secs > ACTION_STALE_SECS {
+                self.actions_inflight = 0;
+            } else {
+                self.session_badge_secs = 0.0;
+                self.mark_angle =
+                    (self.mark_angle + dt * MARK_RADIANS_PER_SEC) % std::f64::consts::TAU;
+            }
         }
         self.tick_minimal_badge(dt);
         // The idle clock and fade curve are the shared agent cursor contract
@@ -1085,6 +1110,11 @@ impl RenderStateCore {
                 self.badge_modifier_fade_secs = None;
                 // A new action replaces any key chip still playing.
                 self.key_chip = None;
+                if self.actions_inflight == 0 {
+                    self.inflight_secs = 0.0;
+                }
+                self.actions_inflight += 1;
+                self.session_badge_secs = 0.0;
                 true
             }
             OverlayCommand::ShowKeyCombo(keys) => {
@@ -1107,6 +1137,8 @@ impl RenderStateCore {
                     chip.secs = 0.0;
                 }
                 self.visual.end(action);
+                self.actions_inflight = self.actions_inflight.saturating_sub(1);
+                self.session_badge_secs = 0.0;
                 true
             }
             OverlayCommand::SetTheme {
@@ -1173,12 +1205,6 @@ fn release_time(motion: &MotionConfig, request: &MoveRequest, planned: &Trajecto
     } else {
         native_arrival.min(planned.arrival_t)
     }
-}
-
-/// Effect colour: the session tint lifted toward white.
-fn effect_rgb(tint: [u8; 4]) -> (u8, u8, u8) {
-    let [r, g, b] = effects::effect_rgb([tint[0], tint[1], tint[2]]);
-    (r, g, b)
 }
 
 fn effect_paint(rgb: (u8, u8, u8), alpha: f64) -> tiny_skia::Paint<'static> {
@@ -1452,7 +1478,6 @@ pub fn paint_cursor_with_badge(
     let alpha_scale = core.idle_alpha as f32;
 
     let effects = core.effect_frame();
-    let effect_rgb = effect_rgb(crate::session_fill_rgba(&core.cfg.cursor_id));
     let to_px = |x: f64, y: f64| (((x - origin_x) * s) as f32, ((y - origin_y) * s) as f32);
     // The halo (`cursor.halo`) sits behind the arrow body and moves, floats
     // and turns with it. Translucent, so not on surfaces that cannot blend.
@@ -1470,7 +1495,7 @@ pub fn paint_cursor_with_badge(
             crate::cursor_pose::HALO_PEAK_ALPHA * alpha_scale,
         );
     }
-    paint_effects_under(pm, &effects, effect_rgb, f64::from(alpha_scale), &to_px, sf);
+    paint_effects_under(pm, &effects, EFFECT_RGB, f64::from(alpha_scale), &to_px, sf);
     // Click squish scales the artwork about its hotspot.
     let art_scale = backing_scale.max(1.0) * (1.0 - effects.squish as f32);
 
@@ -1517,7 +1542,14 @@ pub fn paint_cursor_with_badge(
             crate::session_fill_rgba(&core.cfg.cursor_id),
         );
     }
-    paint_effects_over(pm, &effects, effect_rgb, f64::from(alpha_scale), &to_px, sf);
+    paint_effects_over(
+        pm,
+        &effects,
+        EFFECT_RGB,
+        f64::from(alpha_scale) * RIPPLE_ALPHA_SCALE,
+        &to_px,
+        sf,
+    );
 
     if !show_badge {
         return;
@@ -1527,12 +1559,7 @@ pub fn paint_cursor_with_badge(
         backing_scale.max(1.0),
         Some((pm.width() as f32, pm.height() as f32)),
     )) {
-        crate::paint_session_badge(
-            pm,
-            &layout,
-            crate::session_fill_rgba(&core.cfg.cursor_id),
-            alpha_scale,
-        );
+        crate::paint_session_badge(pm, &layout, alpha_scale);
     }
 }
 
@@ -1922,17 +1949,34 @@ mod session_badge_and_action_tests {
         );
     }
 
-    /// Tick until the move ends, checking the badge stays empty throughout.
+    /// Tick until the move ends, checking no chip shows throughout, then let
+    /// the pill the reveal opened fade away.
     fn settle_without_text(core: &mut RenderStateCore) {
         for _ in 0..600 {
             if !core.is_moving() {
+                core.tick_motion(SESSION_BADGE_HOLD_SECS + SESSION_BADGE_FADE_SECS + FRAME);
                 return;
             }
-            assert_eq!(core.session_badge_alpha(), 0.0, "no name while moving");
             assert_eq!(core.session_badge_chip_alpha(), 0.0, "no chip while moving");
             core.tick_motion(FRAME);
         }
         panic!("the move never ended");
+    }
+
+    fn begin(core: &mut RenderStateCore, action: CursorAction) {
+        core.apply_command_base(
+            OverlayCommand::BeginAction {
+                action,
+                delivery: None,
+                target: None,
+            },
+            false,
+            false,
+        );
+    }
+
+    fn end(core: &mut RenderStateCore, action: CursorAction) {
+        core.apply_command_base(OverlayCommand::EndAction(action), false, false);
     }
 
     fn shown(core: &RenderStateCore) -> Option<crate::SessionBadgeLayout> {
@@ -1951,40 +1995,92 @@ mod session_badge_and_action_tests {
     }
 
     #[test]
-    fn minimal_badge_shows_nothing_for_routine_actions() {
+    fn the_pill_opens_for_an_action_and_fades_two_seconds_after_it_ends() {
         let mut core = minimal_core();
         move_to(&mut core, 300.0, 240.0);
         settle_without_text(&mut core);
-        for _ in 0..30 {
-            core.tick_motion(FRAME);
-        }
-        assert!(core.is_revealed());
-        assert!(shown(&core).is_none(), "no session name at rest when alone");
-
-        for delivery in [None, Some(DeliveryModifier::Background)] {
-            core.apply_command_base(
-                OverlayCommand::BeginAction {
-                    action: CursorAction::Click,
-                    delivery,
-                    target: Some(TargetModifier::Ax),
-                },
-                false,
-                false,
-            );
-            for _ in 0..30 {
-                core.tick_motion(FRAME);
-                assert!(shown(&core).is_none(), "{delivery:?} earns no chip");
-            }
-            core.apply_command_base(OverlayCommand::EndAction(CursorAction::Click), false, false);
-        }
-        // A bare key press has no combo to show.
-        core.apply_command_base(
-            OverlayCommand::ShowKeyCombo(vec!["return".into()]),
-            false,
-            false,
-        );
-        core.tick_motion(0.3);
+        assert_eq!(core.session_badge_alpha(), 0.0, "nothing at rest");
         assert!(shown(&core).is_none());
+
+        begin(&mut core, CursorAction::Click);
+        assert_eq!(core.session_badge_alpha(), 1.0);
+        let angle = core.mark_angle;
+        for _ in 0..300 {
+            core.tick_motion(FRAME);
+            assert_eq!(core.session_badge_alpha(), 1.0, "open while acting");
+            assert!(core.session_badge_needs_frame_tick());
+        }
+        assert!(core.mark_angle != angle, "the mark turns while acting");
+
+        end(&mut core, CursorAction::Click);
+        core.tick_motion(SESSION_BADGE_HOLD_SECS - 0.1);
+        assert_eq!(core.session_badge_alpha(), 1.0, "held after the end");
+        core.tick_motion(0.1 + SESSION_BADGE_FADE_SECS * 0.5);
+        let fading = core.session_badge_alpha();
+        assert!(fading > 0.0 && fading < 1.0, "{fading}");
+        core.tick_motion(SESSION_BADGE_FADE_SECS);
+        assert_eq!(core.session_badge_alpha(), 0.0);
+        let turned = core.mark_angle;
+        core.tick_motion(1.0);
+        assert_eq!(core.mark_angle, turned, "the mark rests when Rick does");
+    }
+
+    #[test]
+    fn the_pill_follows_the_cursor_while_it_moves_and_acts() {
+        let mut core = minimal_core();
+        move_to(&mut core, 300.0, 240.0);
+        settle_without_text(&mut core);
+        begin(&mut core, CursorAction::Click);
+        move_to(&mut core, 700.0, 500.0);
+        assert!(core.is_moving());
+        for _ in 0..600 {
+            if !core.is_moving() {
+                break;
+            }
+            core.tick_motion(FRAME);
+            assert_eq!(core.session_badge_alpha(), 1.0, "shown while travelling");
+        }
+    }
+
+    #[test]
+    fn overlapping_actions_hold_the_pill_until_the_last_one_ends() {
+        let mut core = minimal_core();
+        move_to(&mut core, 300.0, 240.0);
+        settle_without_text(&mut core);
+        begin(&mut core, CursorAction::Click);
+        begin(&mut core, CursorAction::Text);
+        end(&mut core, CursorAction::Click);
+        core.tick_motion(5.0);
+        assert_eq!(core.session_badge_alpha(), 1.0);
+        end(&mut core, CursorAction::Text);
+        core.tick_motion(SESSION_BADGE_HOLD_SECS + SESSION_BADGE_FADE_SECS + FRAME);
+        assert_eq!(core.session_badge_alpha(), 0.0);
+    }
+
+    #[test]
+    fn an_action_that_never_ends_stops_holding_the_pill_open() {
+        let mut core = minimal_core();
+        move_to(&mut core, 300.0, 240.0);
+        settle_without_text(&mut core);
+        begin(&mut core, CursorAction::Click);
+        core.tick_motion(ACTION_STALE_SECS + 1.0);
+        core.tick_motion(SESSION_BADGE_HOLD_SECS + SESSION_BADGE_FADE_SECS + FRAME);
+        assert_eq!(core.session_badge_alpha(), 0.0);
+        assert_eq!(core.actions_inflight, 0);
+    }
+
+    #[test]
+    fn reduced_motion_keeps_the_mark_still() {
+        let mut core = minimal_core();
+        core.visual.reduced_motion = crate::ReducedMotion::On;
+        move_to(&mut core, 300.0, 240.0);
+        settle_without_text(&mut core);
+        begin(&mut core, CursorAction::Click);
+        core.tick_motion(1.0);
+        assert_eq!(
+            core.session_badge_input((0.0, 0.0), 1.0, None).mark_angle,
+            0.0
+        );
     }
 
     #[test]
@@ -2006,12 +2102,18 @@ mod session_badge_and_action_tests {
             false,
             false,
         );
-        core.apply_command_base(OverlayCommand::EndAction(CursorAction::Key), false, false);
+        end(&mut core, CursorAction::Key);
         let mut rest_secs = 0.0;
         while rest_secs < KEY_CHIP_SECS + 0.5 {
             core.tick_motion(FRAME);
             rest_secs += FRAME;
-            assert!(shown(&core).is_none(), "minimal shows only the name");
+            let layout = shown(&core).expect("the pill stays open after the action");
+            assert!(layout.delivery_chip.is_none() && layout.target_chip.is_none());
+            assert_eq!(
+                layout.label.map(|label| label.text),
+                Some("Research run".to_owned()),
+                "minimal shows only the pill text"
+            );
             assert_eq!(core.key_chip_alpha(), 0.0);
         }
     }
@@ -2090,7 +2192,7 @@ mod session_badge_and_action_tests {
         settle_without_text(&mut core);
         assert_eq!(core.session_badge_alpha(), 0.0);
 
-        // Hover reveals the name at once.
+        // Hover reveals the pill at once.
         assert!(core.update_session_badge_hover(Some((core.pos.0, core.pos.1))));
         assert_eq!(core.session_badge_alpha(), 1.0);
         assert!(core.update_session_badge_hover(Some((900.0, 900.0))));
@@ -2183,8 +2285,14 @@ mod session_badge_and_action_tests {
         move_to(&mut core, 300.0, 240.0);
         core.tick_motion(FRAME);
         assert_eq!(core.session_badge_alpha(), 1.0, "verbose names on reveal");
+        core.badge_mode_override = Some(BadgeMode::Off);
+        assert_eq!(core.session_badge_alpha(), 0.0, "off drops it at once");
         core.badge_mode_override = Some(BadgeMode::Minimal);
-        assert_eq!(core.session_badge_alpha(), 0.0, "minimal drops it at once");
+        assert_eq!(
+            core.session_badge_alpha(),
+            1.0,
+            "minimal opens on reveal too"
+        );
     }
 
     #[test]
@@ -2871,7 +2979,11 @@ mod motion_equivalence_tests {
                 squish: Some(true),
                 ..MotionEffects::default()
             },
-            _ => MotionEffects::default(),
+            // Rick turns the ripple on for every style; the fixture predates it.
+            _ => MotionEffects {
+                ripple: Some(style.default_effects().ripple),
+                ..MotionEffects::default()
+            },
         }
     }
 
@@ -3740,12 +3852,11 @@ mod plain_cursor_tests {
     }
 
     #[test]
-    fn each_session_cursor_gets_its_own_halo_colour() {
-        let colours: std::collections::HashSet<_> = ["default", "agent-1", "agent-2", "agent-3"]
-            .into_iter()
-            .map(|id| crate::cursor_pose::halo_rgb(None, id))
-            .collect();
-        assert_eq!(colours.len(), 4);
+    fn every_session_cursor_shares_rick_blacks_halo() {
+        for id in ["default", "agent-1", "agent-2", "agent-3"] {
+            let [r, g, b, _] = crate::DEFAULT_CURSOR_FILL;
+            assert_eq!(crate::cursor_pose::halo_rgb(None, id), [r, g, b], "{id}");
+        }
     }
 
     #[test]

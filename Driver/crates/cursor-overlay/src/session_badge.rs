@@ -1,34 +1,37 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Cua AI, Inc.
 
-//! Renderer-owned public session label shown below an active agent cursor.
+//! Renderer-owned Rick pill shown below an active agent cursor: a ring of six
+//! dots and the label ("Rick · clicking Save") on a solid black capsule.
 //!
 //! The label is display metadata only. Cursor ownership continues to use the
-//! private runtime key, so rendering a friendly name never weakens session
-//! isolation.
+//! private runtime key, so rendering it never weakens session isolation.
 
 use crate::{
     badge_glyphs::{paint_badge_chip, BadgeChip, BadgeGlyph},
     DeliveryModifier, TargetModifier,
 };
 use fontdue::layout::{CoordinateSystem, Layout, LayoutSettings, TextStyle};
-use std::sync::OnceLock;
-use tiny_skia::{
-    Color, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point,
-    Rect, SpreadMode, Stroke, Transform,
-};
+use std::sync::{Once, OnceLock};
+use tiny_skia::{Color, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
-pub const MAX_SESSION_LABEL_CHARS: usize = 28;
+pub const MAX_SESSION_LABEL_CHARS: usize = 48;
 pub const BADGE_MAX_WIDTH: f32 = 188.0;
 pub const BADGE_HEIGHT: f32 = 28.0;
 pub const BADGE_CURSOR_GAP: f32 = 25.0;
 pub const BADGE_CHIP_SIZE: f32 = 18.0;
 pub const BADGE_CHIP_GAP: f32 = 4.0;
 pub const BADGE_CHIP_GROUP_GAP: f32 = 7.0;
+/// Outer diameter of the six-dot Rick mark, and its gap to the label.
+pub const BADGE_MARK_SIZE: f32 = 10.0;
+pub const BADGE_MARK_GAP: f32 = 6.0;
 
 const FONT_BYTES: &[u8] = include_bytes!("../assets/Inter.ttf");
+const SYSTEM_FONT_PATH: &str = "/System/Library/Fonts/SFNS.ttf";
 const FONT_SIZE: f32 = 11.5;
 const HORIZONTAL_PADDING: f32 = 10.0;
+const PILL_FILL: [u8; 3] = [11, 11, 12];
+const MARK_DOTS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BadgeExtents {
@@ -43,10 +46,20 @@ pub struct BadgeLabelLayout {
     pub origin: (f32, f32),
 }
 
+/// The six-dot Rick mark: `center` and `size` (outer diameter) in pixels,
+/// turned by `angle` radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BadgeMark {
+    pub center: (f32, f32),
+    pub size: f32,
+    pub angle: f32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionBadgeLayout {
     pub rect: Rect,
     pub corner_radius: f32,
+    pub mark: Option<BadgeMark>,
     pub label: Option<BadgeLabelLayout>,
     pub delivery_chip: Option<BadgeChip>,
     pub target_chip: Option<BadgeChip>,
@@ -66,6 +79,8 @@ pub struct SessionBadgeInput<'a> {
     pub label_alpha: f32,
     pub chip_alpha: f32,
     pub clip: Option<(f32, f32)>,
+    /// Turn of the Rick mark in radians; 0 keeps it still.
+    pub mark_angle: f32,
 }
 
 pub const fn session_badge_extents() -> BadgeExtents {
@@ -77,19 +92,51 @@ pub const fn session_badge_extents() -> BadgeExtents {
     }
 }
 
+fn parse_font(bytes: &[u8]) -> Option<fontdue::Font> {
+    fontdue::Font::from_bytes(
+        bytes,
+        fontdue::FontSettings {
+            scale: 40.0,
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
+static SYSTEM_FONT: OnceLock<fontdue::Font> = OnceLock::new();
+
+/// Parse the macOS system font off the render thread. It is large, so the
+/// pill paints with the bundled font until this finishes, then switches once.
+/// A font without the pill's symbols is ignored.
+fn load_system_font_in_background() {
+    if !cfg!(all(target_os = "macos", not(test))) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("rick-pill-font".into())
+        .spawn(|| {
+            let font = std::fs::read(SYSTEM_FONT_PATH)
+                .ok()
+                .and_then(|bytes| parse_font(&bytes))
+                .filter(|font| {
+                    ['⌘', '·', '…']
+                        .iter()
+                        .all(|c| font.lookup_glyph_index(*c) != 0)
+                });
+            if let Some(font) = font {
+                let _ = SYSTEM_FONT.set(font);
+            }
+        });
+}
+
 fn font() -> Option<&'static fontdue::Font> {
-    static FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
-    FONT.get_or_init(|| {
-        fontdue::Font::from_bytes(
-            FONT_BYTES,
-            fontdue::FontSettings {
-                scale: 40.0,
-                ..Default::default()
-            },
-        )
-        .ok()
-    })
-    .as_ref()
+    static BUNDLED: OnceLock<Option<fontdue::Font>> = OnceLock::new();
+    static LOADING: Once = Once::new();
+    if let Some(system) = SYSTEM_FONT.get() {
+        return Some(system);
+    }
+    LOADING.call_once(load_system_font_in_background);
+    BUNDLED.get_or_init(|| parse_font(FONT_BYTES)).as_ref()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -256,68 +303,6 @@ fn rounded_rect(rect: Rect, radius: f32) -> Option<Path> {
     builder.finish()
 }
 
-fn mixed_channel(base: u8, accent: u8, accent_weight: f32) -> u8 {
-    let weight = accent_weight.clamp(0.0, 1.0);
-    ((base as f32 * (1.0 - weight)) + (accent as f32 * weight)).round() as u8
-}
-
-fn session_tinted_color(
-    base: [u8; 3],
-    session_fill: [u8; 4],
-    accent_weight: f32,
-    alpha: u8,
-) -> Color {
-    Color::from_rgba8(
-        mixed_channel(base[0], session_fill[0], accent_weight),
-        mixed_channel(base[1], session_fill[1], accent_weight),
-        mixed_channel(base[2], session_fill[2], accent_weight),
-        alpha,
-    )
-}
-
-fn paint_diffuse_glow(
-    pixmap: &mut Pixmap,
-    rect: Rect,
-    radius: f32,
-    scale: f32,
-    color: [u8; 3],
-    alpha: f32,
-    y_offset: f32,
-) {
-    for step in (1..=8).rev() {
-        let spread = step as f32 * scale;
-        let Some(layer_rect) = Rect::from_xywh(
-            rect.x() - spread,
-            rect.y() - spread * 0.55 + y_offset * scale,
-            rect.width() + spread * 2.0,
-            rect.height() + spread * 1.1,
-        ) else {
-            continue;
-        };
-        let Some(layer) = rounded_rect(layer_rect, radius + spread) else {
-            continue;
-        };
-        let strength = 0.35 + (8 - step) as f32 * 0.085;
-        let paint = Paint {
-            shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(
-                color[0],
-                color[1],
-                color[2],
-                (alpha * strength).round().clamp(0.0, 255.0) as u8,
-            )),
-            anti_alias: true,
-            ..Default::default()
-        };
-        pixmap.fill_path(
-            &layer,
-            &paint,
-            tiny_skia::FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-}
-
 pub fn session_badge_layout(input: SessionBadgeInput<'_>) -> Option<SessionBadgeLayout> {
     let font = font()?;
     let scale = input.backing_scale.max(1.0);
@@ -337,7 +322,13 @@ pub fn session_badge_layout(input: SessionBadgeInput<'_>) -> Option<SessionBadge
         1 => BADGE_CHIP_SIZE,
         _ => BADGE_CHIP_SIZE * 2.0 + BADGE_CHIP_GAP,
     } * scale;
+    let mark_extent = if show_label {
+        (BADGE_MARK_SIZE + BADGE_MARK_GAP) * scale
+    } else {
+        0.0
+    };
     let fixed_width = HORIZONTAL_PADDING * 2.0 * scale
+        + mark_extent
         + chip_width
         + if show_label && chip_count > 0 {
             BADGE_CHIP_GROUP_GAP * scale
@@ -388,8 +379,19 @@ pub fn session_badge_layout(input: SessionBadgeInput<'_>) -> Option<SessionBadge
     } else {
         0.0
     };
-    let content_width = text_width + group_gap + chip_width;
+    let content_width = mark_extent + text_width + group_gap + chip_width;
     let mut cursor_x = x + ((badge_width - content_width) * 0.5).max(HORIZONTAL_PADDING * scale);
+    let mark = label_data.is_some().then_some(BadgeMark {
+        center: (
+            cursor_x + BADGE_MARK_SIZE * scale * 0.5,
+            y + badge_height * 0.5,
+        ),
+        size: BADGE_MARK_SIZE * scale,
+        angle: input.mark_angle,
+    });
+    if mark.is_some() {
+        cursor_x += mark_extent;
+    }
     // Vertically, names centre the font's cap height so every name shares
     // one baseline. Labels without lowercase (key combos such as ⌘A, whose
     // symbols reach below the baseline) centre their own ink instead. Both
@@ -440,6 +442,7 @@ pub fn session_badge_layout(input: SessionBadgeInput<'_>) -> Option<SessionBadge
     Some(SessionBadgeLayout {
         rect,
         corner_radius,
+        mark,
         label,
         delivery_chip,
         target_chip,
@@ -450,98 +453,67 @@ pub fn session_badge_layout(input: SessionBadgeInput<'_>) -> Option<SessionBadge
     })
 }
 
+fn solid(rgb: [u8; 3], alpha: f32) -> Paint<'static> {
+    Paint {
+        shader: tiny_skia::Shader::SolidColor(Color::from_rgba8(
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        )),
+        anti_alias: true,
+        ..Default::default()
+    }
+}
+
+fn paint_mark(pixmap: &mut Pixmap, mark: BadgeMark, opacity: f32) {
+    let dot_radius = mark.size * 0.12;
+    let ring_radius = mark.size * 0.5 - dot_radius;
+    let paint = solid([255, 255, 255], 0.95 * opacity);
+    for index in 0..MARK_DOTS {
+        let angle = mark.angle + index as f32 * std::f32::consts::TAU / MARK_DOTS as f32;
+        let (sin, cos) = angle.sin_cos();
+        let Some(dot) = PathBuilder::from_circle(
+            mark.center.0 + ring_radius * sin,
+            mark.center.1 - ring_radius * cos,
+            dot_radius,
+        ) else {
+            continue;
+        };
+        pixmap.fill_path(
+            &dot,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
 /// Paint the badge below the cursor without rotating it with cursor heading.
-pub fn paint_session_badge(
-    pixmap: &mut Pixmap,
-    layout: &SessionBadgeLayout,
-    session_fill: [u8; 4],
-    alpha_scale: f32,
-) {
+pub fn paint_session_badge(pixmap: &mut Pixmap, layout: &SessionBadgeLayout, alpha_scale: f32) {
     let Some(font) = font() else {
         return;
     };
-    let rect = layout.rect;
-    let x = rect.x();
-    let y = rect.y();
-    let badge_width = rect.width();
-    let badge_height = rect.height();
     let scale = layout.scale;
     let opacity = (alpha_scale * layout.pill_alpha).clamp(0.0, 1.0);
     if opacity <= 0.0 {
         return;
     }
-    let Some(path) = rounded_rect(rect, layout.corner_radius) else {
+    let Some(path) = rounded_rect(layout.rect, layout.corner_radius) else {
         return;
     };
 
-    paint_diffuse_glow(
-        pixmap,
-        rect,
-        layout.corner_radius,
-        scale,
-        [0, 0, 0],
-        8.0 * opacity,
-        2.0,
-    );
-    paint_diffuse_glow(
-        pixmap,
-        rect,
-        layout.corner_radius,
-        scale,
-        [session_fill[0], session_fill[1], session_fill[2]],
-        10.0 * opacity,
-        0.0,
-    );
-
-    let background_shader = LinearGradient::new(
-        Point::from_xy(x, y),
-        Point::from_xy(x + badge_width, y + badge_height),
-        vec![
-            GradientStop::new(
-                0.0,
-                session_tinted_color([94, 151, 178], session_fill, 0.66, (236.0 * opacity) as u8),
-            ),
-            GradientStop::new(
-                0.46,
-                session_tinted_color([43, 92, 119], session_fill, 0.52, (239.0 * opacity) as u8),
-            ),
-            GradientStop::new(
-                1.0,
-                session_tinted_color([13, 27, 38], session_fill, 0.26, (245.0 * opacity) as u8),
-            ),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    );
-    let background = Paint {
-        shader: background_shader.unwrap_or_else(|| {
-            tiny_skia::Shader::SolidColor(Color::from_rgba8(18, 22, 28, (242.0 * opacity) as u8))
-        }),
-        anti_alias: true,
-        ..Default::default()
-    };
     pixmap.fill_path(
         &path,
-        &background,
+        &solid(PILL_FILL, 0.96 * opacity),
         tiny_skia::FillRule::Winding,
         Transform::identity(),
         None,
     );
-    // The rim carries session identity now that the orb is gone. Tinting it
-    // costs no width and leaves label contrast untouched.
-    let outline = Paint {
-        shader: tiny_skia::Shader::SolidColor(session_tinted_color(
-            [255, 255, 255],
-            session_fill,
-            0.55,
-            (190.0 * opacity) as u8,
-        )),
-        anti_alias: true,
-        ..Default::default()
-    };
     pixmap.stroke_path(
         &path,
-        &outline,
+        &solid([255, 255, 255], 0.9 * opacity),
         &Stroke {
             width: scale,
             ..Default::default()
@@ -550,6 +522,13 @@ pub fn paint_session_badge(
         None,
     );
 
+    if let Some(mark) = layout.mark {
+        paint_mark(
+            pixmap,
+            mark,
+            (alpha_scale * layout.label_alpha).clamp(0.0, 1.0),
+        );
+    }
     if let Some(label) = &layout.label {
         let label_opacity = (alpha_scale * layout.label_alpha).clamp(0.0, 1.0);
         let text = text_layout(font, &label.text, FONT_SIZE * scale);
@@ -582,10 +561,10 @@ pub fn paint_session_badge(
     }
     let chip_opacity = (alpha_scale * layout.chip_alpha).clamp(0.0, 1.0);
     if let Some(chip) = layout.delivery_chip {
-        paint_badge_chip(pixmap, chip, session_fill, chip_opacity);
+        paint_badge_chip(pixmap, chip, chip_opacity);
     }
     if let Some(chip) = layout.target_chip {
-        paint_badge_chip(pixmap, chip, session_fill, chip_opacity);
+        paint_badge_chip(pixmap, chip, chip_opacity);
     }
 }
 
@@ -600,61 +579,92 @@ mod tests {
             Some("Research run".to_owned())
         );
         assert_eq!(sanitize_session_label("\n\t"), None);
-        let long = sanitize_session_label("abcdefghijklmnopqrstuvwxyz0123456789").unwrap();
+        let long = sanitize_session_label(
+            "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz",
+        )
+        .unwrap();
         assert_eq!(long.chars().count(), MAX_SESSION_LABEL_CHARS);
         assert!(long.ends_with('…'));
     }
 
+    fn rick_input(
+        scale: f32,
+        width: u32,
+        height: u32,
+        mark_angle: f32,
+    ) -> SessionBadgeInput<'static> {
+        SessionBadgeInput {
+            label: Some("Rick · clicking Save"),
+            delivery: None,
+            target: None,
+            cursor: (120.0 * scale, 60.0 * scale),
+            backing_scale: scale,
+            label_alpha: 1.0,
+            chip_alpha: 0.0,
+            clip: Some((width as f32, height as f32)),
+            mark_angle,
+        }
+    }
+
     #[test]
-    fn badge_gradient_tracks_session_color_and_zero_alpha_paints_nothing() {
+    fn the_pill_is_solid_black_and_white_with_no_colour_and_zero_alpha_paints_nothing() {
         for scale in [1.0, 2.0] {
             let (width, height) = ((240.0 * scale) as u32, (160.0 * scale) as u32);
-            let mut blue = Pixmap::new(width, height).unwrap();
-            let mut purple = Pixmap::new(width, height).unwrap();
+            let layout = session_badge_layout(rick_input(scale, width, height, 0.0)).unwrap();
+            let mut shown = Pixmap::new(width, height).unwrap();
             let mut hidden = Pixmap::new(width, height).unwrap();
-            let layout = session_badge_layout(SessionBadgeInput {
-                label: Some("Research run"),
-                delivery: Some(DeliveryModifier::Foreground),
-                target: Some(TargetModifier::Browser),
-                cursor: (120.0 * scale, 60.0 * scale),
-                backing_scale: scale,
-                label_alpha: 1.0,
-                chip_alpha: 1.0,
-                clip: Some((width as f32, height as f32)),
-            })
-            .unwrap();
-            paint_session_badge(&mut blue, &layout, [94, 192, 232, 255], 1.0);
-            paint_session_badge(&mut purple, &layout, [178, 132, 255, 255], 1.0);
-            paint_session_badge(&mut hidden, &layout, [94, 192, 232, 255], 0.0);
-            assert!(
-                blue.data().chunks_exact(4).any(|pixel| pixel[3] > 0),
-                "badge paints at {scale}x"
-            );
-            assert_ne!(blue.data(), purple.data(), "{scale}x");
+            paint_session_badge(&mut shown, &layout, 1.0);
+            paint_session_badge(&mut hidden, &layout, 0.0);
             assert!(
                 hidden.data().chunks_exact(4).all(|pixel| pixel[3] == 0),
                 "{scale}x"
             );
-
-            // Without chips, only the pill paints, so the session colour must
-            // tint the pill itself rather than just the chips.
-            let pill_only = session_badge_layout(SessionBadgeInput {
-                label: Some("Research run"),
-                delivery: None,
-                target: None,
-                cursor: (120.0 * scale, 60.0 * scale),
-                backing_scale: scale,
-                label_alpha: 1.0,
-                chip_alpha: 0.0,
-                clip: Some((width as f32, height as f32)),
-            })
-            .unwrap();
-            let mut pill_blue = Pixmap::new(width, height).unwrap();
-            let mut pill_purple = Pixmap::new(width, height).unwrap();
-            paint_session_badge(&mut pill_blue, &pill_only, [94, 192, 232, 255], 1.0);
-            paint_session_badge(&mut pill_purple, &pill_only, [178, 132, 255, 255], 1.0);
-            assert_ne!(pill_blue.data(), pill_purple.data(), "pill {scale}x");
+            assert!(
+                shown.data().chunks_exact(4).any(|pixel| pixel[3] > 0),
+                "{scale}x"
+            );
+            for pixel in shown.data().chunks_exact(4) {
+                let spread = pixel[..3].iter().max().unwrap() - pixel[..3].iter().min().unwrap();
+                assert!(spread <= 1, "colour {pixel:?} at {scale}x");
+            }
+            // Just inside the capsule's left end: the solid black fill.
+            let rect = layout.rect;
+            let fill = shown
+                .pixel(
+                    (rect.x() + 3.0 * scale) as u32,
+                    (rect.y() + rect.height() * 0.5) as u32,
+                )
+                .unwrap();
+            assert!(
+                fill.alpha() >= 240 && fill.red() <= 16,
+                "{fill:?} at {scale}x"
+            );
         }
+    }
+
+    #[test]
+    fn the_mark_is_six_dots_that_turn_with_the_angle() {
+        let scale = 2.0;
+        let (width, height) = (480, 320);
+        let paint_at = |angle: f32| {
+            let layout = session_badge_layout(rick_input(scale, width, height, angle)).unwrap();
+            let mut pixmap = Pixmap::new(width, height).unwrap();
+            paint_session_badge(&mut pixmap, &layout, 1.0);
+            (layout.mark.unwrap(), pixmap)
+        };
+        let (mark, still) = paint_at(0.0);
+        let (_, turned) = paint_at(0.3);
+        assert_ne!(still.data(), turned.data());
+        // Six dots: a full sixth turn lands every dot on another's spot.
+        let (_, sixth) = paint_at(std::f32::consts::TAU / MARK_DOTS as f32);
+        let differing = still
+            .data()
+            .iter()
+            .zip(sixth.data())
+            .filter(|(a, b)| a.abs_diff(**b) > 3)
+            .count();
+        assert_eq!(differing, 0);
+        assert_eq!(mark.size, BADGE_MARK_SIZE * scale);
     }
 
     #[test]
@@ -668,6 +678,7 @@ mod tests {
             label_alpha: 0.0,
             chip_alpha: 1.0,
             clip: None,
+            mark_angle: 0.0,
         })
         .unwrap();
         assert!(layout.label.is_none());
@@ -680,20 +691,24 @@ mod tests {
     }
 
     #[test]
-    fn label_starts_at_the_leading_padding_with_no_reserved_marker() {
-        let layout = session_badge_layout(SessionBadgeInput {
-            label: Some("Research run"),
-            delivery: None,
-            target: None,
-            cursor: (120.0, 60.0),
-            backing_scale: 1.0,
-            label_alpha: 1.0,
-            chip_alpha: 0.0,
-            clip: None,
-        })
-        .unwrap();
+    fn the_mark_leads_at_the_padding_and_the_label_follows_it() {
+        let layout = session_badge_layout(rick_input(1.0, 400, 300, 0.0)).unwrap();
+        let mark = layout.mark.unwrap();
         let label = layout.label.unwrap();
-        assert!((label.origin.0 - (layout.rect.x() + HORIZONTAL_PADDING)).abs() < 1.5);
+        assert!(
+            (mark.center.0 - mark.size * 0.5 - (layout.rect.x() + HORIZONTAL_PADDING)).abs() < 1.5
+        );
+        assert!(label.origin.0 >= mark.center.0 + mark.size * 0.5 + BADGE_MARK_GAP - 1.5);
+        assert!((mark.center.1 - (layout.rect.y() + layout.rect.height() * 0.5)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_pill_without_a_label_has_no_mark() {
+        let mut input = rick_input(1.0, 400, 300, 0.0);
+        input.label = None;
+        input.delivery = Some(DeliveryModifier::Foreground);
+        input.chip_alpha = 1.0;
+        assert!(session_badge_layout(input).unwrap().mark.is_none());
     }
 
     /// Painted ink box of a badge label, `(left, top, right, bottom)` in
@@ -745,6 +760,7 @@ mod tests {
                     label_alpha: 1.0,
                     chip_alpha: 1.0,
                     clip: None,
+                    mark_angle: 0.0,
                 })
                 .unwrap();
                 let rect = layout.rect;
@@ -752,7 +768,10 @@ mod tests {
                 let right_edge = layout
                     .delivery_chip
                     .map_or(r, |chip| chip.rect.x() + chip.rect.width());
-                let left_gap = l - rect.x();
+                let left = layout
+                    .mark
+                    .map_or(l, |mark| mark.center.0 - mark.size * 0.5);
+                let left_gap = left - rect.x();
                 let right_gap = rect.x() + rect.width() - right_edge;
                 let tolerance = 1.0 * scale.max(1.0) + 0.01;
                 assert!(
@@ -788,6 +807,7 @@ mod tests {
                     label_alpha: 1.0,
                     chip_alpha: 0.0,
                     clip: None,
+                    mark_angle: 0.0,
                 })
                 .unwrap()
                 .label
@@ -804,7 +824,7 @@ mod tests {
     #[test]
     fn badge_font_has_the_mac_modifier_symbols() {
         let font = font().expect("badge font");
-        for symbol in ['⌘', '⇧', '⌥', '⌃'] {
+        for symbol in ['⌘', '⇧', '⌥', '⌃', '·', '…'] {
             assert_ne!(font.lookup_glyph_index(symbol), 0, "{symbol}");
         }
     }
@@ -820,9 +840,21 @@ mod tests {
             label_alpha: 1.0,
             chip_alpha: 1.0,
             clip: None,
+            mark_angle: 0.0,
         })
         .unwrap();
         assert!(layout.rect.width() <= BADGE_MAX_WIDTH);
         assert!(layout.label.unwrap().text.ends_with('…'));
+    }
+
+    #[test]
+    fn the_macos_system_font_parses_with_the_pill_symbols_when_installed() {
+        let Ok(bytes) = std::fs::read(SYSTEM_FONT_PATH) else {
+            return;
+        };
+        let font = parse_font(&bytes).expect("system font parses");
+        for symbol in ['⌘', '⇧', '⌥', '⌃', '·', '…'] {
+            assert_ne!(font.lookup_glyph_index(symbol), 0, "{symbol}");
+        }
     }
 }

@@ -211,9 +211,14 @@ impl MotionConfig {
         Ok(out)
     }
 
-    /// The style's effects after overrides.
+    /// The style's effects after overrides. Rick's white click ripple is on
+    /// for every style unless `cursor.motion.effects.ripple` turns it off.
     pub fn resolved_effects(&self) -> ResolvedEffects {
-        self.effects.resolve(self.style.default_effects())
+        let base = self.style.default_effects();
+        self.effects.resolve(ResolvedEffects {
+            ripple: true,
+            ..base
+        })
     }
 
     /// The fields that shape motion, for `cua_cursor_motion::plan_move`.

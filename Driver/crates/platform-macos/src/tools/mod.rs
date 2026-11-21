@@ -1129,8 +1129,18 @@ impl ToolState {
         host_owns_permission_ux: bool,
         host_bundle_id: Option<String>,
     ) -> Self {
+        let snapshots = Arc::new(Snapshots::new());
+        if cursor_overlay_available {
+            let observed = Arc::downgrade(&snapshots);
+            cua_driver_core::cursor_events::install_target_label_resolver(Arc::new(
+                move |args: &serde_json::Value| -> Option<String> {
+                    let snapshots = observed.upgrade()?;
+                    crate::ax::snapshot::target_label(&snapshots, args)
+                },
+            ));
+        }
         Self {
-            snapshots: Arc::new(Snapshots::new()),
+            snapshots,
             cursor_registry: Arc::new(CursorRegistry::new()),
             capture_bindings: Arc::new(capture_binding::MacCaptureBindings::new(capture_service)),
             // Load persisted config from ~/.cua-driver/config.json so that

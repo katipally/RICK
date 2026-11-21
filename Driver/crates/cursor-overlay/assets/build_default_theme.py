@@ -8,7 +8,7 @@ archive without a LottieFiles account or a browser editor.
 
 The runtime applies two bounded effects after decoding the compiled theme:
 
-* the approved blue tint key is replaced with the stable session color;
+* the ink tint key is replaced with the stable cursor fill (Rick black);
 * the opt-in four-second float transform (``cursor.float``) is applied to the
   composed theme.
 
@@ -27,7 +27,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 CANVAS = 128
 FPS = 30
-BLUE = [94 / 255, 192 / 255, 232 / 255, 1]
+INK = [11 / 255, 11 / 255, 12 / 255, 1]
 WHITE = [1, 1, 1, 1]
 TRANSPARENT = [0, 0, 0, 0]
 
@@ -267,7 +267,7 @@ def cursor_layers(
             shape_layer(
                 index,
                 f"Cursor glow {width}",
-                [CURSOR_PATH, stroke(BLUE, width, opacity)],
+                [CURSOR_PATH, stroke(INK, width, opacity)],
                 frames,
                 position=position,
                 scale=scale,
@@ -278,7 +278,7 @@ def cursor_layers(
         shape_layer(
             index,
             "Cursor body",
-            [CURSOR_PATH, fill(BLUE), stroke(WHITE, 5)],
+            [CURSOR_PATH, fill(INK), stroke(WHITE, 5)],
             frames,
             position=position,
             scale=scale,
@@ -306,7 +306,7 @@ def cue_layers(
             shape_layer(
                 index,
                 f"{name} glow {expansion}",
-                [*geometry, stroke(BLUE, width + expansion, glow_opacity)],
+                [*geometry, stroke(INK, width + expansion, glow_opacity)],
                 frames,
                 position=position,
                 scale=scale,
@@ -332,7 +332,7 @@ def cue_layers(
         shape_layer(
             index,
             f"{name} color",
-            [*geometry, stroke(BLUE, max(width - 1, 1.5))],
+            [*geometry, stroke(INK, max(width - 1, 1.5))],
             frames,
             position=position,
             scale=scale,
@@ -571,7 +571,7 @@ def action_record() -> dict[str, Any]:
         shape_layer(
             30,
             "Record dot outline",
-            [*dot_geometry, fill(BLUE), stroke(WHITE, 3)],
+            [*dot_geometry, fill(INK), stroke(WHITE, 3)],
             frames,
             position=static([52, 64]),
             scale=dot_scale,

@@ -140,12 +140,7 @@ fn circle_path(x: f32, y: f32, radius: f32) -> Option<Path> {
     PathBuilder::from_circle(x, y, radius)
 }
 
-pub(crate) fn paint_badge_chip(
-    pixmap: &mut Pixmap,
-    chip: BadgeChip,
-    session_fill: [u8; 4],
-    alpha: f32,
-) {
+pub(crate) fn paint_badge_chip(pixmap: &mut Pixmap, chip: BadgeChip, alpha: f32) {
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return;
@@ -158,10 +153,7 @@ pub(crate) fn paint_badge_chip(
     if chip.filled {
         pixmap.fill_path(
             &well,
-            &paint_color(
-                [session_fill[0], session_fill[1], session_fill[2], 220],
-                alpha,
-            ),
+            &paint_color([255, 255, 255, 56], alpha),
             FillRule::Winding,
             Transform::identity(),
             None,

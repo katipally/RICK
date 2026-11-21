@@ -652,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn the_look_follows_cursor_halo_and_the_session_colour() {
+    fn the_look_follows_cursor_halo_and_rick_black() {
         let mut model = model_with("a", opts(RotateMode::Off));
         let look = model.look("a").unwrap();
         assert_eq!(look.float, Some(FloatLook::DEFAULT));
@@ -661,7 +661,11 @@ mod tests {
         assert_eq!(halo.peak_alpha, crate::cursor_pose::HALO_PEAK_ALPHA);
         assert_eq!(halo.radius_pt, crate::cursor_pose::HALO_RADIUS_PT);
         model.cursor_mut("b").unwrap().options_override = Some(opts(RotateMode::Off));
-        assert_ne!(model.look("b").unwrap().halo.unwrap().rgb, halo.rgb);
+        assert_eq!(
+            model.look("b").unwrap().halo.unwrap().rgb,
+            halo.rgb,
+            "every session shares Rick black"
+        );
 
         model.cursor_mut("a").unwrap().options_override = Some(CursorOptions {
             halo: false,

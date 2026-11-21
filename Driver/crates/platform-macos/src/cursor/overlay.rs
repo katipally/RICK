@@ -140,7 +140,7 @@ static OVERLAY_LAST_PAINT: Mutex<Option<Instant>> = Mutex::new(None);
 const OVERLAY_CLEAR_GRACE: Duration = Duration::from_millis(250);
 /// Cursor art and click effects fit within this many points of the anchor.
 const CURSOR_TILE_MARGIN: f64 = 64.0;
-/// The session badge's glow reaches this far past its pill.
+/// The session badge's rim and margin reach this far past its pill.
 const BADGE_GLOW_PAD: f64 = cursor_overlay::session_badge_extents().above as f64;
 
 fn note_overlay_frame(paints: bool) {

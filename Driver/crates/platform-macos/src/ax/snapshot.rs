@@ -4,6 +4,7 @@
 use super::bindings::AXUIElementRef;
 use super::tree::AXNode;
 use core_foundation::base::{CFRelease, CFRetain, CFTypeRef};
+use cua_driver_core::element_token::ResolvedElement;
 use cua_driver_core::snapshot_store::{SnapshotPayload, SnapshotStore};
 
 /// What a snapshot showed the caller about one element: the attributes that
@@ -58,6 +59,16 @@ impl RetainedElement {
         self.1.as_ref().is_some_and(|expected| {
             self.0 != 0 && unsafe { ObservedIdentity::read(self.0) } == *expected
         })
+    }
+
+    /// What the observed element is called on screen: its title, else its
+    /// description. `None` for an element read without an identity.
+    pub fn label(&self) -> Option<String> {
+        let identity = self.1.as_ref()?;
+        identity
+            .title
+            .clone()
+            .or_else(|| identity.description.clone())
     }
 
     /// Take a +1 reference on an AX element pointer (0 is kept as null).
@@ -139,6 +150,16 @@ impl Drop for AxSnapshot {
 
 pub type Snapshots = SnapshotStore<AxSnapshot>;
 
+/// The label of the element a call's `element_token` names, for the cursor
+/// pill. Reads the identity captured with the snapshot; no AX call is made.
+pub fn target_label(snapshots: &Snapshots, args: &serde_json::Value) -> Option<String> {
+    let pid = snapshots.pid_for_token(args)?;
+    match snapshots.resolve(pid, args).ok()? {
+        ResolvedElement::Element { element, .. } => element.label(),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +197,51 @@ mod tests {
             normalized_label(Some("  Submit  ".into())),
             Some("Submit".into())
         );
+    }
+
+    #[test]
+    fn the_pill_label_is_the_observed_title_then_description() {
+        let value = CFString::new("cua-driver-label-test-element");
+        let ptr = value.as_concrete_TypeRef() as usize;
+        let identity = |title: Option<&str>, description: Option<&str>| ObservedIdentity {
+            role: "AXButton".into(),
+            title: title.map(str::to_owned),
+            description: description.map(str::to_owned),
+            identifier: None,
+        };
+        let cache = Snapshots::new();
+        unsafe { CFRetain(ptr as CFTypeRef) };
+        let snapshot = cache.publish(
+            1,
+            2,
+            AxSnapshot {
+                elements: vec![ptr],
+                identities: vec![identity(Some("Save"), Some("Save document"))],
+            },
+        );
+        let token = serde_json::json!({ "element_token": token_for(snapshot, 0) });
+        assert_eq!(target_label(&cache, &token).as_deref(), Some("Save"));
+        assert_eq!(
+            target_label(
+                &cache,
+                &serde_json::json!({ "element_token": "s99999999:0" })
+            ),
+            None
+        );
+        assert_eq!(target_label(&cache, &serde_json::json!({})), None);
+
+        let described = Snapshots::new();
+        unsafe { CFRetain(ptr as CFTypeRef) };
+        let snapshot = described.publish(
+            1,
+            2,
+            AxSnapshot {
+                elements: vec![ptr],
+                identities: vec![identity(None, Some("Close"))],
+            },
+        );
+        let token = serde_json::json!({ "element_token": token_for(snapshot, 0) });
+        assert_eq!(target_label(&described, &token).as_deref(), Some("Close"));
     }
 
     #[test]

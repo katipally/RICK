@@ -14,6 +14,11 @@ use cua_driver_contract::{
 use serde_json::Value;
 use std::sync::{Arc, OnceLock, RwLock};
 
+/// The brand every cursor pill carries.
+pub const BRAND: &str = "Rick";
+/// Longest target label, in characters, before it is cut with an ellipsis.
+const TARGET_LABEL_CHARS: usize = 22;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorEventPhase {
     Begin,
@@ -22,6 +27,7 @@ pub enum CursorEventPhase {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CursorEvent {
+    /// The pill text beneath the cursor, such as `Rick · clicking Save`.
     SetSessionLabel {
         session: String,
         label: String,
@@ -81,6 +87,31 @@ pub fn clear_cursor_event_sink() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
+/// Looks up the label of the element a call's `element_token` names.
+pub type TargetLabelResolver = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+
+fn resolver_slot() -> &'static RwLock<Option<TargetLabelResolver>> {
+    static SLOT: OnceLock<RwLock<Option<TargetLabelResolver>>> = OnceLock::new();
+    SLOT.get_or_init(|| RwLock::new(None))
+}
+
+/// Install the platform's element label lookup. Reinstalling replaces the
+/// previous one, like [`install_cursor_event_sink`].
+pub fn install_target_label_resolver(resolver: TargetLabelResolver) {
+    *resolver_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(resolver);
+}
+
+fn element_label(args: &Value) -> Option<String> {
+    args.get("element_token")?;
+    let resolver = resolver_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()?;
+    resolver(args)
+}
+
 fn explicit_session(args: &Value) -> Option<String> {
     args.get("session")
         .or_else(|| args.get("_session_id"))
@@ -92,17 +123,6 @@ fn explicit_session(args: &Value) -> Option<String> {
 
 pub fn begin_tool(name: &str, args: &Value) -> Option<(String, CursorAction)> {
     let session = explicit_session(args)?;
-    if let Some(label) = args
-        .get("_public_session_label")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
-    {
-        emit(CursorEvent::SetSessionLabel {
-            session: session.clone(),
-            label: label.to_owned(),
-        });
-    }
     if name == "start_session" {
         if let Some(selection) = args
             .get("cursor_theme")
@@ -127,6 +147,10 @@ pub fn begin_tool(name: &str, args: &Value) -> Option<(String, CursorAction)> {
     if semantics.delivery.is_none() && brings_app_to_front(name) {
         semantics.delivery = Some(CursorDelivery::Foreground);
     }
+    emit(CursorEvent::SetSessionLabel {
+        session: session.clone(),
+        label: pill_label(name, args, element_label(args).as_deref()),
+    });
     emit(CursorEvent::Action {
         session: session.clone(),
         phase: CursorEventPhase::Begin,
@@ -142,6 +166,151 @@ pub fn begin_tool(name: &str, args: &Value) -> Option<(String, CursorAction)> {
         }
     }
     Some((session, semantics.action))
+}
+
+/// The pill text for a tool call: `Rick · clicking Save`, or just `Rick`
+/// when the call has no action to name. `element` is the label of the
+/// element the call targets, when the platform could resolve one.
+pub fn pill_label(name: &str, args: &Value, element: Option<&str>) -> String {
+    match action_phrase(name, args, element) {
+        Some(phrase) => format!("{BRAND} · {phrase}"),
+        None => BRAND.to_owned(),
+    }
+}
+
+fn action_phrase(name: &str, args: &Value, element: Option<&str>) -> Option<String> {
+    let target = || {
+        element
+            .or_else(|| args.get("name").and_then(Value::as_str))
+            .and_then(trim_label)
+    };
+    let with_target = |verb: &str| match target() {
+        Some(label) => format!("{verb} {label}"),
+        None => verb.to_owned(),
+    };
+    let app = || {
+        let named = args.get("name").and_then(Value::as_str);
+        let bundle = args
+            .get("bundle_id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.rsplit('.').next());
+        named.or(bundle).and_then(trim_label)
+    };
+    Some(match name {
+        "click"
+        | "double_click"
+        | "right_click"
+        | "browser_click"
+        | "browser_double_click"
+        | "browser_right_click" => with_target("clicking"),
+        "type_text" | "set_value" | "browser_type" | "browser_fill" => match target() {
+            Some(label) => format!("typing in {label}"),
+            None => "typing".to_owned(),
+        },
+        "press_key" | "hotkey" | "browser_press_key" | "browser_hotkey" => {
+            match key_chord(&pressed_keys(args)) {
+                Some(chord) => format!("pressing {chord}"),
+                None => "pressing keys".to_owned(),
+            }
+        }
+        "scroll" | "browser_scroll" => with_target("scrolling"),
+        "drag" | "browser_drag" => with_target("dragging"),
+        "launch_app" => match app() {
+            Some(app) => format!("opening {app}"),
+            None => "opening an app".to_owned(),
+        },
+        "activate_app" | "bring_to_front" | "browser_activate" => "switching apps".to_owned(),
+        "kill_app" => "closing an app".to_owned(),
+        "invoke_menu" => match args
+            .get("path")
+            .and_then(Value::as_array)
+            .and_then(|path| path.iter().rev().find_map(Value::as_str))
+            .and_then(trim_label)
+        {
+            Some(item) => format!("menu {item}"),
+            None => "using a menu".to_owned(),
+        },
+        "set_window_frame" => "arranging windows".to_owned(),
+        "get_desktop_state"
+        | "screenshot"
+        | "browser_screenshot"
+        | "get_screen_size"
+        | "get_cursor_position" => "reading screen".to_owned(),
+        "get_window_state"
+        | "zoom"
+        | "get_accessibility_tree"
+        | "get_ax_tree"
+        | "browser_get_state"
+        | "browser_snapshot"
+        | "browser_tabs"
+        | "browser_get_tabs" => "reading window".to_owned(),
+        "list_apps" | "list_windows" => "looking around".to_owned(),
+        "move_cursor" => "moving".to_owned(),
+        "browser_navigate" | "browser_go_back" | "browser_go_forward" | "browser_reload"
+        | "browser_new_tab" | "browser_close_tab" | "browser_select_tab" => "browsing".to_owned(),
+        "upload_file" | "download_file" | "copy_file" | "move_file" => "moving files".to_owned(),
+        "start_recording" | "stop_recording" | "get_recording_state" | "replay_trajectory" => {
+            "recording".to_owned()
+        }
+        _ => return None,
+    })
+}
+
+/// One line of a control's label: whitespace collapsed, controls dropped, and
+/// cut to [`TARGET_LABEL_CHARS`] characters with an ellipsis. `None` when
+/// nothing visible is left.
+fn trim_label(raw: &str) -> Option<String> {
+    let line = raw
+        .split_whitespace()
+        .map(|word| word.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    let mut chars = line.chars();
+    let mut label: String = chars.by_ref().take(TARGET_LABEL_CHARS).collect();
+    if chars.next().is_some() {
+        label.pop();
+        label.push('…');
+    }
+    Some(label)
+}
+
+/// Keys as a macOS chord: modifiers as ⌃⌥⇧⌘ glyphs in display order, then
+/// the key (`⌘N`, `⇧⌘Z`, `Return`). `None` for no keys.
+fn key_chord(keys: &[String]) -> Option<String> {
+    let mut modifiers = [false; 4];
+    let mut main = None;
+    for key in keys {
+        let key = key.trim();
+        match key.to_ascii_lowercase().as_str() {
+            "" => {}
+            "ctrl" | "control" => modifiers[0] = true,
+            "alt" | "option" | "opt" => modifiers[1] = true,
+            "shift" => modifiers[2] = true,
+            "cmd" | "command" | "meta" | "super" | "win" | "windows" => modifiers[3] = true,
+            _ => main = Some(key),
+        }
+    }
+    let mut chord: String = ['⌃', '⌥', '⇧', '⌘']
+        .into_iter()
+        .zip(modifiers)
+        .filter_map(|(glyph, held)| held.then_some(glyph))
+        .collect();
+    if let Some(key) = main {
+        let mut chars = key.chars();
+        match (chars.next(), chars.next()) {
+            (Some(only), None) => chord.extend(only.to_uppercase()),
+            (Some(first), Some(_)) => {
+                chord.extend(first.to_uppercase());
+                chord.push_str(&key[first.len_utf8()..].replace(['_', '-'], " "));
+            }
+            _ => {}
+        }
+    }
+    (!chord.is_empty()).then_some(chord)
 }
 
 /// Tools whose whole job is to bring an app or window to the foreground.
@@ -235,16 +404,17 @@ mod tests {
         let events = events
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 3);
+        assert!(matches!(events[0], CursorEvent::SetSessionLabel { .. }));
         assert!(matches!(
-            events[0],
+            events[1],
             CursorEvent::Action {
                 phase: CursorEventPhase::Begin,
                 ..
             }
         ));
         assert!(matches!(
-            events[1],
+            events[2],
             CursorEvent::Action {
                 phase: CursorEventPhase::End,
                 ..
@@ -296,13 +466,13 @@ mod tests {
             ]
         );
         assert!(matches!(
-            events[0],
+            events[1],
             CursorEvent::Action {
                 phase: CursorEventPhase::Begin,
                 ..
             }
         ));
-        assert!(matches!(events[1], CursorEvent::KeyCombo { .. }));
+        assert!(matches!(events[2], CursorEvent::KeyCombo { .. }));
     }
 
     #[test]
@@ -364,41 +534,181 @@ mod tests {
     }
 
     #[test]
-    fn public_label_metadata_is_emitted_separately_from_private_cursor_key() {
+    fn the_pill_is_branded_and_ignores_the_session_id_and_public_label() {
         let _guard = test_sink_guard();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let captured = Arc::clone(&events);
-        install_cursor_event_sink(Arc::new(move |event| {
-            captured
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(event);
-        }));
-
-        let active = begin_tool(
-            "click",
-            &json!({
-                "session":"__cua_runtime_private:research",
-                "_public_session_label":"Research run",
-                "x":1,
-                "y":2
-            }),
+        let events = capture(|| {
+            let active = begin_tool(
+                "click",
+                &json!({
+                    "session":"__cua_runtime_private:research",
+                    "_public_session_label":"Research run",
+                    "x":1,
+                    "y":2
+                }),
+            );
+            end_tool(active);
+        });
+        assert_eq!(
+            events[0],
+            CursorEvent::SetSessionLabel {
+                session: "__cua_runtime_private:research".into(),
+                label: "Rick · clicking".into(),
+            }
         );
-        end_tool(active);
-
-        clear_cursor_event_sink();
-        let events = events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        assert!(matches!(
-            &events[0],
-            CursorEvent::SetSessionLabel { session, label }
-                if session == "__cua_runtime_private:research" && label == "Research run"
-        ));
         assert!(matches!(
             &events[1],
             CursorEvent::Action { session, .. }
                 if session == "__cua_runtime_private:research"
         ));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, CursorEvent::SetSessionLabel { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_pill_names_the_target_the_platform_resolves() {
+        let _guard = test_sink_guard();
+        install_target_label_resolver(Arc::new(|args| {
+            (args["element_token"] == "s1:4").then(|| "Save".to_owned())
+        }));
+        let events = capture(|| {
+            begin_tool("click", &json!({"session":"run","element_token":"s1:4"}));
+            begin_tool("click", &json!({"session":"run","element_token":"s1:9"}));
+        });
+        *resolver_slot().write().unwrap() = None;
+        let labels: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                CursorEvent::SetSessionLabel { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["Rick · clicking Save", "Rick · clicking"]);
+    }
+
+    fn pill(name: &str, args: Value) -> String {
+        pill_label(name, &args, None)
+    }
+
+    #[test]
+    fn every_action_has_its_verb() {
+        let cases = [
+            ("click", json!({}), "Rick · clicking"),
+            ("double_click", json!({}), "Rick · clicking"),
+            ("right_click", json!({}), "Rick · clicking"),
+            ("type_text", json!({}), "Rick · typing"),
+            ("set_value", json!({}), "Rick · typing"),
+            ("scroll", json!({}), "Rick · scrolling"),
+            ("drag", json!({}), "Rick · dragging"),
+            (
+                "launch_app",
+                json!({"name":"Spotify"}),
+                "Rick · opening Spotify",
+            ),
+            (
+                "launch_app",
+                json!({"bundle_id":"com.apple.Notes"}),
+                "Rick · opening Notes",
+            ),
+            ("launch_app", json!({}), "Rick · opening an app"),
+            (
+                "invoke_menu",
+                json!({"path":["File","Save As..."]}),
+                "Rick · menu Save As...",
+            ),
+            ("get_window_state", json!({}), "Rick · reading window"),
+            ("zoom", json!({}), "Rick · reading window"),
+            ("get_desktop_state", json!({}), "Rick · reading screen"),
+            ("set_window_frame", json!({}), "Rick · arranging windows"),
+            ("browser_navigate", json!({}), "Rick · browsing"),
+            ("start_session", json!({}), "Rick"),
+            ("run_steps", json!({}), "Rick"),
+        ];
+        for (name, args, expected) in cases {
+            assert_eq!(pill(name, args), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn key_presses_show_their_chord_in_glyphs() {
+        let cases = [
+            ("hotkey", json!({"keys":["cmd","n"]}), "Rick · pressing ⌘N"),
+            (
+                "hotkey",
+                json!({"keys":"shift+cmd+z"}),
+                "Rick · pressing ⇧⌘Z",
+            ),
+            (
+                "hotkey",
+                json!({"keys":["cmd","alt","ctrl","shift","k"]}),
+                "Rick · pressing ⌃⌥⇧⌘K",
+            ),
+            (
+                "press_key",
+                json!({"key":"v","modifiers":["command"]}),
+                "Rick · pressing ⌘V",
+            ),
+            (
+                "press_key",
+                json!({"key":"return"}),
+                "Rick · pressing Return",
+            ),
+            (
+                "press_key",
+                json!({"key":"page_down"}),
+                "Rick · pressing Page down",
+            ),
+            ("press_key", json!({}), "Rick · pressing keys"),
+        ];
+        for (name, args, expected) in cases {
+            assert_eq!(pill(name, args), expected, "{name} {expected}");
+        }
+    }
+
+    #[test]
+    fn targets_follow_the_verb_and_are_trimmed() {
+        assert_eq!(
+            pill_label("click", &json!({}), Some("Save")),
+            "Rick · clicking Save"
+        );
+        assert_eq!(
+            pill_label("type_text", &json!({}), Some("Search")),
+            "Rick · typing in Search"
+        );
+        assert_eq!(
+            pill_label("scroll", &json!({"name":"Inbox"}), None),
+            "Rick · scrolling Inbox",
+            "a batch step names its target"
+        );
+        assert_eq!(
+            pill_label("click", &json!({"name":"Inbox"}), Some("Save")),
+            "Rick · clicking Save",
+            "the resolved element wins"
+        );
+        assert_eq!(
+            pill_label("click", &json!({}), Some("  \n ")),
+            "Rick · clicking"
+        );
+        assert_eq!(
+            pill_label("click", &json!({}), Some("Save\u{7}  the\n document")),
+            "Rick · clicking Save the document"
+        );
+    }
+
+    #[test]
+    fn long_targets_are_cut_with_an_ellipsis_at_the_limit() {
+        let exact = "a".repeat(TARGET_LABEL_CHARS);
+        assert_eq!(trim_label(&exact).as_deref(), Some(exact.as_str()));
+        let cut = trim_label(&"b".repeat(TARGET_LABEL_CHARS + 1)).unwrap();
+        assert_eq!(cut.chars().count(), TARGET_LABEL_CHARS);
+        assert!(cut.ends_with('…'));
+        // Multi-byte text is cut on characters, never inside one.
+        let wide = trim_label(&"界".repeat(40)).unwrap();
+        assert_eq!(wide.chars().count(), TARGET_LABEL_CHARS);
+        assert_eq!(trim_label(" \t\n"), None);
     }
 }

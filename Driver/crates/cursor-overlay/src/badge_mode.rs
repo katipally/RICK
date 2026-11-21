@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Cua AI, Inc.
 
-//! How much the session badge under an agent cursor shows.
+//! How much the Rick pill under an agent cursor shows.
 //!
 //! `cursor.badges` lives in `~/.cua-driver/config.json`
 //! (`{"cursor": {"badges": "minimal"}}`) next to the saved motion defaults.
@@ -9,13 +9,12 @@
 //! process-wide value on each frame, so a `set_config` write changes cursors
 //! that are already on screen.
 //!
-//! - `minimal` (default): no badge at rest. A short chip appears for a
-//!   foreground-delivery moment or a held key combo (such as ⌘C), and the
-//!   session name appears only on hover or while two or more agent cursors
-//!   are on screen. Nothing shows while the cursor is moving.
-//! - `verbose`: the earlier badge. The name shows on reveal, and delivery and
-//!   target chips follow every action.
-//! - `off`: no badge.
+//! - `minimal` (default): the pill ("Rick · clicking Save") shows while Rick
+//!   acts and for two seconds after, then fades. On hover it shows at once,
+//!   and while two or more agent cursors are on screen it stays up at rest.
+//! - `verbose`: the same pill, with delivery and target chips after every
+//!   action and a brief chip for a held key combo.
+//! - `off`: no pill.
 
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -189,7 +188,7 @@ pub fn config_schema_properties() -> Map<String, Value> {
         json!({
             "type": "string",
             "enum": values,
-            "description": "Agent cursor badge. minimal (default): no badge at rest; a brief chip for a foreground moment or a key combo, and the session name on hover or when two or more agent cursors are on screen. verbose: the earlier badge with the session name and delivery/target chips on every action. off: no badge. Applies immediately to every cursor."
+            "description": "Agent cursor pill (Rick · <action>). minimal (default): shown while Rick acts and for two seconds after, and on hover or when two or more agent cursors are on screen. verbose: the same pill with delivery/target chips on every action and a brief chip for a key combo. off: no pill. Applies immediately to every cursor."
         }),
     );
     properties
