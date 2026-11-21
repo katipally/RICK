@@ -283,7 +283,7 @@ final class TurnKitTests: XCTestCase {
         let turn = Set(await kit(core, window: 200_000).everything.map(\.name))
         XCTAssertEqual(external, turn.subtracting(TurnSource.hiddenFromExternal), "one tool kit, whatever asks")
         XCTAssertTrue(Set(["files", "web", "calendar", "reminders", "contacts", "shell", "clipboard", "notify", "apps", "shortcuts", "mail", "messages", "read_skill"]).isSubset(of: external))
-        XCTAssertTrue(external.isDisjoint(with: ["computer", "desktop_worker", "window_dom", "task", "ask_user", "wait_until", "card", "update_plan", "board", "walkthrough", "find"]))
+        XCTAssertTrue(external.isDisjoint(with: DriverToolNames.all.union(["desktop_worker", "window_dom", "task", "ask_user", "wait_until", "card", "update_plan", "board", "walkthrough", "find"])))
         for skill in core.skillCatalog { try await core.setSkillEnabled(skill.name, false) }
         let withoutSkills = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))
         XCTAssertFalse(withoutSkills.contains("read_skill"), "a skill that is off is not readable from outside either")
@@ -505,7 +505,8 @@ final class TurnKitTests: XCTestCase {
             }
             XCTAssertEqual(Set(systems).count, 1, "the system text changed with the message @ \(window)")
             XCTAssertEqual(Set(lists).count, 1, "the tool list changed with the message @ \(window)")
-            XCTAssertTrue(Set(names[0].split(separator: ",").map(String.init)).isSuperset(of: ["computer", "app", "files", "shell", "web", "update_plan", "find"]), "@ \(window): \(names[0])")
+            XCTAssertTrue(Set(names[0].split(separator: ",").map(String.init)).isSuperset(of: ["app", "files", "shell", "web", "update_plan", "find"]), "@ \(window): \(names[0])")
+            XCTAssertTrue(Set(names[0].split(separator: ",").map(String.init)).isDisjoint(with: DriverToolNames.all), "the driver's tools wait behind find at @ \(window)")
             XCTAssertTrue(names[0].hasSuffix("find") && !names[0].contains("screen_context") && !names[0].contains("use_tool") && !names[0].contains("call_mcp_tool"))
             print("STABLE LIST @ \(window):", names[0])
         }
@@ -587,7 +588,9 @@ final class TurnKitTests: XCTestCase {
         let named = line.dropFirst("More tools are available on demand: ".count).prefix { $0 != "." }.components(separatedBy: ", ")
         XCTAssertEqual(named, named.sorted())
         XCTAssertTrue(Set(named).isDisjoint(with: Set(names)), "a tool already listed is not offered again")
-        XCTAssertTrue(Set(["computer", "app", "ask_user", "files", "shell", "web", "memory", "update_plan", "find"]).isSubset(of: Set(names)), "\(names)")
+        XCTAssertTrue(Set(["app", "ask_user", "files", "shell", "web", "memory", "update_plan", "find"]).isSubset(of: Set(names)), "\(names)")
+        XCTAssertTrue(Set(names).isDisjoint(with: DriverToolNames.all), "the driver's tools are too large for the on-device window, so they wait behind find")
+        XCTAssertTrue(DriverToolNames.core.isSubset(of: Set(kit.everything.map(\.name))), "and find reaches them")
     }
 
     func testTheComputerMethodRidesTheFirstDesktopTurnOnceAndReplaysByteExact() async throws {
