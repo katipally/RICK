@@ -9,8 +9,8 @@ enum PillState: Equatable {
     /// `stop` is the click-started session's button; a held key ends the session itself.
     case listening(stop: Bool)
     case preparing, notice
-    case thinking, working, writing
-    /// Rick is saying a reply or an announcement aloud while the notch is closed.
+    case thinking, working, replying
+    /// Rick is saying a reply or an announcement aloud: over the running reply wherever it shows, and on its own under a closed notch.
     case speaking
     /// Scrolled up in the reply; `stop` while the reply still runs.
     case latest(stop: Bool)
@@ -81,7 +81,7 @@ enum PillState: Equatable {
     }
 
     /// A reply in progress, whose clean end is worth a Done.
-    var isRunning: Bool { self == .thinking || self == .working || self == .writing }
+    var isRunning: Bool { self == .thinking || self == .working || self == .replying }
 
     /// What the pill shows and VoiceOver says for a state. `detail` is the live text of the states that carry one: the running tool, the speech model's progress, the notice, the reply's newest line.
     /// Without it they fall back to a name that stays the same while the detail changes, so it also tells whether a new state began. Nil where the state's own controls speak.
@@ -97,7 +97,7 @@ enum PillState: Equatable {
         case .notice: detail ?? String(localized: "Notice")
         case .thinking: WorkingStatus.thinking.title
         case .working: detail ?? String(localized: "Working")
-        case .writing: detail ?? WorkingStatus.writing.title
+        case .replying: WorkingStatus.replying.title
         case .speaking: detail ?? String(localized: "Speaking", comment: "Pill: Rick is reading a reply aloud")
         case .failure: detail.map { String(localized: "Couldn’t finish: \($0)") } ?? String(localized: "Couldn’t finish")
         case .done: String(localized: "Done", comment: "Pill: the reply finished")
@@ -138,8 +138,10 @@ enum PillState: Equatable {
         var failed = false
         /// A chat that is not the live one is open on the Chats tab.
         var viewingPastChat = false
-        /// Rick is speaking aloud. Only a closed notch says so, so the open panel passes false and keeps its composer.
+        /// Rick is speaking aloud.
         var speaking = false
+        /// The panel is open: it keeps its composer while Rick speaks and no run is going.
+        var open = false
         /// What Rick is saying aloud is a finished reply short enough for the pill (see `PillReply`): its text. Only a closed notch asks.
         var glance: String?
         /// What Meetings asks of the pill; see `MeetingController.pill(closed:)`.
@@ -152,7 +154,7 @@ enum PillState: Equatable {
     /// The compact pill, or the open card. A card shows only while the panel is open on Chat.
     enum Offer { case compact, card }
 
-    /// Voice wins over everything, then a waiting approval, then a cancel countdown, then a task's question, then an offer to record, then a run the person paused, then browsing up, then the running reply; a suggestion only takes the pill that would otherwise be the composer. Speech takes over from Thinking and Writing, not from a running tool.
+    /// Voice wins over everything, then a waiting approval, then a cancel countdown, then a task's question, then an offer to record, then a run the person paused, then browsing up, then the running reply; a suggestion only takes the pill that would otherwise be the composer. Speech takes over from Thinking, Replying and a step that has ended, not from a running tool.
     /// A short reply that is being spoken takes its text into the pill; on the Chats tab a past chat offers to be continued, and every other tab has no pill.
     static func resolve(_ input: Inputs) -> PillState {
         switch input.voice {
@@ -170,9 +172,10 @@ enum PillState: Equatable {
         if input.paused, busy { return .paused }
         if input.tab == .chats, input.scrolledUp, !input.viewingPastChat { return .latest(stop: input.responding) }
         if busy {
+            if input.speaking, input.status?.yieldsToSpeech ?? true { return .speaking }
             switch input.status {
-            case .none, WorkingStatus.thinking?: return input.speaking ? .speaking : .thinking
-            case WorkingStatus.writing?: return input.speaking ? .speaking : .writing
+            case .none, WorkingStatus.thinking?: return .thinking
+            case WorkingStatus.replying?: return .replying
             default: return .working
             }
         }
@@ -181,7 +184,7 @@ enum PillState: Equatable {
             if input.viewingPastChat { return .continueChat }
             if input.failed { return .failure }
             if input.taskDone { return .taskDone }
-            if input.speaking { return input.glance.map(PillState.reply) ?? .speaking }
+            if input.speaking, !input.open { return input.glance.map(PillState.reply) ?? .speaking }
             if input.meeting == .recording { return .meetingRecording }
             if input.meeting == .processing { return .meetingProcessing }
             return input.suggestion.map { $0 == .card ? PillState.suggestionCard : .suggestion } ?? .composer

@@ -85,7 +85,7 @@ struct NotchView: View {
         PillState.resolve(.init(voice: voicePhase, clickDictation: voice?.source == .click,
                                 approval: awaitingApproval, countdown: core?.cancelWindow.current != nil, question: awaitingAnswer, paused: chat?.handHeld ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .chats, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
-                                failed: !isOpen && chat?.showsFailure == true, viewingPastChat: isOpen && historyUI.viewingPastChat, speaking: !isOpen && vm.isSpeaking, glance: glanceReply,
+                                failed: !isOpen && chat?.showsFailure == true, viewingPastChat: isOpen && historyUI.viewingPastChat, speaking: vm.isSpeaking, open: isOpen, glance: glanceReply,
                                 meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer))
     }
     /// Dictation that starts while a pill is out takes that pill over at once, so it never goes home and comes back when audio arrives.

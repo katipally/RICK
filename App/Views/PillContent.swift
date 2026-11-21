@@ -15,7 +15,7 @@ extension PillState {
     /// The states that lead with Rick's mark, which one view draws across all of them so it morphs instead of coming and going.
     var isMarkLed: Bool {
         switch self {
-        case .listening, .thinking, .working, .writing, .speaking, .reply, .replyReady, .cardReady, .done, .taskDone, .failure, .meetingProcessing: true
+        case .listening, .thinking, .working, .replying, .speaking, .reply, .replyReady, .cardReady, .done, .taskDone, .failure, .meetingProcessing: true
         default: false
         }
     }
@@ -33,7 +33,7 @@ extension PillState {
     /// Rick's mark for a state, wherever his status is drawn. Listening is `RickMark.listening`, and every state without a mark of its own rests.
     @MainActor func mark(speechLevel: @escaping () -> Float = { 0 }) -> RickMark {
         switch self {
-        case .thinking, .working, .writing, .meetingProcessing: RickMark(state: .working)
+        case .thinking, .working, .replying, .meetingProcessing: RickMark(state: .working)
         case .speaking: RickMark(live: { .speaking(level: speechLevel()) })
         case .done, .taskDone, .replyReady, .cardReady: RickMark(state: .complete)
         case .failure: RickMark(state: .error)
@@ -132,7 +132,7 @@ struct PillContent: View {
         case .notice:
             row(action: noticeAction) { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         // One branch, so the mark keeps its identity between the three and only the label changes.
-        case .thinking, .working, .writing:
+        case .thinking, .working, .replying:
             row(stop: stop, markLed: true) { statusLabel(spoken) }
         case .speaking:
             row(stop: stop ?? speakingStop, markLed: true, alone: true) { markSlot(side: markSide) }
@@ -205,8 +205,8 @@ struct PillContent: View {
     /// What the notice offers; once the notice is gone, what the last one did, so a pill fading out keeps its button.
     private var noticeAction: NoticeAction? { voice?.notice == nil ? lastNoticeAction : voice?.noticeAction }
 
-    /// The running tool's status, not Thinking or Writing, which have states of their own.
-    private var tool: WorkingStatus? { chat.foregroundStatus.flatMap { $0 == .thinking || $0 == .writing ? nil : $0 } }
+    /// The running tool's status, not Thinking or Replying, which have states of their own.
+    private var tool: WorkingStatus? { chat.foregroundStatus.flatMap { $0 == .thinking || $0 == .replying ? nil : $0 } }
     private var working: WorkingStatus { tool ?? status }
 
     /// The live text of the states that carry one; see `PillState.spoken`.

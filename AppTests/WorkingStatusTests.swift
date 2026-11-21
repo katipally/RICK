@@ -103,7 +103,7 @@ final class WorkingStatusTests: XCTestCase {
         for name in ["click", "get_window_state"] { XCTAssertTrue(WorkingStatus.tool(name, argument: #"click "Send" in Mail"#).onMac, name) }
         for name in ["shell", "web", "board", "something_new"] { XCTAssertFalse(WorkingStatus.tool(name, argument: "").onMac, name) }
         XCTAssertFalse(WorkingStatus.thinking.onMac)
-        XCTAssertFalse(WorkingStatus.writing.onMac)
+        XCTAssertFalse(WorkingStatus.replying.onMac)
     }
 
     func testWebLabelFollowsActionAndDropsTheActionWord() {
@@ -171,11 +171,11 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertEqual(chat.foregroundStatus?.title, "Searching the web: foo")
         chat.track(.toolFinished(name: "web", id: "1", status: .done, result: "", ms: 0))
         chat.track(.textSnapshot(text: String(repeating: "Answer ", count: 30)))
-        XCTAssertEqual(chat.foregroundStatus, .writing)
+        XCTAssertEqual(chat.foregroundStatus, .replying)
         chat.track(.turnEnded(status: .completed, outcome: .completed))
-        XCTAssertEqual(chat.foregroundStatus, .writing, "a fast reply still shows the bar")
+        XCTAssertEqual(chat.foregroundStatus, .replying, "a fast reply still shows the bar")
         chat.track(.thinkingSnapshot(text: "late"))
-        XCTAssertEqual(chat.foregroundStatus, .writing, "events during the hold do not change it")
+        XCTAssertEqual(chat.foregroundStatus, .replying, "events during the hold do not change it")
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertNil(chat.foregroundStatus)
     }
@@ -235,42 +235,63 @@ final class WorkingStatusTests: XCTestCase {
         return feed
     }
 
-    func testNarrationBeforeAToolNeverShowsWriting() {
+    private func finished(_ id: String = "1", _ name: String = "web") -> RickEvent {
+        .toolFinished(name: name, id: id, status: .done, result: "", ms: 0)
+    }
+
+    func testNarrationNeverReplacesTheStepOnScreen() {
         let start = ContinuousClock.now
         var feed = makeFeed(at: start)
         let narration = "Let me look that up for you, one moment."
         _ = feed.apply(.textSnapshot(text: narration), at: start)
-        XCTAssertEqual(feed.shown, .thinking)
-        _ = feed.apply(started("web", "search foo"), at: start)
-        XCTAssertEqual(feed.shown?.title, "Searching the web: foo")
-        _ = feed.apply(.toolFinished(name: "web", id: "1", status: .done, result: "", ms: 0), at: start)
-        XCTAssertEqual(feed.shown, .thinking, "between tools Rick is thinking, not writing")
-        _ = feed.apply(.textSnapshot(text: narration + " Now the page itself."), at: start)
-        XCTAssertNotEqual(feed.shown, .writing)
+        XCTAssertEqual(feed.shown, .thinking, "nothing specific is known yet")
+        _ = feed.apply(started("click", "Typing in Notion"), at: start)
+        XCTAssertEqual(feed.shown?.title, "Typing in Notion")
+        _ = feed.apply(.textSnapshot(text: narration + String(repeating: " Now the page itself.", count: 10)), at: start)
+        XCTAssertEqual(feed.shown?.title, "Typing in Notion", "long narration beside a running step does not replace it")
+        _ = feed.apply(finished("1", "click"), at: start)
+        _ = feed.apply(.thinkingSnapshot(text: "hm"), at: start)
+        XCTAssertEqual(feed.shown?.title, "Typing in Notion", "the line stays until a new step starts")
+        XCTAssertEqual(feed.shown?.finished, true)
+        XCTAssertNotEqual(feed.shown, .replying)
+        _ = feed.apply(started("click", "Clicking Save in Notion"), at: start)
+        XCTAssertEqual(feed.shown, WorkingStatus.tool("click", argument: "Clicking Save in Notion"))
     }
 
-    func testOnlyTextPastNarrationLengthInTheLastRoundShowsWriting() {
+    func testOnlyTextPastNarrationLengthInTheLastRoundShowsReplying() {
         let start = ContinuousClock.now
         var feed = makeFeed(at: start)
         let earlier = String(repeating: "a", count: StatusFeed.replyLength - 20)
         _ = feed.apply(.textSnapshot(text: earlier), at: start)
         _ = feed.apply(started("files", "read a.md"), at: start)
-        _ = feed.apply(.toolFinished(name: "files", id: "1", status: .done, result: "", ms: 0), at: start)
+        _ = feed.apply(finished("1", "files"), at: start)
         _ = feed.apply(.textSnapshot(text: earlier + String(repeating: "b", count: StatusFeed.replyLength - 20)), at: start)
-        XCTAssertNotEqual(feed.shown, .writing, "text from the round before does not count toward this one")
+        XCTAssertNotEqual(feed.shown, .replying, "text from the round before does not count toward this one")
         _ = feed.apply(.textSnapshot(text: earlier + String(repeating: "b", count: StatusFeed.replyLength)), at: start)
-        XCTAssertEqual(feed.shown, .writing, "the final stream is the reply")
+        XCTAssertEqual(feed.shown, .replying, "the final stream is the reply")
         _ = feed.apply(.thinkingSnapshot(text: "hm"), at: start)
-        XCTAssertEqual(feed.shown, .writing, "a reply that is streaming does not fall back to thinking")
+        XCTAssertEqual(feed.shown, .replying, "a reply that is streaming does not fall back to thinking")
     }
 
-    func testATextOnlyReplyShowsWritingOnceItIsLongEnough() {
+    func testATextOnlyReplyShowsReplyingOnceItIsLongEnoughAndThinkingUntilThen() {
         let start = ContinuousClock.now
         var feed = makeFeed(at: start)
         _ = feed.apply(.thinkingSnapshot(text: "hm"), at: start)
         XCTAssertEqual(feed.shown, .thinking)
+        _ = feed.apply(.textSnapshot(text: "Short start"), at: start)
+        XCTAssertEqual(feed.shown, .thinking)
         _ = feed.apply(.textSnapshot(text: String(repeating: "word ", count: 40)), at: start)
-        XCTAssertEqual(feed.shown, .writing)
+        XCTAssertEqual(feed.shown, .replying)
+    }
+
+    func testNoEventSequenceEverTitlesTheStatusWritingAnswer() {
+        let start = ContinuousClock.now
+        var feed = makeFeed(at: start)
+        let events: [RickEvent] = [.turnStarted(attempt: 1), .thinkingSnapshot(text: "hm"), .textSnapshot(text: String(repeating: "word ", count: 80)), started("web", "search foo"), finished(), .textSnapshot(text: String(repeating: "word ", count: 200)), .turnEnded(status: .completed, outcome: .completed)]
+        for event in events {
+            _ = feed.apply(event, at: start)
+            XCTAssertNotEqual(feed.shown?.title, "Writing answer")
+        }
     }
 
     func testTheSameStatusIsNeverShownTwiceAndEachHoldsForTheMinimum() {
@@ -312,7 +333,9 @@ final class WorkingStatusTests: XCTestCase {
         _ = feed.apply(.toolStarted(name: "files", id: "b", argument: "read a.md"), at: start)
         _ = feed.apply(.toolFinished(name: "web", id: "a", status: .done, result: "", ms: 0), at: start)
         XCTAssertEqual(feed.shown?.title, "Reading a file: a.md")
+        XCTAssertEqual(feed.shown?.finished, false)
         _ = feed.apply(.toolFinished(name: "files", id: "b", status: .done, result: "", ms: 0), at: start)
-        XCTAssertEqual(feed.shown, .thinking)
+        XCTAssertEqual(feed.shown?.title, "Reading a file: a.md", "the last step's line stays once every step has ended")
+        XCTAssertEqual(feed.shown?.finished, true)
     }
 }

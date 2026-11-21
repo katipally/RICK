@@ -3429,6 +3429,9 @@
     "Reply ready" : {
       "comment" : "Pill: a longer reply is waiting in the notch"
     },
+    "Replying" : {
+      "comment" : "Working status while the reply streams"
+    },
     "Request" : {
 
     },

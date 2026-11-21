@@ -251,7 +251,7 @@ final class PillClockFuzzTests: XCTestCase {
             return count
         }
 
-        let states: [PillState] = [.composer, .thinking, .working, .writing, .listening(stop: true), .done]
+        let states: [PillState] = [.composer, .thinking, .working, .replying, .listening(stop: true), .done]
         var generator = SystemRandomNumberGenerator()
         for run in 0..<8 {
             var trail: [PillState] = []

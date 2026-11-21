@@ -7,9 +7,13 @@ struct WorkingStatus: Equatable {
     var title: String
     /// Rick is working in an app, so the pill adds whose input it uses and how to take over.
     var onMac = false
+    /// A tool step that has ended while its line stays up until the next step, the reply or the end of the turn; speech may take its place.
+    var finished = false
 
     static var thinking: WorkingStatus { WorkingStatus(title: String(localized: "Thinking", comment: "Working status while the model reasons")) }
-    static var writing: WorkingStatus { WorkingStatus(title: String(localized: "Writing answer", comment: "Working status while the answer streams")) }
+    static var replying: WorkingStatus { WorkingStatus(title: String(localized: "Replying", comment: "Working status while the reply streams")) }
+    /// Rick being heard takes the pill over from a status that names no step in progress.
+    var yieldsToSpeech: Bool { self == .thinking || self == .replying || finished }
     static let maxDetailLength = 36
 
     private enum Detail { case none, whole, afterAction }
@@ -132,6 +136,7 @@ extension WorkingStatus {
 }
 
 /// What the pill says as one turn's events arrive. A turn is rounds of model text, each ending in tool calls or in the reply, and a round that ends in tools was only narration.
+/// Once a step has run, its line stays up through narration and thinking until the next step starts or the reply streams.
 struct StatusFeed {
     /// Long enough to read a line of three or four words, short enough that a turn of quick tool calls is not left behind.
     static let minimumShown = Duration.milliseconds(700)
@@ -143,12 +148,13 @@ struct StatusFeed {
     private var shownSince = ContinuousClock.now
     private var wanted: WorkingStatus?
     private var running = Set<String>()
+    private var step: WorkingStatus?
     private var textLength = 0
     private var roundStart = 0
 
     /// The opening Thinking is a placeholder, so it counts as already held and the first real status replaces it at once.
     mutating func begin(at now: ContinuousClock.Instant) {
-        (shown, shownSince, wanted, running, textLength, roundStart) = (WorkingStatus.thinking, now - hold, nil, [], 0, 0)
+        (shown, shownSince, wanted, running, step, textLength, roundStart) = (WorkingStatus.thinking, now - hold, nil, [], nil, 0, 0)
     }
 
     /// Folds one event in. The result is how long the shown status must stay before `settle` can show a waiting one, nil when nothing waits. O(1) per event.
@@ -157,16 +163,17 @@ struct StatusFeed {
         case .textSnapshot(let text):
             textLength = text.utf8.count
             roundStart = min(roundStart, textLength)
-            if running.isEmpty, textLength - roundStart >= Self.replyLength { wanted = .writing }
+            if running.isEmpty, textLength - roundStart >= Self.replyLength { wanted = .replying }
         case .toolStarted(_, _, let id, _):
             running.insert(id ?? "")
             roundStart = textLength
-            wanted = WorkingStatus(event)
+            step = WorkingStatus(event)
+            wanted = step
         case .toolFinished(_, let id, _, _, _):
             running.remove(id ?? "")
-            if running.isEmpty { wanted = .thinking }
+            if running.isEmpty, var ended = step { ended.finished = true; wanted = ended }
         case .thinkingSnapshot:
-            if running.isEmpty, shown != WorkingStatus.writing, wanted != WorkingStatus.writing { wanted = .thinking }
+            if step == nil, shown != WorkingStatus.replying, wanted != WorkingStatus.replying { wanted = .thinking }
         default:
             wanted = WorkingStatus(event) ?? wanted
         }

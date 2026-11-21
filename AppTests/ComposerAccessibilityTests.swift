@@ -121,7 +121,7 @@ final class ComposerAccessibilityTests: XCTestCase {
     }
 
     func testButtonsMergedIntoARunningPillLeaveTheTree() async throws {
-        for state in [PillState.thinking, .working, .writing, .speaking] {
+        for state in [PillState.thinking, .working, .replying, .speaking] {
             let names = try await buttons(in: tree(state: state, stoppable: true, voice: VoiceController(makeEngine: { fatalError("not started") }, send: { _ in true }))).map(label(of:))
             XCTAssertFalse(names.contains { ["Attach files", "Dictate", "Send message"].contains($0) }, "\(state): \(names)")
             XCTAssertEqual(names.filter { $0 == "Stop" }.count, 0, "\(state): the collapsed end button is not a second Stop on the pill's frame")

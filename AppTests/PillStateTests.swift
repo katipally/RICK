@@ -22,7 +22,7 @@ final class PillStateTests: XCTestCase {
     }
 
     func testVoiceWinsOverEverythingElse() {
-        let busy: (inout PillState.Inputs) -> Void = { $0.approval = true; $0.scrolledUp = true; $0.responding = true; $0.status = .writing; $0.failed = true }
+        let busy: (inout PillState.Inputs) -> Void = { $0.approval = true; $0.scrolledUp = true; $0.responding = true; $0.status = .replying; $0.failed = true }
         XCTAssertEqual(resolve { busy(&$0); $0.voice = .preparing }, .preparing)
         XCTAssertEqual(resolve { busy(&$0); $0.voice = .listening; $0.clickDictation = true }, .listening(stop: true))
         XCTAssertEqual(resolve { busy(&$0); $0.voice = .listening }, .listening(stop: false))
@@ -68,17 +68,17 @@ final class PillStateTests: XCTestCase {
 
     func testBrowsingUpOnHomeShowsLatestWithStopOnlyWhileTheReplyRuns() {
         XCTAssertEqual(resolve { $0.scrolledUp = true; $0.responding = true }, .latest(stop: true))
-        XCTAssertEqual(resolve { $0.scrolledUp = true; $0.status = .writing }, .latest(stop: false), "a status held after the run ended offers no Stop")
+        XCTAssertEqual(resolve { $0.scrolledUp = true; $0.status = .replying }, .latest(stop: false), "a status held after the run ended offers no Stop")
         XCTAssertEqual(resolve { $0.scrolledUp = true }, .latest(stop: false))
         XCTAssertEqual(resolve { $0.scrolledUp = true; $0.tab = .routines }, .hidden, "only Chats browses")
     }
 
-    func testTheRunningReplyShowsThinkingThenTheToolThenWriting() {
+    func testTheRunningReplyShowsThinkingThenTheToolThenReplying() {
         XCTAssertEqual(resolve { $0.responding = true }, .thinking, "a run with no status yet is still thinking")
         XCTAssertEqual(resolve { $0.responding = true; $0.status = .thinking }, .thinking)
         XCTAssertEqual(resolve { $0.responding = true; $0.status = .tool("shell", argument: "run ls -la") }, .working)
-        XCTAssertEqual(resolve { $0.responding = true; $0.status = .writing }, .writing)
-        XCTAssertEqual(resolve { $0.status = .writing }, .writing, "the 0.5 second hold keeps it after the run ends")
+        XCTAssertEqual(resolve { $0.responding = true; $0.status = .replying }, .replying)
+        XCTAssertEqual(resolve { $0.status = .replying }, .replying, "the 0.5 second hold keeps it after the run ends")
         XCTAssertEqual(resolve { $0.responding = true; $0.tab = .settings }, .thinking, "Stop follows the run to every tab")
     }
 
@@ -101,7 +101,38 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { $0.speaking = true; $0.glance = "Opened Safari." }, .reply("Opened Safari."))
         XCTAssertEqual(resolve { $0.speaking = true }, .speaking)
         XCTAssertEqual(resolve { $0.glance = "Opened Safari." }, .composer, "a reply that is not being said has no business in the open slot")
-        XCTAssertEqual(resolve { $0.speaking = true; $0.glance = "Opened Safari."; $0.responding = true; $0.status = .writing }, .speaking, "the length of a reply still being written is not known")
+        XCTAssertEqual(resolve { $0.speaking = true; $0.glance = "Opened Safari."; $0.responding = true; $0.status = .replying }, .speaking, "the length of a reply still being written is not known")
+    }
+
+    func testSpeechTakesOverTheRunningReplyEvenInTheOpenPanelButNotFromARunningStep() {
+        let running = WorkingStatus.tool("click", argument: "Clicking New page in Notion")
+        var ended = running
+        ended.finished = true
+        for open in [false, true] {
+            XCTAssertEqual(resolve { $0.speaking = true; $0.open = open; $0.responding = true }, .speaking, "open: \(open), no status yet")
+            XCTAssertEqual(resolve { $0.speaking = true; $0.open = open; $0.responding = true; $0.status = .thinking }, .speaking)
+            XCTAssertEqual(resolve { $0.speaking = true; $0.open = open; $0.responding = true; $0.status = .replying }, .speaking)
+            XCTAssertEqual(resolve { $0.speaking = true; $0.open = open; $0.responding = true; $0.status = ended }, .speaking, "the step is over, the reply is what is said")
+            XCTAssertEqual(resolve { $0.speaking = true; $0.open = open; $0.responding = true; $0.status = running }, .working, "narration spoken during a step keeps its line")
+        }
+        XCTAssertEqual(resolve { $0.speaking = true; $0.open = true }, .composer, "an open panel with nothing running keeps its composer")
+    }
+
+    func testListeningShowsWhileTheUserTalksEvenWhileRickIsSpeakingOrReplying() {
+        XCTAssertEqual(resolve { $0.voice = .listening; $0.speaking = true; $0.responding = true; $0.status = .replying }, .listening(stop: false))
+        XCTAssertEqual(resolve { $0.voice = .finishing; $0.responding = true; $0.status = .thinking }, .listening(stop: false))
+    }
+
+    func testNoStatusEverShowsTheOldWritingLabel() {
+        let statuses: [WorkingStatus?] = [nil, .thinking, .replying, .tool("click", argument: "Clicking Save in Notes"), .tool("shell", argument: "run ls")]
+        for status in statuses {
+            for speaking in [false, true] {
+                let state = resolve { $0.responding = true; $0.status = status; $0.speaking = speaking }
+                XCTAssertNotEqual(state.spoken(), "Writing answer")
+                XCTAssertNotEqual(state.spoken(detail: "x"), "Writing answer")
+            }
+        }
+        XCTAssertEqual(PillState.replying.spoken(), "Replying")
     }
 
     func testACancelCountdownYieldsToVoiceAndApprovalsAndBeatsTheRunningReply() {
@@ -115,7 +146,7 @@ final class PillStateTests: XCTestCase {
 
     func testOnlyDictationIsVoice() {
         let voice: [PillState] = [.listening(stop: true), .listening(stop: false), .preparing, .notice]
-        let other: [PillState] = [.hidden, .composer, .thinking, .working, .writing, .latest(stop: true), .approval, .failure, .continueChat, .done, .reply("Hi"), .replyReady]
+        let other: [PillState] = [.hidden, .composer, .thinking, .working, .replying, .latest(stop: true), .approval, .failure, .continueChat, .done, .reply("Hi"), .replyReady]
         XCTAssertTrue(voice.allSatisfy(\.isVoice))
         XCTAssertFalse(other.contains(where: \.isVoice))
     }
@@ -123,14 +154,14 @@ final class PillStateTests: XCTestCase {
     // MARK: - Closed notch
 
     func testAClosedNotchFloatsWhatTheUserWatchesOrAnswersAndNothingElse() {
-        let floats: [PillState] = [.listening(stop: true), .preparing, .notice, .thinking, .working, .writing, .approval, .failure, .done, .paused, .reply("Hi"), .replyReady]
+        let floats: [PillState] = [.listening(stop: true), .preparing, .notice, .thinking, .working, .replying, .approval, .failure, .done, .paused, .reply("Hi"), .replyReady]
         let stays: [PillState] = [.hidden, .composer, .latest(stop: true), .continueChat]
         XCTAssertTrue(floats.allSatisfy(\.floatsWhenClosed))
         XCTAssertFalse(stays.contains(where: \.floatsWhenClosed))
     }
 
     func testOnlyARunningReplyEarnsADone() {
-        XCTAssertEqual([PillState.thinking, .working, .writing].filter(\.isRunning).count, 3)
+        XCTAssertEqual([PillState.thinking, .working, .replying].filter(\.isRunning).count, 3)
         XCTAssertFalse([PillState.approval, .failure, .done, .listening(stop: false)].contains(where: \.isRunning))
     }
 
@@ -151,7 +182,7 @@ final class PillStateTests: XCTestCase {
 
     func testACleanEndBecomesDoneThenGoes() async {
         let pill = closedPill()
-        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(.replying, finishedCleanly: false)
         pill.follow(nil, finishedCleanly: true)
         XCTAssertEqual(pill.target, .done)
         await eventually("done holds then lets go") { pill.target == nil }
@@ -160,7 +191,7 @@ final class PillStateTests: XCTestCase {
 
     func testALimitEndBecomesNeutralLimitedNotDone() async {
         let pill = closedPill()
-        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(.replying, finishedCleanly: false)
         pill.follow(nil, finishedCleanly: false, atLimit: true)
         XCTAssertEqual(pill.target, .limited)
         XCTAssertEqual(PillState.limited.spoken(), "Stopped at its limit")
@@ -203,7 +234,7 @@ final class PillStateTests: XCTestCase {
 
     func testAFinishedReplyHoldsWhatTheAnswerSaysAndCountsDown() async {
         let pill = ClosedPill(minimum: 0.2, userActive: { false })
-        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(.replying, finishedCleanly: false)
         pill.follow(nil, finishedCleanly: true, answer: .reply("Opened Safari."))
         XCTAssertEqual(pill.target, .reply("Opened Safari."))
         await eventually("the countdown starts full") { pill.drain != nil }
@@ -219,7 +250,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(pill.target, .done)
         let held = ClosedPill(minimum: 0.2, userActive: { false }, idleSince: { .infinity })
         held.pointerOver = true
-        held.follow(.writing, finishedCleanly: false)
+        held.follow(.replying, finishedCleanly: false)
         held.follow(nil, finishedCleanly: true, answer: .replyReady)
         await eventually("counting") { held.drain != nil }
         try await Task.sleep(for: .seconds(0.5))
@@ -229,7 +260,7 @@ final class PillStateTests: XCTestCase {
     }
 
     private func ended(_ pill: ClosedPill) {
-        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(.replying, finishedCleanly: false)
         pill.follow(nil, finishedCleanly: true)
     }
 
@@ -261,7 +292,7 @@ final class PillStateTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(pill.target, .done, "hover pauses the close")
         let idle = ClosedPill(minimum: 0.2, userActive: { false }, idleSince: { .infinity })
-        idle.follow(.writing, finishedCleanly: false)
+        idle.follow(.replying, finishedCleanly: false)
         idle.follow(nil, finishedCleanly: true, answer: .replyReady)
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(idle.target, .replyReady, "without interaction it waits out its dwell")
@@ -269,13 +300,13 @@ final class PillStateTests: XCTestCase {
 
     func testASpokenReplyHoldsItsTextOnceTheSpeechEndsAndALongOneGoes() {
         let short = ClosedPill(userActive: { false })
-        short.follow(.writing, finishedCleanly: false)
+        short.follow(.replying, finishedCleanly: false)
         short.follow(.speaking, finishedCleanly: false)
         short.follow(.reply("Opened Safari."), finishedCleanly: false)
         short.follow(nil, finishedCleanly: true, answer: .reply("Opened Safari."))
         XCTAssertEqual(short.target, .reply("Opened Safari."))
         let long = ClosedPill(userActive: { false })
-        long.follow(.writing, finishedCleanly: false)
+        long.follow(.replying, finishedCleanly: false)
         long.follow(.speaking, finishedCleanly: false)
         long.follow(nil, finishedCleanly: true, answer: .replyReady)
         XCTAssertNil(long.target, "it was said aloud, so there is nothing to announce")
@@ -320,7 +351,7 @@ final class PillStateTests: XCTestCase {
 
     func testOpeningThePanelDuringDoneCancelsIt() async throws {
         let pill = closedPill()
-        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(.replying, finishedCleanly: false)
         pill.follow(nil, finishedCleanly: true)
         pill.follow(nil, finishedCleanly: false)
         XCTAssertNil(pill.target)
@@ -457,7 +488,7 @@ final class PillStateTests: XCTestCase {
         for state in [PillState.continueChat, .latest(stop: true)] {
             XCTAssertLessThanOrEqual(fitted(state, chat).height, PillFit.lineHeight, "\(state)")
         }
-        for state in [PillState.thinking, .writing, .failure, .done, .speaking, .replyReady, .reply("Opened Safari."), .listening(stop: true)] {
+        for state in [PillState.thinking, .replying, .failure, .done, .speaking, .replyReady, .reply("Opened Safari."), .listening(stop: true)] {
             XCTAssertEqual(fitted(state, chat).height, PillFit.lineHeight, accuracy: 0.5, "Rick's mark fits the shared height: \(state)")
         }
     }
@@ -503,7 +534,7 @@ final class PillStateTests: XCTestCase {
 
     func testEveryStateHasOneSpokenNameAndTheControlsSpeakForThemselves() {
         let named: [(PillState, String)] = [(.listening(stop: true), "Listening"), (.listening(stop: false), "Listening"), (.preparing, "Getting ready…"), (.notice, "Notice"),
-                                            (.thinking, "Thinking"), (.working, "Working"), (.writing, "Writing answer"), (.failure, "Couldn’t finish"), (.done, "Done")]
+                                            (.thinking, "Thinking"), (.working, "Working"), (.replying, "Replying"), (.speaking, "Speaking"), (.failure, "Couldn’t finish"), (.done, "Done")]
         for (state, name) in named { XCTAssertEqual(state.spoken(), name, "\(state)") }
         for state in [PillState.hidden, .composer, .approval, .latest(stop: true), .latest(stop: false), .continueChat] {
             XCTAssertNil(state.spoken(), "\(state)")
