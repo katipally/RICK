@@ -4,30 +4,21 @@ import RHome
 import os
 import RChat
 
-/// Counts activations Rick itself asked for, so an app that came forward because of Rick is never sent back.
-enum FocusEpoch {
-    private static let value = OSAllocatedUnfairLock(initialState: 0)
-    static var current: Int { value.withLock { $0 } }
-    static func noteIntentional() { value.withLock { $0 += 1 } }
-}
-
 /// One launch's right to undo an activation. The first activation it declines to undo ends that right for good, so a user's own switch is never reverted later.
 final class UndoWatch: Sendable {
     /// A hardware click or modifier change this recently before an activation may be the user's own switch. Events Rick posts do not count.
     static let userSwitchWindow = 1.0
 
-    private let epoch: @Sendable () -> Int
     private let userSwitched: @Sendable () -> Bool
-    private let armedAt: Int
     private let left = OSAllocatedUnfairLock(initialState: false)
 
-    init(epoch: @escaping @Sendable () -> Int = { FocusEpoch.current }, userSwitched: @escaping @Sendable () -> Bool = UndoWatch.userSwitchedRecently) {
-        self.epoch = epoch; self.userSwitched = userSwitched; armedAt = epoch()
+    init(userSwitched: @escaping @Sendable () -> Bool = UndoWatch.userSwitchedRecently) {
+        self.userSwitched = userSwitched
     }
 
     func mayUndo() -> Bool {
         left.withLock { left in
-            if !left, armedAt == epoch(), !userSwitched() { return true }
+            if !left, !userSwitched() { return true }
             left = true
             return false
         }

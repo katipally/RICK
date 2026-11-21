@@ -103,7 +103,6 @@ public struct ApprovalGrant: Codable, Sendable, Equatable, Identifiable {
         case ("shell", "agent"): return String(localized: "Run commands for a coding agent")
         case ("computer", "app"): return String(localized: "Control an app")
         case ("computer", "act"): return String(localized: "Click and type in apps")
-        case ("computer", "real"): return String(localized: "Use your mouse and keyboard in apps")
         case (_, ""): return tool == "mcp" ? "MCP" : tool.capitalized
         default:
             let noun = switch tool { case "browse": "in browser"; case "computer": "with computer use"; case "mcp": "MCP tool"; default: tool }

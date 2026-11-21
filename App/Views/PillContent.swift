@@ -732,7 +732,6 @@ struct PillApproval: View {
                 if request.canDenyAlways {
                     Button("Never") { approvals.decide(.denyAlways, for: pending.id) }
                         .buttonStyle(.rick())
-                        .accessibilityHint("Declines and never lets Rick take over your mouse and keyboard in this app")
                 }
                 if !request.askEveryTime {
                     Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }

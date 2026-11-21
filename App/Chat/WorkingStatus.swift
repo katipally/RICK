@@ -136,7 +136,6 @@ struct WorkingStatus: Equatable {
         case _ where CuaToolNames.acting.contains(name): (String(localized: "Using your Mac"), .none)
         case "decide": (String(localized: "Using your Mac"), .none)
         case "observe": (String(localized: "Reviewing your screen"), .operation)
-        case "window_dom": (String(localized: "Using the browser"), .none)
         case "browse": (String(localized: "Using Chrome"), .none)
         case "schedule": (String(localized: "Scheduling"), .none)
         case "task": (argument.hasPrefix("start") ? String(localized: "Handing off a task") : String(localized: "Working with a task"), .none)
@@ -144,7 +143,7 @@ struct WorkingStatus: Equatable {
         case "generate_image": (String(localized: "Making a picture"), .none)
         case "update_plan": (String(localized: "Planning"), .none)
         case "board": (argument.hasPrefix("clear") ? String(localized: "Clearing your screen") : String(localized: "Marking your screen"), .none)
-        case "verify", "verify_task", "verify_window_dom": (String(localized: "Checking the result"), .none)
+        case "verify": (String(localized: "Checking the result"), .none)
         case "desktop_worker": (String(localized: "Delegating"), .whole)
         case "memory": (argument.hasPrefix("save") || argument.hasPrefix("profile") ? String(localized: "Remembering") : argument.hasPrefix("delete") ? String(localized: "Forgetting") : String(localized: "Recalling"), .none)
         case "meeting_search": (String(localized: "Searching your meetings"), .none)
@@ -156,7 +155,7 @@ struct WorkingStatus: Equatable {
         }
         let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let title = byAction(name, line.prefix { $0 != " " }) ?? base
-        let onMac = CuaToolNames.all.contains(name) || ["act", "observe", "window_dom"].contains(name)
+        let onMac = CuaToolNames.all.contains(name) || ["act", "observe"].contains(name)
         if detail == .operation { return WorkingStatus(title: operation(of: line), onMac: onMac) }
         let text = switch detail {
         case .none, .operation: ""

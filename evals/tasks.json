@@ -1286,7 +1286,6 @@
     "timeout_seconds": 120,
     "requires": [],
     "forbid_tools": [
-      "screen_context",
       "desktop_worker",
       "shell",
       "get_window_state",

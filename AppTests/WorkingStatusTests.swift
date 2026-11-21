@@ -21,11 +21,11 @@ final class WorkingStatusTests: XCTestCase {
 
     func testEveryToolRickRegistersHasAFriendlyLabel() {
         let titles: [String: String] = [
-            "shell": "Running a command", "files": "Working with files", "computer": "Using your Mac",
-            "screen_context": "Reviewing your screen", "desktop_worker": "Delegating",
+            "shell": "Running a command", "files": "Working with files", "click": "Using your Mac",
+            "get_window_state": "Reviewing your screen", "desktop_worker": "Delegating",
             "read_skill": "Reading a skill",
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
-            "window_dom": "Using the browser", "update_plan": "Planning", "board": "Marking your screen", "something_new": "Working", "generate_image": "Making a picture",
+            "update_plan": "Planning", "board": "Marking your screen", "something_new": "Working", "generate_image": "Making a picture",
             "memory": "Recalling",
             "browse": "Using Chrome", "schedule": "Scheduling", "task": "Working with a task", "card": "Making a card", "system": "Changing a Mac setting"
         ]
@@ -51,7 +51,7 @@ final class WorkingStatusTests: XCTestCase {
     }
 
     func testOnlyToolsThatWorkInAnAppAskForTheComputerUseLine() {
-        for name in ["act", "observe", "window_dom"] { XCTAssertTrue(WorkingStatus.tool(name, argument: #"click "Send" in Mail"#).onMac, name) }
+        for name in ["act", "observe", "click", "get_window_state"] { XCTAssertTrue(WorkingStatus.tool(name, argument: #"click "Send" in Mail"#).onMac, name) }
         for name in ["shell", "web", "board", "something_new"] { XCTAssertFalse(WorkingStatus.tool(name, argument: "").onMac, name) }
         XCTAssertFalse(WorkingStatus.thinking.onMac)
         XCTAssertFalse(WorkingStatus.writing.onMac)
@@ -80,7 +80,7 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertEqual(WorkingStatus.tool("act", argument: "hover at 10,20 in Safari").title, "Pointing in Safari")
         XCTAssertEqual(WorkingStatus.tool("act", argument: "minimize the window of Safari").title, "Adjusting a window in Safari")
         XCTAssertEqual(WorkingStatus.tool("act", argument: #"type "open the window of a vault" into the focused field in Notes"#).title, "Typing in Notes")
-        XCTAssertEqual(WorkingStatus.tool("computer", argument: #"{"op":"type","text":"hunter2"}"#).title, "Using your Mac")
+        XCTAssertEqual(WorkingStatus.tool("type_text", argument: #"{"text":"hunter2"}"#).title, "Using your Mac")
         XCTAssertEqual(WorkingStatus.tool("act", argument: "type \"x\" into the focused field in " + String(repeating: "a", count: 80)).title, "Typing in " + String(repeating: "a", count: 35) + "…")
     }
 

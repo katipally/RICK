@@ -208,7 +208,7 @@ public final class Approver {
         grantsLoaded = true
         guard let url = grantsURL else { return }
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        let all = (try? Data(contentsOf: url)).flatMap { try? decoder.decode([ApprovalGrant].self, from: $0) } ?? []
+        let all = ((try? Data(contentsOf: url)).flatMap { try? decoder.decode([ApprovalGrant].self, from: $0) } ?? []).filter { $0.key != "computer.real" }
         let now = Date.now
         granted = Dictionary(grouping: all.filter { if case .until = $0.lifetime { $0.isLive(at: now) } else { false } }, by: \.key)
         if granted.values.reduce(0, { $0 + $1.count }) != all.count { saveGranted() }

@@ -10,8 +10,6 @@ final class DisplayAwake: Sendable {
     init() {}
     deinit { off() }
 
-    var isHeld: Bool { held.withLock { $0 != nil } }
-
     /// Holding again does nothing. A refused assertion leaves the display to sleep as it would.
     func on() {
         held.withLock { id in

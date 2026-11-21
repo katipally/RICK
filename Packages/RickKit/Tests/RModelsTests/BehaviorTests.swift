@@ -160,7 +160,7 @@ private struct Probed<Base: Tool>: Tool {
 private let canned: [String: String] = [
     "calendar": "Tue 2026-11-03\n09:30-10:00 Team standup (Zoom)\n13:00-14:00 Design review (Room 4)\n16:00-16:30 1:1 with Priya",
     "reminders": "Created reminder \"Call mom\" due Mon 2026-11-02 17:00.",
-    "screen_context": "Frontmost app: Xcode (com.apple.dt.Xcode). Window: RickKit. Visible: TurnLoop.swift open in the editor.",
+    "get_window_state": "Frontmost app: Xcode (com.apple.dt.Xcode). Window: RickKit. Visible: TurnLoop.swift open in the editor.",
     "web": "1. Swift 6.3 released - swift.org/blog - Swift 6.3 is now available with new concurrency diagnostics.\n2. What is new in Swift 6.3 - developer.apple.com",
     "apps": "Opened Safari.",
     "memory": "Remembered: the user's sister is named Ana."
@@ -270,7 +270,7 @@ private final class SandboxProcess: ProcessRunning {
         let trace = ToolTrace()
         let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly)
         let results = ResultBudget(contextTokens: window)
-        let computerTools = (computer.tools.filter { !["screen_context", "verify_task", "verify_window_dom"].contains($0.name) } + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly) + RickTools.walkthrough(approver: approver, trace: trace, results: results)).map { probed($0, log) }
+        let computerTools = (computer.tools + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly) + RickTools.walkthrough(approver: approver, trace: trace, results: results)).map { probed($0, log) }
         var system = SystemPrompt.text(customInstructions: "")
         let skillIndex = RickSkill.index(of: Self.skills, contextTokens: window, describing: true)
         if !skillIndex.isEmpty { system += "\n" + skillIndex }

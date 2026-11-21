@@ -89,8 +89,9 @@ struct ApprovalGrantTests {
         let live = ApprovalGrant(tool: "files", action: "write", ceiling: .system, lifetime: .until(.now.addingTimeInterval(1_800)), source: "card")
         let gone = ApprovalGrant(tool: "files", action: "move", lifetime: .until(.now.addingTimeInterval(-5)), source: "card")
         let task = ApprovalGrant(tool: "files", action: "trash", lifetime: .thisTask, source: "card")
+        let retired = ApprovalGrant(tool: "computer", action: "real", lifetime: .until(.now.addingTimeInterval(1_800)), source: "card")
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
-        var rows = try #require(try JSONSerialization.jsonObject(with: encoder.encode([live, gone, task])) as? [[String: Any]])
+        var rows = try #require(try JSONSerialization.jsonObject(with: encoder.encode([live, gone, task, retired])) as? [[String: Any]])
         let kept = rows[0]["ceiling"] as? String
         rows[0]["ceiling"] = nil
         try JSONSerialization.data(withJSONObject: rows).write(to: url)
