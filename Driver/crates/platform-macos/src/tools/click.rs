@@ -659,8 +659,8 @@ impl ClickTool {
         // "middle" has no AX equivalent and falls back to a pixel middle-click
         // at the element's screen-space center.
         let button_str = args.str_or("button", "left").to_lowercase();
-        // delivery_mode: per-call ladder rung. Foreground briefly activates the
-        // target for both AX and pixel paths, then restores the prior app.
+        // delivery_mode: per-call ladder rung. Foreground activates the target
+        // for both AX and pixel paths; it stays in front until the session ends.
         let delivery_mode = super::DeliveryMode::parse(args.opt_str("delivery_mode").as_deref());
         // Reject unknown buttons explicitly so silent left-click fall-through can't
         // mask a typo. Keep "" → default left for old clients that never sent the field.

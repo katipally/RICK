@@ -80,7 +80,7 @@ impl Tool for DoubleClickTool {
             Ok(v) => v,
             Err(e) => return e,
         };
-        // delivery_mode: foreground briefly fronts the window before the pixel
+        // delivery_mode: foreground fronts the window before the pixel
         // double-click (the explicit last resort for surfaces that drop
         // background CGEvents), via the same skylight assist click uses.
         let delivery_mode = super::DeliveryMode::parse(args.opt_str("delivery_mode").as_deref());

@@ -487,7 +487,7 @@ impl Tool for PressKeyTool {
                     let pre_focus_ptr = pre_focus_guard.as_ref().map(|guard| guard.as_ptr());
                     let m: Vec<&str> = modifiers.iter().map(String::as_str).collect();
                     // Foreground rung: keep the exact target frontmost through a genuine
-                    // physical HID key down/up pair, then restore. PID-routed events without the
+                    // physical HID key down/up pair. PID-routed events without the
                     // authentication envelope reach NSMenu, but Chromium/Electron may
                     // silently discard them even while frontmost; the guarded HID route
                     // is accepted by both. Skipped when px-focus already handled the

@@ -88,7 +88,7 @@ fn def() -> &'static ToolDef {
                 "delivery_mode": {
                     "type": "string",
                     "enum": ["background", "foreground"],
-                    "description": "Default \"background\": AX insert, then CGEvent keys, no focus steal. \"foreground\": front the window, type, restore; last resort for surfaces (WhatsApp/Catalyst) where background keys do not land."
+                    "description": "Default \"background\": AX insert, then CGEvent keys, no focus steal. \"foreground\": front the window and type; it stays frontmost until the task ends, then the prior app; last resort for surfaces (WhatsApp/Catalyst) where background keys do not land."
                 }
             },
             "additionalProperties": false
@@ -1417,8 +1417,9 @@ struct KeyboardRoute {
 ///
 /// - `delivery_mode == Background` (default): AX insert → read-back; on a
 ///   silent/unreadable accept, CGEvent keystrokes → read-back. Never fronts.
-/// - `delivery_mode == Foreground`: the agent's explicit last resort — briefly
-///   front `window_id`, insert at the current cursor, restore, then read-back.
+/// - `delivery_mode == Foreground`: the agent's explicit last resort — front
+///   `window_id` (it stays front until the session ends), insert at the current
+///   cursor, then read-back.
 ///
 /// Returns `(detail, path, verified)`. `verified` is `true` only when a
 /// read-back positively confirmed the text; `false` means the agent must
@@ -1566,7 +1567,7 @@ fn type_text_in_key_window(
                 // key), so a guest sees "aaaa"; modifier flags alone likewise
                 // turn Cmd+V into plain "v". The explicit foreground rung may
                 // safely use the global HID queue while the exact target is
-                // guarded and restored.
+                // guarded.
                 crate::input::skylight::with_foreground_hid_activation(
                     pid as libc::pid_t,
                     wid,
@@ -1641,7 +1642,7 @@ fn type_text_in_key_window(
                 (typed_delivery, fronted?)
             }
             Some(wid) => {
-                // Front → type → restore. The closure returns the read-back
+                // Front → type; the target stays front until the session ends. The closure returns the read-back
                 // result; with_foreground_assist returns whether it actually
                 // fronted (Ok(false) when the fronting SPIs are unavailable —
                 // the keystrokes still ran, just as background input).

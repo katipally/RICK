@@ -186,7 +186,7 @@ impl Tool for ScrollTool {
             Ok(v) => v,
             Err(e) => return e,
         };
-        // delivery_mode: foreground briefly fronts the window before the
+        // delivery_mode: foreground fronts the window before the
         // pixel-wheel dispatch (the explicit last resort for surfaces that drop
         // background CGEvents). Only the pixel-wheel path honors it; the
         // keystroke path is background-by-design and untouched.

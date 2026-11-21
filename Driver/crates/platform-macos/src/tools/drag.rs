@@ -76,8 +76,8 @@ fn def() -> &'static ToolDef {
              tab already bound with get_browser_state, browser_pointer action:\"drag\" \
              drives the same gesture through CDP with page refs. The result is not \
              driver-verified: confirm with a screenshot or the accessibility tree, and only \
-             if nothing changed retry with delivery_mode:\"foreground\", which briefly \
-             fronts the window and moves the physical pointer."
+             if nothing changed retry with delivery_mode:\"foreground\", which fronts \
+             the window, keeps it in front until the task ends, and moves the physical pointer."
             .into(),
         input_schema: serde_json::json!({
             "type": "object",
@@ -229,7 +229,7 @@ impl Tool for DragTool {
         }
         // Background (default): post the gesture to the exact window without
         // moving the pointer or raising it, after the focus-without-raise
-        // prologue background clicks use. Foreground: briefly front the
+        // prologue background clicks use. Foreground: front the
         // window and drive the physical pointer (the explicit last resort for
         // surfaces that drop background events). Both need the exact window.
         let delivery_mode = super::DeliveryMode::parse(args.opt_str("delivery_mode").as_deref());

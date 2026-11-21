@@ -89,7 +89,7 @@ impl Tool for RightClickTool {
             Ok(v) => v,
             Err(e) => return e,
         };
-        // delivery_mode: foreground briefly fronts the window before the pixel
+        // delivery_mode: foreground fronts the window before the pixel
         // right-click (the explicit last resort for surfaces that drop
         // background CGEvents), via the same skylight assist click uses. The AX
         // (AXShowMenu) path is background-by-design and untouched.
