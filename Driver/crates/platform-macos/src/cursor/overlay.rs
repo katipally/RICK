@@ -134,6 +134,34 @@ fn should_repin(
     pinned.is_some() && (pin_changed || requested || repin_frames >= 60)
 }
 
+/// CGWindow layers drawn above the overlay's normal level: the system menu
+/// bar and open menus. They cover the arrow while the pill, which reaches
+/// further out, stays visible.
+const MENU_LAYERS: [i32; 2] = [24, 101];
+/// Frames between checks for such a window; a menu opens between commands.
+const MENU_CHECK_FRAMES: u32 = 12;
+
+/// The window level that keeps the overlay above any menu-level window
+/// overlapping `painted` (`[left, top, right, bottom]` regions), else the
+/// normal level.
+fn level_over_menus(windows: &[crate::windows::WindowInfo], painted: &[[f64; 4]]) -> i64 {
+    windows
+        .iter()
+        .filter(|w| w.is_on_screen && MENU_LAYERS.contains(&w.layer))
+        .filter(|w| !is_overlay_window(w.window_id))
+        .filter(|w| {
+            painted.iter().any(|&[left, top, right, bottom]| {
+                w.bounds.x < right
+                    && w.bounds.x + w.bounds.width > left
+                    && w.bounds.y < bottom
+                    && w.bounds.y + w.bounds.height > top
+            })
+        })
+        .map(|w| i64::from(w.layer) + 1)
+        .max()
+        .unwrap_or(0)
+}
+
 pub(crate) fn is_overlay_window(window_id: u32) -> bool {
     window_id != 0 && OVERLAY_WINDOW_IDS.lock().unwrap().contains(&window_id)
 }
@@ -910,6 +938,8 @@ unsafe fn create_surface(
     // it appears in CGWindowList layer=0 results (which agents inspect via
     // list_windows).  Z-ordering above the target is managed dynamically via
     // orderWindow:relativeTo: (see dispatch_pin_above / render_loop repin).
+    // The render loop lifts it above the menu bar and open menus only while
+    // they overlap the painted cursor (see level_over_menus).
     let _: () = msg_send![win, setLevel: 0i64];
     // NSWindowCollectionBehaviorCanJoinAllSpaces(1<<0) | Stationary(1<<4) | IgnoresCycle(1<<6) | FullScreenAuxiliary(1<<8)
     let _: () = msg_send![win, setCollectionBehavior: (1u64 | (1<<4) | (1<<6) | (1<<8))];
@@ -1047,6 +1077,8 @@ fn render_loop(
     // the periodic defensive-repin (every ~60 active frames ≈ 1 s).
     let mut last_pinned: Option<u64> = None;
     let mut repin_frames: u32 = 0;
+    let mut menu_frames: u32 = 0;
+    let mut level: i64 = 0;
 
     loop {
         // When no cursor animation/fade is active, block until a tool
@@ -1220,17 +1252,48 @@ fn render_loop(
         // change pixels. A final frame is emitted as animations/fades finish so
         // the layer is left in the completed/cleared state before blocking.
         if had_msg || refit || hover_changed || frame_tick_needed || next_frame_tick_needed {
-            let tiles = {
+            let (tiles, painted) = {
                 let guard = RENDER.lock().unwrap();
                 let Some(map) = guard.as_ref() else {
                     break;
                 };
                 note_overlay_frame(map.cursors.values().any(cursor_may_paint));
-                surfaces
+                let painted: Vec<[f64; 4]> = surfaces
+                    .iter()
+                    .filter_map(|surface| paint_bounds_for(map, surface.geometry))
+                    .collect();
+                let tiles = surfaces
                     .iter()
                     .map(|surface| (surface.layer_ptr, paint_tile_for(map, surface.geometry)))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (tiles, painted)
             };
+            if refit {
+                level = 0;
+            }
+            menu_frames += 1;
+            if had_msg || refit || menu_frames >= MENU_CHECK_FRAMES {
+                menu_frames = 0;
+                let wanted = if painted.is_empty() {
+                    0
+                } else {
+                    level_over_menus(&crate::windows::on_screen_windows_any_layer(), &painted)
+                };
+                if wanted != level {
+                    let lowered = wanted < level;
+                    level = wanted;
+                    let wins: Vec<usize> = surfaces.iter().map(|s| s.win_ptr).collect();
+                    on_appkit_later(move || {
+                        for win in wins {
+                            let win = win as *mut objc2::runtime::AnyObject;
+                            let _: () = unsafe { objc2::msg_send![win, setLevel: wanted] };
+                        }
+                    });
+                    if lowered {
+                        request_repin();
+                    }
+                }
+            }
             for (layer, tile) in tiles {
                 dispatch_set_layer_contents(layer, tile);
             }
@@ -1752,6 +1815,39 @@ mod tests {
             on_current_space: None,
             space_ids: None,
         }
+    }
+
+    fn menu_window(layer: i32, [x, y, width, height]: [f64; 4]) -> crate::windows::WindowInfo {
+        let mut menu = window(900, 7, 0);
+        menu.layer = layer;
+        menu.bounds = crate::windows::WindowBounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        menu
+    }
+
+    #[test]
+    fn the_overlay_rises_over_a_menu_or_menu_bar_only_where_it_paints() {
+        let bar = menu_window(24, [0.0, 0.0, 1000.0, 30.0]);
+        let menu = menu_window(101, [100.0, 30.0, 200.0, 300.0]);
+        let windows = [window(1, 7, 1), bar, menu];
+        let on_bar = [[40.0, 0.0, 240.0, 60.0]];
+        let on_menu = [[150.0, 100.0, 300.0, 140.0]];
+        let clear = [[600.0, 200.0, 800.0, 260.0]];
+
+        assert_eq!(level_over_menus(&windows, &on_bar), 102);
+        assert_eq!(level_over_menus(&windows, &on_menu), 102);
+        assert_eq!(level_over_menus(&windows[..2], &on_bar), 25);
+        assert_eq!(level_over_menus(&windows, &clear), 0);
+        assert_eq!(level_over_menus(&windows, &[]), 0);
+        assert_eq!(level_over_menus(&windows[..1], &on_bar), 0);
+
+        let mut hidden = windows[2].clone();
+        hidden.is_on_screen = false;
+        assert_eq!(level_over_menus(&[hidden], &on_menu), 0);
     }
 
     fn empty_map() -> RenderMap {

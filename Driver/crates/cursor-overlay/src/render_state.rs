@@ -2582,6 +2582,152 @@ mod session_badge_and_action_tests {
 }
 
 #[cfg(test)]
+mod arrow_and_pill_tests {
+    use super::*;
+    use crate::CursorConfig;
+
+    const WIDTH: usize = 420;
+    const HEIGHT: usize = 300;
+
+    fn core_at(x: f64, y: f64) -> RenderStateCore {
+        let mut core = RenderStateCore::new(CursorConfig::default());
+        core.badge_mode_override = Some(BadgeMode::Verbose);
+        core.motion.idle_hide_ms = 0.0;
+        core.apply_command_base(
+            OverlayCommand::SetSessionLabel("Rick · opening File".into()),
+            true,
+            true,
+        );
+        core.apply_command_base(OverlayCommand::ClickPulse { x, y }, true, true);
+        core.click_t = None;
+        core.click_age = None;
+        core
+    }
+
+    fn paint_all(core: &RenderStateCore, badge: bool) -> Vec<u8> {
+        let mut pm = tiny_skia::Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap();
+        paint_cursor_with_badge(&mut pm, core, 0.0, 0.0, None, 1.0, badge);
+        pm.data().to_vec()
+    }
+
+    /// Where the pill paints: pixels the full paint has beyond the arrow alone.
+    /// `None` when the pill is absent.
+    fn pill_bounds(core: &RenderStateCore) -> Option<(usize, usize, usize, usize)> {
+        let (full, arrow) = (paint_all(core, true), paint_all(core, false));
+        let mut bounds: Option<(usize, usize, usize, usize)> = None;
+        for i in (0..full.len()).step_by(4).filter(|&i| full[i..i + 4] != arrow[i..i + 4]) {
+            let (x, y) = ((i / 4) % WIDTH, (i / 4) / WIDTH);
+            bounds = Some(bounds.map_or((x, y, x, y), |(a, b, c, d)| {
+                (a.min(x), b.min(y), c.max(x), d.max(y))
+            }));
+        }
+        bounds
+    }
+
+    fn arrow_drawn(core: &RenderStateCore) -> bool {
+        paint_all(core, false).iter().any(|&byte| byte != 0)
+    }
+
+    fn assert_together(core: &RenderStateCore, shown: bool, case: &str) {
+        assert_eq!(arrow_drawn(core), shown, "{case}: arrow");
+        assert_eq!(pill_bounds(core).is_some(), shown, "{case}: pill");
+    }
+
+    #[test]
+    fn the_pill_and_the_arrow_show_and_hide_together() {
+        let mut core = core_at(100.0, 80.0);
+        assert_together(&core, true, "placed");
+
+        core.idle_alpha = 0.5;
+        assert_together(&core, true, "half faded");
+        core.idle_alpha = 0.003;
+        assert_together(&core, false, "faded out");
+        core.idle_alpha = 1.0;
+
+        core.pinned_target_off_workspace = true;
+        assert_together(&core, false, "target on another Space");
+        core.pinned_target_off_workspace = false;
+
+        core.visible = false;
+        assert_together(&core, false, "turned off");
+        core.visible = true;
+
+        core.placed = false;
+        assert_together(&core, false, "unplaced");
+    }
+
+    #[test]
+    fn a_pill_never_outlives_its_arrow() {
+        let mut core = core_at(100.0, 80.0);
+        core.motion.idle_hide_ms = 200.0;
+        assert_together(&core, true, "placed");
+        for _ in 0..600 {
+            core.tick_motion(1.0 / 60.0);
+            assert_eq!(
+                arrow_drawn(&core),
+                pill_bounds(&core).is_some(),
+                "idle {:.2}s",
+                core.idle_secs
+            );
+        }
+        assert_together(&core, false, "idled out");
+    }
+
+    #[test]
+    fn the_pill_follows_the_arrow_to_each_new_position() {
+        let mut core = core_at(100.0, 80.0);
+        let before = pill_bounds(&core).unwrap();
+        core.apply_command_base(
+            OverlayCommand::SnapTo {
+                x: 260.0,
+                y: 170.0,
+                heading_radians: None,
+            },
+            true,
+            true,
+        );
+        let after = pill_bounds(&core).unwrap();
+        assert!(after.0 > before.0 && after.1 > before.1, "moved with it");
+        assert!(after.0 as f64 >= core.pos.0 && after.1 as f64 >= core.pos.1);
+        assert_eq!(
+            (after.2 - after.0, after.3 - after.1),
+            (before.2 - before.0, before.3 - before.1),
+            "same pill, new place"
+        );
+    }
+
+    #[test]
+    fn an_action_without_a_point_reveals_both_at_the_last_position() {
+        let mut core = core_at(100.0, 80.0);
+        core.motion.idle_hide_ms = 200.0;
+        for _ in 0..120 {
+            core.tick_motion(1.0 / 60.0);
+        }
+        assert_together(&core, false, "idled out after the last click");
+        let last = core.pos;
+
+        core.apply_command_base(
+            OverlayCommand::SetSessionLabel("Rick · opening File".into()),
+            true,
+            true,
+        );
+        core.apply_command_base(
+            OverlayCommand::BeginAction {
+                action: CursorAction::App,
+                delivery: None,
+                target: None,
+            },
+            true,
+            true,
+        );
+        assert_eq!(core.pos, last, "no point, no move");
+        assert_together(&core, true, "menu action");
+        let pill = pill_bounds(&core).unwrap();
+        assert!(pill.0 as f64 >= last.0 && pill.1 as f64 >= last.1);
+    }
+}
+
+#[cfg(test)]
 mod backing_scale_tests {
     use super::*;
     use crate::CursorConfig;
