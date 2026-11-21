@@ -290,8 +290,8 @@ impl Tool for RightClickTool {
                     crate::input::mouse::right_click_at_xy(pid, screen_x, screen_y, &m)
                 }
             };
-            // Foreground rung: front the exact window → HID right-click →
-            // restore the prior frontmost. No input is sent unless the exact
+            // Foreground rung: front the exact window → HID right-click; the
+            // target stays front until the session ends. No input is sent unless the exact
             // window is proven focused.
             match (route, window_id) {
                 (super::pixel_route::PixelClickRoute::ForegroundHid, Some(wid)) => {

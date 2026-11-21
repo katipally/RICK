@@ -922,6 +922,10 @@ impl Tool for GetWindowStateTool {
         if on_current_space == Some(false) {
             structured["on_current_space"] = serde_json::json!(false);
         }
+        if crate::input::skylight::foreground_held_for(pid) {
+            structured["foreground_held"] = serde_json::json!(true);
+            content.push(Content::text(super::foreground_note::HELD));
+        }
         let chromium = chromium_browser_window(pid);
         if let Some(note) = off_space_staleness_note(on_current_space, chromium) {
             structured["off_space_staleness"] = serde_json::json!(note);

@@ -54,10 +54,10 @@ fn def() -> &'static ToolDef {
                with `background_unavailable`. With serve --no-automation-prompts, \
                scripting without granted consent refuses with `automation_consent_required`, \
                without keyboard fallback.\n\
-             • `foreground`: briefly front the window (NSMenu path, < 1 ms via \
+             • `foreground`: front the window (NSMenu path, < 1 ms via \
                SLPSSetFrontProcessWithOptions) so native menu key-equivalents \
-               (Cmd+Z, Cmd+W) dispatch, then restore the prior frontmost — the \
-               explicit escalation for menu-bar shortcuts on non-Chromium apps that \
+               (Cmd+Z, Cmd+W) dispatch; it stays frontmost until the task ends, then the prior \
+               app returns. It is the explicit escalation for menu-bar shortcuts on non-Chromium apps that \
                ignore a background combo. With an AX target or x,y, the focused field \
                receives the chord through the foreground HID queue (needed by native \
                Chromium fields such as the omnibox). Requires window_id.\n\n\
@@ -626,9 +626,10 @@ impl Tool for HotkeyTool {
                 } else {
                     ""
                 };
+                let held = super::foreground_note::after_keys(pid, None).await;
                 ToolResult::text(format!(
                     "Pressed {key_display} on pid {pid}{label}. Read the window before \
-                     sending it again.{}",
+                     sending it again.{held}{}",
                     changes.result_suffix()
                 ))
                 .with_structured(delivered_structured(fg))

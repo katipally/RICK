@@ -10,6 +10,7 @@ mod click;
 mod clipboard;
 mod double_click;
 mod drag;
+mod foreground_note;
 mod get_window_state;
 mod hotkey;
 mod invoke_menu;
@@ -339,8 +340,8 @@ pub(crate) use health_report::sw_vers_product_version as macos_product_version;
 
 /// The shared per-call delivery mode; see [`cua_driver_core::delivery`].
 ///
-/// On macOS, `Foreground` briefly fronts the target window, acts, then
-/// restores the prior frontmost (see
+/// On macOS, `Foreground` fronts the target window and acts; the target stays
+/// frontmost until the session ends, then the prior frontmost returns (see
 /// [`crate::input::skylight::with_foreground_assist`]). It is the only way
 /// `click` reaches a foreground rung and is orthogonal to addressing
 /// (`element_index` vs `x/y`, which selects AX vs pixel).
@@ -1359,6 +1360,7 @@ pub fn register_all(
         let capture_bindings = state.capture_bindings.clone();
         registry.retain_runtime_cleanup(move || {
             capture_bindings.retire_runtime();
+            crate::input::skylight::release_foreground_hold();
             for cursor in cursor_registry
                 .all_states()
                 .into_iter()
@@ -1385,6 +1387,7 @@ pub fn register_all(
         let registration =
             cua_driver_core::session::register_scoped_session_end_hook(move |session_id| {
                 session_config.clear(session_id);
+                crate::input::skylight::release_foreground_hold();
                 snapshots.retire_session_screenshots(session_id);
                 capture_bindings.retire_session(session_id);
                 // Per-session agent cursor: the session_id is the cursor key when

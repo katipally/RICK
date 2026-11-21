@@ -24,6 +24,8 @@ use std::ffi::{c_void, CStr};
 use std::os::raw::{c_char, c_int, c_uint};
 use std::sync::OnceLock;
 
+use super::foreground_hold::{Entry, Front, Hold};
+
 // ── Function-pointer typedefs ──────────────────────────────────────────────
 
 /// `void SLEventPostToPid(pid_t, CGEventRef)`
@@ -997,11 +999,11 @@ pub fn key_focus_pid() -> Option<pid_t> {
     Some(pid)
 }
 
-/// The pid of the process WindowServer has frontmost now. Unlike
+/// The process WindowServer has frontmost now. Unlike
 /// `NSWorkspace.frontmostApplication`, this does not wait for the caller's
 /// AppKit run loop to process an activation notice, so it sees a background
 /// app's self-activation at once.
-pub fn front_process_pid() -> Option<pid_t> {
+fn front_process() -> Option<Front> {
     let get_front = get_front_process_fn()?;
     let to_pid = get_process_pid_fn()?;
     let mut psn = [0u8; 8];
@@ -1012,7 +1014,11 @@ pub fn front_process_pid() -> Option<pid_t> {
     if unsafe { to_pid(psn.as_ptr() as *const c_void, &mut pid) } != 0 || pid <= 0 {
         return None;
     }
-    Some(pid)
+    Some(Front { pid, psn })
+}
+
+pub fn front_process_pid() -> Option<pid_t> {
+    front_process().map(|front| front.pid)
 }
 
 /// Whether Rick's own process is frontmost, which an action never restores: the
@@ -1377,9 +1383,39 @@ fn foreground_turn() -> ForegroundTurn {
     }
 }
 
-/// Tool-agnostic foreground-assist: briefly front `window_id`, wait for the
-/// activation to actually land, run `body` (which posts the synthetic input),
-/// then restore the prior frontmost process.
+static HOLD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold::new());
+
+fn hold() -> std::sync::MutexGuard<'static, Hold> {
+    HOLD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the driver is keeping `pid` frontmost for the running turn.
+pub fn foreground_held_for(pid: pid_t) -> bool {
+    hold().is_held_for(pid, front_process())
+}
+
+/// Start holding `pid` before an activation that does not go through the
+/// helpers below, so the app in front now is the one restored at the end.
+pub fn begin_foreground_hold(pid: pid_t) {
+    hold().enter(pid, front_process());
+}
+
+/// End the hold and put the user's app back in front, unless they have already
+/// switched apps. Called when the computer session ends.
+pub fn release_foreground_hold() {
+    let _turn = foreground_turn();
+    let restore = hold().release(front_process());
+    if let (Some(psn), Some(set_front)) = (restore, set_front_process_fn()) {
+        unsafe { set_front(psn.as_ptr() as *const c_void, 0, 0x400) };
+    }
+}
+
+/// Tool-agnostic foreground-assist: front `window_id`, wait for the activation
+/// to actually land, and run `body` (which posts the synthetic input). The
+/// target then stays frontmost until [`release_foreground_hold`]; a later call
+/// for the same window that is still key skips the activation, which would
+/// reset an Electron caret.
 ///
 /// This is the `delivery_mode:"foreground"` rung of the best-effort-background
 /// ladder, shared by `type_text` and `click`. Reached only when the agent has
@@ -1400,7 +1436,7 @@ fn foreground_turn() -> ForegroundTurn {
 /// is a bounded poll rather than a fixed sleep: an app that activates in 10 ms
 /// pays 10 ms, and a slow Catalyst/RDP surface still gets its full budget.
 ///
-/// Returns `Ok(true)` when the brief activation happened, `Ok(false)` when the
+/// Returns `Ok(true)` when the target was fronted, `Ok(false)` when the
 /// fronting SPIs are unavailable (the body still ran, just without a front).
 pub fn with_foreground_assist(
     target_pid: libc::pid_t,
@@ -1408,20 +1444,11 @@ pub fn with_foreground_assist(
     body: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
     let _turn = foreground_turn();
-    let set_front = match set_front_process_fn() {
-        Some(f) => f,
-        None => {
-            // SPIs unavailable — run body anyway without activation.
-            body()?;
-            return Ok(false);
-        }
+    let Some(set_front) = set_front_process_fn() else {
+        // SPIs unavailable — run body anyway without activation.
+        body()?;
+        return Ok(false);
     };
-
-    let mut prev_psn = [0u8; 8];
-    let prev_ok = get_front_process_fn()
-        .map(|f| unsafe { f(prev_psn.as_mut_ptr() as *mut c_void) } == 0)
-        .unwrap_or(false)
-        && !front_is_own_process();
 
     let mut target_psn = [0u8; 8];
     if !get_process_psn_for_window(target_wid, target_pid, &mut target_psn) {
@@ -1429,22 +1456,22 @@ pub fn with_foreground_assist(
         return Ok(false);
     }
 
-    unsafe { set_front(target_psn.as_ptr() as *const c_void, target_wid, 0x400) };
-    // `set_front` moves WindowServer's front process but does not make the
-    // target's NSWindow key, and AppKit installs a first responder only for a
-    // key window. Without this the app is "frontmost" to WindowServer while
-    // remaining, from AppKit's point of view, unfocused — so the AXFocused
-    // write in the body has no responder chain to attach to.
-    make_exact_window_key(target_pid, target_wid);
-    await_window_focused(target_pid, target_wid);
-
-    let result = body();
-
-    if prev_ok {
-        unsafe { set_front(prev_psn.as_ptr() as *const c_void, 0, 0x400) };
+    let entry = hold().enter(target_pid, front_process());
+    let still_key = entry == Entry::Held
+        && crate::ax::bindings::focused_window_id_of_pid(target_pid)
+            .is_some_and(|w| w.is(target_wid));
+    if !still_key {
+        unsafe { set_front(target_psn.as_ptr() as *const c_void, target_wid, 0x400) };
+        // `set_front` moves WindowServer's front process but does not make the
+        // target's NSWindow key, and AppKit installs a first responder only for a
+        // key window. Without this the app is "frontmost" to WindowServer while
+        // remaining, from AppKit's point of view, unfocused — so the AXFocused
+        // write in the body has no responder chain to attach to.
+        make_exact_window_key(target_pid, target_wid);
+        await_window_focused(target_pid, target_wid);
     }
 
-    result?;
+    body()?;
     Ok(true)
 }
 
@@ -1586,7 +1613,7 @@ fn focus_failure_hint_from(
 /// unavailable: a global HID event has no pid addressing and would otherwise
 /// land in whichever application is currently frontmost. The short settles
 /// keep the target frontmost until WindowServer has routed both sides of the
-/// key chord, then restore the prior process even when the action fails.
+/// key chord. The target then stays frontmost until [`release_foreground_hold`].
 pub fn with_foreground_hid_activation(
     target_pid: libc::pid_t,
     target_wid: u32,
@@ -1606,6 +1633,7 @@ pub fn with_foreground_hid_activation(
     if !get_process_psn_for_window(target_wid, target_pid, &mut target_psn) {
         anyhow::bail!("could not resolve target window for foreground HID delivery");
     }
+    hold().enter(target_pid, front_process());
 
     // Finder reports no focused window while its inline rename field has the
     // focus; a key sent then goes to that field, which is part of the target.
@@ -1638,9 +1666,7 @@ pub fn with_foreground_hid_activation(
         crate::ax::bindings::raise_exact_window_of_pid(target_pid, target_wid);
     }
     if !await_window_focused(target_pid, target_wid) {
-        if prev_ok {
-            unsafe { set_front(prev_psn.as_ptr() as *const c_void, 0, 0x400) };
-        }
+        release_foreground_hold();
         // The raise above may still have covered the agent cursor's overlay.
         crate::cursor::overlay::request_repin();
         anyhow::bail!(
@@ -1663,9 +1689,6 @@ pub fn with_foreground_hid_activation(
         .into())
     };
 
-    if prev_ok {
-        unsafe { set_front(prev_psn.as_ptr() as *const c_void, 0, 0x400) };
-    }
     // The raise put the target window over the agent cursor's overlay.
     crate::cursor::overlay::request_repin();
 

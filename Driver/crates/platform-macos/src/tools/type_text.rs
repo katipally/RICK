@@ -531,8 +531,14 @@ impl Tool for TypeTextTool {
                 } else {
                     note
                 };
+                let typed = text.trim_end();
+                let held = super::foreground_note::after_keys(
+                    pid,
+                    (!typed.is_empty()).then(|| typed.to_owned()),
+                )
+                .await;
                 ToolResult::text(format!(
-                    "{mark} {char_count} char(s){detail}.{note}{}",
+                    "{mark} {char_count} char(s){detail}.{note}{held}{}",
                     changes.result_suffix()
                 ))
                 .with_structured({
@@ -1599,8 +1605,12 @@ fn type_text_in_key_window(
                 // part of what activation resets: keep it too.
                 let selection = remembered
                     .and_then(|element| unsafe { copy_raw_attr(element, SELECTED_RANGE) });
-                super::bring_to_front::activate_exact_window_blocking(pid, wid);
-                await_front_settled(pid, wid);
+                let held = crate::input::skylight::foreground_held_for(pid as libc::pid_t);
+                crate::input::skylight::begin_foreground_hold(pid as libc::pid_t);
+                if !held {
+                    super::bring_to_front::activate_exact_window_blocking(pid, wid);
+                    await_front_settled(pid, wid);
+                }
                 let mut typed_delivery = (false, None);
                 let fronted =
                     crate::input::skylight::with_foreground_assist(pid as libc::pid_t, wid, || {
@@ -1624,7 +1634,9 @@ fn type_text_in_key_window(
                     }
                 }
                 if let Some(previous_pid) = previous_pid {
-                    super::bring_to_front::reactivate_application(previous_pid);
+                    if !crate::input::skylight::foreground_held_for(pid as libc::pid_t) {
+                        super::bring_to_front::reactivate_application(previous_pid);
+                    }
                 }
                 (typed_delivery, fronted?)
             }

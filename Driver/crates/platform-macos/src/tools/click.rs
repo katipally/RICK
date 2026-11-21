@@ -455,7 +455,7 @@ fn def() -> &'static ToolDef {
                 "delivery_mode": {
                     "type": "string",
                     "enum": ["background", "foreground"],
-                    "description": "Default \"background\" (no fronting). \"foreground\" briefly fronts the window, acts, then restores the prior app; needs window_id and is required for modified clicks. Escalate in order: AX element_token, background pixel, foreground, checking state between rungs; a click has no read-back except list-row selection."
+                    "description": "Default \"background\" (no fronting). \"foreground\" fronts the window and acts; it stays frontmost until the task ends, then the prior app returns; needs window_id and is required for modified clicks. Escalate in order: AX element_token, background pixel, foreground, checking state between rungs; a click has no read-back except list-row selection."
                 },
                 "scope": {
                     "type": "string",
@@ -1739,8 +1739,8 @@ impl ClickTool {
                                 }
                             }
                         };
-                        // Foreground rung: front the exact window → HID click →
-                        // restore the prior front process. The HID tap has no
+                        // Foreground rung: front the exact window → HID click; the
+                        // target stays front until the session ends. The HID tap has no
                         // pid addressing, so activation must be proven (the
                         // window is AX-focused) or no input is sent.
                         match (route, window_id) {

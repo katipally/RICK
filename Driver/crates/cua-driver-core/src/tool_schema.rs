@@ -56,9 +56,9 @@ pub fn delivery_mode_schema_with(description: &str) -> Value {
 /// `delivery_mode` with the generic, tool-agnostic blurb.
 pub fn delivery_mode_schema() -> Value {
     delivery_mode_schema_with(
-        "Default \"background\": no fronting or focus steal. \"foreground\": briefly \
-         front the target, act, then restore the prior app; the last resort when \
-         background did not land.",
+        "Default \"background\": no fronting or focus steal. \"foreground\": front \
+         the target and act, and it stays frontmost and key until the task ends, \
+         when the prior app returns; the last resort when background did not land.",
     )
 }
 

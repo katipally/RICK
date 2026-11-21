@@ -1445,9 +1445,8 @@ where
         }
         Ok(())
     })?;
-    // The foreground wrapper restores the previous app immediately after this
-    // function returns. Let the target's run loop consume the queued HID
-    // gesture, including pointer-capture release, before that restore happens.
+    // Let the target's run loop consume the queued HID gesture, including
+    // pointer-capture release, before this function returns.
     std::thread::sleep(std::time::Duration::from_millis(100));
     Ok(())
 }

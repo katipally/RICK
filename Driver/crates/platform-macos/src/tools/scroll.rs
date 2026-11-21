@@ -67,8 +67,8 @@ const ELECTRON_BACKGROUND_SCROLL_UNAVAILABLE: &str = "Background scroll is unava
      Without fronting the window: find the item with a get_window_state query and act on it by \
      element_token, or make the window taller with set_window_frame. If the user allows the \
      window to come forward, retry with delivery_mode:\"foreground\" (same window_id, \
-     element_token or x,y); the driver briefly fronts it, scrolls, and restores the prior \
-     frontmost app.";
+     element_token or x,y); the driver fronts it and scrolls; it stays frontmost until the \
+     task ends, when the prior app returns.";
 
 const ELECTRON_BACKGROUND_SCROLL_SUGGESTION: &str = "Act on the item by element_token (find it \
      with a get_window_state query) instead of scrolling, or retry with \
@@ -112,7 +112,7 @@ fn def() -> &'static ToolDef {
                 "x": { "type": "number", "description": "Window-local screenshot X (get_window_state PNG). With y, wheel-scrolls at that point; needs window_id." },
                 "y": { "type": "number", "description": "Window-local screenshot Y." },
                 "scope": { "type": "string", "enum": ["window", "desktop"], "default": "window", "description": "\"desktop\" with x,y and no pid/window_id uses get_desktop_state coordinates." },
-                "delivery_mode": cua_driver_core::tool_schema::delivery_mode_schema_with("Default \"background\": no fronting or focus steal. \"foreground\": briefly front the window, act, restore the prior app; last resort when background did not land.")
+                "delivery_mode": cua_driver_core::tool_schema::delivery_mode_schema_with("Default \"background\": no fronting or focus steal. \"foreground\": front the window and act; it stays frontmost until the task ends, then the prior app; last resort when background did not land.")
             },
             "additionalProperties": false
         }),
@@ -571,7 +571,7 @@ impl Tool for ScrollTool {
                                 amount_ticks,
                             )
                         };
-                        // Foreground rung: brief front → wheel → restore prior frontmost.
+                        // Foreground rung: front → wheel; the target stays front until the session ends.
                         match (fg, wid) {
                             (true, Some(w)) => {
                                 crate::input::skylight::with_foreground_assist(

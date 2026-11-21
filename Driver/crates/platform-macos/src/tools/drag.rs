@@ -41,9 +41,9 @@ static DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
 
 const DELIVERY_MODE_DESCRIPTION: &str = "Window-scoped drag on macOS: \"background\" (default) \
      posts the press, drag and release to the exact window (window_id required) without moving \
-     the pointer, raising the window or taking the user's focus. \"foreground\" briefly fronts \
-     the window, drives the physical pointer through the gesture, then restores the prior \
-     frontmost app; use it only when a background drag had no effect. Desktop scope ignores \
+     the pointer, raising the window or taking the user's focus. \"foreground\" fronts \
+     the window and drives the physical pointer through the gesture; the window stays frontmost \
+     until the task ends, then the prior app returns; use it only when a background drag had no effect. Desktop scope ignores \
      this field.";
 
 fn def() -> &'static ToolDef {
@@ -453,8 +453,8 @@ impl Tool for DragTool {
                     };
                     if fg {
                         // Keep the exact target window active for the
-                        // complete HID gesture, then restore the prior
-                        // front process.
+                        // complete HID gesture; it stays front until the
+                        // session ends.
                         return crate::input::skylight::with_foreground_hid_activation(
                             pid as libc::pid_t,
                             wid,

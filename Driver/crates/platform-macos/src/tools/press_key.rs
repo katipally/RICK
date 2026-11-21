@@ -249,7 +249,7 @@ fn def() -> &'static ToolDef {
         name: "press_key".into(),
         description: "Press and release one key. `delivery_mode` as in click/type_text.\n\
             - `background` (default): posts to the pid without raising the window; with `element_token` it focuses that element first.\n\
-            - `foreground`: fronts the exact window (needs `window_id`), sends a real HID key transition (Chromium content, inline editors, menu equivalents), then restores the prior app.\n\
+            - `foreground`: fronts the exact window (needs `window_id`), sends a real HID key transition (Chromium content, inline editors, menu equivalents); the window stays frontmost until the task ends, then the prior app returns.\n\
             \n\
             An element target whose focus cannot be confirmed is refused with `target_focus_unconfirmed`, effect \"refused\", and no key dispatched.\n\
             Confirmed only when a native AX value/selection read-back changes; otherwise `effect:\"unverifiable\"` (not a delivery failure). Keys: return, tab, escape, up/down/left/right, space, delete, home, end, pageup, pagedown, f1-f12, any letter or digit.".into(),
@@ -270,7 +270,7 @@ fn def() -> &'static ToolDef {
                 "x": { "type": "number", "description": "Screenshot-pixel X: pixel-click to focus, then send the key. With y, no element_token." },
                 "y": { "type": "number", "description": "Screenshot-pixel Y (see x)." },
                 "scope": { "type": "string", "enum": ["window", "desktop"], "default": "window", "description": "\"desktop\" with no pid/window_id sends to the frontmost app." },
-                "delivery_mode": cua_driver_core::tool_schema::delivery_mode_schema_with("Default \"background\": no fronting or focus steal. \"foreground\": briefly front the window, act, restore the prior app; last resort when background did not land.")
+                "delivery_mode": cua_driver_core::tool_schema::delivery_mode_schema_with("Default \"background\": no fronting or focus steal. \"foreground\": front the window and act; it stays frontmost until the task ends, then the prior app; last resort when background did not land.")
             },
             "additionalProperties": false
         }),
@@ -563,8 +563,9 @@ impl Tool for PressKeyTool {
                     "effect": if confirmed { "confirmed" } else { "unverifiable" },
                 });
                 changes.add_window_identity(&mut structured);
+                let held = super::foreground_note::after_keys(pid, None).await;
                 ToolResult::text(format!(
-                    "✅ Pressed {display_key} on pid {pid}{label}.{}",
+                    "✅ Pressed {display_key} on pid {pid}{label}.{held}{}",
                     changes.result_suffix()
                 ))
                 .with_structured(structured)
