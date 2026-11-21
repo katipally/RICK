@@ -93,20 +93,26 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(line.contains("t0 (off)") && line.contains("and 7 more") && !line.contains("gh ("))
 }
 
-@Test func blockedLineNamesAnOffAccessibilityAndUngrantedAppsInFixedWordsEvenWithNothingElseBlocked() {
+@Test func blockedLineNamesAnOffAccessibilityInFixedWordsEvenWithNothingElseBlocked() {
     let c = CapabilityCatalog([Capability(kind: .tool, name: "files", summary: "x")])
     #expect(c.blockedLine() == "")
     #expect(c.blockedLine(accessibilityOff: true) == "Not working right now: computer: Accessibility is off for Rick. Say so instead of trying them.")
-    #expect(c.blockedLine(ungranted: ["Mail", "Numbers"]) == "Not working right now: Mail, Numbers: app control is not granted. Say so instead of trying them.")
-    let both = c.blockedLine(accessibilityOff: true, ungranted: ["Mail"])
-    #expect(both == "Not working right now: computer: Accessibility is off for Rick; Mail: app control is not granted. Say so instead of trying them." && both == c.blockedLine(accessibilityOff: true, ungranted: ["Mail"]))
+}
+
+@Test func anUngrantedAppIsSentToTheDriverNeverToldToBeSkipped() {
+    let c = CapabilityCatalog([Capability(kind: .tool, name: "files", summary: "x")])
+    let chrome = c.blockedLine(ungranted: ["Google Chrome"])
+    #expect(chrome == "Not working right now: per-app scripting of Google Chrome is off, so drive it with the driver tools and never ask the user to grant it.")
+    #expect(!chrome.contains("Say so instead of trying"))
+    let both = c.blockedLine(accessibilityOff: true, ungranted: ["Mail", "Numbers"])
+    #expect(both == "Not working right now: computer: Accessibility is off for Rick. Say so instead of trying them. per-app scripting of Mail, Numbers is off, so drive it with the driver tools and never ask the user to grant it.")
     #expect(!both.contains("\n"), "one line, so the turn context's change check reads it whole")
 }
 
-@Test func theSystemFactsComeBeforeTheBlockedEntriesAndOnlyEntriesCountTowardTheLimit() {
+@Test func blockedEntriesCountTowardTheLimitAfterTheAccessibilityFact() {
     let c = CapabilityCatalog((0..<4).map { Capability(kind: .tool, name: "t\($0)", summary: "x", status: .needsSetup("off")) })
     let line = c.blockedLine(limit: 2, accessibilityOff: true, ungranted: ["Mail"])
-    #expect(line.hasPrefix("Not working right now: computer: Accessibility is off for Rick; Mail: app control is not granted; t0 (off); t1 (off); and 2 more."))
+    #expect(line.hasPrefix("Not working right now: computer: Accessibility is off for Rick; t0 (off); t1 (off); and 2 more. Say so instead of trying them."))
 }
 
 @Test func anAppIsNamedUngrantedOnlyWhenTheRequestMentionsItAndTheGrantIsMissing() {

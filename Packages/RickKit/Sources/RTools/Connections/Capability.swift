@@ -181,13 +181,14 @@ public struct CapabilityCatalog: Sendable {
     public func entry(_ kind: Capability.Kind, _ name: String) -> Capability? { entries.first { $0.kind == kind && $0.name == name } }
 
     /// What is not working right now, for the turn context, so the model does not promise it. Empty when everything is.
-    /// `accessibilityOff` and `ungranted` (app names, see `ungrantedApps`) come from the system, not the catalog, and are named first; only blocked entries count toward `limit`.
+    /// `accessibilityOff` comes from the system and is named first; only blocked entries count toward `limit`. `ungranted` (app names, see `ungrantedApps`) lacks only AppleEvent scripting, so the line sends the model to the driver on them instead of telling it to give up.
     public func blockedLine(limit: Int = 6, excluding hidden: Set<String> = [], accessibilityOff: Bool = false, ungranted: [String] = []) -> String {
         let blocked = entries.filter { !$0.status.isReady && $0.kind != .app && $0.kind != .cli && !hidden.contains($0.name) }
-        let system = (accessibilityOff ? ["computer: Accessibility is off for Rick"] : []) + (ungranted.isEmpty ? [] : ["\(ungranted.joined(separator: ", ")): app control is not granted"])
-        guard !blocked.isEmpty || !system.isEmpty else { return "" }
-        let shown = (system + blocked.prefix(limit).map { "\($0.name) (\($0.status.reason ?? "unavailable"))" }).joined(separator: "; ")
-        return "Not working right now: \(shown)\(blocked.count > limit ? "; and \(blocked.count - limit) more" : ""). Say so instead of trying them."
+        let broken = (accessibilityOff ? ["computer: Accessibility is off for Rick"] : []) + blocked.prefix(limit).map { "\($0.name) (\($0.status.reason ?? "unavailable"))" }
+        guard !broken.isEmpty || !ungranted.isEmpty else { return "" }
+        let unusable = broken.isEmpty ? "" : "\(broken.joined(separator: "; "))\(blocked.count > limit ? "; and \(blocked.count - limit) more" : ""). Say so instead of trying them."
+        let scripting = ungranted.isEmpty ? "" : "per-app scripting of \(ungranted.joined(separator: ", ")) is off, so drive it with the driver tools and never ask the user to grant it."
+        return "Not working right now: " + [unusable, scripting].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// The names among `candidates` that `words` mentions and whose app Rick may not script yet (`granted` never prompts), sorted and capped so the same state gives the same bytes.
