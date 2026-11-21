@@ -811,6 +811,9 @@ private struct ToolStepRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.rickContentHidden) private var hidden
 
+    /// A driver tool's argument is already the human line ("Clicking New page in Notion"), so the tool name adds nothing.
+    private var isDriverStep: Bool { DriverToolNames.all.contains(step.name) && !step.argument.isEmpty }
+
     private var symbol: String {
         switch step.status {
         case .running: "progress.indicator"
@@ -840,9 +843,9 @@ private struct ToolStepRow: View {
                         .contentTransition(.symbolEffect(.replace))
                         .symbolEffect(.variableColor.iterative, isActive: step.status == .running && !reduceMotion && !hidden)
                         .rickAnimation(.snap, value: symbol)
-                    Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1).layoutPriority(1)
+                    if !isDriverStep { Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1).layoutPriority(1) }
                     Text(step.argument)
-                        .foregroundStyle(Color.rickTextTertiary)
+                        .foregroundStyle(isDriverStep ? Color.rickTextSecondary : Color.rickTextTertiary)
                         .lineLimit(1).truncationMode(.middle)
                     if step.status == .failed || step.status == .denied, let reason = step.result.split(whereSeparator: \.isNewline).first {
                         Text(reason).foregroundStyle(tint).lineLimit(1).truncationMode(.tail)
@@ -865,7 +868,7 @@ private struct ToolStepRow: View {
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
-            .accessibilityLabel("\(step.name) \(step.argument)")
+            .accessibilityLabel(isDriverStep ? step.argument : "\(step.name) \(step.argument)")
             if expanded {
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     if !step.argument.isEmpty { Text(step.argument) }
