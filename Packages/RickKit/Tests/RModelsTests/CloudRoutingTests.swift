@@ -78,7 +78,8 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
 
 @Test func noModelSelectedFailsEveryTurnWithTheTypedFailure() async throws {
     let activations = Activations()
-    let (model, keychain) = try await route(key: freshKey(), session: StubCloud.session(key: "") { _, _ in claudeError(500, "api_error", "never sent") }, local: activations.deferred(EchoModel()), selection: nil)
+    let key = freshKey()
+    let (model, keychain) = try await route(key: key, session: StubCloud.session(key: key) { _, _ in claudeError(500, "api_error", "never sent") }, local: activations.deferred(EchoModel()), selection: nil)
     defer { try? keychain.delete("anthropic") }
     let result = await drain(model)
     #expect(result.error?.localizedDescription == ModelFailure.noModelSelected.message && ModelFailure.reported(matching: ModelFailure.noModelSelected.message)?.kind == .noModelSelected && activations.value == 0)

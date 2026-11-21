@@ -15,12 +15,6 @@ private func transcript(calls: Int, bytes: Int = 40) -> [Transcript.Entry] {
         + [.response(.init(assetIDs: [], segments: [.text(.init(content: "done"))]))]
 }
 
-private func cpuSeconds() -> Double {
-    var time = timespec()
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time)
-    return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
-}
-
 @Test func theEstimateIsTheCharactersOverTheRatioForTextAndToolCalls() {
     let arguments = GeneratedContent(properties: ["text": "hello"])
     let entries: [Transcript.Entry] = [
@@ -60,19 +54,15 @@ private func cpuSeconds() -> Double {
 }
 
 @Test func rememberingArgumentSizesCutsTheCostOfARound() {
-    let entries = transcript(calls: 200, bytes: 2_000)
+    let calls = 200, rounds = 20, entries = transcript(calls: calls, bytes: 2_000)
     let warm = TranscriptTokens()
     _ = warm.estimate(entries, [])
-    func cpu(_ rounds: Int, _ cache: () -> TranscriptTokens) -> Double {
-        let start = cpuSeconds()
-        for _ in 0..<rounds { _ = cache().estimate(entries, []) }
-        return cpuSeconds() - start
-    }
-    _ = cpu(2) { TranscriptTokens() }
-    let uncached = cpu(20) { TranscriptTokens() }, cached = cpu(20) { warm }
-    #expect(cached / uncached < 0.2, "cached \(cached)s over uncached \(uncached)s")
+    let cold = (0..<rounds).map { _ in TranscriptTokens() }
+    for cache in cold { _ = cache.estimate(entries, []) }
+    for _ in 0..<rounds { _ = warm.estimate(entries, []) }
+    #expect(cold.map(\.serializations).reduce(0, +) == rounds * calls, "without a memory every round serializes every call")
+    #expect(warm.serializations == calls, "with one, the same rounds serialize nothing after the first")
 }
-
 
 @Generable private struct HeavyQuery { var query: String }
 

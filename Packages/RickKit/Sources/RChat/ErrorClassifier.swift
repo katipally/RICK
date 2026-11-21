@@ -162,10 +162,11 @@ public struct ModelFailure: Error, LocalizedError, Equatable, Sendable {
         ModelFailure(.emptyReply, String(localized: "\(model) returned an empty reply.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [.retry])
     }
 
-    /// The failure a banner reads for `message`, or nil when `message` did not come from one. The last model failure is kept only so the UI can pair it with the text that reached it.
-    public static func reported(matching message: String) -> ModelFailure? { latest.withLock { $0 }.flatMap { $0.message == message ? $0 : nil } }
-    @discardableResult public func noted() -> Self { Self.latest.withLock { $0 = self }; return self }
-    private static let latest = OSAllocatedUnfairLock<ModelFailure?>(initialState: nil)
+    /// The failure a banner reads for `message`, or nil when `message` did not come from one. The last few model failures are kept only so the UI can pair them with the text that reached it; a failure from another chat never displaces this one. O(`recentLimit`).
+    public static func reported(matching message: String) -> ModelFailure? { recent.withLock { $0.last { $0.message == message } } }
+    @discardableResult public func noted() -> Self { Self.recent.withLock { $0.append(self); if $0.count > Self.recentLimit { $0.removeFirst() } }; return self }
+    private static let recentLimit = 16
+    private static let recent = OSAllocatedUnfairLock<[ModelFailure]>(initialState: [])
 }
 
 extension ErrorClassifier {

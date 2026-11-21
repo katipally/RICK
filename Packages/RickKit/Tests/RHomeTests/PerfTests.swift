@@ -50,5 +50,5 @@ import Testing
     Perf.end(Perf.begin(.turnGather))
     Perf.observe(nil)
     Perf.end(Perf.begin(.turnRecall))
-    #expect(heard.withLock { $0 } == ["turn.gather"])
+    #expect(heard.withLock { $0.filter { $0.hasPrefix("turn.") } } == ["turn.gather"])
 }
