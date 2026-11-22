@@ -142,9 +142,6 @@ public final class Board {
     /// Most items the board holds, and most one draw takes, so a runaway call cannot open an unbounded number of windows.
     private static let drawLimit = 64
 
-    /// Told where fresh ink points, in global Quartz points, just before it is drawn, so the app can lead the eye there.
-    public var onPoint: (@MainActor (CGPoint) -> Void)?
-
     private init() {}
 
     /// What is on the board now, oldest first. Anchors that were `.focusedElement` or `.cursor` show the rect they resolved to.
@@ -189,7 +186,6 @@ public final class Board {
             return captured.flatMap { $0 }
         }
         var ids: [String] = []
-        var aim: CGPoint?
         generation += 1
         for var item in incoming.prefix(Self.drawLimit) {
             item.generation = generation
@@ -202,9 +198,7 @@ public final class Board {
             }
             if store.updateValue(item, forKey: item.id) == nil { order.append(item.id) }
             ids.append(item.id)
-            if item.kind.isInk { aim = switch item.to ?? item.anchor { case .rect(let frame): CGPoint(x: frame.midX, y: frame.midY); case .point(let point): point; default: aim } }
         }
-        if let aim { onPoint?(aim) }
         if order.count > Self.drawLimit {
             let drawn = Set(ids)
             let evicted = Set(order.lazy.filter { !drawn.contains($0) }.prefix(order.count - Self.drawLimit))

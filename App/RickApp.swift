@@ -44,7 +44,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private var chat: ChatStore?
     private var voice: VoiceController?
     private var pushToTalk: PushToTalkMonitor?
-    private var dictation: DictationController?
     /// Where background task notices are spoken, through `BackgroundTasks.onNotice`.
     private var announcer: SpokenAnnouncer?
     private var stopHotKey: GlobalHotKey?
@@ -158,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 chat.onReplyEvent = { replies.feed(run: $0, event: $1) }
                 chat.replyPace = { replies.voice }
                 let interrupt = { if chat.phase == .responding || chat.isRevealing, approvals.status == .idle { chat.interrupt() } else { replies.cutOff() } }
-                let voice = VoiceController(makeEngine: { SpeechAnalyzerEngine(audio: audio, vocabulary: core.dictation.dictionary) }, dictionary: { core.dictation.dictionary }, send: { text in
+                let voice = VoiceController(makeEngine: { SpeechAnalyzerEngine(audio: audio, vocabulary: core.voiceDictionary) }, dictionary: { core.voiceDictionary }, send: { text in
                     if SpokenStop.everything(text) { self.stopEverythingNow(); return true }
                     let sent = chat.sendDictation(text)
                     if sent, chat.phase == .responding, !chat.isInterruptedByVoice { replies.sentByVoice(during: chat.runID) }
@@ -193,24 +192,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 chat.onInterrupt = { replies.cutOff() }
                 replies.onIdle = { announcer.flush() }
                 watchReplies(of: chat, through: replies) { announcer.flush() }
-                let dictation = DictationController(settings: { core.dictationInEffect }, busy: {
-                    (voice.phase != .idle && voice.phase != .notice) || replies.isSpeaking || speech.isSpeaking
-                }, sensitive: { SensitiveApps.covers(bundleID: $0.bundleID, name: $0.appName, extra: core.settingsFile.value.sensitiveApps) },
-                                                    makeEngine: { SpeechAnalyzerEngine(audio: audio, vocabulary: $0) }, notify: { voice.show($0) },
-                                                    suggest: { words in core.dictationSuggestions = Array((core.dictationSuggestions + words.filter { !core.dictationSuggestions.contains($0) }).suffix(6)) })
                 core.speakStep = { text in
-                    guard core.voiceReady, !dictation.isRecording else { return }
+                    guard core.voiceReady else { return }
                     _ = await speech.speak(text)
                 }
                 core.stopSpeakingStep = { speech.stop() }
                 self.voice = voice
                 core.writing = WritingHelp(core: core, voice: voice)
                 self.pushToTalk = pushToTalk
-                self.dictation = dictation
                 core.onVoiceChange = { [unowned core] in
-                    if core.dictationKeyTaken { RickLog.error("Dictation is off: its key, \(core.dictationKey?.label ?? ""), is also the key for talking to Rick.") }
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
-                    dictation.apply()
                     if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel(); audio.coolDown() }
                 }
                 core.onVoiceChange?()
@@ -221,7 +212,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                         let was = accessible.withLock { let before = $0; $0 = granted; return before }
                         guard granted, !was else { return }
                         pushToTalk.reinstall()
-                        dictation.reinstall()
                     }
                 }
                 let manager = NotchScreenManager()
@@ -312,12 +302,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     core.onQuiesce { habits.stop() }
                 }
                 watchSpeaking(of: speech) { manager.isSpeaking = $0 }
-                let companion = CursorCompanion()
-                Board.shared.onPoint = { companion.fly(to: $0) }
-                let companionWatch = Task {
-                    for await state in Observations({ CompanionState.resolve(voiceReady: core.voiceReady && core.cursorCompanion, voice: voice.phase, responding: chat.phase == .responding, spokenTurn: chat.lastTurnWasSpoken, speaking: speech.isSpeaking) }) { companion.show(state) }
-                }
-                core.onQuiesce { companionWatch.cancel(); Board.shared.onPoint = nil; companion.show(nil) }
                 let policy = await peers
                 if policy.description.hasPrefix("unsigned") { RickLog.error(policy.description) }
                 let engine = try AppEngine(core: core, policy: policy)
@@ -429,7 +413,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         chat.stop()
         voice?.cancel()
         announcer?.clear()
-        dictation?.cancel()
         chat.core.writing?.cancel()
         WalkthroughRunner.stopActive()
         DemoSession.shared.cancel()

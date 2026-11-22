@@ -32,7 +32,7 @@ extension CapabilityCatalog {
         "memory": ["memory", "note", "save", "preference", "remember", "forget", "remember what", "what do you know about me", "look up memory"],
         "personal": ["who is", "my friend", "my history", "browsed", "visited", "websites", "messages from", "text", "texted", "emailed", "read", "article", "history", "browser", "yesterday", "emailed", "where was i", "steps", "sleep", "workout", "habit", "people i", "places i"],
         "meeting_search": ["meeting", "call", "transcript", "discussed", "said in", "action items", "standup", "decide", "decided"],
-        "settings": ["setting", "preference", "turn on", "turn off", "enable", "disable", "toggle", "switch", "quiet hours", "notifications", "retention", "voice", "volume of rick", "change how you", "spoken progress", "cursor companion", "front context", "always allow"],
+        "settings": ["setting", "preference", "turn on", "turn off", "enable", "disable", "toggle", "switch", "quiet hours", "notifications", "retention", "voice", "volume of rick", "change how you", "spoken progress", "front context", "always allow"],
         "models": ["model", "switch model", "provider", "thinking", "reasoning", "effort", "claude", "gpt", "gemini", "local model", "private cloud"],
         "connections": ["mcp", "server", "skill", "source", "connection", "integration", "connect", "disconnect", "app command"],
         "memory_edit": ["memory", "memories", "forget everything", "list memories", "correct a memory", "change a memory", "undo memory", "revise"],

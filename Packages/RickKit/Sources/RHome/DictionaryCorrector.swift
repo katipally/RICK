@@ -1,11 +1,9 @@
 import Foundation
 
-/// The person's own spellings applied to dictated text, and the words they fixed by hand afterwards.
+/// The person's own spellings applied to what was heard.
 public enum DictionaryCorrector {
     /// Entries of more words than this are never matched across words.
     public static let maxEntryWords = 3
-    /// Most tokens compared when looking for corrections, so a long field costs a bounded amount.
-    public static let learnLimit = 400
 
     /// `text` with each near-miss of an entry replaced by the entry. Words match ignoring case, accents and spaces ("read me" is "ReadMe"),
     /// with one slip allowed from 5 letters and two from 8. Shorter entries match only exactly, so "rock" is never turned into "Rick".
@@ -36,24 +34,6 @@ public enum DictionaryCorrector {
             index += hit.words
         }
         return result + text[cursor...]
-    }
-
-    /// Words the person typed over the dictated ones: a word of `after` that is not in `inserted` and sits close to a word of `inserted` that is gone from `after`.
-    /// Skips what `known` already has. At most three, so a rewrite is not mistaken for a spelling fix.
-    public static func learned(inserted: String, after: String, known: [String]) -> [String] {
-        let said = tokens(in: inserted).prefix(learnLimit).map { String(inserted[$0]) }
-        let now = tokens(in: after).prefix(learnLimit).map { String(after[$0]) }
-        let (saidFolded, nowFolded, knownFolded) = (Set(said.map(fold)), Set(now.map(fold)), Set(known.map(fold)))
-        var found: [String] = []
-        for word in said where !nowFolded.contains(fold(word)) && word.count >= 3 {
-            let near = now.first { candidate in
-                let folded = fold(candidate)
-                return candidate.count >= 3 && !saidFolded.contains(folded) && !knownFolded.contains(folded) && !found.contains(candidate)
-                    && distance(fold(word), folded, limit: max(2, word.count / 2)) != nil
-            }
-            if let near { found.append(near) }
-        }
-        return Array(found.prefix(3))
     }
 
     private static func cost(_ heard: String, _ target: String) -> Int? {

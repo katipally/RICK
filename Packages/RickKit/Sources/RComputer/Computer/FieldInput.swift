@@ -82,8 +82,8 @@ final class BorrowedPaste: Sendable {
     }
 }
 
-/// Puts dictated text into the app in front with the real keyboard. Both routes stop at once if `pid` leaves the front.
-public enum DictationInput {
+/// Puts text into the app in front with the real keyboard. Both routes stop at once if `pid` leaves the front.
+public enum FieldInput {
     public struct Refused: Error { public let reason: String }
 
     /// How a run of typing ended: how many of its characters went in, and why it stopped when it did not finish.
@@ -121,7 +121,7 @@ public enum DictationInput {
         }
     }
 
-    /// Types `text` as Unicode payloads at a fast human rhythm. Line breaks become spaces: dictation never presses Return.
+    /// Types `text` as Unicode payloads at a fast human rhythm. Line breaks become spaces: typing never presses Return.
     /// Throws only before the first key. Once typing has begun, a run that stops (the app left the front, the task was cancelled) says how far it got.
     public static func type(_ text: String, into pid: pid_t) async throws -> Typed {
         try await type(text, into: pid, host: systemHost, seed: .random(in: .min ... .max))

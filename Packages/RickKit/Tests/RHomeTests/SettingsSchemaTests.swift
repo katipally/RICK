@@ -49,13 +49,13 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
     #expect(try #require(SettingsSchema.byKey["fan_out_limit"]).write(.int(12), into: start).fanOutLimit == 12)
     #expect(try #require(SettingsSchema.byKey["model"]).write(.text("anthropic:claude-sonnet-5-5"), into: start).model == "anthropic:claude-sonnet-5-5")
     #expect(try #require(SettingsSchema.byKey["cloud_base_urls"]).write(.map(["custom": "http://localhost:1/v1"]), into: start).cloudBaseURLs == ["custom": "http://localhost:1/v1"])
-    #expect(try #require(SettingsSchema.byKey["dictation.dictionary"]).write(.list(["Kubernetes"]), into: start).dictation.dictionary == ["Kubernetes"])
+    #expect(try #require(SettingsSchema.byKey["voice_dictionary"]).write(.list(["Kubernetes"]), into: start).voiceDictionary == ["Kubernetes"])
     #expect(try #require(SettingsSchema.byKey["proactive.volume"]).write(.text("low"), into: start).proactive.volume == .low)
 }
 
 @Test func valuesAreCheckedAgainstTheirKind() throws {
     let flag = try #require(SettingsSchema.byKey["auto_open_on_answer"]), count = try #require(SettingsSchema.byKey["fan_out_limit"])
-    let pick = try #require(SettingsSchema.byKey["proactive.volume"]), items = try #require(SettingsSchema.byKey["dictation.dictionary"]), table = try #require(SettingsSchema.byKey["cloud_base_urls"])
+    let pick = try #require(SettingsSchema.byKey["proactive.volume"]), items = try #require(SettingsSchema.byKey["voice_dictionary"]), table = try #require(SettingsSchema.byKey["cloud_base_urls"])
     #expect(try flag.parse(" On ") == .bool(true) && flag.parse("no") == .bool(false))
     #expect(throws: SettingProblem.self) { try flag.parse("maybe") }
     #expect(try count.parse("9") == .int(9))
@@ -67,7 +67,7 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
     #expect(throws: SettingProblem.self) { try items.parse((0...100).map(String.init).joined(separator: ",")) }
     #expect(try table.parse(#"{"custom":"http://localhost:1/v1"}"#) == .map(["custom": "http://localhost:1/v1"]))
     #expect(throws: SettingProblem.self) { try table.parse("custom=x") }
-    #expect(throws: SettingProblem.self) { try #require(SettingsSchema.byKey["dictation.shortcuts"]).parse("[]") }
+    #expect(throws: SettingProblem.self) { SettingSpec("shape", .object, "A shape this tool does not edit.").parse("[]") }
 }
 
 @Test func onlyTheRightChangesAsk() throws {

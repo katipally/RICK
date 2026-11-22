@@ -16,14 +16,6 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
     var flag: NSEvent.ModifierFlags {
         switch self { case .option, .rightOption: .option; case .control: .control; case .fn: .function }
     }
-
-    /// Two keys conflict when one physical key can press both, so Option and Right Option do.
-    func conflicts(with other: PushToTalkKey) -> Bool { !keyCodes.isDisjoint(with: other.keyCodes) }
-}
-
-struct KeyConflict: LocalizedError {
-    let key: PushToTalkKey
-    var errorDescription: String? { String(localized: "\(key.label) is already used for talking to Rick or for dictation. Pick another key.") }
 }
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
@@ -130,15 +122,23 @@ final class PushToTalkMonitor {
         let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
             guard !RickInputTag.isOwn(event.cgEvent) else { return }
-            let (type, code, flags) = (event.type, DictationController.keyCode(of: event), event.modifierFlags)
+            let (type, code, flags) = (event.type, Self.keyCode(of: event), event.modifierFlags)
             _ = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) }
         }) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
             guard !RickInputTag.isOwn(event.cgEvent) else { return event }
-            let (type, code, flags) = (event.type, DictationController.keyCode(of: event), event.modifierFlags)
+            let (type, code, flags) = (event.type, Self.keyCode(of: event), event.modifierFlags)
             let consumed = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) ?? false }
             return consumed ? nil : event
         }) { monitors.append(local) }
+    }
+
+    /// NSEvent.keyCode raises an Objective-C exception on mouse events, which AppKit logs and answers by dropping the click.
+    static func keyCode(of event: NSEvent) -> UInt16 {
+        switch event.type {
+        case .keyDown, .keyUp, .flagsChanged: event.keyCode
+        default: 0
+        }
     }
 
     /// Registers the monitors again, for a global one added before Accessibility was granted never hears a key.

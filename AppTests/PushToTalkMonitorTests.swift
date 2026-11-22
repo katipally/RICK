@@ -1,5 +1,8 @@
 @testable import Rick
 import AppKit
+import RComputer
+import RHome
+import RStore
 import XCTest
 
 @MainActor
@@ -363,5 +366,44 @@ final class PushToTalkMonitorTests: XCTestCase {
         await settle()
         XCTAssertEqual(engine.starts, starts)
         XCTAssertEqual(voice.phase, .idle)
+    }
+
+    private func makeCore() throws -> (RickCore, URL) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-ptt-test-\(UUID().uuidString)")
+        let home = RickHome(root: root)
+        try home.prepare()
+        return (RickCore(database: try RickDatabase.inMemory(), home: home), root)
+    }
+
+    func testOnlyAVoiceSettingEditedOnDiskReappliesTheKeys() throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        core.settingsFile.start()
+        var applied = 0
+        core.onVoiceChange = { applied += 1 }
+        func edit(_ key: String, _ value: Any) throws {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: core.settingsFile.url)) as? [String: Any])
+            json[key] = value
+            try JSONSerialization.data(withJSONObject: json).write(to: core.settingsFile.url)
+            core.settingsFile.reload()
+        }
+        try edit("approval_mode", "auto")
+        XCTAssertEqual(applied, 0, "a settings edit that is not about voice must not cancel a live hold")
+        try edit("voice_key", "fn")
+        XCTAssertEqual(applied, 1)
+    }
+
+    func testRickOwnEventsAreRecognisedAndAUserKeyIsNot() throws {
+        let own = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 59, keyDown: true))
+        own.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
+        XCTAssertTrue(RickInputTag.isOwn(own))
+        XCTAssertFalse(RickInputTag.isOwn(nil))
+    }
+
+    func testKeyCodeIsReadOnlyFromKeyEvents() throws {
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        XCTAssertEqual(PushToTalkMonitor.keyCode(of: click), 0)
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0x35))
+        XCTAssertEqual(PushToTalkMonitor.keyCode(of: key), 0x35)
     }
 }

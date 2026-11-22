@@ -22,10 +22,6 @@ struct RickSelfControl: SelfControlling {
         case .voice:
             guard let key = PushToTalkKey(rawValue: next.voiceKey) else { throw Self.unknownKey(next.voiceKey) }
             try core.setVoice(enabled: next.voiceEnabled, key: key)
-        case .dictation:
-            let key = next.dictation.key
-            if !key.isEmpty, PushToTalkKey(rawValue: key) == nil { throw Self.unknownKey(key) }
-            try core.setDictation { $0 = next.dictation }
         case .model:
             try core.setModel(next.model.flatMap(SelectedModel.init(setting:)))
         }

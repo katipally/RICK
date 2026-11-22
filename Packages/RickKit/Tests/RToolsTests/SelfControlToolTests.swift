@@ -108,11 +108,11 @@ struct SettingsToolTests {
         let r = Rig(); defer { r.h.cleanUp() }
         _ = try await r.set("auto_open_on_answer", "on")
         _ = try await r.set("spoken_progress", "off")
-        _ = try await r.set("cursor_companion", "off")
+        _ = try await r.set("speak_proactive", "off")
         _ = try await r.settings.call(arguments: .init(action: .undo, id: "s2-t"))
-        #expect(r.control.current.spokenProgress && !r.control.current.cursorCompanion)
+        #expect(r.control.current.spokenProgress && !r.control.current.speakProactive)
         _ = try await r.settings.call(arguments: .init(action: .undo))
-        #expect(r.control.current.cursorCompanion && r.control.current.autoOpenOnAnswer)
+        #expect(r.control.current.speakProactive && r.control.current.autoOpenOnAnswer)
         #expect(try await r.settings.call(arguments: .init(action: .undo, id: "s2-t")).contains("No change has the id s2-t"))
     }
 
@@ -320,7 +320,7 @@ struct SettingsToolTests {
         system.memory = MemoryStore(directory: h.root.appending(path: "memory"), embedder: nil)
         let tools = RickTools.selfControl(system, approver: h.approver, trace: h.trace)
         let catalog = CapabilityCatalog(tools: tools, skills: [], servers: [:], snapshot: nil)
-        for (words, tool) in [("turn off the cursor companion", "settings"), ("turn off spoken progress", "settings"), ("Switch model to claude", "models"), ("what are my settings", "settings"), ("list my memories", "memory_edit")] {
+        for (words, tool) in [("turn off spoken progress", "settings"), ("Switch model to claude", "models"), ("what are my settings", "settings"), ("list my memories", "memory_edit")] {
             #expect(catalog.search(words, kinds: [.tool]).matches.first?.name == tool, "\(words)")
         }
         #expect(catalog.search("what is the weather in Paris", kinds: [.tool]).total == 0)

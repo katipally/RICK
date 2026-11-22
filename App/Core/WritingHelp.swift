@@ -72,7 +72,7 @@ final class WritingHelp {
                                                    readText: { await WindowText.read(of: $0) }, capture: { await ReplyDraft.screenshot(maxPixels: $0, backend: backend) })
         let text = try await ReplyDraft.reply(for: context, style: style) { try await Self.ask(backend, instructions: $0, prompt: $1, image: $2, tokens: ReplyDraft.replyTokens) }
         try Task.checkCancellation()
-        if case .inserted = await Self.place(text, into: field, verifyOnlyNative: true, using: DictationController.ladder) { return String(localized: "The draft is in. Read it, then send it yourself.") }
+        if case .inserted = await Self.place(text, into: field, verifyOnlyNative: true, using: FieldInsertion.ladder) { return String(localized: "The draft is in. Read it, then send it yourself.") }
         Self.copy(text)
         return String(localized: "Rick could not finish typing into \(field.appName). The whole draft is copied.")
     }
@@ -126,12 +126,12 @@ final class WritingHelp {
         }
     }
 
-    /// Puts `text` in the field through the insert ladder and reads the field back, as dictation does. No way in it presses Return.
+    /// Puts `text` in the field through the insert ladder and reads the field back. No way in it presses Return.
     /// A field is read back when it is a plain Cocoa one, or, with `verifyOnlyNative` off, whenever its text can be read.
     static func place(_ text: String, into field: FocusedField, verifyOnlyNative: Bool, using ways: @MainActor (Bool) -> [any TextInserter]) async -> Insertion {
         let before = await field.value()
-        let native = await bounded(by: DictationController.lookupTimeout, fallback: false, { field.insertsNatively })
-        return await DictationController.insert(text, into: field, before: before, verify: before != nil && (native || !verifyOnlyNative), using: ways(native))
+        let native = await bounded(by: FieldInsertion.lookupTimeout, fallback: false, { field.insertsNatively })
+        return await FieldInsertion.insert(text, into: field, before: before, verify: before != nil && (native || !verifyOnlyNative), using: ways(native))
     }
 
     private static func copy(_ text: String) {

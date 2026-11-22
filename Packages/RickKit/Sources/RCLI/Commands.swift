@@ -21,7 +21,6 @@ struct Commands {
                 let directory = env.home.extensionBridge
                 return await Task.detached { ExtensionHost.run(directory: directory) }.value == 0 ? .completed : .failed
             }
-            if arguments.first == "dictation-text" { return dictationText() }
             args = try Args(arguments)
             let words = args.words
             guard let name = words.first else { env.out(helpText + "\n"); return args.flags.contains("help") ? .completed : .usage }
@@ -651,32 +650,6 @@ struct Commands {
         if output != .human { try print(servers.map { ["name": $0.name, "enabled": String($0.enabled), "transport": $0.transport.rawValue] }) }
         else if servers.isEmpty { env.out("No MCP servers configured.\n") }
         else { env.out(Layout.table(["SERVER", "ON", "HOW"], servers.map { [$0.name, $0.enabled ? "yes" : "no", $0.transport == .stdio ? $0.command : $0.url] }, width: env.width)) }
-        return .completed
-    }
-}
-
-extension Commands {
-    /// Hidden, for evals/dictation: stdin text through one dictation step, chosen by RICK_EVAL_KIND. Vocabulary, shortcuts and caret context arrive as JSON in RICK_EVAL_VOCAB, RICK_EVAL_SHORTCUTS and RICK_EVAL_CONTEXT.
-    func dictationText() -> Exit {
-        let variables = ProcessInfo.processInfo.environment
-        let text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
-        func json<T: Decodable>(_ key: String, as type: T.Type) -> T? { variables[key].flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
-        struct Context: Decodable { var before: String?; var after: String? }
-        switch variables["RICK_EVAL_KIND"] {
-        case "shortcuts":
-            let pairs = json("RICK_EVAL_SHORTCUTS", as: [String: String].self) ?? [:]
-            env.out(DictationText.applyShortcuts(text, pairs.map { DictationShortcut(trigger: $0.key, expansion: $0.value) }))
-        case "spoken_punctuation":
-            env.out(DictationText.spokenPunctuation(text))
-        case "spacing":
-            let context = json("RICK_EVAL_CONTEXT", as: Context.self).map { CaretContext(before: $0.before, after: $0.after ?? "") }
-            env.out(DictationText.spacing(text, context: context, dictionary: json("RICK_EVAL_VOCAB", as: [String].self) ?? []))
-        case "corrector":
-            env.out(DictionaryCorrector.correct(text, using: json("RICK_EVAL_VOCAB", as: [String].self) ?? []))
-        default:
-            env.err("RICK_EVAL_KIND must be corrector, shortcuts, spacing or spoken_punctuation\n")
-            return .usage
-        }
         return .completed
     }
 }

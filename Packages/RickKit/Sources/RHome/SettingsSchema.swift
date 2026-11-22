@@ -65,7 +65,7 @@ public struct SettingSpec: Sendable, Equatable {
     }
 
     /// How a write reaches the running app. `plain` is a file write followed by the hook every settings change runs; the others go through the setter that checks or applies more.
-    public enum Route: Sendable, Equatable { case plain, voice, dictation, model }
+    public enum Route: Sendable, Equatable { case plain, voice, model }
 
     /// The snake_case path as `settings.json` spells it, `proactive.quiet_hours` for a nested one.
     public let key: String
@@ -174,6 +174,7 @@ public enum SettingsSchema {
         SettingSpec("voice_enabled", .bool, "Hold-to-talk voice.", route: .voice),
         SettingSpec("voice_key", .text(maxLength: 16), "Push-to-talk key: option, rightOption, control or fn.", route: .voice),
         SettingSpec("voice_tap_to_type", .bool, "A tap of the talk key opens the notch to type."),
+        SettingSpec("voice_dictionary", .list(maxCount: RickSettings.maxVoiceDictionaryWords), "Names and terms the speech engine gets wrong."),
         SettingSpec("auto_open_on_answer", .bool, "A closed notch opens itself when an answer or approval needs to be seen."),
         SettingSpec("browser_use_real_profile", .bool, "The chat browser may start from a copy of your browser logins.", gate: .confirmOn),
         SettingSpec("browser_consent", .list(maxCount: 20), "Browsers whose logins may be copied.", gate: .locked),
@@ -194,7 +195,6 @@ public enum SettingsSchema {
         SettingSpec("spoken_progress", .bool, "Rick says what a long task is doing."),
         SettingSpec("speak_task_results", .bool, "A finished background task's result is read aloud."),
         SettingSpec("notify_task_updates", .bool, "A task that ends, fails or needs you posts a notification."),
-        SettingSpec("cursor_companion", .bool, "A small companion follows the cursor while Rick works."),
         SettingSpec("speak_proactive", .bool, "A suggestion Rick shows on its own is also read aloud."),
         SettingSpec("onboarding_completed", .bool, "First-run setup is done.", gate: .locked),
         SettingSpec("audit_retention_days", .int(1...3_650), "Audit rows older than this many days are dropped.", gate: .confirm),
@@ -222,14 +222,7 @@ public enum SettingsSchema {
         SettingSpec("sources.habits", .bool, "Offer a routine when an app opens at the same time most weekdays.", gate: .confirmOn),
         SettingSpec("sources.writing_style", .bool, "Learn how you write from your sent Messages and Mail, for drafts.", gate: .confirmOn),
         SettingSpec("sources.retention_days", .int(7...730), "Source rows not seen for this many days are dropped.", gate: .confirm),
-        SettingSpec("sources.cloud", .map, "What a model off this Mac may read, per source.", gate: .locked),
-        SettingSpec("dictation.enabled", .bool, "System-wide dictation with a held key.", gate: .confirmOn, route: .dictation),
-        SettingSpec("dictation.key", .text(maxLength: 16), "Dictation key: option, rightOption, control or fn.", route: .dictation),
-        SettingSpec("dictation.cleanup", .bool, "Apple's on-device model tidies dictated text.", route: .dictation),
-        SettingSpec("dictation.screen_aware", .bool, "Cleanup also reads the front app and window title.", gate: .confirmOn, route: .dictation),
-        SettingSpec("dictation.dictionary", .list(maxCount: 100), "Names and terms the speech engine gets wrong.", route: .dictation),
-        SettingSpec("dictation.shortcuts", .object, "Spoken triggers and the text they type.", gate: .locked),
-        SettingSpec("dictation.spoken_punctuation", .bool, "Spoken \"comma\" and \"new line\" become symbols.", route: .dictation)
+        SettingSpec("sources.cloud", .map, "What a model off this Mac may read, per source.", gate: .locked)
     ]
 
     public static let byKey: [String: SettingSpec] = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })

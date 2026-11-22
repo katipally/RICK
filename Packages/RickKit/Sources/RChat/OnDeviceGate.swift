@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-/// Whether a side job (suggestions, spotting, dictation cleanup) may use Apple's on-device model now, when that is the model the person selected. It has no say over which model that is:
+/// Whether a side job (suggestions, spotting) may use Apple's on-device model now, when that is the model the person selected. It has no say over which model that is:
 /// it stays closed while the system is short of memory, and after a failure it stays closed for a doubling wait, so a refused model is not asked again every tick.
 public final class OnDeviceGate: Sendable {
     public static let shared = OnDeviceGate(underPressure: { SessionKeeper.shared.isUnderPressure })
@@ -41,7 +41,7 @@ public final class OnDeviceGate: Sendable {
     public func succeeded() { state.withLock { $0.failures = 0 } }
 }
 
-/// Where a side job (spotting, memory suggestions, dictation cleanup, meeting summaries) runs: the model the person selected, and nowhere while none is selected.
+/// Where a side job (spotting, memory suggestions, meeting summaries) runs: the model the person selected, and nowhere while none is selected.
 /// The app points `use` at it once. A job that gets nil does not run, and nothing else answers in its place.
 public enum SideModel {
     private static let source = OSAllocatedUnfairLock<@Sendable () async -> LocalBackend?>(initialState: { nil })

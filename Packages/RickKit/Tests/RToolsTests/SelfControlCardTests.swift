@@ -60,7 +60,7 @@ struct SelfControlCardTests {
     @Test func getShowsNoRowForAKeyThePersonAloneMayChangeOrOneWithNoControl() async throws {
         let h = Harness(); defer { h.cleanUp() }
         let tool = settings(h, FakeControl(), SelfUndoLog(launch: "t"))
-        for key in ["app_control", "model", "custom_instructions", "dictation.dictionary"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
+        for key in ["app_control", "model", "custom_instructions", "voice_dictionary"] { _ = try await tool.call(arguments: .init(action: .get, key: key)) }
         #expect(cards(h).isEmpty)
     }
 

@@ -84,7 +84,7 @@ final class WritingHelpTests: XCTestCase {
         let result = await WritingHelp.place(draft, into: field(), verifyOnlyNative: true, using: { _ in [recorder] })
         XCTAssertEqual(result, .inserted(after: nil))
         XCTAssertEqual(recorder.texts, ["Sounds good, see you then."], "one insert, no trailing line break that could send it")
-        let ladder = DictationController.ladder(native: true) + DictationController.ladder(native: false)
+        let ladder = FieldInsertion.ladder(native: true) + FieldInsertion.ladder(native: false)
         XCTAssertTrue(ladder.allSatisfy { $0 is AccessibilityInserter || $0 is PasteInserter || $0 is TypingInserter }, "the insert ladder holds no way to press Return or Send")
     }
 

@@ -11,7 +11,7 @@ extension ModelRouter {
         return backend
     }
 
-    /// The backend of a side job (spotting, memory suggestions, dictation cleanup, meeting summaries), or nil when no model is selected or it cannot start: the job is then off, never moved to another model.
+    /// The backend of a side job (spotting, memory suggestions, meeting summaries), or nil when no model is selected or it cannot start: the job is then off, never moved to another model.
     public func sideBackend(local: DeferredBackend) async -> LocalBackend? { try? await ready(local: local) }
 
     /// The backend of a sub-agent a person waits on. A model that cannot start answers every call with the reason, so the failure reads like the chat's.

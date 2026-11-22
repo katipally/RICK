@@ -16,10 +16,4 @@ import Testing
         #expect(DictionaryCorrector.correct("nothing here", using: []) == "nothing here")
         #expect(DictionaryCorrector.correct("", using: ["Rick"]) == "")
     }
-
-    @Test func wordsTheUserFixedAreSuggested() {
-        #expect(DictionaryCorrector.learned(inserted: "ask kubernetis about it", after: "ask Kubernetes about it", known: []) == ["Kubernetes"])
-        #expect(DictionaryCorrector.learned(inserted: "ask kubernetis", after: "ask Kubernetes", known: ["Kubernetes"]) == [])
-        #expect(DictionaryCorrector.learned(inserted: "same words", after: "same words", known: []) == [])
-    }
 }

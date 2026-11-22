@@ -193,39 +193,3 @@ cd evals && PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest
 ```
 
 Or from the repo root: `python3 -I -m unittest discover -s evals`. The runner tests use a fake `rick` script and need no app.
-
-## Dictation eval
-
-An offline check of dictation quality, separate from the agent benchmark. It needs no Rick.app.
-
-```
- corpus.json (30 STT cases + 21 text cases)
-   |                                   |
-   v                                   v
- say -> 16 kHz WAV              stdin text --> --postprocess-cmd --> stdout text
-   |                                   |
- eval-stt helper (SpeechAnalyzer)      exact match vs expected
-   |                                   |
- WER + vocabulary hits          pass / fail / pending
-```
-
-```
-python3 -I evals/dictation/run_dictation.py                       # all cases, voices Samantha,Daniel,Karen
-python3 -I evals/dictation/run_dictation.py --cases 3 --voice Samantha --runs 2
-python3 -I evals/dictation/run_dictation.py --cases jargon-01,plain-02
-python3 -I evals/dictation/run_dictation.py --postprocess-cmd "/path/to/cmd"
-```
-
-- `--cases N` runs the first N cases, `--cases id,id` runs those ids, in both sections. `--voice` is a comma list of `say` voices; a missing one is reported and skipped. `--runs N` repeats each transcription and averages. `--out PATH` sets the JSON report (default `evals/results/dictation-<date>.json`, never overwritten). `--helper PATH` uses a prebuilt `eval-stt`; otherwise `scripts/prepare-stt-helper.sh` builds it into a temp dir.
-- STT: `scripts/eval-stt.swift` transcribes one WAV. With no vocabulary it uses `SpeechTranscriber`; with the case's vocabulary it uses `DictationTranscriber` with those contextual strings, like the app. Cases with a vocabulary run both ways, so the delta mixes the vocabulary and the transcriber change. It never downloads a model. Exit codes: 3 Speech permission missing (including a host app that the system aborts for lacking a usage description), 4 model not installed, 5 locale unsupported. The runner reports those as skipped, not failed.
-- WER is word edit distance (Levenshtein, O(n*m) per case) over normalized words: lowercase, punctuation and fillers (um, uh, erm, hmm) dropped, digits spelled out so `3:30` equals `three thirty`, `@` is `at`, inner `.` is `dot`. The report gives pooled WER (total errors over total reference words), mean per case and per category. Vocabulary hit rate is the share of vocabulary terms found in the transcript.
-- TTS audio is cleaner than real speech: no noise, no accents, steady pace. These numbers are a floor, not real-world numbers. Compare builds against each other, not against a target.
-- Text post-processing cases are in `corpus.json` under `postprocess` (`kind`: `corrector`, `shortcuts`, `spacing`, `spoken_punctuation`). Without `--postprocess-cmd` they report `pending`.
-
-`--postprocess-cmd` interface: the command is split like a shell line and run once per case.
-- stdin: the case `input` text, no trailing newline.
-- env: `RICK_EVAL_KIND` (the kind), `RICK_EVAL_VOCAB` (JSON array, the dictionary entries), `RICK_EVAL_SHORTCUTS` (JSON object, trigger to expansion), `RICK_EVAL_CONTEXT` (JSON `{"before", "after"}` text around the caret for `spacing`, else `null`).
-- stdout: the processed text, which must equal `expected` exactly, trailing newline included. Write no newline of your own. Exit 0, else the case is `error`. Timeout 120 seconds.
-- Exit code of the runner is 1 when any post-processing case fails or errors, else 0. A skipped STT run is not a failure.
-
-Unit tests: `cd evals && PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest` (this includes `evals/dictation/test_dictation.py`).

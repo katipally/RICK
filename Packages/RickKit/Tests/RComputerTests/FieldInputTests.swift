@@ -5,7 +5,7 @@ import Testing
 import os
 @testable import RComputer
 
-@Suite struct DictationInputTests {
+@Suite struct FieldInputTests {
     private let mine: [[String: Data]] = [["public.utf8-plain-text": Data("mine".utf8)], ["public.png": Data([1, 2])]]
 
     @Test func pasteMarksTheTextTransientAndGivesEveryItemBack() async throws {
@@ -136,11 +136,11 @@ private final class EventHost: RealPointerHost, @unchecked Sendable {
 }
 
 @Suite struct TypingRunTests {
-    private let text = String(repeating: "dictate ", count: 6)
+    private let text = String(repeating: "type it ", count: 6)
 
     @Test func aRunThatFinishesIsWhole() async throws {
         let host = EventHost()
-        let run = try await DictationInput.type(text, into: 1, host: host, seed: 7)
+        let run = try await FieldInput.type(text, into: 1, host: host, seed: 7)
         #expect(run.isWhole && run.landed == text.count && run.stopped == nil)
         #expect(host.events.filter(\.down).count == text.count && host.events.filter { !$0.down }.count == text.count)
     }
@@ -148,7 +148,7 @@ private final class EventHost: RealPointerHost, @unchecked Sendable {
     @Test func aRunThatLosesTheFrontSaysHowFarItGotAndLeavesNoKeyDown() async throws {
         let host = EventHost()
         host.onPost = { [unowned host] event in if event.down, host.events.filter(\.down).count == 12 { host.loseFront() } }
-        let run = try await DictationInput.type(text, into: 1, host: host, seed: 7)
+        let run = try await FieldInput.type(text, into: 1, host: host, seed: 7)
         #expect(!run.isWhole && run.stopped == "The app lost the front")
         #expect(run.landed > 0 && run.landed < text.count)
         #expect(run.landed == host.events.filter(\.down).count, "every character counted as landed had its key go down")
@@ -163,9 +163,9 @@ private final class EventHost: RealPointerHost, @unchecked Sendable {
         let events = [key(0.05, shift, down: true, modifier: true, flags: .maskShift), key(0.06, 0, down: true, flags: .maskShift),
                       key(0.4, 0, down: false, flags: .maskShift), key(0.4, shift, down: false, modifier: true)]
         let host = EventHost()
-        let box = OSAllocatedUnfairLock<Task<DictationInput.Typed, Never>?>(initialState: nil)
+        let box = OSAllocatedUnfairLock<Task<FieldInput.Typed, Never>?>(initialState: nil)
         host.onPost = { event in if event.down, event.code == 0 { box.withLock { $0 }?.cancel() } }
-        let task = Task { await DictationInput.play(events, characters: 2, into: 1, host: host) }
+        let task = Task { await FieldInput.play(events, characters: 2, into: 1, host: host) }
         box.withLock { $0 = task }
         let run = await task.value
         #expect(run.stopped != nil && !run.isWhole)

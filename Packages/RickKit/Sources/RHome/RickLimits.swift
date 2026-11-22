@@ -125,12 +125,6 @@ public enum RickLimits {
         public static let memorySearch = Duration.milliseconds(350)
         /// Measured: n=6, p95 55 ms x 1.25 = 69, with an empty store (facts=0). It grows with the facts to embed, so a large store may breach this; the value is the empty-store cost.
         public static let memoryWarm = Duration.milliseconds(100)
-        /// Measured: no. Placeholder target.
-        public static let dictationStop = Duration.milliseconds(300)
-        /// Measured: no. Placeholder target; the wait is capped at 150 ms.
-        public static let dictationCaret = Duration.milliseconds(100)
-        /// Measured: no. Placeholder target.
-        public static let dictationInsert = Duration.milliseconds(150)
         /// Measured: n=8, p95 188 ms (the first read of the on-device model's availability; p50 1.4 ms) x 1.25 = 236, rounded up.
         public static let modelStatus = Duration.milliseconds(250)
         /// Measured: n=3, p95 2.0 ms. Too few samples to trust p95 x 1.25 (2.5 ms), so a floor of 10 ms.

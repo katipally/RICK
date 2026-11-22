@@ -47,15 +47,12 @@ final class SelfControlTests: XCTestCase {
         XCTAssertEqual(core.settingsFile.value.model, "anthropic:claude-opus-5")
     }
 
-    func testAKeyThatConflictsOrIsUnknownIsRefusedByTheVoiceAndDictationSetters() async throws {
+    func testAnUnknownKeyIsRefusedByTheVoiceSetter() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let control = RickSelfControl(core: core)
         do { try await control.apply(spec("voice_key"), .text("hyper")); XCTFail("an unknown key") } catch { XCTAssertTrue(error.localizedDescription.contains("is not a key")) }
-        do { try await control.apply(spec("dictation.key"), .text("option")); XCTFail("the voice key") } catch { XCTAssertTrue(error is KeyConflict) }
         XCTAssertEqual(core.settingsFile.value.voiceKey, "option")
-        try await control.apply(spec("dictation.key"), .text("fn"))
-        XCTAssertEqual(core.settingsFile.value.dictation.key, "fn")
         try await control.apply(spec("voice_enabled"), .bool(false))
         XCTAssertFalse(core.settingsFile.value.voiceEnabled)
     }
@@ -121,7 +118,7 @@ final class SelfControlTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 100_000) { LocalBackend.apple }
         func names(_ source: TurnSource) async -> Set<String> {
-            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("turn off the cursor companion")], turnContext: "", userWords: "turn off the cursor companion", taskID: nil)
+            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("turn off spoken progress")], turnContext: "", userWords: "turn off spoken progress", taskID: nil)
             return Set(kit.everything.map(\.name))
         }
         let chat = await names(.notch)

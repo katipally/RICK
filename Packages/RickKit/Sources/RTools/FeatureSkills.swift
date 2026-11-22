@@ -186,7 +186,7 @@ public enum FeatureSkills {
         """, directory: nil, mcp: []),
         RickSkill(name: "voice-and-brief", description: "Use when the user asks about talking to Rick, spoken replies or a brief.", instructions: """
         Voice turns:
-        - Voice is off until the user turns it on in Settings > Voice. Dictation runs on this Mac.
+        - Voice is off until the user turns it on in Settings > Voice. Speech recognition runs on this Mac.
         - Push to talk: hold the chosen key alone (Option unless changed), speak, release to send. Esc cancels. Voice is hold-to-talk only.
         - A spoken reply is read aloud. Keep it short and plain: no tables, markdown, cards or drawings unless asked.
         - Rick can say progress on long tasks and say when background tasks finish; both are options in Settings > Voice.

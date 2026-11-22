@@ -83,12 +83,9 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     private static let installed = OSAllocatedUnfairLock(initialState: Set<String>())
 
     /// Words to favour. `SpeechTranscriber` ignores contextual strings, so a session with any runs on `DictationTranscriber`, which honours them.
-    private var words: [String]
-    var vocabulary: [String] { lock.withLock { words } }
+    let vocabulary: [String]
 
-    init(audio: VoiceAudioEngine, vocabulary: [String] = []) { self.audio = audio; words = vocabulary }
-
-    func setVocabulary(_ terms: [String]) { lock.withLock { words = terms } }
+    init(audio: VoiceAudioEngine, vocabulary: [String] = []) { self.audio = audio; self.vocabulary = vocabulary }
 
     func start(locale: Locale) -> AsyncStream<TranscriptEvent> {
         let (events, out) = AsyncStream<TranscriptEvent>.makeStream()
@@ -166,7 +163,6 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
 
     private func run(locale: Locale, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
         try await Self.authorize()
-        let vocabulary = self.vocabulary
         if vocabulary.isEmpty {
             guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw VoiceError.unsupportedLocale }
             let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])

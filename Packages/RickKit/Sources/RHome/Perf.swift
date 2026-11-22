@@ -54,14 +54,6 @@ public enum Perf {
         public static let uiFlush = Span("ui.flush", budget: RickLimits.Budget.uiFrame)
         public static let memorySearch = Span("memory.search", budget: RickLimits.Budget.memorySearch)
         public static let memoryWarm = Span("memory.warm", budget: RickLimits.Budget.memoryWarm)
-        /// The speech engine finishing after the key comes up.
-        public static let dictationStop = Span("dictation.stop", budget: RickLimits.Budget.dictationStop)
-        /// The optional cleanup pass. It has no budget: it runs on the on-device model and is cut off at its own timeout.
-        public static let dictationCleanup = Span("dictation.cleanup")
-        /// Collecting the caret context, which was read while the person spoke.
-        public static let dictationCaret = Span("dictation.caret", budget: RickLimits.Budget.dictationCaret)
-        /// Getting the text into the field, from the focus check to the app having taken it.
-        public static let dictationInsert = Span("dictation.insert", budget: RickLimits.Budget.dictationInsert)
     }
 
     /// An open span, to pass to `end`. Hold it across awaits freely.

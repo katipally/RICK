@@ -23,6 +23,9 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var voiceKey = "option"
     /// A tap of the talk key, with no other key pressed, opens the notch to type instead of doing nothing.
     public var voiceTapToType = false
+    /// Names and terms the speech engine gets wrong, spelled the way the person wants them.
+    public var voiceDictionary: [String] = []
+    public static let maxVoiceDictionaryWords = 100
     /// A closed notch opens by itself when an answer, an error or an approval needs to be seen.
     public var autoOpenOnAnswer = false
     /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
@@ -64,8 +67,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var speakTaskResults = true
     /// A background task that ends, fails or needs you posts a notification while the notch is closed.
     public var notifyTaskUpdates = true
-    /// A small companion follows the cursor while Rick listens and works.
-    public var cursorCompanion = true
     /// A suggestion Rick shows on its own is also read aloud.
     public var speakProactive = true
     /// First-run setup has been finished or closed, so it does not open again by itself.
@@ -92,18 +93,16 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var proactive = ProactiveSettings()
     /// Personal sources Rick learns from, all off until chosen.
     public var sources = SourcesSettings()
-    public var dictation = DictationSettings()
     /// Keys this version does not know, as JSON fragments, so a hand-added key survives a rewrite.
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, cursorCompanion, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, meetingsRetentionDays
+        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case fanOutLimit, longJobMinutes
     case proactive
         case sources
-        case dictation
         case dayStartHour
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
@@ -112,7 +111,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public static var keyNames: [String] { CodingKeys.allCases.map { IgnoredKeys.snakeCased($0.rawValue) } }
 
     /// Switches that no longer exist; a rewrite drops them.
-    private static let retiredKeys: Set<String> = ["neverAllow", "computerUseEnabled", "visualComputerUseEnabled", "deepMode", "computerRealPointer", "contextTokens", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "localReplyTokens", "modelIdleMinutes", "naturalVoice", "timelineEnabled", "timelinePaused", "timelineRetentionDays", "timelineExcludedApps", "timelineRedactEmails", "timelinePowerProfile", "timelineCloudAccess", "timelineSiteIcons", "timelineDigest", "timelineCaptions", "route", "fallbackToLocal", "helperModel", "imageRoute", "modelChain", "cloudModels", "auxModels", "crewModels"]
+    private static let retiredKeys: Set<String> = ["neverAllow", "computerUseEnabled", "visualComputerUseEnabled", "deepMode", "computerRealPointer", "contextTokens", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "localReplyTokens", "modelIdleMinutes", "naturalVoice", "timelineEnabled", "timelinePaused", "timelineRetentionDays", "timelineExcludedApps", "timelineRedactEmails", "timelinePowerProfile", "timelineCloudAccess", "timelineSiteIcons", "timelineDigest", "timelineCaptions", "route", "fallbackToLocal", "helperModel", "imageRoute", "modelChain", "cloudModels", "auxModels", "crewModels", "cursorCompanion", "dictation"]
 
     public init() {}
 
@@ -133,6 +132,9 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&voiceEnabled, .voiceEnabled)
         try c.fill(&voiceKey, .voiceKey)
         try c.fill(&voiceTapToType, .voiceTapToType)
+        try c.fill(&voiceDictionary, .voiceDictionary)
+        if !c.contains(.voiceDictionary), let words = (try? LegacyDictation(from: decoder))?.dictation?.dictionary { voiceDictionary = words }
+        voiceDictionary = Array(voiceDictionary.prefix(Self.maxVoiceDictionaryWords))
         try c.fill(&autoOpenOnAnswer, .autoOpenOnAnswer)
         try c.fill(&browserUseRealProfile, .browserUseRealProfile)
         try c.fill(&browserConsent, .browserConsent)
@@ -155,7 +157,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&spokenProgress, .spokenProgress)
         try c.fill(&speakTaskResults, .speakTaskResults)
         try c.fill(&notifyTaskUpdates, .notifyTaskUpdates)
-        try c.fill(&cursorCompanion, .cursorCompanion)
         try c.fill(&speakProactive, .speakProactive)
         try c.fill(&onboardingCompleted, .onboardingCompleted)
         try c.fill(&auditRetentionDays, .auditRetentionDays)
@@ -169,10 +170,15 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&sentinelBlock, .sentinelBlock)
         try c.fill(&proactive, .proactive)
         try c.fill(&sources, .sources)
-        try c.fill(&dictation, .dictation)
         try c.fill(&meetingsEnabled, .meetingsEnabled)
         try c.fill(&meetingsRetentionDays, .meetingsRetentionDays)
         meetingsRetentionDays = min(max(meetingsRetentionDays, 1), 365)
+    }
+
+    /// Where a file written before dictation was removed keeps the spelled words.
+    private struct LegacyDictation: Decodable {
+        struct Words: Decodable { var dictionary: [String]? }
+        var dictation: Words?
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {

@@ -324,71 +324,6 @@ private struct RememberedPermissionsView: View {
     }
 }
 
-private struct DictationShortcutsEditor: View {
-    @Bindable var core: RickCore
-    @State private var trigger = ""
-    @State private var expansion = ""
-    @State private var editing: Int?
-    @Environment(\.settingsReport) private var report
-
-    private var shortcuts: [DictationShortcut] { core.dictation.shortcuts }
-    private var draft: DictationShortcut { DictationShortcut(trigger: trigger.trimmingCharacters(in: .whitespacesAndNewlines), expansion: expansion) }
-    private var duplicate: Bool { shortcuts.enumerated().contains { $0.offset != editing && $0.element.trigger.caseInsensitiveCompare(draft.trigger) == .orderedSame } }
-    private var canSave: Bool { draft.hasSpeakableTrigger && !draft.expansion.isEmpty && !duplicate && (editing != nil || shortcuts.count < DictationSettings.maxShortcuts) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            SettingsRow("Shortcuts", footnote: "Say a short phrase and the text you set is typed exactly as written, in place of the phrase.") {
-                Text("\(shortcuts.count) of \(DictationSettings.maxShortcuts)").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
-            }
-            if shortcuts.isEmpty {
-                Text("No shortcuts yet. Add a phrase below, for example \"my email\".").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            ForEach(Array(shortcuts.enumerated()), id: \.offset) { index, shortcut in
-                HStack(alignment: .top, spacing: RickSpacing.md) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(shortcut.trigger).font(.rickBody).lineLimit(2)
-                        Text(shortcut.expansion).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(6)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Edit") { (editing, trigger, expansion) = (index, shortcut.trigger, shortcut.expansion) }
-                    Button("Remove") { remove(index) }
-                }.rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
-            }
-            RickTextField("Phrase you say", text: $trigger, autocorrects: false)
-            RickTextField("Text to type", text: $expansion.limited(to: DictationSettings.maxShortcutExpansion), lines: 1...6)
-            if !trigger.isEmpty, !draft.hasSpeakableTrigger || duplicate {
-                Text(duplicate ? "That phrase already has a shortcut." : "A phrase can use letters, numbers and spaces.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
-            }
-            HStack {
-                Button(editing == nil ? "Add shortcut" : "Save shortcut") { save() }.disabled(!canSave)
-                if editing != nil { Button("Cancel") { reset() } }
-            }
-        }
-    }
-
-    private func save() {
-        let entry = draft
-        report.attempt { try core.setDictation { settings in
-            if let editing, settings.shortcuts.indices.contains(editing) { settings.shortcuts[editing] = entry } else { settings.shortcuts.append(entry) }
-        } }
-        reset()
-    }
-
-    private func remove(_ index: Int) {
-        report.attempt { try core.setDictation { if $0.shortcuts.indices.contains(index) { $0.shortcuts.remove(at: index) } } }
-        reset()
-    }
-
-    private func reset() { (editing, trigger, expansion) = (nil, "", "") }
-}
-
-private extension Binding where Value == String {
-    func limited(to count: Int) -> Binding<String> {
-        Binding(get: { wrappedValue }, set: { wrappedValue = String($0.prefix(count)) })
-    }
-}
-
 private struct VoiceSettingsView: View {
     @Bindable var core: RickCore
     let showPrivacy: () -> Void
@@ -400,7 +335,6 @@ private struct VoiceSettingsView: View {
 
     private var missingPermission: String? {
         guard let grants else { return nil }
-        if core.dictation.enabled, !grants.accessibility { return String(localized: "Accessibility is off, so dictation cannot type into other apps.") }
         if core.voiceEnabled, !grants.accessibility { return String(localized: "Accessibility is off, so hold to talk works only while Rick is in front.") }
         switch grants.microphone {
         case .denied: return String(localized: "Microphone access is off for Rick.")
@@ -420,63 +354,35 @@ private struct VoiceSettingsView: View {
             }
             SettingsSection("Talk") {
                 SettingsToggle("Push to talk",
-                               footnote: "Turns on talking to Rick and hearing spoken replies. To talk, hold \(core.voiceKey.label) alone for a moment, speak, then let go to send. Esc cancels, and pressing any other key during the hold abandons it. Dictation runs on this Mac.",
+                               footnote: "Turns on talking to Rick and hearing spoken replies. To talk, hold \(core.voiceKey.label) alone for a moment, speak, then let go to send. Esc cancels, and pressing any other key during the hold abandons it. Speech recognition runs on this Mac.",
                                isOn: Binding(get: { core.voiceEnabled }, set: { save(enabled: $0, key: core.voiceKey) }))
                 SettingsRow("Key") {
                     SettingsMenu(selection: Binding(get: { core.voiceKey }, set: { save(enabled: core.voiceEnabled, key: $0) }),
-                                 options: PushToTalkKey.allCases.filter { core.dictationKey.map($0.conflicts(with:)) != true }, title: \.label)
+                                 options: PushToTalkKey.allCases, title: \.label)
                 }.disabled(!core.voiceEnabled)
                 SettingsToggle("Tap the talk key to type",
                                footnote: "A quick tap of \(core.voiceKey.label), with no other key, opens Rick so you can type. Holding it still talks.",
                                isOn: option(\.voiceTapToType))
                 .disabled(!core.voiceEnabled)
-            }
-            SettingsSection("Dictation") {
-                SettingsToggle("Dictate into any app",
-                               footnote: core.dictationKey == nil
-                                   ? "Off until you pick a Dictation key below. Then hold that key alone, speak, and let go to type what you said."
-                                   : "Hold \(core.dictationKey?.label ?? "") alone, speak, then let go and the words are typed into the field you were in. Esc cancels. Ctrl+Option+Cmd+Z undoes the last dictation. It never types into password fields or sensitive apps, and the speech stays on this Mac.",
-                               isOn: dictationOption(\.enabled))
-                .disabled(core.dictationKey == nil)
                 Group {
-                    SettingsRow("Dictation key") {
-                        SettingsMenu(selection: Binding(get: { core.dictationKey }, set: { key in report.attempt { try core.setDictation { $0.key = key?.rawValue ?? "" } } }),
-                                     options: [nil] + PushToTalkKey.allCases.filter { !$0.conflicts(with: core.voiceKey) }.map(Optional.some), title: { $0?.label ?? String(localized: "None") })
-                    }
-                    SettingsToggle("Tidy with Apple's model",
-                                   footnote: "Adds punctuation and removes filler words on this Mac, with no cloud. If it takes longer than about a second and a half, your words go in as spoken.",
-                                   isOn: dictationOption(\.cleanup))
-                    SettingsToggle("Use the app and window name", footnote: "Lets the tidy-up see the front app and window title to spell names. Never used in sensitive apps.", isOn: dictationOption(\.screenAware))
-                        .disabled(!core.dictation.cleanup)
-                    SettingsToggle("Spoken punctuation",
-                                   footnote: "Say comma, period, question mark or new line and the symbol is typed. Spacing and capitals are fitted to where the cursor is.",
-                                   isOn: dictationOption(\.spokenPunctuation))
-                    DictationShortcutsEditor(core: core)
-                    SettingsRow("My words", footnote: "One name or term per line, spelled the way you want it. Close sound-alikes in dictation become these.") {
-                        Button("Save words") { report.attempt { try core.setDictation { $0.dictionary = Self.words(in: words) } } }
-                            .disabled(Self.words(in: words) == core.dictation.dictionary)
+                    SettingsRow("My words", footnote: "One name or term per line, spelled the way you want it. Close sound-alikes in what you say become these.") {
+                        Button("Save words") { report.attempt { try core.setVoiceOption { $0.voiceDictionary = Self.words(in: words) } } }
+                            .disabled(Self.words(in: words) == core.voiceDictionary)
                     }
                     TextEditor(text: $words).font(.rickBody).frame(height: RickSize.editor)
                         .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
-                    ForEach(core.dictationSuggestions, id: \.self) { word in
-                        SettingsRow("Add \"\(word)\"?", footnote: "You changed this after dictating.") {
-                            Button("Add") { add(word) }
-                            Button("Dismiss") { core.dictationSuggestions.removeAll { $0 == word } }
-                        }
-                    }
-                }.disabled(!core.dictation.enabled)
+                }.disabled(!core.voiceEnabled)
             }
             SettingsSection("Speaking") {
                 voiceInstall
                 Group {
                     SettingsToggle("Say progress on long tasks", isOn: option(\.spokenProgress))
                     SettingsToggle("Say when background tasks finish", isOn: option(\.speakTaskResults))
-                    SettingsToggle("Cursor companion", footnote: "A small companion follows your cursor while Rick listens and works.", isOn: option(\.cursorCompanion))
                     SettingsToggle("Speak suggestions", footnote: "Rick reads aloud a suggestion it shows on its own.", isOn: option(\.speakProactive))
                 }.disabled(!core.voiceEnabled)
             }
         }
-        .onAppear { words = core.dictation.dictionary.joined(separator: "\n") }
+        .onAppear { words = core.voiceDictionary.joined(separator: "\n") }
         .task(id: hidden) {
             while !hidden, !Task.isCancelled {
                 await readGrants()
@@ -525,18 +431,8 @@ private struct VoiceSettingsView: View {
         }
     }
 
-    private func dictationOption(_ path: WritableKeyPath<DictationSettings, Bool>) -> Binding<Bool> {
-        Binding(get: { core.dictation[keyPath: path] }, set: { value in report.attempt { try core.setDictation { $0[keyPath: path] = value } } })
-    }
-
     private static func words(in text: String) -> [String] {
-        Array(text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(DictationSettings.maxDictionaryWords))
-    }
-
-    private func add(_ word: String) {
-        report.attempt { try core.setDictation { if !$0.dictionary.contains(word) { $0.dictionary.append(word) } } }
-        core.dictationSuggestions.removeAll { $0 == word }
-        words = core.dictation.dictionary.joined(separator: "\n")
+        Array(text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(RickSettings.maxVoiceDictionaryWords))
     }
 
     private func option<Value>(_ path: WritableKeyPath<RickSettings, Value>) -> Binding<Value> {

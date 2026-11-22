@@ -102,7 +102,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 
 @Test func spokenProgressDefaultsOnAndSurvivesAnOldFileWithUnknownKeys() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true, "future_key": 1}"#.utf8))
-    #expect(old.spokenProgress && old.speakTaskResults && !old.dictation.enabled && old.dictation.key.isEmpty)
+    #expect(old.spokenProgress && old.speakTaskResults)
     #expect(String(decoding: try old.encoded(), as: UTF8.self).contains("\"future_key\" : 1"))
     var chosen = RickSettings()
     chosen.spokenProgress = false
@@ -110,15 +110,23 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(chosen.encoded()) == chosen)
 }
 
+@Test func voiceDictionaryTakesTheWordsAFileKeptUnderDictation() throws {
+    let old = try RickSettings.decode(Data(#"{"dictation": {"enabled": true, "dictionary": ["Kubernetes"]}}"#.utf8))
+    #expect(old.voiceDictionary == ["Kubernetes"])
+    let text = String(decoding: try old.encoded(), as: UTF8.self)
+    #expect(text.contains("\"voice_dictionary\"") && !text.contains("\"dictation\""))
+    let kept = try RickSettings.decode(Data(#"{"voice_dictionary": ["Rick"], "dictation": {"dictionary": ["Old"]}}"#.utf8))
+    #expect(kept.voiceDictionary == ["Rick"])
+}
+
 @Test func presenceTogglesDefaultOnAndRoundTripAsSnakeCase() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true}"#.utf8))
-    #expect(old.cursorCompanion && old.speakProactive)
+    #expect(old.speakProactive)
     var chosen = RickSettings()
-    chosen.cursorCompanion = false
     chosen.speakProactive = false
     let data = try chosen.encoded()
     let text = String(decoding: data, as: UTF8.self)
-    #expect(text.contains("\"cursor_companion\" : false") && text.contains("\"speak_proactive\" : false"))
+    #expect(text.contains("\"speak_proactive\" : false"))
     #expect(try RickSettings.decode(data) == chosen)
 }
 

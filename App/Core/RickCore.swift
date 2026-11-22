@@ -29,16 +29,14 @@ struct ServiceSettings: Equatable {
     }
 }
 
-/// The slices of settings that the talk and dictation keys act on, so a write to anything else leaves a live hold alone.
+/// The slices of settings that the talk key acts on, so a write to anything else leaves a live hold alone.
 struct VoiceSettings: Equatable {
     let enabled: Bool
     let key: String
-    let dictation: DictationSettings
 
     init(_ settings: RickSettings) {
         enabled = settings.voiceEnabled
         key = settings.voiceKey
-        dictation = settings.dictation
     }
 }
 
@@ -81,8 +79,6 @@ final class RickCore {
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
-    /// Words the person corrected by hand after a dictation, offered in Settings to add to the dictionary.
-    var dictationSuggestions: [String] = []
     /// Rick's voice for a walkthrough step, and its stop. Set once the app has built the speech output; nil until then.
     @ObservationIgnored var speakStep: (@MainActor @Sendable (String) async -> Void)?
     @ObservationIgnored var stopSpeakingStep: (@MainActor @Sendable () -> Void)?
@@ -161,12 +157,6 @@ final class RickCore {
     var memorySuggestions: Bool { settingsFile.value.memorySuggestions }
     var learnAutomatically: Bool { settingsFile.value.learnAutomatically }
     var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
-    var dictation: DictationSettings { settingsFile.value.dictation }
-    /// Whether a hand-edited settings file bound one key to both talking and dictation. Talking keeps it.
-    var dictationKeyTaken: Bool { voiceEnabled && dictationKey?.conflicts(with: voiceKey) == true }
-    /// What dictation runs on: `dictation`, off with no key or while its key is the one for talking.
-    var dictationInEffect: DictationSettings { var effective = dictation; if dictationKeyTaken || dictationKey == nil { effective.enabled = false }; return effective }
-    var dictationKey: PushToTalkKey? { PushToTalkKey(rawValue: dictation.key) }
     /// The one model the person picked, or nil while none is.
     var selectedModel: SelectedModel? { settingsFile.value.model.flatMap(SelectedModel.init(setting:)) }
     /// Why the selected model cannot take a message now, or nil. Chat depends on this model and on nothing else.
@@ -474,7 +464,7 @@ final class RickCore {
         return (model, request)
     }
 
-    /// The selected model as a backend for a side job (spotting, memory suggestions, dictation cleanup, summaries), or nil when none is selected or it cannot start: the job is off then.
+    /// The selected model as a backend for a side job (spotting, memory suggestions, summaries), or nil when none is selected or it cannot start: the job is off then.
     func sideBackend() async -> LocalBackend? { await router().sideBackend(local: deferredModel().backend) }
 
     /// Where the desktop worker, its checker and the screen reader run, and where a side job such as the skill review runs: the selected model and no other.
@@ -531,17 +521,7 @@ final class RickCore {
     }
 
     func setVoice(enabled: Bool, key: PushToTalkKey) throws {
-        if dictationKey?.conflicts(with: key) == true { throw KeyConflict(key: key) }
         try settingsFile.update { $0.voiceEnabled = enabled; $0.voiceKey = key.rawValue }
-        onVoiceChange?()
-    }
-
-    /// Changes dictation settings. A key that matches the voice key is refused, so the two never fight over one press.
-    func setDictation(_ change: (inout DictationSettings) -> Void) throws {
-        var next = dictation
-        change(&next)
-        if let key = PushToTalkKey(rawValue: next.key), key.conflicts(with: voiceKey) { throw KeyConflict(key: key) }
-        try settingsFile.update { $0.dictation = next }
         onVoiceChange?()
     }
 

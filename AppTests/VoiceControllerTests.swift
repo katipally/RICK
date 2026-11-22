@@ -12,8 +12,6 @@ final class FakeEngine: TranscriberEngine, @unchecked Sendable {
     private let events: AsyncStream<TranscriptEvent>
     private var counts = (stops: 0, starts: 0, aheads: 0, discards: 0)
     var heard: String
-    private var words: [String] = []
-    var vocabulary: [String] { lock.withLock { words } }
 
     init(heard: String = "") {
         self.heard = heard
@@ -28,7 +26,6 @@ final class FakeEngine: TranscriberEngine, @unchecked Sendable {
     func end() { output.finish() }
     func start(locale: Locale) -> AsyncStream<TranscriptEvent> { lock.withLock { counts.starts += 1 }; return events }
     func listenAhead() { lock.withLock { counts.aheads += 1 } }
-    func setVocabulary(_ terms: [String]) { lock.withLock { words = terms } }
     func discard() async {
         lock.withLock { counts.discards += 1 }
         _ = await stop()
@@ -102,11 +99,8 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(sent, ["ask Kubernetes"])
     }
 
-    func testTheRealEngineTakesTheDictionaryAndLaterWords() {
-        let engine = SpeechAnalyzerEngine(audio: VoiceAudioEngine(), vocabulary: ["Priya"])
-        XCTAssertEqual(engine.vocabulary, ["Priya"])
-        engine.setVocabulary(["Priya", "Stripe"])
-        XCTAssertEqual(engine.vocabulary, ["Priya", "Stripe"])
+    func testTheRealEngineTakesTheDictionary() {
+        XCTAssertEqual(SpeechAnalyzerEngine(audio: VoiceAudioEngine(), vocabulary: ["Priya"]).vocabulary, ["Priya"])
     }
 
     func testAKeyOrClickInterruptsTheReplyAtOnce() {
