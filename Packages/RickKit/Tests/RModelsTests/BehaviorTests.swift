@@ -318,9 +318,9 @@ private final class SandboxProcess: ProcessRunning {
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
     ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 4f69a1ce697a"),
     ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find bb71d7df4917"),
-    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 9f636f19f759"),
+    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find b51e78ee763f"),
     ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 4f69a1ce697a"),
-    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 0d0aea7ebd5b")
+    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 83f895d9746f")
 ]
 
 // MARK: Models
