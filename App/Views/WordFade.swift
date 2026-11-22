@@ -373,6 +373,8 @@ final class StreamFlow {
         let bytes = text.utf8.prefix(pacer.shown)
         if finished {
             merged = true
+            // The merged text can first draw before it is measured, hidden, with no fade left to draw it again; a few frames redraw it from the measured box.
+            fadeEnd = Date(timeIntervalSinceNow: Self.tick)
             pieces = [Piece(text: String(decoding: bytes, as: UTF8.self), gap: 0)]
             return
         }

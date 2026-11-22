@@ -597,7 +597,7 @@ struct MessageRow: View, @preconcurrency Equatable {
                 if showDetails, !message.isStreaming, shownParts > 0, let ranOn = message.reply.ranOn {
                     Text(ranOn).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 }
-                if let memory = message.memory, !message.isStreaming { MemoryUsedNote(use: memory) }
+                if showDetails, let memory = message.memory, !message.isStreaming { MemoryUsedNote(use: memory) }
                 footer
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -68,7 +68,7 @@ Rick remembers what you tell it, saves some lasting facts on its own, and keeps 
 
 - The recall block is headed "Memory relevant to this message:" and, when lessons match, "Lessons from the user's past corrections, follow them:".
 - Its room is a quarter of the snapshot's share, so a long chat cannot grow the prompt without limit.
-- Facts a task recalled are noted, so the reply's **Used memory** note can name them.
+- Facts a task recalled are noted, so the reply's **Used memory** note, shown with Show Details on, can name them.
 
 ## Agent memory
 
