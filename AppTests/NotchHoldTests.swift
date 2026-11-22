@@ -1,5 +1,6 @@
 @testable import Rick
 import AppKit
+import os
 import SwiftUI
 import XCTest
 
@@ -57,13 +58,13 @@ final class NotchHoldTests: XCTestCase {
 
     func testThePanelTakesNoKeyWhileRickWorksInAnApp() throws {
         let window = makeWindow(for: try makeVM())
-        var working = false
-        window.yieldsKeyboard = { working }
+        let working = OSAllocatedUnfairLock(initialState: false)
+        window.yieldsKeyboard = { working.withLock { $0 } }
         window.keyboardCaptureAllowed = true
         XCTAssertTrue(window.canBecomeKey)
-        working = true
+        working.withLock { $0 = true }
         XCTAssertFalse(window.canBecomeKey, "the app Rick drives keeps the keyboard")
-        working = false
+        working.withLock { $0 = false }
         XCTAssertTrue(window.canBecomeKey)
     }
 
