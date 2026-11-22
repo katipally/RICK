@@ -134,6 +134,7 @@ enum Insertion: Equatable {
 }
 
 /// The shared way text gets into another app's field: try each way in order, read the field back, stop once the text is in.
+@MainActor
 enum FieldInsertion {
     /// How long a read of the field, or of whether it takes Accessibility text, may hold up the words. Past it the field is treated as one that needs a paste.
     static let lookupTimeout = Duration.milliseconds(150)
