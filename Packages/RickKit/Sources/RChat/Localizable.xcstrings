@@ -1,20 +1,103 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@ does not have the chosen model. Pick another in Settings > Brain." : {
-      "comment" : "Chat error banner; the argument is a provider name"
+    "%@ +%lld" : {
+      "comment" : "Status line, then how many more steps its batch runs",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ +%2$lld"
+          }
+        }
+      }
     },
-    "%@ is having trouble right now. Try again shortly." : {
-      "comment" : "Chat error banner"
+    "%@ cannot %@." : {
+      "comment" : "Chat error banner; the first argument names a model, the second finishes the sentence, such as: read images",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ cannot %2$@."
+          }
+        }
+      }
     },
-    "%@ is rate limiting Rick. Try again in a minute, or switch model in Settings." : {
-      "comment" : "Chat error banner"
+    "%@ declined this request." : {
+      "comment" : "Chat error banner; the argument names a model"
     },
-    "%@ says the account is out of credit. Add credit with the provider, or pick another model in Settings > Brain." : {
-      "comment" : "Chat error banner; the argument is a provider name"
+    "%@ is having trouble%@. Your message is saved." : {
+      "comment" : "Chat error banner; the first argument names a model, the second may be ' (HTTP 503)'",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is having trouble%2$@. Your message is saved."
+          }
+        }
+      }
     },
-    "%@ took too long to answer. Try again." : {
-      "comment" : "Chat error banner"
+    "%@ is not served by the provider. It may have been retired." : {
+      "comment" : "Chat error banner; the argument names a model"
+    },
+    "%@ is rate limiting requests. Try again in a minute." : {
+      "comment" : "Chat error banner; the argument names a model"
+    },
+    "%@ is rate limiting requests. Try again in about %lld s." : {
+      "comment" : "Chat error banner; the first argument names a model, the second is seconds",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is rate limiting requests. Try again in about %2$lld s."
+          }
+        }
+      }
+    },
+    "%@ rejected the request%@." : {
+      "comment" : "Chat error banner; the first argument names a model, the second may be ': <provider text>'",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ rejected the request%2$@."
+          }
+        }
+      }
+    },
+    "%@ rejected what Rick sent. It may not support tools or images." : {
+      "comment" : "Chat error banner; the argument names a model"
+    },
+    "%@ rejected your API key%@." : {
+      "comment" : "Chat error banner; the first argument names a model, the second may be ' (HTTP 401)'",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ rejected your API key%2$@."
+          }
+        }
+      }
+    },
+    "%@ returned an empty reply." : {
+      "comment" : "Chat error banner; the argument names a model"
+    },
+    "%@ returned an error%@." : {
+      "comment" : "Chat error banner; the first argument names a model, the second may be ': <provider text>'",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ returned an error%2$@."
+          }
+        }
+      }
+    },
+    "%@ says the account is out of credit." : {
+      "comment" : "Chat error banner; the argument names a model"
+    },
+    "%@ stopped responding." : {
+      "comment" : "Chat error banner; the argument names a model"
     },
     "Apple Intelligence isn’t supported on this Mac" : {
       "comment" : "Apple Intelligence status title in Settings"
@@ -34,11 +117,46 @@
     "Check Apple Intelligence in System Settings and try again." : {
       "comment" : "Apple Intelligence status detail in Settings"
     },
+    "Checking the result" : {
+      "comment" : "Status while Rick checks what a step did"
+    },
+    "Choosing %@" : {
+      "comment" : "Status while Rick chooses a menu item: its menu path"
+    },
+    "Choosing a menu item" : {
+      "comment" : "Status while Rick chooses a menu item"
+    },
     "Click and type in apps" : {
 
     },
+    "Clicking" : {
+      "comment" : "Status while Rick clicks"
+    },
+    "Clicking %@" : {
+      "comment" : "Status while Rick clicks a control: its name"
+    },
+    "Clicking %@ in %@" : {
+      "comment" : "Status while Rick clicks a control: its name, then the app",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clicking %1$@ in %2$@"
+          }
+        }
+      }
+    },
+    "Clicking in %@" : {
+      "comment" : "Status while Rick clicks in an app"
+    },
     "Control an app" : {
 
+    },
+    "Dragging" : {
+      "comment" : "Status while Rick drags"
+    },
+    "Dragging in %@" : {
+      "comment" : "Status while Rick drags in an app"
     },
     "Enable Apple Intelligence in System Settings → Apple Intelligence & Siri, then check again." : {
       "comment" : "Apple Intelligence status detail in Settings"
@@ -52,11 +170,47 @@
     "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting and sending, until you quit Rick. Payments, password managers, banks, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines, delegation and memory still ask. You can end this anytime from the menu bar." : {
       "comment" : "Approval card asking once per launch whether Rick may stop asking"
     },
+    "Looking around" : {
+      "comment" : "Status while Rick lists apps or windows"
+    },
+    "Moving the pointer" : {
+      "comment" : "Status while Rick moves the pointer"
+    },
+    "Moving window" : {
+      "comment" : "Status while Rick moves or resizes a window"
+    },
+    "No internet. Rick is set to %@, which needs it. Rick won’t switch models." : {
+      "comment" : "Chat error banner; the argument names a model"
+    },
+    "No model selected. Pick one to start." : {
+      "comment" : "Chat error banner"
+    },
+    "Opening %@" : {
+      "comment" : "Status while Rick opens an app"
+    },
+    "Opening an app" : {
+      "comment" : "Status while Rick opens an app"
+    },
+    "Pressing %@" : {
+      "comment" : "Status while Rick presses a shortcut such as ⌘N"
+    },
+    "Pressing keys" : {
+      "comment" : "Status while Rick presses keys"
+    },
+    "Reading %@" : {
+      "comment" : "Status while Rick reads an app's window"
+    },
+    "Reading screen" : {
+      "comment" : "Status while Rick reads the screen"
+    },
+    "Reading window" : {
+      "comment" : "Status while Rick reads a window"
+    },
     "Ready on this Mac" : {
       "comment" : "Apple Intelligence status title in Settings"
     },
-    "Rick can’t reach the internet. Check your connection; on-device answers still work." : {
-      "comment" : "Chat error banner"
+    "Replaying a skill" : {
+      "comment" : "Status while Rick replays a recorded skill"
     },
     "Rick couldn’t decode an attached image. Remove it and attach it again." : {
       "comment" : "Chat error banner"
@@ -73,8 +227,18 @@
     "Run shell commands" : {
 
     },
-    "Something went wrong. Try again, or start a new chat." : {
-      "comment" : "Chat error banner"
+    "Running steps" : {
+      "comment" : "Status while Rick runs a batch of steps"
+    },
+    "Scrolling" : {
+      "comment" : "Status while Rick scrolls"
+    },
+    "Scrolling in %@" : {
+      "comment" : "Status while Rick scrolls in an app"
+    },
+    "Still arranging windows." : {
+      "comment" : "Spoken aloud while a long task is still running.",
+      "isCommentAutoGenerated" : true
     },
     "Still calling a tool." : {
       "comment" : "Spoken aloud while a long task is still running"
@@ -91,11 +255,27 @@
     "Still checking your reminders." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
+    "Still choosing from a menu." : {
+      "comment" : "Spoken aloud while a long task is still running.",
+      "isCommentAutoGenerated" : true
+    },
+    "Still clicking." : {
+      "comment" : "Spoken aloud while a long task is still running",
+      "isCommentAutoGenerated" : true
+    },
     "Still delegating." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
+    "Still dragging." : {
+      "comment" : "Spoken aloud while a long task is still running.",
+      "isCommentAutoGenerated" : true
+    },
     "Still gathering your day." : {
       "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still looking around." : {
+      "comment" : "Spoken aloud while a long task is still running.",
+      "isCommentAutoGenerated" : true
     },
     "Still looking at your screen." : {
       "comment" : "Spoken aloud while a long task is still running"
@@ -109,8 +289,28 @@
     "Still marking your screen." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
+    "Still moving the pointer." : {
+      "comment" : "Spoken aloud while the user is moving the mouse cursor.",
+      "isCommentAutoGenerated" : true
+    },
+    "Still opening an app." : {
+      "comment" : "Spoken aloud while a long task is still running.",
+      "isCommentAutoGenerated" : true
+    },
+    "Still pressing keys." : {
+      "comment" : "Spoken aloud while a long task is still running",
+      "isCommentAutoGenerated" : true
+    },
     "Still reading a skill." : {
       "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still reading a window." : {
+      "comment" : "Spoken aloud while a long task is still running.",
+      "isCommentAutoGenerated" : true
+    },
+    "Still replaying a skill." : {
+      "comment" : "Spoken aloud while a long task is still running.",
+      "isCommentAutoGenerated" : true
     },
     "Still running a command." : {
       "comment" : "Spoken aloud while a long task is still running"
@@ -125,6 +325,10 @@
     "Still scheduling." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
+    "Still scrolling." : {
+      "comment" : "Spoken aloud while a long task is still running",
+      "isCommentAutoGenerated" : true
+    },
     "Still searching the web." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
@@ -133,6 +337,10 @@
     },
     "Still searching your past chats." : {
       "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still typing." : {
+      "comment" : "Spoken aloud while a long task is still running",
+      "isCommentAutoGenerated" : true
     },
     "Still using Chrome." : {
       "comment" : "Spoken aloud while a long task is still running"
@@ -161,6 +369,12 @@
     "Stopped" : {
       "comment" : "Result of a tool step the person stopped"
     },
+    "Switching apps" : {
+      "comment" : "Status while Rick brings an app forward"
+    },
+    "Switching to %@" : {
+      "comment" : "Status while Rick brings an app forward"
+    },
     "The %@ tool failed. %@" : {
       "comment" : "Chat error banner"
     },
@@ -185,8 +399,8 @@
     "The selected model does not support image input. You can still chat and attach text files." : {
       "comment" : "Chat error banner"
     },
-    "This conversation got too long. Start a new chat to continue." : {
-      "comment" : "Chat error banner"
+    "This chat no longer fits %@’s window, even after compacting." : {
+      "comment" : "Chat error banner; the argument names a model"
     },
     "This message, its attachments, or your custom instructions exceed the local model’s context window. Shorten them and try again." : {
       "comment" : "Chat error banner"
@@ -197,14 +411,17 @@
     "Turn on Apple Intelligence" : {
       "comment" : "Apple Intelligence status title in Settings"
     },
+    "Typing" : {
+      "comment" : "Status while Rick types"
+    },
+    "Typing in %@" : {
+      "comment" : "Status while Rick types: the app or field"
+    },
+    "Using your Mac" : {
+      "comment" : "Status while Rick uses an app"
+    },
     "while using %@" : {
       "comment" : "Ends an error sentence, naming the tool in use"
-    },
-    "Your %@ key was rejected. Check it in Settings > Brain." : {
-      "comment" : "Chat error banner; the argument is a provider name"
-    },
-    "Your model key was rejected. Check it in Settings > Brain." : {
-      "comment" : "Chat error banner"
     }
   },
   "version" : "1.1"

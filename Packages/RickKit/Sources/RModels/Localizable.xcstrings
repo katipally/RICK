@@ -4,16 +4,13 @@
     "%@ made no picture. %@" : {
       "comment" : "Chat error banner"
     },
-    "%@’s model" : {
-      "comment" : "Names a model in a sentence about where a reply ran"
+    "Apple on-device model" : {
+      "comment" : "Names the selected model in a sentence"
     },
-    "Add This Mac to the fallback list in Settings to keep working when providers fail." : {
-      "comment" : "Refers to a Settings list"
+    "Apple Private Cloud Compute" : {
+      "comment" : "Names the selected model in a sentence"
     },
-    "Apple declined it, since Private Cloud Compute needs an entitlement that Apple grants on request" : {
-      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
-    },
-    "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent. Rick then moves to the next model in your list and says so." : {
+    "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
     "Claude declined this request. Rephrase it, or switch models." : {
@@ -37,72 +34,10 @@
     "Image Playground offers no styles on this Mac right now." : {
       "comment" : "Chat error banner"
     },
-    "it cannot read images here" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "it could not be reached" : {
-      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
-    },
-    "it failed earlier" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "it is limiting requests" : {
-      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
-    },
-    "it is out of credit" : {
-      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
-    },
-    "it returned an error" : {
-      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
-    },
-    "it was rejecting or limiting requests" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "its key was rejected" : {
-      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
-    },
-    "Model fallback: %@ unavailable (%@), using %@" : {
-      "comment" : "Notice shown above a reply after a fallback; the arguments are a model name, a reason phrase, and the model that answered instead",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Model fallback: %1$@ unavailable (%2$@), using %3$@"
-          }
-        }
-      }
-    },
-    "no API key" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "no model chosen" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "No model is ready. Add a provider key or This Mac to the model list in Settings." : {
-      "comment" : "Chat error banner"
-    },
-    "no server address" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "not available on this Mac" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "Not using %@. %@" : {
-      "comment" : "Chat error banner; the first argument lists skipped models, the second is the reason"
-    },
-    "Not using %@. Answering with %@ instead." : {
-      "comment" : "Notice shown above a reply; the first argument lists skipped models, the second names the model that answered"
-    },
-    "Nothing available can read the attached picture, because the model on this Mac cannot see images." : {
-      "comment" : "Chat error banner"
-    },
-    "offline" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
     "Private Cloud Compute is not ready yet. Check Apple Intelligence in System Settings." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
-    "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request. Rick skips it and moves to the next model in your list." : {
+    "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
     "Private Cloud Compute is unavailable." : {
@@ -111,26 +46,14 @@
     "Reply cut off at the length limit." : {
       "comment" : "Appended to a reply that stopped at the model's output token limit"
     },
-    "that model was not found" : {
-      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
-    },
-    "The chosen model could not start. %@" : {
-      "comment" : "Error shown when a sub-agent has nowhere allowed to run; the argument is a sentence"
-    },
-    "the on-device model" : {
-      "comment" : "Names a model in a sentence about where a reply ran"
-    },
     "The provider's content filter stopped this reply. Rephrase the request, or switch models." : {
       "comment" : "Chat error banner"
     },
     "This Mac does not support Apple Intelligence, so Private Cloud Compute is off." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
-    "waiting for your OK" : {
-      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
-    },
-    "You’re offline. Model fallback: using this Mac." : {
-      "comment" : "Notice shown above a reply"
+    "This model can’t use tools" : {
+      "comment" : "Banner shown when the selected model can only chat, because it has no tool calling or its window is too small"
     }
   },
   "version" : "1.0"
