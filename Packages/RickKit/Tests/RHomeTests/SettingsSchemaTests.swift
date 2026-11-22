@@ -67,7 +67,7 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
     #expect(throws: SettingProblem.self) { try items.parse((0...100).map(String.init).joined(separator: ",")) }
     #expect(try table.parse(#"{"custom":"http://localhost:1/v1"}"#) == .map(["custom": "http://localhost:1/v1"]))
     #expect(throws: SettingProblem.self) { try table.parse("custom=x") }
-    #expect(throws: SettingProblem.self) { SettingSpec("shape", .object, "A shape this tool does not edit.").parse("[]") }
+    #expect(throws: SettingProblem.self) { try SettingSpec("shape", .object, "A shape this tool does not edit.").parse("[]") }
 }
 
 @Test func onlyTheRightChangesAsk() throws {
