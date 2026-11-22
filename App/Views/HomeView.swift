@@ -92,6 +92,9 @@ private final class Readings {
     let steadyAbove = SteadyLength()
     /// A new turn's jump to the latest reply waits until the transcript is seen: out of sight its lazy rows are still being sized, and scrolling to a row that keeps moving makes the scroll and geometry handlers cycle.
     var jumpPending = false
+    /// Set by the jump to the latest reply until the transcript's length has stopped changing: the rows above are still sized lazily when the jump lands, so the length can grow afterwards and leave the offset on rows that are not laid out.
+    var pinned = false
+    var repinTask: Task<Void, Never>?
 }
 
 /// MarkdownUI lays out each new block twice a millisecond apart, and the lazy rows above the turn correct their estimates the same way, so a measured length can flip
@@ -248,6 +251,7 @@ struct HomeView: View {
             let wasUserScrolling = readings.userScrolling
             readings.userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
             if readings.userScrolling {
+                readings.pinned = false
                 // Pause as soon as a gesture starts, before geometry changes.
                 // A response arriving in that same frame must not steal it.
                 ui.setBrowsing(true)
@@ -272,6 +276,9 @@ struct HomeView: View {
         }
         .onScrollGeometryChange(for: CGFloat.self) { ($0.contentSize.height - $0.containerSize.height).rounded() } action: { _, length in
             ui.viewed(scrollable: length)
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height.rounded() } action: { _, _ in
+            repinWhenSteady()
         }
         .onChange(of: scrollToLatestTick) { _, _ in
             ui.followLatest()
@@ -299,6 +306,18 @@ struct HomeView: View {
         guard readings.jumpPending else { return }
         readings.jumpPending = false
         position.scrollTo(id: "current-turn", anchor: .top)
+        readings.pinned = true
+    }
+
+    private func repinWhenSteady() {
+        guard readings.pinned else { return }
+        readings.repinTask?.cancel()
+        readings.repinTask = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, readings.pinned else { return }
+            readings.pinned = false
+            position.scrollTo(id: "current-turn", anchor: .top)
+        }
     }
 
     private func settleHistory() { ui.settle(userScrolling: readings.userScrolling, resizing: isResizing, atBottom: readings.atBottom) }
