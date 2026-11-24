@@ -79,6 +79,8 @@ struct ScreenContextCapture: Sendable {
     let app: String
     let title: String
     let image: CGImage
+    /// The part of the desktop the image shows, in global Quartz points: the same space accessibility frames and board anchors use. The image spans exactly this area, at any scale.
+    let region: CGRect
 }
 
 /// A window as the picker sees it, so selection is testable without a WindowServer.
@@ -194,18 +196,20 @@ nonisolated struct MacScreenContextReader {
         try await rejectSecureFocus(app)
         let title = window.title ?? ""
         let panels = ScreenTarget.panels(of: picked, among: windows).compactMap { panel in content.windows.first { Int($0.windowID) == panel.id } }
-        let image: CGImage
+        let image: CGImage, region: CGRect
         if let display = panels.isEmpty ? nil : Self.display(of: window, in: content) {
             // A window-only filter leaves out the app's floating panels, so the window and its panels are captured together, cropped to what they cover.
             let shown = [window] + panels.filter { $0.frame.intersects(display.frame) }
             let area = shown.dropFirst().reduce(window.frame) { $0.union($1.frame) }.intersection(display.frame)
             let crop = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
             image = try await snapshot(SCContentFilter(display: display, including: shown), points: area.size, maxPixels: maxPixels, limit: limit, sourceRect: crop)
+            region = area
         } else {
-            image = try await snapshot(SCContentFilter(desktopIndependentWindow: window), points: window.frame.size, maxPixels: maxPixels, limit: limit)
+            image = try await snapshot(SCContentFilter(desktopIndependentWindow: window), points: window.frame.size, maxPixels: maxPixels, limit: limit, windowOnly: true)
+            region = window.frame
         }
         guard !app.isTerminated else { throw SoftFailure("The selected app closed during capture. Observe again.") }
-        return ScreenContextCapture(app: id, title: title, image: image)
+        return ScreenContextCapture(app: id, title: title, image: image, region: region)
     }
 
     private static func display(of window: SCWindow, in content: SCShareableContent) -> SCDisplay? {
@@ -226,7 +230,7 @@ nonisolated struct MacScreenContextReader {
         if let app { try await rejectSecureFocus(app) }
         let points = display.frame.size
         let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
-        return ScreenContextCapture(app: "", title: "", image: try await snapshot(filter, points: points, maxPixels: maxPixels, limit: limit))
+        return ScreenContextCapture(app: "", title: "", image: try await snapshot(filter, points: points, maxPixels: maxPixels, limit: limit), region: display.frame)
     }
 
     private func rejectSecureFocus(_ app: NSRunningApplication) async throws {
@@ -237,10 +241,10 @@ nonisolated struct MacScreenContextReader {
         guard secure == false else { throw SoftFailure("Screen capture stopped: a secure field is focused or its state could not be checked.") }
     }
 
-    nonisolated(nonsending) private func snapshot(_ filter: SCContentFilter, points: CGSize, maxPixels: Int, limit: ImageBudget.Limit, sourceRect: CGRect? = nil) async throws -> CGImage {
+    nonisolated(nonsending) private func snapshot(_ filter: SCContentFilter, points: CGSize, maxPixels: Int, limit: ImageBudget.Limit, sourceRect: CGRect? = nil, windowOnly: Bool = false) async throws -> CGImage {
         let scale = CGFloat(filter.pointPixelScale)
         let size = ImageBudget.shown(CGSize(width: points.width * scale, height: points.height * scale), maxPixels: maxPixels, limit: limit)
-        let image = try await ScreenshotTimeout.captureImage(filter, .still(width: max(1, Int(size.width)), height: max(1, Int(size.height)), sourceRect: sourceRect))
+        let image = try await ScreenshotTimeout.captureImage(filter, .still(width: max(1, Int(size.width)), height: max(1, Int(size.height)), sourceRect: sourceRect, windowOnly: windowOnly))
         try Task.checkCancellation()
         return image
     }

@@ -385,6 +385,8 @@ final class ChatStore {
     private struct Glance: Sendable {
         var image: ImageSource?
         var front: String?
+        var frame: GlanceFrame?
+        var controls: ControlsMap?
     }
 
     func beginGlance() {
@@ -392,8 +394,10 @@ final class ChatStore {
         let model = core.selectedModel
         glance = core.settingsFile.value.frontContext ? Task {
             async let line = FrontSnapshot.current()?.line
-            async let shot = FrontSnapshot.screenshot(maxPixels: Self.glancePixels, provider: model?.provider?.company, model: model?.name)
-            return await Glance(image: shot.map { ImageSource(mediaType: "image/jpeg", base64Data: $0.base64EncodedString()) }, front: line)
+            let shot = await FrontSnapshot.screenshot(maxPixels: Self.glancePixels, provider: model?.provider?.company, model: model?.name)
+            var controls: ControlsMap?
+            if let shot { controls = await ControlsMap.read(pid: shot.pid, region: shot.region, pixelSize: shot.pixelSize) }
+            return await Glance(image: shot.map { ImageSource(mediaType: "image/jpeg", base64Data: $0.jpeg.base64EncodedString()) }, front: line, frame: shot, controls: controls)
         } : nil
     }
 
@@ -525,6 +529,7 @@ final class ChatStore {
                 job.channel = channel
                 let glance = await Self.settled(shot, needed: TurnIntent.mayNeedScreen(.init(words)))
                 (job.glance, job.front) = (glance?.image, glance?.front)
+                job.glanceControls = glance?.controls.map(\.prompt).flatMap { $0.isEmpty ? nil : $0 }
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in

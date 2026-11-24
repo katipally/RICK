@@ -62,12 +62,30 @@ public struct FrontSnapshot: Sendable, Equatable {
         return make(app: name, bundleID: bundleID, title: facts?.title, selection: facts?.selection, url: facts?.url, hidden: hidden, secureFocus: facts?.secure ?? false)
     }
 
-    /// The front app's window as a JPEG of at most `maxPixels` pixels. Nil when it has none, Screen Recording is off, the app or its focused field is sensitive, or the caller was cancelled.
+    /// The front app's window as a JPEG of at most `maxPixels` pixels, with where on the desktop it came from. Nil when it has none, Screen Recording is off, the app or its focused field is sensitive, or the caller was cancelled.
     /// Capture and encode run off the main actor, and a cancelled caller skips the encode.
     /// `provider` and `model` name the model that will see it, as `LocalBackend` does, so the capture is already within what that provider keeps.
-    @concurrent public static func screenshot(maxPixels: Int, provider: String?, model: String?) async -> Data? {
+    @concurrent public static func screenshot(maxPixels: Int, provider: String?, model: String?) async -> GlanceFrame? {
         guard let pid = ScreenContextMonitor.frontPID, let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-              let capture = try? await MacScreenContextReader().capture(bundleID: id, maxPixels: maxPixels, limit: .of(provider: provider, model: model)), !Task.isCancelled else { return nil }
-        return ImageBudget.jpeg(capture.image)
+              let capture = try? await MacScreenContextReader().capture(bundleID: id, maxPixels: maxPixels, limit: .of(provider: provider, model: model)), !Task.isCancelled,
+              let jpeg = ImageBudget.jpeg(capture.image) else { return nil }
+        return GlanceFrame(jpeg: jpeg, region: capture.region, pixelSize: CGSize(width: capture.image.width, height: capture.image.height), pid: pid)
+    }
+}
+
+/// A screenshot of the front app and the desktop area it shows, so a point in the picture maps back to a point on screen at any display scale.
+public struct GlanceFrame: Sendable, Equatable {
+    public let jpeg: Data
+    /// The desktop area the picture spans, in global Quartz points.
+    public let region: CGRect
+    /// The picture's size in pixels.
+    public let pixelSize: CGSize
+    /// The app the picture shows, whose controls `ControlsMap.read` lists.
+    public let pid: pid_t
+
+    /// The screen point under a pixel of the picture. Zero when the picture or region has no size.
+    public func point(atPixel x: Double, _ y: Double) -> CGPoint {
+        guard pixelSize.width > 0, pixelSize.height > 0 else { return region.origin }
+        return CGPoint(x: region.minX + x * region.width / pixelSize.width, y: region.minY + y * region.height / pixelSize.height)
     }
 }

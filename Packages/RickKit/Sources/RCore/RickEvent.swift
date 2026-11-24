@@ -100,6 +100,8 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case modelFailure(kind: String, message: String, actions: [String])
     /// A background task stopped to ask the person something. Answering with a steer resumes it.
     case question(id: String, text: String, options: [String])
+    /// A tag the model wrote in its reply, taken out of the text. It follows the snapshot that holds the sentence it belongs to.
+    case cue(cue: ReplyCue)
 }
 
 public struct EventEnvelope: Codable, Sendable, Equatable {

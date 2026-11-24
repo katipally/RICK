@@ -69,7 +69,7 @@ enum ReplyDraft {
 
     /// The front app's window as an image of at most `maxPixels` pixels, within what `backend`'s provider keeps. Nil when Screen Recording is off or the app is sensitive.
     static func screenshot(maxPixels: Int, backend: LocalBackend) async -> CGImage? {
-        guard let data = await FrontSnapshot.screenshot(maxPixels: maxPixels, provider: backend.provider, model: backend.modelName), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        guard let frame = await FrontSnapshot.screenshot(maxPixels: maxPixels, provider: backend.provider, model: backend.modelName), let source = CGImageSourceCreateWithData(frame.jpeg as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }

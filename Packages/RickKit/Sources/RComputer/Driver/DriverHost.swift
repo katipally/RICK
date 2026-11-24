@@ -34,6 +34,9 @@ public actor DriverHost {
         lockedHandler = OSAllocatedUnfairLock(initialState: onLocked)
     }
 
+    /// A call is running or queued, so a visual-only move can skip its turn instead of waiting behind it.
+    public var isBusy: Bool { busy }
+
     public static func install(backend: any DriverBackend) { shared.backend.withLock { $0 = backend } }
 
     public func call(name: String, arguments: JSONValue) async throws -> JSONValue {
