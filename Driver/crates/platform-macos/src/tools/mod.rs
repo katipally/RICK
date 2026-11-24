@@ -40,7 +40,6 @@ mod get_desktop_state;
 pub(crate) mod get_screen_size;
 mod health_report;
 mod move_cursor;
-mod page;
 mod pixel_route;
 pub(crate) mod px_frame;
 mod set_config;
@@ -1152,11 +1151,6 @@ pub struct ToolState {
     pub config: Arc<std::sync::RwLock<DriverConfig>>,
     /// Per-MCP-session in-memory config overrides layered over `config`.
     pub session_config: Arc<SessionConfigRegistry>,
-    /// Open CDP connections, one per port, reused across `insert_text` /
-    /// `type_keystrokes` calls instead of reconnecting fresh every time —
-    /// see `CdpSessionCache` for why (Chrome's "allow remote debugging"
-    /// popup fires on every new connection, not once per session).
-    pub cdp_sessions: Arc<crate::browser::CdpSessionCache>,
     /// Whether the runtime owner installed the AppKit main-thread cursor
     /// overlay facility. Imported SDK runtimes deliberately leave this false;
     /// explicit cursor-overlay methods must refuse instead of reporting a
@@ -1213,7 +1207,6 @@ impl ToolState {
             // `cua-driver config set` changes carry over into MCP sessions.
             config: Arc::new(std::sync::RwLock::new(load_driver_config())),
             session_config: Arc::new(SessionConfigRegistry::new()),
-            cdp_sessions: Arc::new(crate::browser::CdpSessionCache::new()),
             cursor_overlay_available,
             host_owns_permission_ux,
             host_bundle_id,
@@ -1524,19 +1517,6 @@ pub fn register_all(
     // Touch the struct so it stays in this crate for the alias resolver.
     let _: &type_text_chars::TypeTextCharsTool =
         &type_text_chars::TypeTextCharsTool::new(state.clone());
-    // Cross-platform `page` tool definition lives in mcp-server; macOS plugs in
-    // its Apple-Events / CDP / AX-tree backend here.
-    registry.register(Box::new(cua_driver_core::page::PageTool::new(Arc::new(
-        page::MacOsPageBackend::new(state.clone()),
-    ))));
-    let browser_engine = cua_driver_core::browser::BrowserEngine::new_with_runtime_services(
-        Arc::new(crate::browser::MacOsBrowserPlatform::new(
-            state.cursor_registry.clone(),
-        )),
-        registry.approval_broker(),
-        registry.protected_resource_ownership(),
-    );
-    cua_driver_core::browser::register_browser_tools(&browser_engine, registry);
     // Session-lifecycle tools are platform-independent.
     registry.register_session_tools();
 }

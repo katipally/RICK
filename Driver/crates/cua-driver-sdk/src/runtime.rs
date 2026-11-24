@@ -430,17 +430,6 @@ impl DriverRuntime {
                     public_session.clone(),
                 ));
             }
-            if success
-                && adapters
-                    .iter()
-                    .any(|adapter| adapter == "browser_prepare.existing_profile")
-            {
-                observer.on_activity(activity_lifecycle_event(
-                    DriverActivityKind::GrantIssued,
-                    name,
-                    public_session.clone(),
-                ));
-            }
             if success && name == "end_session" {
                 observer.on_activity(activity_lifecycle_event(
                     DriverActivityKind::GrantRevoked,
@@ -672,15 +661,6 @@ mod tests {
         let registry = build_registry(&RuntimeOptions::embedded(false));
         // These schemas declare `additionalProperties: true`.
         let open = [
-            "get_browser_state",
-            "browser_prepare",
-            "browser_navigate",
-            "browser_click",
-            "browser_type",
-            "browser_dialog",
-            "browser_set_input_files",
-            "browser_download",
-            "browser_pointer",
             "start_session",
             "get_session",
             "list_sessions",

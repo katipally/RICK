@@ -179,9 +179,8 @@ CuaDriverStatus cua_driver_invoke_v1(CuaDriverHandle *handle,
 
 /**
  * [`cua_driver_invoke_v1`] with the result the MCP `tools/call` method
- * returns: reserved `_` arguments are stripped, a `browser_download` carries
- * the host's approval (the host must have gated it before this call), and the
- * result is held to the tool's advertised `outputSchema`.
+ * returns: reserved `_` arguments are stripped and the result is held to the
+ * tool's advertised `outputSchema`.
  */
 CUA_DRIVER_API
 CuaDriverStatus cua_driver_invoke_mcp_v1(CuaDriverHandle *handle,

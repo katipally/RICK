@@ -85,6 +85,5 @@ mod tests {
     fn lookup_finds_only_deprecated_tools() {
         assert!(lookup("get_accessibility_tree").is_some());
         assert!(lookup("click").is_none());
-        assert!(lookup("page").is_none());
     }
 }

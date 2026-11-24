@@ -264,14 +264,52 @@ impl ResourceGrant {
 }
 
 /// Per-runtime store and admission coordinator for every protected resource
-/// adapter beyond existing-profile attachment.
+/// adapter.
 ///
-/// Only canonical resource digests become map keys. Raw paths, text, page
-/// content, selectors, and typed input are never retained by this store.
+/// Only canonical resource digests become map keys. Raw paths, text, and typed
+/// input are never retained by this store.
 pub struct ProtectedResourceGrants {
     broker: Arc<ApprovalBroker>,
     grants: Mutex<HashMap<ResourceGrantKey, ResourceGrant>>,
     admission: tokio::sync::Mutex<()>,
+}
+
+/// A point-in-time identity fingerprint for a process. Used to detect
+/// pid reuse between ownership recording and a later destructive call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessFingerprint {
+    pub pid: i64,
+    /// OS process start time in platform-native ticks/units. The unit is
+    /// opaque to core — only equality matters.
+    pub start_time: Option<u64>,
+    /// Executable path when the platform can resolve it.
+    pub executable: Option<String>,
+}
+
+impl ProcessFingerprint {
+    /// Whether `other` plausibly identifies the same process instance.
+    /// Any field known on both sides must match exactly; a field unknown
+    /// on either side is not treated as a match signal, so two
+    /// fingerprints that share only the pid still match ONLY if neither
+    /// side ever learned a start time / executable. This is the
+    /// conservative reading: a platform that can report start times will
+    /// always report them, so a disagreement or a newly-missing value
+    /// means the process identity can no longer be proven.
+    pub fn matches(&self, other: &ProcessFingerprint) -> bool {
+        if self.pid != other.pid {
+            return false;
+        }
+        match (&self.start_time, &other.start_time) {
+            (Some(a), Some(b)) if a != b => return false,
+            (Some(_), None) | (None, Some(_)) => return false,
+            _ => {}
+        }
+        match (&self.executable, &other.executable) {
+            (Some(a), Some(b)) if a != b => return false,
+            _ => {}
+        }
+        true
+    }
 }
 
 /// Runtime-owned proof that a process was created and remains managed by Cua.
@@ -281,14 +319,14 @@ pub struct ProtectedResourceGrants {
 /// ownership. The caller must re-attest the process at each use.
 #[derive(Default)]
 pub struct ProtectedResourceOwnershipStore {
-    processes_by_session: Mutex<HashMap<String, HashMap<i64, crate::browser::ProcessFingerprint>>>,
+    processes_by_session: Mutex<HashMap<String, HashMap<i64, ProcessFingerprint>>>,
 }
 
 impl ProtectedResourceOwnershipStore {
     pub fn mark_driver_owned_process(
         &self,
         session: &str,
-        fingerprint: crate::browser::ProcessFingerprint,
+        fingerprint: ProcessFingerprint,
     ) {
         self.processes_by_session
             .lock()
@@ -304,7 +342,7 @@ impl ProtectedResourceOwnershipStore {
     pub fn mark_driver_owned_pid(&self, session: &str, pid: i64) {
         self.mark_driver_owned_process(
             session,
-            crate::browser::ProcessFingerprint {
+            ProcessFingerprint {
                 pid,
                 start_time: None,
                 executable: None,
@@ -325,7 +363,7 @@ impl ProtectedResourceOwnershipStore {
     pub fn reprove_driver_owned_process(
         &self,
         session: &str,
-        current: &crate::browser::ProcessFingerprint,
+        current: &ProcessFingerprint,
     ) -> bool {
         let mut sessions = self.processes_by_session.lock().unwrap();
         let Some(processes) = sessions.get_mut(session) else {
@@ -345,7 +383,7 @@ impl ProtectedResourceOwnershipStore {
 
     /// Forget one launched process instance. A later launch that reused its
     /// pid keeps its own record.
-    pub fn remove_process(&self, session: &str, process: &crate::browser::ProcessFingerprint) {
+    pub fn remove_process(&self, session: &str, process: &ProcessFingerprint) {
         let mut sessions = self.processes_by_session.lock().unwrap();
         let Some(processes) = sessions.get_mut(session) else {
             return;
@@ -674,12 +712,12 @@ mod tests {
     fn request(broker: &ApprovalBroker) -> ConsentRequest {
         broker.request(
             PermissionMode::Standard,
-            "browser_prepare.existing_profile",
+            "computer_history",
             RiskClass::R2,
             "public-session",
             "transport-session",
             serde_json::json!({"pid": 42, "window_id": 7}),
-            "Attach to Chromium window 7",
+            "Read window 7",
         )
     }
 
@@ -722,9 +760,57 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_pid_reuse_is_detected() {
+        let bound = ProcessFingerprint {
+            pid: 100,
+            start_time: Some(11111),
+            executable: Some("/opt/fixture".into()),
+        };
+        let same = bound.clone();
+        assert!(bound.matches(&same));
+
+        // Same pid, different start time — classic pid reuse.
+        let reused = ProcessFingerprint {
+            start_time: Some(22222),
+            ..bound.clone()
+        };
+        assert!(!bound.matches(&reused));
+
+        // Start time became unknowable — identity can't be proven anymore.
+        let degraded = ProcessFingerprint {
+            start_time: None,
+            ..bound.clone()
+        };
+        assert!(!bound.matches(&degraded));
+
+        let other_pid = ProcessFingerprint {
+            pid: 101,
+            ..bound.clone()
+        };
+        assert!(!bound.matches(&other_pid));
+
+        let other_exe = ProcessFingerprint {
+            executable: Some("/opt/other".into()),
+            ..bound
+        };
+        assert!(!bound.matches(&other_exe));
+    }
+
+    #[test]
+    fn fingerprint_with_no_known_fields_matches_only_on_pid() {
+        let a = ProcessFingerprint {
+            pid: 5,
+            start_time: None,
+            executable: None,
+        };
+        let b = a.clone();
+        assert!(a.matches(&b));
+    }
+
+    #[test]
     fn process_ownership_requires_the_same_attested_process_instance() {
         let store = ProtectedResourceOwnershipStore::default();
-        let recorded = crate::browser::ProcessFingerprint {
+        let recorded = ProcessFingerprint {
             pid: 42,
             start_time: Some(100),
             executable: Some("/Applications/Fixture.app/Contents/MacOS/Fixture".to_owned()),
@@ -732,7 +818,7 @@ mod tests {
         store.mark_driver_owned_process("runtime:session", recorded.clone());
         assert!(store.reprove_driver_owned_process("runtime:session", &recorded));
 
-        let reused = crate::browser::ProcessFingerprint {
+        let reused = ProcessFingerprint {
             start_time: Some(101),
             ..recorded.clone()
         };

@@ -37,16 +37,6 @@ tokio::task_local! {
     static DESKTOP_LEASE: DesktopLease;
 }
 
-/// Return the immutable authorization context bound to the current dispatch.
-///
-/// Resource adapters use this instead of consulting process-global
-/// compatibility configuration. The value exists only while the canonical
-/// registry chokepoint is executing a tool, including nested dispatch.
-pub(crate) fn current_dispatch_authorization_context(
-) -> Option<Arc<crate::session_authorization::EffectiveAuthorizationContext>> {
-    DISPATCH_AUTHORIZATION_CONTEXT.try_with(Arc::clone).ok()
-}
-
 #[doc(hidden)]
 pub fn current_dispatch_runtime_scope() -> Option<String> {
     DISPATCH_RUNTIME_SCOPE
@@ -896,11 +886,6 @@ fn deprecated_name_note(old: &str, new: &str) -> String {
 /// - `agent_cursor.move`, `agent_cursor.set_enabled`,
 ///   `agent_cursor.set_motion`, `agent_cursor.set_theme`,
 ///   `agent_cursor.state`
-/// - `page.action`
-/// - `browser.state`, `browser.prepare`, `browser.navigate`,
-///   `browser.motion.policy`,
-///   `browser.input.click`, `browser.input.type`, `browser.input.files`,
-///   `browser.dialog`
 /// - `driver.probe`
 /// - `history.status`, `history.query`
 ///
@@ -1017,28 +1002,6 @@ pub fn default_capabilities_for(tool_name: &str) -> Vec<String> {
         // ── batch / script ───────────────────────────────────────────
         "run_steps" => &["input.batch"],
         "run_script" => &["input.script"],
-        "install_extension" => &["extension.install"],
-
-        // ── cross-platform page ──────────────────────────────────────
-        "page" => &["page.action"],
-
-        // ── browser-tool v1 (exact-or-refused CDP surface) ───────────
-        // Additive tokens; see `crate::browser` for semantics. The
-        // input tools claim distinct browser.* tokens (not the
-        // input.pointer/keyboard families) because they act inside a
-        // page via CDP, not on the OS input layer.
-        "get_browser_state" => &["browser.state"],
-        "browser_prepare" => &["browser.prepare"],
-        "browser_navigate" => &["browser.navigate"],
-        "browser_motion_policy" => &["browser.motion.policy"],
-        "browser_click" => &["browser.input.click"],
-        "browser_type" => &["browser.input.type"],
-        "browser_select" => &["browser.input.select"],
-        "browser_dialog" => &["browser.dialog"],
-        "browser_set_input_files" => &["browser.input.files"],
-        "browser_download" => &["browser.download"],
-        "browser_pointer" => &["browser.input.pointer"],
-
         // ── driver self-service ──────────────────────────────────────
         "probe" => &["driver.probe"],
 
@@ -1160,15 +1123,6 @@ impl From<&str> for ProtectedResourceScopeError {
     }
 }
 
-impl From<crate::browser::BrowserRefusal> for ProtectedResourceScopeError {
-    fn from(refusal: crate::browser::BrowserRefusal) -> Self {
-        Self {
-            code: Some(refusal.code.as_str()),
-            message: refusal.message,
-        }
-    }
-}
-
 impl std::fmt::Display for ProtectedResourceScopeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -1203,7 +1157,7 @@ pub trait Tool: Send + Sync {
 
     /// Return implementation-attested identity for an exact protected
     /// resource. Callers cannot supply this value directly. Adapters that
-    /// require process or browser identity fail closed when the concrete tool
+    /// require process identity fail closed when the concrete tool
     /// cannot produce it.
     async fn protected_resource_scope(
         &self,
@@ -1252,7 +1206,6 @@ impl Drop for RuntimeCleanup {
 pub struct TrustedInvocationEvidence {
     session_id: Option<String>,
     transport_session_id: Option<String>,
-    browser_download_mcp_host_approved: bool,
     /// Who originated the input (`_input_origin`): a trusted host relaying
     /// a human's input marks it so no agent cursor is drawn for it.
     input_origin: Option<crate::agent_cursor::InputOrigin>,
@@ -1275,10 +1228,6 @@ impl TrustedInvocationEvidence {
                 .remove("_transport_session_id")
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .filter(|value| !value.is_empty());
-            evidence.browser_download_mcp_host_approved = arguments
-                .remove(crate::browser::download::MCP_HOST_DOWNLOAD_APPROVAL_ARG)
-                .and_then(|value| value.as_bool())
-                == Some(true);
             evidence.input_origin = arguments
                 .remove(crate::agent_cursor::INPUT_ORIGIN_ARG)
                 .and_then(|value| {
@@ -1323,12 +1272,6 @@ impl TrustedInvocationEvidence {
                 Value::String(session.clone()),
             );
         }
-        if self.browser_download_mcp_host_approved {
-            arguments.insert(
-                crate::browser::download::MCP_HOST_DOWNLOAD_APPROVAL_ARG.to_owned(),
-                Value::Bool(true),
-            );
-        }
         if self.native_window_pixels {
             arguments.insert(
                 crate::snapshot_store::NATIVE_WINDOW_PIXELS_ARG.to_owned(),
@@ -1354,7 +1297,7 @@ pub struct ToolRegistry {
     capture_service: Arc<crate::capture_runtime::CaptureService>,
     /// Runtime-owned protected-consent broker shared by every resource
     /// adapter. Keeping it at the canonical dispatch boundary prevents
-    /// browser, desktop, and file adapters from growing independent provider
+    /// desktop and file adapters from growing independent provider
     /// identities or grant lifecycles.
     approval_broker: Arc<crate::consent::ApprovalBroker>,
     protected_resource_grants: Arc<crate::consent::ProtectedResourceGrants>,
@@ -1488,7 +1431,7 @@ impl ToolRegistry {
     async fn attest_process_fingerprint(
         &self,
         pid: i64,
-    ) -> Option<crate::browser::ProcessFingerprint> {
+    ) -> Option<crate::consent::ProcessFingerprint> {
         let tool = self.tools.get("kill_app")?;
         let scope = tool
             .protected_resource_scope("process_control", &serde_json::json!({"pid": pid}))
@@ -2109,7 +2052,7 @@ impl ToolRegistry {
                 .protected_resource_scope("process_control", &public_args)
                 .await
             {
-                Ok(Some(scope)) => serde_json::from_value::<crate::browser::ProcessFingerprint>(
+                Ok(Some(scope)) => serde_json::from_value::<crate::consent::ProcessFingerprint>(
                     scope["fingerprint"].clone(),
                 )
                 .ok(),
@@ -2142,19 +2085,6 @@ impl ToolRegistry {
                 args["_protected_process_fingerprint"] =
                     serde_json::to_value(fingerprint).unwrap_or(Value::Null);
             }
-        }
-
-        // Raw/legacy page mutations have no exact browser binding. They are
-        // not grantable through a model-time confirmation: only a trusted
-        // host's unrestricted launch acknowledgement admits them, and the
-        // legacy feature flag still applies downstream.
-        if has_adapter("browser_unbounded_script")
-            && context.mode() != crate::authorization::PermissionMode::Unrestricted
-        {
-            return protected_refusal(
-                "unbounded_operation_requires_unrestricted",
-                "legacy page mutation is unbounded and requires unrestricted mode with trusted launch-time risk acceptance",
-            );
         }
 
         // Cua may report OS permission state, but an agent tool call never
@@ -2280,82 +2210,6 @@ impl ToolRegistry {
                 .await
             {
                 return protected_consent_refusal(error);
-            }
-        }
-        if has_adapter("browser_consequential_action")
-            && (tool
-                .protected_resource_ownership("browser_consequential_action", &public_args)
-                .await
-                != ProtectedResourceOwnership::DriverOwned
-                || context.capability_manifest().is_some())
-        {
-            let approved_scope = match self
-                .authorize_attested_resource(
-                    tool.as_ref(),
-                    "browser_consequential_action",
-                    crate::authorization::RiskClass::R3,
-                    &public_args,
-                    context,
-                    runtime_session.as_deref(),
-                    "Allow Rick to resolve this exact page-owned browser dialog",
-                    Duration::from_secs(5 * 60),
-                    Duration::from_secs(30 * 60),
-                )
-                .await
-            {
-                Ok(scope) => scope,
-                Err(refusal) => return refusal,
-            };
-            if let Err(refusal) = self
-                .validate_attested_resource(
-                    tool.as_ref(),
-                    "browser_consequential_action",
-                    &public_args,
-                    context,
-                    runtime_session.as_deref(),
-                    &approved_scope,
-                )
-                .await
-            {
-                return refusal;
-            }
-        }
-        if has_adapter("browser_bound_input")
-            && (tool
-                .protected_resource_ownership("browser_bound_input", &public_args)
-                .await
-                != ProtectedResourceOwnership::DriverOwned
-                || context.capability_manifest().is_some())
-        {
-            let approved_scope = match self
-                .authorize_attested_resource(
-                    tool.as_ref(),
-                    "browser_bound_input",
-                    crate::authorization::RiskClass::R2,
-                    &public_args,
-                    context,
-                    runtime_session.as_deref(),
-                    "Allow Rick to control this exact authenticated browser tab",
-                    Duration::from_secs(30 * 60),
-                    Duration::from_secs(8 * 60 * 60),
-                )
-                .await
-            {
-                Ok(scope) => scope,
-                Err(refusal) => return refusal,
-            };
-            if let Err(refusal) = self
-                .validate_attested_resource(
-                    tool.as_ref(),
-                    "browser_bound_input",
-                    &public_args,
-                    context,
-                    runtime_session.as_deref(),
-                    &approved_scope,
-                )
-                .await
-            {
-                return refusal;
             }
         }
         if has_adapter("process_control")
@@ -2640,32 +2494,17 @@ impl ToolRegistry {
         {
             return Ok(());
         }
-        let browser_target = args.get("target_id").and_then(Value::as_str);
-        let browser_tab = args.get("tab_id").and_then(Value::as_str);
         if adapter_id == "private_observation"
             && context.mode() == crate::authorization::PermissionMode::Standard
             && context.capability_manifest().is_none()
         {
-            // Standard observation is promptless, but browser observations
-            // still have to attest their live target before dispatch.
-            if browser_target.is_some()
-                && tool
-                    .protected_resource_scope("private_observation", args)
-                    .await
-                    .map_err(crate::consent::ConsentError::ProtectedScope)?
-                    .is_none()
-            {
-                return Err(crate::consent::ConsentError::Provider(
-                    "browser observation did not attest a live top-level origin".to_owned(),
-                ));
-            }
             // Whole-display scope discovery is X11-specific on Linux. It is
             // not a grant boundary in standard mode and must not turn routine
             // promptless operation into a pure-Wayland failure.
             return Ok(());
         }
         let history_resource = history_observation_resource(tool_name);
-        let browser_scope = if history_resource.is_none() {
+        let attested_scope = if history_resource.is_none() {
             tool.protected_resource_scope("private_observation", args)
                 .await
                 .map_err(crate::consent::ConsentError::ProtectedScope)?
@@ -2674,21 +2513,8 @@ impl ToolRegistry {
         };
         let (mut resource, summary) = if let Some((resource, summary)) = history_resource {
             (resource, summary.to_owned())
-        } else if let Some(resource) = browser_scope {
-            let target_id = browser_target.unwrap_or("unknown");
-            (
-                resource,
-                match browser_tab {
-                    Some(tab_id) => {
-                        format!("Allow Rick to observe browser target {target_id}, tab {tab_id}")
-                    }
-                    None => format!("Allow Rick to observe browser target {target_id}"),
-                },
-            )
-        } else if browser_target.is_some() {
-            return Err(crate::consent::ConsentError::Provider(
-                "browser observation did not attest a live top-level origin".to_owned(),
-            ));
+        } else if let Some(resource) = attested_scope {
+            (resource, "Allow Rick to observe this exact resource".to_owned())
         } else if let Some(window_id) = args.get("window_id").and_then(Value::as_u64) {
             let pid = args.get("pid").and_then(Value::as_i64);
             (
@@ -2941,38 +2767,6 @@ impl ToolRegistry {
             return Ok(());
         }
         let (resource, summary) = match tool_name {
-            "browser_set_input_files" => {
-                let files = canonical_upload_files(args)?;
-                let count = files.len();
-                args["files"] = serde_json::json!(files);
-                (
-                    serde_json::json!({
-                        "kind": "browser_upload",
-                        "target_id": args.get("target_id").and_then(Value::as_str),
-                        "tab_id": args.get("tab_id").and_then(Value::as_str),
-                        "ref": args.get("ref").and_then(Value::as_str),
-                        "direction": "local_to_browser",
-                        "canonical_paths": files,
-                    }),
-                    format!("Allow Rick to upload {count} exact local file(s) to this browser tab"),
-                )
-            }
-            "browser_download" => {
-                let destination =
-                    canonical_existing_directory(required_path_arg(args, "destination_root")?)?;
-                args["destination_root"] = Value::String(destination.clone());
-                (
-                    serde_json::json!({
-                        "kind": "browser_download",
-                        "target_id": args.get("target_id").and_then(Value::as_str),
-                        "tab_id": args.get("tab_id").and_then(Value::as_str),
-                        "ref": args.get("ref").and_then(Value::as_str),
-                        "direction": "browser_to_local",
-                        "canonical_destination_root": destination,
-                    }),
-                    "Allow Rick to download one file from this browser tab to the exact destination directory".to_owned(),
-                )
-            }
             "clipboard_write" => {
                 let (argument, content_kind) =
                     if args.get("image_path").and_then(Value::as_str).is_some() {
@@ -3010,15 +2804,6 @@ impl ToolRegistry {
                     "Allow Rick to write this screenshot to the exact local path".to_owned(),
                 )
             }
-            "install_extension" if args.get("confirm").and_then(Value::as_bool) == Some(true) => (
-                serde_json::json!({
-                    "kind": "extension_install",
-                    "extension": "perception",
-                    "direction": "local_catalog_to_driver",
-                }),
-                "Allow Rick to install the reviewed perception extension into the Driver home"
-                    .to_owned(),
-            ),
             _ => {
                 return Err(protected_scope_refusal(
                     "the file-transfer operation has no reviewed exact scope",
@@ -3118,8 +2903,7 @@ impl ToolRegistry {
             .validate_protected_resource_scope(adapter_id, args, &validation_scope)
             .await
         {
-            // Any validation error revokes the grant, whatever code it carries:
-            // a CDP timeout here still means the caller must re-bind, not wait.
+            // Any validation error revokes the grant, whatever code it carries.
             if let Some(grant) = self.protected_resource_grants.revoke_resource(
                 context,
                 lifecycle_session,
@@ -3270,52 +3054,6 @@ fn expanded_path(raw: &str) -> Result<PathBuf, ToolResult> {
     }
 }
 
-fn canonical_existing_directory(raw: &str) -> Result<String, ToolResult> {
-    let path = expanded_path(raw)?;
-    let metadata = std::fs::symlink_metadata(&path)
-        .map_err(|_| protected_scope_refusal("the exact directory does not exist"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(protected_scope_refusal(
-            "the exact path must name a directory directly, not a link or file",
-        ));
-    }
-    std::fs::canonicalize(path)
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|_| protected_scope_refusal("the exact directory could not be canonicalized"))
-}
-
-fn canonical_upload_files(args: &Value) -> Result<Vec<String>, ToolResult> {
-    let files = args
-        .get("files")
-        .and_then(Value::as_array)
-        .filter(|files| !files.is_empty() && files.len() <= 32)
-        .ok_or_else(|| protected_scope_refusal("files must contain between 1 and 32 paths"))?;
-    files
-        .iter()
-        .map(|value| {
-            let raw = value
-                .as_str()
-                .ok_or_else(|| protected_scope_refusal("every upload path must be a string"))?;
-            let path = Path::new(raw);
-            if !path.is_absolute() {
-                return Err(protected_scope_refusal(
-                    "every upload path must be absolute",
-                ));
-            }
-            let metadata = std::fs::symlink_metadata(path)
-                .map_err(|_| protected_scope_refusal("an exact upload path does not exist"))?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(protected_scope_refusal(
-                    "upload paths must name regular files directly, not links or directories",
-                ));
-            }
-            std::fs::canonicalize(path)
-                .map(|path| path.to_string_lossy().into_owned())
-                .map_err(|_| protected_scope_refusal("an upload path could not be canonicalized"))
-        })
-        .collect()
-}
-
 fn canonical_existing_file(raw: &str) -> Result<String, ToolResult> {
     let path = Path::new(raw);
     if !path.is_absolute() {
@@ -3420,7 +3158,7 @@ fn canonical_proposed_path(raw: &str) -> Result<String, ToolResult> {
 /// skip the desktop lane. `bring_to_front` returns its own result shape but
 /// still activates a window.
 fn is_physical_desktop_action(tool: &str) -> bool {
-    cua_driver_contract::is_desktop_action_result_tool(tool) || tool == "bring_to_front"
+    cua_driver_contract::is_action_result_tool(tool) || tool == "bring_to_front"
 }
 
 fn requires_desktop_coordination(tool: &str, args: &Value, independent_lane: bool) -> bool {
@@ -3816,8 +3554,14 @@ mod runtime_isolation_tests {
         async fn invoke(&self, args: serde_json::Value) -> crate::protocol::ToolResult {
             self.hits.fetch_add(1, Ordering::SeqCst);
             self.last_args.lock().unwrap().replace(args.clone());
-            crate::protocol::ToolResult::text("file operation ran")
-                .with_structured(serde_json::json!({"received": args}))
+            let mut structured = serde_json::json!({"received": args});
+            if self.def.name == "get_window_state" {
+                structured["pid"] = 42.into();
+                structured["window_id"] = 7.into();
+                structured["snapshot_id"] = "synthetic-snapshot".into();
+                structured["elements"] = serde_json::json!([]);
+            }
+            crate::protocol::ToolResult::text("file operation ran").with_structured(structured)
         }
     }
 
@@ -3940,13 +3684,13 @@ mod runtime_isolation_tests {
             hits,
             last_args,
             def: super::ToolDef {
-                name: "browser_set_input_files".into(),
+                name: "get_window_state".into(),
                 description: "test file transfer".into(),
                 input_schema: serde_json::json!({"type": "object"}),
                 read_only: false,
                 destructive: false,
                 idempotent: false,
-                open_world: true,
+                open_world: false,
             },
         }));
         Arc::new(registry)
@@ -4006,7 +3750,7 @@ mod runtime_isolation_tests {
                 read_only: false,
                 destructive: name == "kill_app",
                 idempotent: false,
-                open_world: name.starts_with("browser_"),
+                open_world: false,
             },
         }));
         Arc::new(registry)
@@ -5243,27 +4987,24 @@ resources:
     #[tokio::test]
     async fn standard_file_transfer_is_promptless_and_still_canonicalizes_paths() {
         let files = tempfile::tempdir().unwrap();
-        let first = files.path().join("first.txt");
-        let second = files.path().join("second.txt");
-        std::fs::write(&first, b"first").unwrap();
-        std::fs::write(&second, b"second").unwrap();
+        let first = files.path().join("first.png");
+        let second = files.path().join("second.png");
 
         let no_host_hits = Arc::new(AtomicUsize::new(0));
         let no_host = file_registry(None, no_host_hits.clone(), Arc::new(Mutex::new(None)))
             .invoke_with_context(
-                "browser_set_input_files",
+                "get_window_state",
                 serde_json::json!({
-                    "target_id": "browser",
-                    "tab_id": "tab",
-                    "ref": "p1:0",
+                    "pid": 42,
+                    "window_id": 7,
                     "session": "transfer",
-                    "files": [first],
+                    "screenshot_out_file": first,
                 }),
                 standard_context(),
             )
             .await;
         assert_eq!(no_host_hits.load(Ordering::SeqCst), 1);
-        assert_ne!(no_host.is_error, Some(true));
+        assert_ne!(no_host.is_error, Some(true), "{no_host:?}");
 
         let hits = Arc::new(AtomicUsize::new(0));
         let last_args = Arc::new(Mutex::new(None));
@@ -5275,13 +5016,12 @@ resources:
         for path in [&first, &first, &second] {
             let result = registry
                 .invoke_with_context(
-                    "browser_set_input_files",
+                    "get_window_state",
                     serde_json::json!({
-                        "target_id": "browser",
-                        "tab_id": "tab",
-                        "ref": "p1:0",
+                        "pid": 42,
+                        "window_id": 7,
                         "session": "transfer",
-                        "files": [path],
+                        "screenshot_out_file": path,
                     }),
                     context.clone(),
                 )
@@ -5290,58 +5030,15 @@ resources:
         }
         assert_eq!(hits.load(Ordering::SeqCst), 3);
         assert_eq!(provider.requests.load(Ordering::SeqCst), 0);
-        let expected = std::fs::canonicalize(second)
+        let expected = std::fs::canonicalize(files.path())
             .unwrap()
+            .join("second.png")
             .to_string_lossy()
             .into_owned();
         assert_eq!(
-            last_args.lock().unwrap().as_ref().unwrap()["files"][0],
+            last_args.lock().unwrap().as_ref().unwrap()["screenshot_out_file"],
             expected
         );
-    }
-
-    #[tokio::test]
-    async fn legacy_page_mutations_require_trusted_unrestricted_launch_acceptance() {
-        let hits = Arc::new(AtomicUsize::new(0));
-        let registry = argument_registry("page", None, hits.clone());
-        let denied = registry
-            .invoke_with_context(
-                "page",
-                serde_json::json!({
-                    "action": "execute_javascript",
-                    "pid": 42,
-                    "window_id": 7,
-                    "javascript": "1 + 1",
-                    "session": "legacy"
-                }),
-                standard_context(),
-            )
-            .await;
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            denied
-                .structured_content
-                .as_ref()
-                .and_then(|value| value.pointer("/refusal/code"))
-                .and_then(serde_json::Value::as_str),
-            Some("unbounded_operation_requires_unrestricted")
-        );
-
-        let allowed = registry
-            .invoke_with_context(
-                "page",
-                serde_json::json!({
-                    "action": "execute_javascript",
-                    "pid": 42,
-                    "window_id": 7,
-                    "javascript": "1 + 1",
-                    "session": "legacy"
-                }),
-                unrestricted_context(),
-            )
-            .await;
-        assert_ne!(allowed.is_error, Some(true));
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     /// The platform lets input reach an OS security or consent prompt only
@@ -5442,48 +5139,6 @@ resources:
     }
 
     #[tokio::test]
-    async fn standard_browser_input_uses_the_existing_binding_without_action_grants() {
-        let no_host_hits = Arc::new(AtomicUsize::new(0));
-        let no_host = attested_registry("browser_click", None, no_host_hits.clone(), false)
-            .invoke_with_context(
-                "browser_click",
-                serde_json::json!({
-                    "target_id": "target-1",
-                    "tab_id": "tab-1",
-                    "session": "browser"
-                }),
-                standard_context(),
-            )
-            .await;
-        assert_eq!(no_host_hits.load(Ordering::SeqCst), 1);
-        assert_ne!(no_host.is_error, Some(true));
-
-        let hits = Arc::new(AtomicUsize::new(0));
-        let provider = Arc::new(AcceptingProvider {
-            requests: AtomicUsize::new(0),
-        });
-        let registry =
-            attested_registry("browser_click", Some(provider.clone()), hits.clone(), false);
-        let context = standard_context();
-        for _ in 0..2 {
-            let result = registry
-                .invoke_with_context(
-                    "browser_click",
-                    serde_json::json!({
-                        "target_id": "target-1",
-                        "tab_id": "tab-1",
-                        "session": "browser"
-                    }),
-                    context.clone(),
-                )
-                .await;
-            assert_ne!(result.is_error, Some(true));
-        }
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
-        assert_eq!(provider.requests.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
     async fn standard_foreign_process_termination_denies_without_prompting() {
         let hits = Arc::new(AtomicUsize::new(0));
         let provider = Arc::new(AcceptingProvider {
@@ -5567,7 +5222,7 @@ resources:
             .protected_resource_ownership()
             .mark_driver_owned_process(
                 &context.runtime_session_key("process"),
-                crate::browser::ProcessFingerprint {
+                crate::consent::ProcessFingerprint {
                     pid: 424242,
                     start_time: Some(7),
                     executable: Some(fixture_executable()),
@@ -5595,7 +5250,7 @@ resources:
             .protected_resource_ownership()
             .mark_driver_owned_process(
                 &runtime_session,
-                crate::browser::ProcessFingerprint {
+                crate::consent::ProcessFingerprint {
                     pid: 424242,
                     start_time: Some(7),
                     executable: Some(fixture_executable()),
@@ -5625,7 +5280,7 @@ resources:
             .protected_resource_ownership()
             .mark_driver_owned_process(
                 &context.runtime_session_key("implicit-direct"),
-                crate::browser::ProcessFingerprint {
+                crate::consent::ProcessFingerprint {
                     pid: 424242,
                     start_time: Some(7),
                     executable: Some(fixture_executable()),
@@ -5674,7 +5329,7 @@ resources:
                 .protected_resource_ownership()
                 .mark_driver_owned_process(
                     &context.runtime_session_key("run"),
-                    crate::browser::ProcessFingerprint {
+                    crate::consent::ProcessFingerprint {
                         pid: 424242,
                         start_time: Some(7),
                         executable: Some(fixture_executable()),
@@ -5774,7 +5429,7 @@ resources:
                     .await
             }
         };
-        let fingerprint = crate::browser::ProcessFingerprint {
+        let fingerprint = crate::consent::ProcessFingerprint {
             pid: 424242,
             start_time: Some(7),
             executable: Some(fixture_executable()),
@@ -5827,7 +5482,7 @@ resources:
             .protected_resource_ownership()
             .mark_driver_owned_process(
                 &run,
-                crate::browser::ProcessFingerprint {
+                crate::consent::ProcessFingerprint {
                     pid: 424242,
                     start_time: Some(7),
                     executable: Some(fixture_executable()),
@@ -5930,7 +5585,7 @@ resources:
             .protected_resource_ownership()
             .mark_driver_owned_process(
                 &context.runtime_session_key("process"),
-                crate::browser::ProcessFingerprint {
+                crate::consent::ProcessFingerprint {
                     pid: 424242,
                     start_time: Some(7),
                     executable: Some(fixture_executable()),
@@ -5962,23 +5617,32 @@ resources:
         assert!(anonymous.contains('\u{0}'));
     }
 
+    #[cfg(feature = "yaml")]
+    const TERMINATE_MANIFEST: &str = r#"
+version: 2
+mode: bounded
+expires_after: 1h
+idle_timeout: 30m
+resources:
+  processes:
+    terminate: [424242]
+allow:
+  tools: [kill_app]
+"#;
+
+    #[cfg(feature = "yaml")]
     #[tokio::test]
-    async fn standard_browser_identity_is_reproved_without_repeating_attach_authorization() {
+    async fn an_attested_identity_that_drifts_before_dispatch_is_refused_after_authorization() {
         let hits = Arc::new(AtomicUsize::new(0));
         let provider = Arc::new(AcceptingProvider {
             requests: AtomicUsize::new(0),
         });
-        let registry =
-            attested_registry("browser_click", Some(provider.clone()), hits.clone(), true);
+        let registry = attested_registry("kill_app", Some(provider.clone()), hits.clone(), true);
         let result = registry
             .invoke_with_context(
-                "browser_click",
-                serde_json::json!({
-                    "target_id": "target-1",
-                    "tab_id": "tab-1",
-                    "session": "browser"
-                }),
-                standard_context(),
+                "kill_app",
+                serde_json::json!({"pid": 424242, "session": "process"}),
+                bounded_context(TERMINATE_MANIFEST),
             )
             .await;
         assert_eq!(hits.load(Ordering::SeqCst), 0);
@@ -5993,77 +5657,40 @@ resources:
         );
     }
 
+    #[cfg(feature = "yaml")]
     #[tokio::test]
-    async fn a_plain_string_scope_error_keeps_the_generic_refusal_codes() {
-        for (name, read_only, code) in [
-            ("get_browser_state", true, "authorization_host_failed"),
-            ("browser_click", false, "protected_resource_scope_invalid"),
-        ] {
-            let mut registry = super::ToolRegistry::new_with_protected_consent_provider(Some(
-                Arc::new(AcceptingProvider {
-                    requests: AtomicUsize::new(0),
-                }),
-            ));
-            registry.register(Box::new(StringScopeProbe {
-                def: super::ToolDef {
-                    name: name.to_owned(),
-                    description: "test string scope error".into(),
-                    input_schema: serde_json::json!({"type": "object"}),
-                    read_only,
-                    destructive: false,
-                    idempotent: read_only,
-                    open_world: true,
-                },
-            }));
-            let result = registry
-                .invoke_with_context(
-                    name,
-                    serde_json::json!({
-                        "target_id": "target-1",
-                        "tab_id": "tab-1",
-                        "session": "browser"
-                    }),
-                    standard_context(),
-                )
-                .await;
-            assert_eq!(
-                result
-                    .structured_content
-                    .as_ref()
-                    .and_then(|value| value.pointer("/refusal/code"))
-                    .and_then(serde_json::Value::as_str),
-                Some(code),
-                "{name}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn browser_observation_without_a_live_origin_attestation_fails_closed() {
-        let hits = Arc::new(AtomicUsize::new(0));
-        let provider = Arc::new(AcceptingProvider {
-            requests: AtomicUsize::new(0),
-        });
-        let registry =
-            observation_registry_for("get_browser_state", Some(provider.clone()), hits.clone());
+    async fn a_plain_string_scope_error_keeps_the_generic_refusal_code() {
+        let mut registry = super::ToolRegistry::new_with_protected_consent_provider(Some(
+            Arc::new(AcceptingProvider {
+                requests: AtomicUsize::new(0),
+            }),
+        ));
+        registry.register(Box::new(StringScopeProbe {
+            def: super::ToolDef {
+                name: "kill_app".to_owned(),
+                description: "test string scope error".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+                read_only: false,
+                destructive: true,
+                idempotent: false,
+                open_world: false,
+            },
+        }));
         let result = registry
             .invoke_with_context(
-                "get_browser_state",
-                serde_json::json!({
-                    "target_id": "caller-supplied-target",
-                    "tab_id": "caller-supplied-tab",
-                    "session": "browser"
-                }),
-                standard_context(),
+                "kill_app",
+                serde_json::json!({"pid": 424242, "session": "process"}),
+                bounded_context(TERMINATE_MANIFEST),
             )
             .await;
-        assert_eq!(result.is_error, Some(true));
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
-        assert_eq!(provider.requests.load(Ordering::SeqCst), 0);
-        assert!(result
-            .content
-            .iter()
-            .any(|item| format!("{item:?}").contains("live top-level origin")));
+        assert_eq!(
+            result
+                .structured_content
+                .as_ref()
+                .and_then(|value| value.pointer("/refusal/code"))
+                .and_then(serde_json::Value::as_str),
+            Some("protected_resource_scope_invalid")
+        );
     }
 
     #[tokio::test]
@@ -6073,11 +5700,11 @@ resources:
         let registry = file_registry(None, hits.clone(), last_args.clone());
         let result = registry
             .invoke_with_context(
-                "browser_set_input_files",
+                "get_window_state",
                 serde_json::json!({
                     "_protected_process_fingerprint": {"pid": 1},
                     "_session_id": "forged",
-                    "files": ["/does/not/matter"]
+                    "pid": 42
                 }),
                 unrestricted_context(),
             )
@@ -6086,7 +5713,10 @@ resources:
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let received = last_args.lock().unwrap().clone().unwrap();
         assert!(received.get("_protected_process_fingerprint").is_none());
-        assert!(received.get("_session_id").is_none());
+        assert!(received
+            .get("_session_id")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|value| !value.contains("forged")));
     }
 
     #[tokio::test]
@@ -6098,9 +5728,8 @@ resources:
             "session": "public",
             "_session_id": "trusted-owner",
             "_transport_session_id": "transport-a",
-            "_cua_browser_download_mcp_host_approved": true,
             "_protected_process_fingerprint": {"pid": 1},
-            "files": ["/does/not/matter"]
+            "pid": 42
         });
         let evidence = TrustedInvocationEvidence::extract_from_adapter_args(&mut args);
         assert!(args
@@ -6111,7 +5740,7 @@ resources:
 
         let result = registry
             .invoke_with_context_and_evidence(
-                "browser_set_input_files",
+                "get_window_state",
                 args,
                 unrestricted_context(),
                 evidence,
@@ -6128,10 +5757,6 @@ resources:
             .get("_transport_session_id")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|value| value.ends_with(":transport-a")));
-        assert_eq!(
-            received["_cua_browser_download_mcp_host_approved"],
-            serde_json::Value::Bool(true)
-        );
         assert!(received.get("_protected_process_fingerprint").is_none());
     }
 
@@ -6460,40 +6085,6 @@ resources:
         assert!(first_text(&result).starts_with("✅ Selected nearest AXRow"));
     }
 
-    #[test]
-    fn action_projection_keeps_browser_refusal_diagnostics_and_closes_structured_content() {
-        let legacy = serde_json::json!({
-            "status": "refused",
-            "refusal": {
-                "code": "browser_ref_stale",
-                "message": "take a fresh browser snapshot"
-            }
-        });
-        let mut result = crate::protocol::ToolResult::text(
-            "refused (browser_ref_stale): take a fresh browser snapshot",
-        )
-        .with_structured(legacy.clone());
-        result.action_record = crate::action_record::ActionExecutionRecord::from_legacy(
-            "browser_click",
-            &serde_json::json!({"input_route": "trusted"}),
-            &legacy,
-        );
-
-        publish_action_result(&mut result).expect("browser refusal should project");
-        let structured = result.structured_content.as_ref().unwrap();
-        assert_eq!(structured["effect"], "refused");
-        assert_eq!(structured["route"], "trusted_input");
-        assert_eq!(structured["escalation"]["target"], "page");
-        assert!(structured.get("refusal").is_none());
-        assert!(result.content.iter().any(|content| {
-            matches!(
-                content,
-                crate::protocol::Content::Text { text, .. }
-                    if text.contains("browser_ref_stale")
-            )
-        }));
-    }
-
     #[tokio::test]
     async fn element_tokens_resolve_only_in_the_runtime_that_published_them() {
         let pid = 8_675_309;
@@ -6642,19 +6233,10 @@ resources:
     fn every_native_action_result_tool_takes_the_desktop_lane() {
         use super::is_physical_desktop_action;
         for name in cua_driver_contract::ACTION_RESULT_TOOLS {
-            assert_eq!(
-                is_physical_desktop_action(name),
-                !name.starts_with("browser_"),
-                "{name}"
-            );
+            assert!(is_physical_desktop_action(name), "{name}");
         }
         assert!(is_physical_desktop_action("bring_to_front"));
-        for name in [
-            "get_window_state",
-            "screenshot",
-            "launch_app",
-            "browser_click",
-        ] {
+        for name in ["get_window_state", "screenshot", "launch_app"] {
             assert!(!is_physical_desktop_action(name), "{name}");
         }
     }
@@ -6915,15 +6497,6 @@ fn protected_refusal(code: &str, message: &str) -> ToolResult {
     }))
 }
 
-fn is_existing_profile_prepare(tool_name: &str, args: &Value) -> bool {
-    tool_name == "browser_prepare"
-        && args
-            .get("strategy")
-            .and_then(|strategy| strategy.get("kind"))
-            .and_then(Value::as_str)
-            == Some("existing_profile")
-}
-
 impl Default for ToolRegistry {
     fn default() -> Self {
         Self::new()
@@ -6937,22 +6510,6 @@ mod capability_tests {
     //! These belong in cua-driver-core because they cover the shape
     //! of the registry response — no platform code involved.
     use super::*;
-
-    #[test]
-    fn existing_profile_prepare_is_a_private_consent_turn() {
-        assert!(is_existing_profile_prepare(
-            "browser_prepare",
-            &serde_json::json!({"strategy": {"kind": "existing_profile"}}),
-        ));
-        assert!(!is_existing_profile_prepare(
-            "browser_prepare",
-            &serde_json::json!({"profile": {"mode": "isolated_new"}}),
-        ));
-        assert!(!is_existing_profile_prepare(
-            "get_browser_state",
-            &serde_json::json!({"strategy": {"kind": "existing_profile"}}),
-        ));
-    }
 
     /// Tools whose `default_capabilities_for` mapping must NOT be
     /// empty. Mirrors the documented vocabulary above. Lives here
@@ -7008,22 +6565,8 @@ mod capability_tests {
         "set_agent_cursor_motion",
         "set_agent_cursor_theme",
         "get_agent_cursor_state",
-        "install_extension",
         // misc
-        "page",
         "probe",
-        // browser-tool v1
-        "get_browser_state",
-        "browser_prepare",
-        "browser_navigate",
-        "browser_motion_policy",
-        "browser_click",
-        "browser_type",
-        "browser_select",
-        "browser_dialog",
-        "browser_set_input_files",
-        "browser_download",
-        "browser_pointer",
         "history_status",
         "history_query",
     ];
@@ -7093,21 +6636,6 @@ mod capability_tests {
         "agent_cursor.set_motion",
         "agent_cursor.set_theme",
         "agent_cursor.state",
-        "extension.install",
-        // page
-        "page.action",
-        // browser-tool v1
-        "browser.state",
-        "browser.prepare",
-        "browser.navigate",
-        "browser.motion.policy",
-        "browser.input.click",
-        "browser.input.type",
-        "browser.input.select",
-        "browser.input.files",
-        "browser.dialog",
-        "browser.download",
-        "browser.input.pointer",
         // driver self
         "driver.probe",
         // encrypted local history
@@ -7377,7 +6905,7 @@ mod capability_tests {
 
     #[test]
     fn to_list_entry_includes_versioned_risk_metadata() {
-        let entry = dummy_def("browser_prepare").to_list_entry();
+        let entry = dummy_def("zoom").to_list_entry();
         assert_eq!(entry["risk"]["class"], "r2");
         assert_eq!(entry["risk"]["enforcement"], "active");
         assert_eq!(entry["risk"]["operation_sensitive"], true);
@@ -7443,7 +6971,7 @@ mod capability_tests {
     fn action_tools_advertise_the_same_closed_output_schema() {
         let expected =
             <cua_driver_contract::ActionResult as cua_driver_contract::ToolOutput>::output_schema();
-        for name in ["click", "browser_click", "browser_pointer", "browser_type"] {
+        for name in ["click", "type_text"] {
             let entry = action_tool_entry(name);
             // The success variant is unchanged and still closed; it now sits
             // beside the refusal envelope instead of standing alone.
@@ -7606,9 +7134,7 @@ mod capability_tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|adapter| {
-                adapter["id"] == "browser_prepare.existing_profile" && adapter["state"] == "active"
-            }));
+            .any(|adapter| adapter["id"] == "process_control" && adapter["state"] == "active"));
     }
 }
 

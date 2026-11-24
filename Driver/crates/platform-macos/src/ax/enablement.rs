@@ -78,10 +78,17 @@ enum Attempt {
 /// Chromium or Electron: a Chromium-family name or bundle id, or an app bundle
 /// that carries `Electron Framework.framework`.
 fn is_chromium_family(pid: i32) -> bool {
-    crate::browser::platform::is_chromium(
-        &crate::apps::get_app_name_for_pid(pid).unwrap_or_default(),
-        &crate::apps::bundle_id_for_pid(pid).unwrap_or_default(),
-    ) || crate::apps::bundles_electron(pid)
+    let name = crate::apps::get_app_name_for_pid(pid).unwrap_or_default();
+    let bundle_id = crate::apps::bundle_id_for_pid(pid).unwrap_or_default();
+    let products = [
+        "chrome", "chromium", "electron", "brave", "edge", "vivaldi", "opera", "arc", "thorium",
+        "iridium", "yandex",
+    ];
+    format!("{name} {bundle_id}")
+        .to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|token| products.contains(&token))
+        || crate::apps::bundles_electron(pid)
 }
 
 /// Kernel start time of a process: `(pbi_start_tvsec, pbi_start_tvusec)`.

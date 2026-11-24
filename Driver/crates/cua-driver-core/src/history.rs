@@ -2039,7 +2039,6 @@ fn valid_payload_for_event(event_type: &str, payload: &HistoryPayload) -> bool {
                     matches!(
                         value.as_str(),
                         "accessibility_readback"
-                            | "browser_readback"
                             | "value_readback"
                             | "window_change"
                     )
@@ -2193,7 +2192,6 @@ fn delivery_name(value: ActualDelivery) -> &'static str {
 fn evidence_name(value: ProjectedEvidenceKind) -> &'static str {
     match value {
         ProjectedEvidenceKind::AccessibilityReadback => "accessibility_readback",
-        ProjectedEvidenceKind::BrowserReadback => "browser_readback",
         ProjectedEvidenceKind::ValueReadback => "value_readback",
         ProjectedEvidenceKind::WindowChange => "window_change",
     }

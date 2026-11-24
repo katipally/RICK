@@ -32,10 +32,10 @@ impl Tool for Scripted {
                 "hint": "the producer's own words",
                 "next_call": {"tool": "list_windows", "arguments": {"pid": 1}},
             })),
-            Some("browser_refusal") => ToolResult::text("refused (browser_ref_stale): gone")
+            Some("soft_refusal") => ToolResult::text("refused (stale_element_token): gone")
                 .with_structured(json!({
                     "status": "refused",
-                    "refusal": {"code": "browser_ref_stale", "message": "gone"},
+                    "refusal": {"code": "stale_element_token", "message": "gone"},
                 })),
             Some("missing") => ToolResult::error("Missing required parameter: from_x"),
             Some("unverifiable") => ToolResult::text("Posted click").with_structured(json!({
@@ -69,7 +69,7 @@ fn registry() -> Arc<ToolRegistry> {
         "drag",
         "type_text",
         "get_window_state",
-        "get_browser_state",
+        "zoom",
     ] {
         registry.register(Box::new(Scripted(ToolDef {
             name: name.to_owned(),
@@ -141,16 +141,20 @@ async fn a_producers_own_hint_and_next_call_survive_dispatch() {
 }
 
 #[tokio::test]
-async fn a_browser_style_refusal_that_is_not_an_error_is_annotated_too() {
-    // `get_browser_state` refuses without `isError`; agents branch on `status`.
-    let result = call("get_browser_state", json!({"script": "browser_refusal"})).await;
+async fn a_refusal_that_is_not_an_error_is_annotated_too() {
+    // Some producers refuse without `isError`; agents branch on `status`.
+    let result = call(
+        "zoom",
+        json!({"script": "soft_refusal", "pid": 42, "window_id": 7}),
+    )
+    .await;
     assert_ne!(result.is_error, Some(true));
     let structured = result.structured_content.expect("structured");
-    assert_eq!(structured["refusal"]["code"], "browser_ref_stale");
+    assert_eq!(structured["refusal"]["code"], "stale_element_token");
     assert!(structured["hint"]
         .as_str()
         .unwrap()
-        .contains("get_browser_state"));
+        .contains("fresh tokens"));
 }
 
 #[tokio::test]
@@ -158,17 +162,17 @@ async fn a_refused_action_result_keeps_its_closed_shape_and_gains_a_hint() {
     // An action tool's refusal is published as `effect: refused` with `error.code`.
     let result = call(
         "type_text",
-        json!({"script": "browser_refusal", "pid": 42, "window_id": 7}),
+        json!({"script": "soft_refusal", "pid": 42, "window_id": 7}),
     )
     .await;
     let structured = result.structured_content.expect("structured");
     assert_eq!(structured["effect"], "refused");
-    assert_eq!(structured["error"]["code"], "browser_ref_stale");
+    assert_eq!(structured["error"]["code"], "stale_element_token");
     assert!(structured["hint"]
         .as_str()
         .unwrap()
-        .contains("get_browser_state"));
-    assert_eq!(structured["next_call"]["tool"], "get_browser_state");
+        .contains("fresh tokens"));
+    assert_eq!(structured["next_call"]["tool"], "get_window_state");
     let schema = cua_driver_contract::advertised_tool_output_schema("type_text").expect("schema");
     let validator = jsonschema::validator_for(&schema).expect("schema compiles");
     assert!(

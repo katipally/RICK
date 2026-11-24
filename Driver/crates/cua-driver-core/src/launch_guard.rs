@@ -4,8 +4,8 @@
 //! Admission checks shared by every platform's `launch_app`.
 
 /// Refusal text for a `launch_app` call that tries to enable Chromium
-/// DevTools. `browser_prepare` owns that transition.
-pub const REMOTE_DEBUGGING_LAUNCH_REFUSAL: &str = "Chromium remote-debugging flags moved to browser_prepare so DevTools is never enabled on an unproven user profile";
+/// DevTools.
+pub const REMOTE_DEBUGGING_LAUNCH_REFUSAL: &str = "launch_app does not accept Chromium remote-debugging flags so DevTools is never enabled on an unproven user profile";
 
 /// Whether a launch argument, executable path, or command line carries a
 /// Chromium remote-debugging switch in any spelling or case.

@@ -295,7 +295,7 @@ impl Tool for TypeTextTool {
             .map(|(g, idx)| (g.as_ptr(), Some(*idx)));
 
         let electron_background_ax_unsafe = element_ptr.is_some()
-            && crate::browser::electron_js::ElectronJs::is_electron(pid)
+            && crate::electron_js::ElectronJs::is_electron(pid)
             && electron_background_ax_ancestry_is_unsafe(classify_target_web_area(
                 pid,
                 element_ptr,
@@ -488,7 +488,7 @@ impl Tool for TypeTextTool {
                 let verified = verification.verified;
                 let untrusted_web_readback = verification.untrusted_web_readback;
                 let electron_web_content = untrusted_web_readback
-                    && crate::browser::electron_js::ElectronJs::is_electron(pid);
+                    && crate::electron_js::ElectronJs::is_electron(pid);
 
                 // `verified:false` means the driver could not confirm the text
                 // landed (Electron AX echo, unreadable AXValue on Catalyst, or a
@@ -1196,7 +1196,7 @@ pub(super) fn window_focus_is_browser_chrome_field(pid: i32, window_id: u32) -> 
 /// typing rung must activate fully (see the browser branch of the rung).
 pub(super) fn is_browser_pid(pid: i32) -> bool {
     let bundle_id = apps::bundle_id_for_pid(pid).unwrap_or_default();
-    crate::browser::browser_js::BrowserJs::supports(&bundle_id) || is_chromium_identity(&bundle_id)
+    bundle_id == "com.apple.Safari" || is_chromium_identity(&bundle_id)
 }
 
 pub(crate) fn is_chromium_identity(bundle_id: &str) -> bool {

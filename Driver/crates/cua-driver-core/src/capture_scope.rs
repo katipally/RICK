@@ -150,11 +150,7 @@ fn tool_scope(tool_name: &str, args: &Value) -> ToolScope {
             | "get_accessibility_tree"
             | "get_app_state"
             | "zoom"
-            | "page"
-    ) || tool_name == "get_browser_state"
-        || (tool_name.starts_with("browser_")
-            && !matches!(tool_name, "browser_prepare" | "browser_download"))
-    {
+    ) {
         return ToolScope::Window;
     }
     if matches!(tool_name, "mouse_button_down" | "mouse_button_up") {

@@ -23,8 +23,6 @@ pub mod ax;
 #[cfg(target_os = "macos")]
 mod background_mutation;
 #[cfg(target_os = "macos")]
-pub mod browser;
-#[cfg(target_os = "macos")]
 pub mod capture;
 #[cfg(target_os = "macos")]
 pub mod capture_consent;
@@ -34,6 +32,8 @@ pub mod cursor;
 pub mod display_awake;
 #[cfg(target_os = "macos")]
 pub mod document_edit;
+#[cfg(target_os = "macos")]
+pub mod electron_js;
 #[cfg(target_os = "macos")]
 pub mod fast_path_guard;
 #[cfg(target_os = "macos")]

@@ -15,11 +15,13 @@
 
 use async_trait::async_trait;
 use cua_driver_core::{
-    browser::platform::BrowserPlatform,
+    consent::ProcessFingerprint,
     protocol::ToolResult,
     tool::{Tool, ToolDef},
 };
 use serde_json::Value;
+use std::hash::{Hash, Hasher};
+use std::process::Stdio;
 
 pub struct KillAppTool;
 
@@ -48,6 +50,36 @@ fn def() -> &'static ToolDef {
     })
 }
 
+/// The process's `ps` start time (hashed) and executable path. A reused pid
+/// reports a different start time, so the fingerprint no longer matches.
+async fn process_fingerprint(pid: i64) -> Result<ProcessFingerprint, String> {
+    let output = tokio::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart=", "-o", "comm="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .map_err(|error| format!("could not inspect process {pid}: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || text.is_empty() {
+        return Err(format!("process {pid} is no longer available"));
+    }
+    // `lstart` is a fixed 24-character timestamp; the executable follows it.
+    let split = text
+        .char_indices()
+        .nth(24)
+        .map_or(text.len(), |(index, _)| index);
+    let (started, executable) = text.split_at(split);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    started.trim().hash(&mut hasher);
+    let executable = executable.trim();
+    Ok(ProcessFingerprint {
+        pid,
+        start_time: Some(hasher.finish()),
+        executable: (!executable.is_empty()).then(|| executable.to_owned()),
+    })
+}
+
 #[async_trait]
 impl Tool for KillAppTool {
     fn def(&self) -> &ToolDef {
@@ -67,10 +99,7 @@ impl Tool for KillAppTool {
             .and_then(Value::as_i64)
             .filter(|pid| *pid > 0)
             .ok_or_else(|| "kill_app requires a positive integer pid".to_owned())?;
-        let fingerprint = crate::browser::MacOsBrowserPlatform::default()
-            .process_fingerprint(pid)
-            .await
-            .map_err(|error| error.message)?;
+        let fingerprint = process_fingerprint(pid).await?;
         Ok(Some(serde_json::json!({
             "kind": "process_instance",
             "fingerprint": fingerprint,

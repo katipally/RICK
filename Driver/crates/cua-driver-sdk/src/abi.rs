@@ -740,9 +740,8 @@ pub unsafe extern "C" fn cua_driver_invoke_v1(
 
 #[no_mangle]
 /// [`cua_driver_invoke_v1`] with the result the MCP `tools/call` method
-/// returns: reserved `_` arguments are stripped, a `browser_download` carries
-/// the host's approval (the host must have gated it before this call), and the
-/// result is held to the tool's advertised `outputSchema`.
+/// returns: reserved `_` arguments are stripped and the result is held to the
+/// tool's advertised `outputSchema`.
 pub unsafe extern "C" fn cua_driver_invoke_mcp_v1(
     handle: *mut CuaDriverHandle,
     name: *const u8,
@@ -826,10 +825,6 @@ unsafe fn invoke_tool(
         }
         if mcp {
             cua_driver_core::tool_args::sanitize_reserved_args(&mut arguments);
-            if name == "browser_download" {
-                arguments[cua_driver_core::browser::download::MCP_HOST_DOWNLOAD_APPROVAL_ARG] =
-                    Value::Bool(true);
-            }
         }
         let runtime = driver.runtime.clone();
         let executor = abi_executor()?.handle().clone();

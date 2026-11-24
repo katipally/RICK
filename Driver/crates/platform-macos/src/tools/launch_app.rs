@@ -23,8 +23,7 @@ fn def() -> &'static ToolDef {
              `launch_path`). If both are given, bundle_id wins.\n\n\
              Optional `urls` are handed to the app as open targets — for Finder, pass a folder \
              path to open a backgrounded Finder window there.\n\n\
-             Browser DevTools setup belongs to `browser_prepare`, which can prove that a \
-             separate isolated profile is driver-owned before enabling CDP.\n\n\
+             Web page content is handled by Rick's `browse` tool.\n\n\
              Optional `webkit_inspector_port`: opens a WebKit inspector server on the specified \
              port (sets WEBKIT_INSPECTOR_SERVER=127.0.0.1:N + TAURI_WEBVIEW_AUTOMATION=1). \
              Use this for Tauri/WebKit-based apps.\n\n\
@@ -107,7 +106,7 @@ impl Tool for LaunchAppTool {
             .collect();
         if args.get("cdp_debugging_port").is_some() {
             return ToolResult::error(
-                "cdp_debugging_port moved to browser_prepare so DevTools is never enabled on an unproven user profile",
+                "cdp_debugging_port is not supported; Rick's `browse` tool handles web page content",
             );
         }
         let webkit_inspector_port = args.opt_u64("webkit_inspector_port").map(|v| v as u16);

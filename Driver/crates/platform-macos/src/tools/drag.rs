@@ -72,9 +72,8 @@ fn def() -> &'static ToolDef {
              by drag and drop, moving a file) holds the drop point until the session ends \
              there. If the session is still open after that, the drop did not land and the \
              result is background_drag_unsupported: use an accessibility route (invoke_menu, \
-             hotkey, set_value) instead of the drag. For a page in a browser \
-             tab already bound with get_browser_state, browser_pointer action:\"drag\" \
-             drives the same gesture through CDP with page refs. The result is not \
+             hotkey, set_value) instead of the drag. Web page content is handled by \
+             Rick's `browse` tool. The result is not \
              driver-verified: confirm with a screenshot or the accessibility tree, and only \
              if nothing changed retry with delivery_mode:\"foreground\", which fronts \
              the window, keeps it in front until the task ends, and moves the physical pointer."
@@ -342,7 +341,7 @@ impl Tool for DragTool {
             // its pointer capture and loses the drop. Send the gesture from
             // the app's main process instead, where the held button is part
             // of the event; refuse when that route is unavailable.
-            if crate::browser::ElectronJs::is_electron(pid) {
+            if crate::electron_js::ElectronJs::is_electron(pid) {
                 return self
                     .electron_background_drag(
                         &cursor_key,
@@ -748,7 +747,7 @@ impl DragTool {
             cursor_key.clone(),
             cursor_overlay::OverlayCommand::SetPressed(true),
         );
-        let reply = crate::browser::ElectronJs::execute_main(&electron_drag_js(&spec), pid).await;
+        let reply = crate::electron_js::ElectronJs::execute_main(&electron_drag_js(&spec), pid).await;
         let outcome = match &reply {
             Ok(text) => parse_electron_drag_reply(text),
             Err(_) => None,
@@ -784,8 +783,7 @@ impl DragTool {
                     from_local.0, from_local.1, to_local.0, to_local.1,
                 ))
                 .with_structured(serde_json::json!({
-                    // Chromium trusted input (CDP Input or sendInputEvent), the
-                    // same public route as browser_pointer.
+                    // Chromium trusted input (CDP Input or sendInputEvent).
                     "path": "trusted",
                     "electron_route": route,
                     "drag_intercepted": drag_intercepted,
@@ -978,7 +976,7 @@ mod tests {
         assert!(def
             .description
             .contains("runs in the background by default"));
-        assert!(def.description.contains("browser_pointer"));
+        assert!(def.description.contains("`browse` tool"));
         assert!(!def.description.contains("no background drag"));
         let mode = def.input_schema["properties"]["delivery_mode"]["description"]
             .as_str()

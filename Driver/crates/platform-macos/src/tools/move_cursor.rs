@@ -34,8 +34,8 @@ fn def() -> &'static ToolDef {
             pointer alone where one exists (AXShowAlternateUI on the element under the point, \
             or an Electron page) and says so. Without a target, moves only the agent cursor \
             overlay, in screen points. Other macOS hover and tooltips follow the real pointer, \
-            so most background apps see no hover; for a web page in Chrome, Edge or Brave use \
-            browser_pointer hover instead. With scope=desktop, moves the user's real OS pointer \
+            so most background apps see no hover; web page content is handled by Rick's `browse` \
+            tool. With scope=desktop, moves the user's real OS pointer \
             in native get_desktop_state screenshot coordinates; over a window of an app that is \
             not in front it refuses unless delivery_mode is \"foreground\".".into(),
         input_schema: serde_json::json!({
@@ -215,7 +215,7 @@ impl MoveCursorTool {
             };
             let revealed = reveal.revealed_new_controls();
             if !revealed && chromium {
-                return browser_hover_result(&cursor_id, pid, wid, x, y, screen_x, screen_y);
+                return browser_hover_result(&cursor_id, wid, x, y, screen_x, screen_y);
             }
             let outcome = if revealed {
                 format!(
@@ -247,12 +247,12 @@ impl MoveCursorTool {
                 "effect": if revealed { "confirmed" } else { "unverifiable" }
             }));
         }
-        if tokio::task::spawn_blocking(move || crate::browser::ElectronJs::is_electron(pid))
+        if tokio::task::spawn_blocking(move || crate::electron_js::ElectronJs::is_electron(pid))
             .await
             .unwrap_or(false)
         {
             let js = crate::input::hover::electron_hover_js(wid, local_x, local_y);
-            if let Ok(reply) = crate::browser::ElectronJs::execute_main(&js, pid).await {
+            if let Ok(reply) = crate::electron_js::ElectronJs::execute_main(&js, pid).await {
                 if crate::input::hover::electron_hover_delivered(&reply) {
                     return ToolResult::text(format!(
                         "Agent cursor '{cursor_id}' moved over window {wid} at ({x:.0}, {y:.0}). \
@@ -272,7 +272,7 @@ impl MoveCursorTool {
             }
         }
         if chromium {
-            return browser_hover_result(&cursor_id, pid, wid, x, y, screen_x, screen_y);
+            return browser_hover_result(&cursor_id, wid, x, y, screen_x, screen_y);
         }
         ToolResult::text(format!(
             "Agent cursor '{cursor_id}' moved over window {wid} at ({x:.0}, {y:.0}); the real \
@@ -289,12 +289,11 @@ impl MoveCursorTool {
 }
 
 /// A window-target move over a background Chromium browser: the page saw no
-/// hover, and the browser tools are the route that delivers one without the
-/// user's pointer. Bench v2 PR-03 agents read the generic note's desktop
-/// option as the way forward and moved the user's pointer.
+/// hover, and Rick's `browse` tool is the route for page content. Agents read
+/// the generic note's desktop option as the way forward and moved the user's
+/// pointer.
 fn browser_hover_result(
     cursor_id: &str,
-    pid: i32,
     wid: u32,
     x: f64,
     y: f64,
@@ -310,27 +309,20 @@ fn browser_hover_result(
         "window_id": wid,
         "screen_point": [screen_x, screen_y],
         "hover_delivered": false,
-        "effect": "unverifiable",
-        "next_call": {
-            "tool": "get_browser_state",
-            "arguments": { "pid": pid, "window_id": wid },
-        },
+        "effect": "unverifiable"
     }))
 }
 
-/// The browser route for hover on a background web page.
-const BROWSER_HOVER_NOTE: &str = "This is a web browser page: hover it with the browser tools, \
-     which reach the page without the user's pointer. Call get_browser_state with this pid and \
-     window_id, then browser_pointer with action \"hover\" and the element's ref (or viewport \
-     x,y) from that snapshot. If get_browser_state refuses, make the browser_prepare call in its \
-     detail.next_call. A desktop-scope move_cursor would move the user's pointer and refuses \
-     over a background app.";
+/// The route for hover on a background web page.
+const BROWSER_HOVER_NOTE: &str = "This is a web browser page: Rick's `browse` tool handles web \
+     page content without the user's pointer. A desktop-scope move_cursor would move the \
+     user's pointer and refuses over a background app.";
 
 /// What a window-target move does not do for a background app.
 const BACKGROUND_HOVER_NOTE: &str = " The app is in the background, so it sees no hover: \
      macOS apps track hover and show tooltips from the real pointer, and nothing under this \
      point offers a background route (no AXShowAlternateUI, not an Electron page). For a web \
-     page in Chrome use browser_pointer hover. A control that only appears on hover, or a \
+     page, Rick's `browse` tool handles its content. A control that only appears on hover, or a \
      tooltip, cannot be revealed without the user's pointer (scope:\"desktop\") or the app in \
      front (bring_to_front); use either only if the user allows it. Look first for the same \
      command elsewhere: a menu item, a context menu, a keyboard shortcut, or help text in \
@@ -374,18 +366,14 @@ mod tests {
 
     #[test]
     fn the_browser_hover_note_routes_to_the_browser_tools_not_the_desktop() {
-        let result = super::browser_hover_result("default", 8601, 659, 344.0, 450.0, 384.0, 490.0);
+        let result = super::browser_hover_result("default", 659, 344.0, 450.0, 384.0, 490.0);
         let value = serde_json::to_value(&result).unwrap();
         let text = value["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("the page saw no hover"));
-        assert!(text.contains("get_browser_state"));
-        assert!(text.contains("browser_pointer with action \"hover\""));
-        assert!(text.contains("detail.next_call"));
+        assert!(text.contains("`browse` tool"));
         assert!(!text.contains("scope:\"desktop\""));
         let structured = result.structured_content.unwrap();
         assert_eq!(structured["hover_delivered"], false);
-        assert_eq!(structured["next_call"]["tool"], "get_browser_state");
-        assert_eq!(structured["next_call"]["arguments"]["pid"], 8601);
     }
 
     #[test]
@@ -394,7 +382,7 @@ mod tests {
         assert!(def
             .description
             .contains("refuses unless delivery_mode is \"foreground\""));
-        assert!(def.description.contains("browser_pointer hover"));
+        assert!(def.description.contains("`browse` tool"));
         let mode = &def.input_schema["properties"]["delivery_mode"];
         assert_eq!(
             mode["enum"],

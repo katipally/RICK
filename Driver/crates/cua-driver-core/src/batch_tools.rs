@@ -125,7 +125,6 @@ const OBSERVATION_TOOLS: &[&str] = &[
     OBSERVE_TOOL,
     "get_desktop_state",
     "get_accessibility_tree",
-    "get_browser_state",
     "list_windows",
     "verify_state",
     "zoom",

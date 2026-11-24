@@ -1035,7 +1035,7 @@ allow if {
                     "x": 10,
                     "_session_id": "public-session",
                     "_transport_session_id": "transport-session",
-                    "_cua_browser_prepare_mcp_host_approved": true,
+                    "_cua_reserved_flag": true,
                 })
             ),
             PolicyDecision::Allow

@@ -252,21 +252,6 @@ pub fn walk_tree_bounded(
     )
 }
 
-pub(crate) fn walk_native_chrome_bounded(
-    pid: i32,
-    window_id: u32,
-    max_elements: usize,
-) -> TreeWalkResult {
-    walk_tree_with_web_content(
-        pid,
-        Some(window_id),
-        None,
-        DEFAULT_MAX_DEPTH,
-        WalkBudget::nodes_only(max_elements),
-        false,
-    )
-}
-
 /// [`walk_tree_bounded`] under a caller's [`WalkBudget`]: the walk also stops
 /// when the budget's `timeout_ms` runs out, returning the partial tree. Each
 /// AX call is bounded by the per-element messaging timeout, so the walk

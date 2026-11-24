@@ -463,29 +463,16 @@ pub fn classify_cursor_semantics(name: &str, args: &Value) -> Option<CursorSeman
         | "get_screen_size"
         | "get_cursor_position"
         | "screenshot"
-        | "zoom"
-        | "browser_get_state"
-        | "browser_snapshot"
-        | "browser_screenshot"
-        | "browser_tabs"
-        | "browser_get_tabs" => CursorAction::Observe,
+        | "zoom" => CursorAction::Observe,
 
-        "click"
-        | "double_click"
-        | "right_click"
-        | "browser_click"
-        | "browser_double_click"
-        | "browser_right_click" => CursorAction::Click,
+        "click" | "double_click" | "right_click" => CursorAction::Click,
 
-        "drag" | "browser_drag" => CursorAction::Drag,
-        "scroll" | "browser_scroll" => CursorAction::Scroll,
-        "type_text" | "set_value" | "browser_type" | "browser_fill" => CursorAction::Text,
-        "press_key" | "hotkey" | "browser_press_key" | "browser_hotkey" => CursorAction::Key,
+        "drag" => CursorAction::Drag,
+        "scroll" => CursorAction::Scroll,
+        "type_text" | "set_value" => CursorAction::Text,
+        "press_key" | "hotkey" => CursorAction::Key,
 
-        "move_cursor" | "browser_navigate" | "browser_go_back" | "browser_go_forward"
-        | "browser_reload" | "browser_new_tab" | "browser_close_tab" | "browser_select_tab" => {
-            CursorAction::Navigate
-        }
+        "move_cursor" => CursorAction::Navigate,
 
         "launch_app" | "activate_app" | "bring_to_front" | "set_window_frame" | "invoke_menu"
         | "list_apps" | "list_windows" | "kill_app" => CursorAction::App,
@@ -493,8 +480,7 @@ pub fn classify_cursor_semantics(name: &str, args: &Value) -> Option<CursorSeman
         "upload_file" | "download_file" | "copy_file" | "move_file" => CursorAction::Transfer,
 
         "start_session" | "end_session" | "check_permissions" | "get_config" | "set_config"
-        | "health_report" | "browser_prepare" | "browser_close" | "browser_release"
-        | "browser_activate" | "install_extension" => CursorAction::System,
+        | "health_report" => CursorAction::System,
 
         "set_agent_cursor_enabled"
         | "set_agent_cursor_motion"
@@ -503,9 +489,7 @@ pub fn classify_cursor_semantics(name: &str, args: &Value) -> Option<CursorSeman
         _ => return None,
     };
 
-    let target = if name.starts_with("browser_") {
-        Some(CursorTarget::Browser)
-    } else if matches!(name, "set_window_frame" | "invoke_menu") {
+    let target = if matches!(name, "set_window_frame" | "invoke_menu") {
         Some(CursorTarget::Desktop)
     } else if args
         .get("element_token")
@@ -574,11 +558,11 @@ mod tests {
             })
         );
         assert_eq!(
-            classify_cursor_semantics("browser_click", &json!({"x":12,"y":14})),
+            classify_cursor_semantics("click", &json!({"x":12,"y":14})),
             Some(CursorSemantics {
                 action: CursorAction::Click,
                 delivery: None,
-                target: Some(CursorTarget::Browser),
+                target: Some(CursorTarget::Pixel),
             })
         );
         assert_eq!(
