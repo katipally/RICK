@@ -4,12 +4,28 @@ import RHome
 import os
 import RChat
 
+/// What a page's dialog asks of Rick the moment it opens.
+enum DialogOpening: Equatable {
+    /// Answered at once with this choice.
+    case answer(Bool)
+    /// Held open for the `dialog` action; the number tells a later timeout which dialog it was for.
+    case held(Int)
+}
+
 /// Load, crash and dialog state the browser reports, updated in event order.
 final class PageEvents: Sendable {
+    struct Held: Sendable, Equatable {
+        var kind: String
+        var message: String
+        var serial: Int
+    }
     private struct State {
         var loading: [String: Set<String>] = [:]
         var crashed = Set<String>()
         var dialogs: [String: [String]] = [:]
+        var held: [String: Held] = [:]
+        var drags: [String: JSONValue] = [:]
+        var serial = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -20,21 +36,46 @@ final class PageEvents: Sendable {
     func isCrashed(_ session: String) -> Bool { state.withLock { $0.crashed.contains(session) } }
     func clearCrash(_ session: String) { state.withLock { _ = $0.crashed.remove(session) } }
     func takeDialogs(_ session: String) -> [String] { state.withLock { $0.dialogs.removeValue(forKey: session) ?? [] } }
+    func held(_ session: String) -> Held? { state.withLock { $0.held[session] } }
+    func release(_ session: String) { state.withLock { $0.held[session] = nil } }
+    /// The data of the native drag the page started, once.
+    func takeDrag(_ session: String) -> JSONValue? { state.withLock { $0.drags.removeValue(forKey: session) } }
 
-    /// Returns how to answer a dialog this event opened: alerts and leave-page prompts are accepted, questions are declined.
-    func handle(_ event: CDPEvent) -> Bool? {
-        state.withLock { state -> Bool? in
+    /// Releases a dialog nobody answered in time, and notes it for the next page state. False when it was already answered, or is a newer dialog.
+    func expire(_ session: String, serial: Int) -> Bool {
+        state.withLock { state in
+            guard let held = state.held[session], held.serial == serial else { return false }
+            state.held[session] = nil
+            note(held, in: &state, session)
+            return true
+        }
+    }
+
+    private func note(_ dialog: Held, in state: inout State, _ session: String) {
+        state.dialogs[session, default: []].append("\(dialog.kind) \"\(Page.clip(dialog.message, 100))\"")
+        state.dialogs[session] = Array(state.dialogs[session]!.suffix(Self.dialogLimit))
+    }
+
+    /// How to answer a dialog this event opened: an alert or leave-page prompt has nothing to decide and is accepted at once; a confirm or prompt is a question, so it is held for the model to answer.
+    func handle(_ event: CDPEvent) -> DialogOpening? {
+        state.withLock { state -> DialogOpening? in
             switch event.method {
             case "Page.frameStartedLoading": if let frame = event.params["frameId"]?.string { state.loading[event.session ?? "", default: []].insert(frame) }
             case "Page.frameStoppedLoading": if let frame = event.params["frameId"]?.string { state.loading[event.session ?? ""]?.remove(frame) }
             case "Inspector.targetCrashed": if let session = event.session { state.crashed.insert(session); state.loading[session] = nil }
+            case "Input.dragIntercepted": if let session = event.session, let data = event.params["data"] { state.drags[session] = data }
+            case "Page.javascriptDialogClosed": if let session = event.session { state.held[session] = nil }
             case "Page.javascriptDialogOpening":
                 let kind = event.params["type"]?.string ?? "alert"
-                if let session = event.session {
-                    state.dialogs[session, default: []].append("\(kind) \"\(Page.clip(event.params["message"]?.string ?? "", 100))\"")
-                    state.dialogs[session] = Array(state.dialogs[session]!.suffix(Self.dialogLimit))
+                let dialog = Held(kind: kind, message: event.params["message"]?.string ?? "", serial: state.serial + 1)
+                if kind == "alert" || kind == "beforeunload" {
+                    if let session = event.session { note(dialog, in: &state, session) }
+                    return .answer(true)
                 }
-                return kind == "alert" || kind == "beforeunload"
+                guard let session = event.session else { return .answer(false) }
+                state.serial += 1
+                state.held[session] = dialog
+                return .held(dialog.serial)
             default: break
             }
             return nil
@@ -99,6 +140,10 @@ public actor ChromiumBrowser: BrowserDriving {
     }
 
     static let loadLimit = Duration.seconds(15)
+    /// How long a confirm or prompt waits for the model before it is declined, so a turn that ends without answering never leaves the page frozen.
+    static let heldDialogLimit = Duration.seconds(60)
+    /// Mouse moves between the press and the release of a drag, so a page that watches the pointer sees it travel.
+    static let dragSteps = 10
     private let root: URL
     private let support: URL
     private let applications: [URL]
@@ -299,8 +344,16 @@ public actor ChromiumBrowser: BrowserDriving {
                 if let connection { Task { await navigation.adopt(event, on: connection) } }
                 return
             }
-            guard let accept = events.handle(event) else { return }
-            Task { _ = try? await connection?.send("Page.handleJavaScriptDialog", ["accept": accept], session: event.session) }
+            switch events.handle(event) {
+            case .answer(let accept)?: Task { _ = try? await connection?.send("Page.handleJavaScriptDialog", ["accept": accept], session: event.session) }
+            case .held(let serial)?:
+                guard let session = event.session else { return }
+                Task {
+                    try? await Task.sleep(for: Self.heldDialogLimit)
+                    if events.expire(session, serial: serial) { _ = try? await connection?.send("Page.handleJavaScriptDialog", ["accept": false], session: session) }
+                }
+            case nil: break
+            }
         }
         do { _ = try await connection.send("Browser.getVersion", timeout: .seconds(20)) }
         catch {
@@ -380,20 +433,37 @@ public actor ChromiumBrowser: BrowserDriving {
             let session = try await session(connection, tab)
             navigation.use(NavigationGuard.judge)
             if events.isCrashed(session), method != "Page.navigate" { throw ChatError.invalidRequest("The page crashed. Use open to load it again.") }
-            return try await connection.send(method, params, session: session, timeout: timeout)
+            if events.held(session) != nil { throw Self.dialogOpen }
+            // A page waiting on a dialog answers nothing, and the command that opened it is never answered, so its reply is given up on once a dialog is held.
+            let reply = try await withThrowingTaskGroup(of: JSONValue?.self) { [events] group in
+                group.addTask { try await connection.send(method, params, session: session, timeout: timeout) }
+                group.addTask {
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .milliseconds(25))
+                        if events.held(session) != nil { return nil }
+                    }
+                    return nil
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? nil
+            }
+            return reply ?? .null
         } catch let error as CDPError where ["No target", "Session with given id", "Target closed", "Inspected target"].contains(where: error.message.contains) {
             sessions[tab] = nil
             throw ChatError.invalidRequest("That tab was closed. Use tabs to see what is open.")
         }
     }
 
-    private func evaluate(_ connection: CDPConnection, _ call: String, tab: String) async throws -> JSONValue {
+    private static let dialogOpen = ChatError.invalidRequest("The page is waiting on a dialog. Use dialog to answer it.")
+
+    /// The page's answer, or with `byValue` false a handle to the object it returned, for a command that takes a node.
+    private func evaluate(_ connection: CDPConnection, _ call: String, tab: String, byValue: Bool = true, own: Bool = false) async throws -> JSONValue {
         let world = try await command(connection, "Page.createIsolatedWorld", ["frameId": tab, "worldName": "rick"], tab: tab)
         guard let context = world["executionContextId"]?.double else { throw ChatError.invalidRequest("The page is not ready. Try again.") }
         let result = try await command(connection, "Runtime.evaluate",
-            ["expression": "(globalThis.rick ??= \(BrowserScript.library)).\(call)", "contextId": Int(context), "returnByValue": true], tab: tab)
+            ["expression": own ? "(globalThis.rickOwn ??= \(BrowserScript.ownWindow)).\(call)" : "(globalThis.rick ??= \(BrowserScript.library)).\(call)", "contextId": Int(context), "returnByValue": byValue], tab: tab)
         if result["exceptionDetails"] != nil { throw ChatError.invalidRequest("The page blocked that. Read the page again.") }
-        return result["result"]?["value"] ?? .null
+        return byValue ? result["result"]?["value"] ?? .null : result["result"] ?? .null
     }
 
     private func literal(_ text: String) -> String {
@@ -419,11 +489,16 @@ public actor ChromiumBrowser: BrowserDriving {
         return true
     }
 
+    /// A page held on a dialog cannot run script, so its title and address come from the browser's tab list.
     private func state(_ connection: CDPConnection, _ tab: String, extra: [String] = []) async throws -> PageState {
-        let page = try await evaluate(connection, "state()", tab: tab)
+        let open = sessions[tab].flatMap(events.held)
+        var title = "", url = ""
+        if open != nil, let info = try await pages(connection).first(where: { $0.id == tab }) { (title, url) = (info.title, BrowserURL.display(info.url)) }
+        else if open == nil { let page = try await evaluate(connection, "state()", tab: tab); (title, url) = (page["title"]?.string ?? "", page["url"]?.string ?? "") }
         let dialogs = sessions[tab].map(events.takeDialogs)?.map { "A page dialog was closed: \($0)" } ?? []
+        let waiting = open.map { ["A \($0.kind) dialog is open: \"\(Page.clip($0.message, 200))\". Use dialog with accept true or false to answer it; any other action declines it."] } ?? []
         defer { notes = [] }
-        return PageState(tab: label(tab), title: page["title"]?.string ?? "", url: page["url"]?.string ?? "", notes: notes + extra + dialogs + navigation.takeStopped())
+        return PageState(tab: label(tab), title: title, url: url, notes: notes + extra + dialogs + waiting + navigation.takeStopped())
     }
 
     /// After an input: waits for any navigation it started and follows a tab it opened or closed.
@@ -548,6 +623,8 @@ public actor ChromiumBrowser: BrowserDriving {
         let known = Set(try await pages(connection).map(\.id))
         cache = nil
         let chosen = try await evaluate(connection, "choose(\(try index(ref)), \(literal(option)))", tab: tab)
+        // A change handler that opened a dialog never returned a value; the dialog is the page's answer.
+        if chosen == .null, sessions[tab].flatMap(events.held) != nil { return try await afterAction(connection, tab, known: known) }
         guard let name = chosen.string else { throw ChatError.invalidRequest("That ref is not a select list. Read the page again.") }
         guard !name.isEmpty else { throw ChatError.invalidRequest("No option matches \"\(Page.clip(option, 60))\". Read the page to see the options.") }
         return try await afterAction(connection, tab, known: known)
@@ -603,5 +680,117 @@ public actor ChromiumBrowser: BrowserDriving {
         for _ in 0..<20 where try await pages(connection).contains(where: { $0.id == tab }) { try? await Task.sleep(for: .milliseconds(50)) }
         sessions[tab] = nil; cache = nil
         if current == tab { current = nil }
+    }
+
+    // MARK: Own-window actions
+
+    func screenshot() async throws -> Data {
+        let connection = try live()
+        let reply = try await command(connection, "Page.captureScreenshot", ["format": "png"], tab: try await currentTab(connection), timeout: .seconds(20))
+        guard let data = reply["data"]?.string.flatMap({ Data(base64Encoded: $0) }), !data.isEmpty else {
+            throw ChatError.invalidRequest("The page could not be captured. Read the page for its text instead.")
+        }
+        return data
+    }
+
+    private struct Spot { var x: Double; var y: Double; var hit: Bool }
+
+    /// Where the element's center is in the page's own view, scrolled into view first unless `still`. A ref that is gone is stale.
+    private func spot(_ connection: CDPConnection, _ tab: String, _ ref: String, still: Bool = false) async throws -> Spot {
+        let place = try await evaluate(connection, "spot(\(try index(ref)), \(still))", tab: tab, own: true)
+        guard let x = place["x"]?.double, let y = place["y"]?.double else { throw stale }
+        return Spot(x: x, y: y, hit: place["hit"] == .bool(true))
+    }
+
+    private static let covered = ChatError.invalidRequest("Something else covers that element, or it is off screen. Scroll to it or close what covers it, then try again.")
+
+    private func mouse(_ connection: CDPConnection, _ tab: String, _ type: String, _ at: Spot, button: String = "none", buttons: Int = 0, clicks: Int = 0) async throws {
+        var event: [String: any Sendable] = ["type": type, "x": at.x, "y": at.y, "button": button, "buttons": buttons]
+        if clicks > 0 { event["clickCount"] = clicks }
+        _ = try await command(connection, "Input.dispatchMouseEvent", event, tab: tab)
+    }
+
+    /// Moves to the element, then presses and releases `button` `clicks` times; with no clicks it only moves, which is a hover.
+    private func gesture(_ ref: String, button: String = "left", clicks: Int = 0) async throws -> PageState {
+        let connection = try live()
+        let tab = try await currentTab(connection)
+        let known = Set(try await pages(connection).map(\.id))
+        cache = nil
+        let at = try await spot(connection, tab, ref)
+        guard at.hit else { throw Self.covered }
+        try await mouse(connection, tab, "mouseMoved", at)
+        let mask = button == "right" ? 2 : 1
+        for count in 0..<clicks {
+            try await mouse(connection, tab, "mousePressed", at, button: button, buttons: mask, clicks: count + 1)
+            try await mouse(connection, tab, "mouseReleased", at, button: button, clicks: count + 1)
+        }
+        return try await afterAction(connection, tab, known: known)
+    }
+
+    func hover(_ ref: String) async throws -> PageState { try await gesture(ref) }
+    func rightClick(_ ref: String) async throws -> PageState { try await gesture(ref, button: "right", clicks: 1) }
+    func doubleClick(_ ref: String) async throws -> PageState { try await gesture(ref, clicks: 2) }
+
+    /// Presses on `ref`, moves to `target` in `dragSteps` moves, and releases there. A native drag (a draggable element) is held back by the browser, so the drop is sent to the target as drag events with the data it took.
+    func drag(_ ref: String, to target: String) async throws -> PageState {
+        let connection = try live()
+        let tab = try await currentTab(connection)
+        let known = Set(try await pages(connection).map(\.id))
+        cache = nil
+        let from = try await spot(connection, tab, ref)
+        let to = try await spot(connection, tab, target, still: true)
+        guard from.hit, to.hit else { throw Self.covered }
+        let session = try await session(connection, tab)
+        _ = try? await command(connection, "Input.setInterceptDrags", ["enabled": true], tab: tab)
+        do {
+            try await mouse(connection, tab, "mouseMoved", from)
+            try await mouse(connection, tab, "mousePressed", from, button: "left", buttons: 1, clicks: 1)
+            for step in 1...Self.dragSteps {
+                let fraction = Double(step) / Double(Self.dragSteps)
+                try await mouse(connection, tab, "mouseMoved", Spot(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction, hit: true), button: "left", buttons: 1)
+            }
+            if let data = events.takeDrag(session), let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(data)) as? [String: any Sendable] {
+                for type in ["dragEnter", "dragOver", "drop"] {
+                    _ = try await command(connection, "Input.dispatchDragEvent", ["type": type, "x": to.x, "y": to.y, "data": object], tab: tab)
+                }
+            }
+            try await mouse(connection, tab, "mouseReleased", to, button: "left", clicks: 1)
+        } catch {
+            _ = try? await command(connection, "Input.setInterceptDrags", ["enabled": false], tab: tab)
+            throw error
+        }
+        _ = try? await command(connection, "Input.setInterceptDrags", ["enabled": false], tab: tab)
+        return try await afterAction(connection, tab, known: known)
+    }
+
+    func upload(_ ref: String, file: URL) async throws -> PageState {
+        let connection = try live()
+        let tab = try await currentTab(connection)
+        let known = Set(try await pages(connection).map(\.id))
+        cache = nil
+        let input = try await evaluate(connection, "fileInput(\(try index(ref)))", tab: tab, byValue: false, own: true)
+        guard let object = input["objectId"]?.string else { throw ChatError.invalidRequest("That ref is not a file input. Use find for input:file.") }
+        _ = try await command(connection, "DOM.setFileInputFiles", ["files": [file.path], "objectId": object], tab: tab)
+        return try await afterAction(connection, tab, known: known)
+    }
+
+    func pendingDialog() async -> DialogInfo? {
+        guard let running, let tab = current, let session = sessions[tab], let held = events.held(session) else { return nil }
+        let url = (try? await pages(running.connection))?.first { $0.id == tab }.flatMap { URL(string: $0.url) }
+        return DialogInfo(kind: held.kind, message: held.message, host: url.map(BrowserURL.authority) ?? "")
+    }
+
+    func answerDialog(accept: Bool, text: String?) async throws -> PageState {
+        let connection = try live()
+        let tab = try await currentTab(connection)
+        guard let session = sessions[tab], let held = events.held(session) else { throw ChatError.invalidRequest("No dialog is open.") }
+        let known = Set(try await pages(connection).map(\.id))
+        var answer: [String: any Sendable] = ["accept": accept]
+        if accept, held.kind == "prompt", let text { answer["promptText"] = text }
+        events.release(session)
+        cache = nil
+        do { _ = try await connection.send("Page.handleJavaScriptDialog", answer, session: session) }
+        catch is CDPError { throw ChatError.invalidRequest("That dialog is already closed.") }
+        return try await afterAction(connection, tab, known: known)
     }
 }

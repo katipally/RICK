@@ -67,6 +67,8 @@ struct ExtensionBrowser: BrowserDriving {
 
     func blank() async { _ = try? await call("blank") }
 
+    func requireOwnWindow() async throws { throw Self.ownWindowOnly }
+
     func close() async {
         _ = try? await bridge.request(browser, "close", timeout: .seconds(10))
         bridge.active = nil
@@ -116,6 +118,15 @@ struct BrowserRouter: BrowserDriving {
     func tabs() async throws -> [TabInfo] { try await driver().tabs() }
     func switchTab(_ id: String) async throws -> PageState { try await driver().switchTab(id) }
     func closeTab(_ id: String) async throws { try await driver().closeTab(id) }
+    func requireOwnWindow() async throws { try await driver().requireOwnWindow() }
+    func screenshot() async throws -> Data { try await driver().screenshot() }
+    func hover(_ ref: String) async throws -> PageState { try await driver().hover(ref) }
+    func rightClick(_ ref: String) async throws -> PageState { try await driver().rightClick(ref) }
+    func doubleClick(_ ref: String) async throws -> PageState { try await driver().doubleClick(ref) }
+    func drag(_ ref: String, to target: String) async throws -> PageState { try await driver().drag(ref, to: target) }
+    func upload(_ ref: String, file: URL) async throws -> PageState { try await driver().upload(ref, file: file) }
+    func pendingDialog() async -> DialogInfo? { guard let route = try? await driver() else { return nil }; return await route.pendingDialog() }
+    func answerDialog(accept: Bool, text: String?) async throws -> PageState { try await driver().answerDialog(accept: accept, text: text) }
 
     func blank() async { if let route = try? await driver() { await route.blank() } }
 

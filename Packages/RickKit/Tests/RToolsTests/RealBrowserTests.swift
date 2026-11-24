@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ImageIO
 import Network
 import Testing
 @testable import RChat
@@ -41,6 +42,22 @@ private final class TestSite: @unchecked Sendable {
         <input placeholder="Enter your PIN" value="9876">
         <input name="newpassword" value="hunter2">
         <input id="pw" type="password" value="topsecret"><button type="button" onclick="document.getElementById('pw').type='text'">Show</button>
+        </body></html>
+        """,
+        "/play": """
+        <html><head><title>Play</title></head><body>
+        <button onmouseover="out.textContent='hovered'">Hover me</button>
+        <button oncontextmenu="out.textContent='right clicked'; return false">Right</button>
+        <button ondblclick="out.textContent='double clicked'">Double</button>
+        <div role="button" draggable="true" ondragstart="event.dataTransfer.setData('text','x')" style="width:80px;height:40px;background:#ccc">Native source</div>
+        <div role="button" ondragover="event.preventDefault()" ondrop="out.textContent='native dropped'" style="width:80px;height:40px;background:#aaf">Native target</div>
+        <div role="button" onmousedown="window.armed = true" style="width:80px;height:40px;background:#cfc">Mouse source</div>
+        <div role="button" onmouseup="if (window.armed) out.textContent='mouse dropped'" style="width:80px;height:40px;background:#fcc">Mouse target</div>
+        <input type="file" aria-label="Resume" onchange="out.textContent='file ' + this.files[0].name">
+        <button onclick="out.textContent = confirm('Sure?') ? 'said yes' : 'said no'">Ask</button>
+        <button onclick="out.textContent = 'got ' + prompt('Name?', 'x')">Prompt</button>
+        <button onclick="confirm('Again?'); out.textContent='ran on'">Ignore</button>
+        <div id="out">nothing</div>
         </body></html>
         """,
         "/second": "<html><head><title>Second</title></head><body><p>Second page body</p></body></html>",
@@ -274,5 +291,71 @@ struct RealBrowserTests {
         let state = try await browser.open(site.url("/second"), newTab: false)
         #expect(state.title == "Second")
         await browser.close()
+    }
+
+    @Test func ownWindowActionsHoverClickDragUploadAnswerDialogsAndCapture() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "rick-real-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let site = try await TestSite()
+        defer { site.stop() }
+        let browser = makeBrowser(root)
+        defer { Task { await browser.close() } }
+        let upload = root.appending(path: "notes.txt")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: upload)
+
+        _ = try await browser.open(site.url("/play"), newTab: false)
+        func lines() async throws -> [String] { try await browser.snapshot(fresh: true).lines }
+        func said() async throws -> String { try await lines().last ?? "" }
+        let page = try await lines()
+
+        _ = try await browser.hover(try ref(page, containing: "button \"Hover me\""))
+        #expect(try await said() == "hovered")
+        _ = try await browser.rightClick(try ref(page, containing: "button \"Right\""))
+        #expect(try await said() == "right clicked")
+        _ = try await browser.doubleClick(try ref(page, containing: "button \"Double\""))
+        #expect(try await said() == "double clicked")
+
+        _ = try await browser.drag(try ref(page, containing: "Native source"), to: try ref(page, containing: "Native target"))
+        #expect(try await said() == "native dropped")
+        _ = try await browser.drag(try ref(page, containing: "Mouse source"), to: try ref(page, containing: "Mouse target"))
+        #expect(try await said() == "mouse dropped")
+
+        let visible = try ref(page, containing: "input:file \"Resume\"")
+        let info = try await browser.element(visible)
+        #expect(info.tag == "input" && info.type == "file")
+        _ = try await browser.upload(visible, file: upload)
+        #expect(try await said() == "file notes.txt")
+        await #expect(throws: ChatError.self) { try await browser.upload(try ref(page, containing: "button \"Hover me\""), file: upload) }
+
+        let ask = try ref(page, containing: "button \"Ask\""), prompt = try ref(page, containing: "button \"Prompt\"")
+        let asked = try await browser.click(ask)
+        #expect(asked.notes.contains { $0.contains("A confirm dialog is open: \"Sure?\"") })
+        let waiting = try #require(await browser.pendingDialog())
+        #expect(waiting.kind == "confirm" && waiting.message == "Sure?" && waiting.host == "127.0.0.1:\(site.port)")
+        await #expect(throws: ChatError.self) { try await browser.snapshot(fresh: true) }
+        _ = try await browser.answerDialog(accept: true, text: nil)
+        #expect(try await said() == "said yes")
+        #expect(await browser.pendingDialog() == nil)
+        await #expect(throws: ChatError.self) { try await browser.answerDialog(accept: true, text: nil) }
+
+        _ = try await browser.click(ask)
+        _ = try await browser.answerDialog(accept: false, text: nil)
+        #expect(try await said() == "said no")
+        _ = try await browser.click(prompt)
+        #expect(try await browser.pendingDialog()?.kind == "prompt")
+        _ = try await browser.answerDialog(accept: true, text: "Rick")
+        #expect(try await said() == "got Rick")
+
+        // A dialog nobody answers is declined by the next action, and the page runs on.
+        _ = try await browser.click(try ref(page, containing: "button \"Ignore\""))
+        #expect(await browser.pendingDialog() != nil)
+        _ = try await browser.answerDialog(accept: false, text: nil)
+        #expect(try await said() == "ran on")
+
+        let png = try await browser.screenshot()
+        #expect(png.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+        let image = try #require(CGImageSourceCreateWithData(png as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        #expect(image.width > 0 && image.height > 0)
     }
 }

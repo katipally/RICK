@@ -111,7 +111,7 @@ public enum RickTools {
             SystemTool(gate: gate, controls: system.controls, process: system.process, scheduler: system.scheduler, calendar: system.calendar, now: system.now),
             MailTool(gate: gate, script: script),
             MessagesTool(gate: gate, script: script)
-        ] + (system.browser.map { [BrowseTool(gate: gate, browser: route($0, system))] } ?? []) + (system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords, namespace: memoryNamespace)] } ?? [])
+        ] + (system.browser.map { [BrowseTool(gate: gate, browser: route($0, system), paths: paths)] } ?? []) + (system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords, namespace: memoryNamespace)] } ?? [])
             + (system.meetings.map { [MeetingSearchTool(gate: gate, meetings: $0, enabled: system.meetingsEnabled, calendar: system.calendar, now: system.now)] } ?? [])
             + (system.personal.map { [PersonalTool(gate: gate, personal: $0, access: { [leaves = system.personalSendsTo != nil] in await system.personalAccess(leaves) }, calendar: system.calendar, now: system.now, sendsTo: system.personalSendsTo)] } ?? [])
             + (system.chats.map { [ChatSearchTool(gate: gate, chats: $0, calendar: system.calendar, now: system.now, current: system.currentChat)] } ?? [])

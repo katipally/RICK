@@ -34,6 +34,13 @@ struct ElementInfo: Sendable, Equatable {
     var formSubmits = ""
 }
 
+/// A confirm or prompt a page opened and is waiting on; `host` is the page's `host:port`, the scope an approval covers.
+struct DialogInfo: Sendable, Equatable {
+    var kind: String
+    var message: String
+    var host: String
+}
+
 struct TabInfo: Sendable, Equatable {
     var id: String
     var title: String
@@ -57,10 +64,36 @@ protocol BrowserDriving: Sendable {
     func close() async
     /// Clears the tab to an empty page after a refused address. Best effort.
     func blank() async
+    /// Throws when this route is not Rick's own browser window, so a refused action never reaches an approval card.
+    func requireOwnWindow() async throws
+    /// The visible part of the page as PNG data.
+    func screenshot() async throws -> Data
+    func hover(_ ref: String) async throws -> PageState
+    func rightClick(_ ref: String) async throws -> PageState
+    func doubleClick(_ ref: String) async throws -> PageState
+    func drag(_ ref: String, to target: String) async throws -> PageState
+    func upload(_ ref: String, file: URL) async throws -> PageState
+    /// The dialog the current tab is waiting on, if any.
+    func pendingDialog() async -> DialogInfo?
+    func answerDialog(accept: Bool, text: String?) async throws -> PageState
 }
 
 extension BrowserDriving {
     func blank() async { _ = try? await open(URL(string: "about:blank")!, newTab: false) }
+
+    static var ownWindowOnly: ChatError {
+        ChatError.invalidRequest("This needs Rick's own browser window, and Rick is in your own browser now. Use close, then open the page again to use Rick's window.")
+    }
+
+    func requireOwnWindow() async throws {}
+    func screenshot() async throws -> Data { throw Self.ownWindowOnly }
+    func hover(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
+    func rightClick(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
+    func doubleClick(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
+    func drag(_ ref: String, to target: String) async throws -> PageState { throw Self.ownWindowOnly }
+    func upload(_ ref: String, file: URL) async throws -> PageState { throw Self.ownWindowOnly }
+    func pendingDialog() async -> DialogInfo? { nil }
+    func answerDialog(accept: Bool, text: String?) async throws -> PageState { throw Self.ownWindowOnly }
 }
 
 extension Page {
@@ -118,7 +151,7 @@ enum BrowseRisk {
             || element.href.lowercased().firstMatch(of: /\/(checkout|cart|pay|payment|billing|login|signin|sign-in|oauth|authorize|logout|delete|unsubscribe)\b/) != nil
     }
 
-    private static func riskyWords(_ label: String) -> Bool {
+    static func riskyWords(_ label: String) -> Bool {
         label.lowercased().firstMatch(of: /\b(buy|purchase|pay|payment|checkout|order|subscribe|donate|upgrade|book|reserve|tip|login|log in|sign in|signin|sign up|signup|register|create account|continue with|authorize|allow|grant|connect|verify|submit|send|post|publish|delete|remove|erase|cancel|confirm|transfer|withdraw|apply)\b/) != nil
     }
 
@@ -304,6 +337,24 @@ enum BrowserScript {
           return Math.round(scrollY) + ' of ' + height;
         },
         hasText(t) { return !!document.body && document.body.innerText.toLowerCase().includes(t.toLowerCase()); }
+      };
+    })()
+    """
+}
+
+extension BrowserScript {
+    /// What only Rick's own window uses. Kept out of `library` because the extension carries a copy of that. Finds elements by their stamped ref, so it needs nothing private to `library`.
+    static let ownWindow = """
+    (() => {
+      const at = i => { const el = document.querySelector('[data-rick-ref="' + i + '"]'); return el && el.isConnected ? el : null; };
+      return {
+        spot(i, still) {
+          const el = at(i); if (!el) return null;
+          if (!still) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);
+          return { x, y, hit: !!hit && (hit === el || el.contains(hit) || hit.contains(el)) };
+        },
+        fileInput(i) { const el = at(i); return el && el.tagName === 'INPUT' && el.type === 'file' ? el : null; }
       };
     })()
     """

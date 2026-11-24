@@ -67,7 +67,7 @@ struct SentinelBeforeReadOnlyTests {
         let fake = FakeBrowser()
         let said = [
             try await ShellTool(gate: quiet, paths: h.paths, process: h.process).call(arguments: .init(command: "curl https://new-domain.example/")),
-            try await BrowseTool(gate: quiet, browser: fake).call(arguments: .init(action: .open, url: "https://new-domain.example/")),
+            try await BrowseTool(gate: quiet, browser: fake, paths: h.paths).call(arguments: .init(action: .open, url: "https://new-domain.example/")).text,
         ]
         for reply in said { #expect(reply.contains("nothing was changed"), Comment(rawValue: reply)) }
         let opened = await fake.calls

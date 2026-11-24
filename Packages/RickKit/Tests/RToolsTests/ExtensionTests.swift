@@ -107,6 +107,38 @@ private func ok(_ result: Any) -> [String: Any] { ["ok": true, "result": result]
     #expect(blanked.get())
 }
 
+@MainActor @Test func theOwnWindowActionsRefuseOnTheExtensionPathBeforeAnyCardOrRequest() async throws {
+    let folder = try shortFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let bridge = ExtensionBridge(directory: folder)
+    try bridge.start()
+    defer { bridge.stop() }
+    let ops = OSAllocatedUnfairLock(initialState: [String]())
+    let peer = try FakePeer(directory: folder) { request in let op = request["op"] as? String ?? ""; ops.withLock { $0.append(op) }; return ok([:]) }
+    defer { peer.hangUp() }
+    for _ in 0..<500 where bridge.connected != ["chrome"] { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(bridge.connected == ["chrome"])
+    let h = Harness([.allowOnce])
+    defer { h.cleanUp() }
+    let extensionTool = BrowseTool(gate: h.gate, browser: ExtensionBrowser(bridge: bridge, browser: "chrome", name: "Google Chrome"), paths: h.paths)
+    let router = BrowserRouter(chromium: ChromiumBrowser(root: h.root.appending(path: "browser"), wantsRealProfile: { false }), bridge: bridge, allowed: { ["chrome"] }, agree: { _ in })
+    let routed = BrowseTool(gate: h.gate, browser: router, paths: h.paths)
+    bridge.active = "chrome"
+    for tool in [extensionTool, routed] {
+        for action in [BrowseAction.screenshot, .hover, .rightClick, .doubleClick, .drag, .upload, .dialog] {
+            do {
+                _ = try await tool.call(arguments: .init(action: action, ref: "e1", target: "e2", path: "/tmp/x", accept: true))
+                Issue.record("\(action) should be refused")
+            } catch { #expect(error.localizedDescription.contains("This needs Rick's own browser window")) }
+        }
+    }
+    let sent = ops.withLock { $0 }
+    #expect(h.presenter.asked.isEmpty && sent.isEmpty)
+    bridge.active = nil
+    try await router.requireOwnWindow()
+    #expect(await router.pendingDialog() == nil)
+}
+
 @Test func aSlowOrDroppedBrowserFailsTheCallInsteadOfHanging() async throws {
     let folder = try shortFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
