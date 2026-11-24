@@ -133,7 +133,7 @@ public enum FailureKind: String, Hashable, Sendable {
 }
 
 /// A button the banner offers. The UI picks its buttons from these and never reads the message.
-public enum FailureAction: String, Hashable, Sendable { case retry, openSettings, newChat }
+public enum FailureAction: String, Hashable, Sendable { case retry, openSettings }
 
 /// A model failure as the person reads it: one sentence that names the model, and what they can do next. Rick never answers with another model, so none of these says it did.
 public struct ModelFailure: Error, LocalizedError, Equatable, Sendable {
@@ -189,7 +189,7 @@ extension ErrorClassifier {
         case .modelNotFound:
             return ModelFailure(.modelNotFound, String(localized: "\(model) is not served by the provider. It may have been retired.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [.openSettings])
         case .contextOverflow:
-            return ModelFailure(.contextOverflow, String(localized: "This chat no longer fits \(model)’s window, even after compacting.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [.newChat])
+            return ModelFailure(.contextOverflow, String(localized: "This chat no longer fits \(model)’s window, even after compacting.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [.retry])
         case .guardrail:
             return ModelFailure(.refused, String(localized: "\(model) declined this request.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [])
         case .retryable:
@@ -201,7 +201,7 @@ extension ErrorClassifier {
             if let http, ["tool", "function", "image", "vision", "multimodal"].contains(where: { http.message.localizedCaseInsensitiveContains($0) }) {
                 return ModelFailure(.capabilityMissing, String(localized: "\(model) rejected what Rick sent. It may not support tools or images.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [.openSettings])
             }
-            return ModelFailure(.badRequest, String(localized: "\(model) rejected the request\(said.map { ": " + $0 } ?? "").", bundle: .module, comment: "Chat error banner; the first argument names a model, the second may be ': <provider text>'"), actions: [.newChat])
+            return ModelFailure(.badRequest, String(localized: "\(model) rejected the request\(said.map { ": " + $0 } ?? "").", bundle: .module, comment: "Chat error banner; the first argument names a model, the second may be ': <provider text>'"), actions: [.retry])
         case .fatal, .cancelled, .toolBadArgs, .toolPermanent, .userDenied:
             return ModelFailure(.unknown, String(localized: "\(model) returned an error\(said.map { ": " + $0 } ?? "").", bundle: .module, comment: "Chat error banner; the first argument names a model, the second may be ': <provider text>'"), actions: [.retry])
         }

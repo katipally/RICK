@@ -417,7 +417,7 @@ private struct TryStep: View {
     private func send() {
         refusal = nil
         guard chat.sendWidgetPress(Self.prompt) else {
-            refusal = core.modelBlocker?.message ?? String(localized: "Rick is busy with another message. Try again in a moment.")
+            refusal = core.modelBlocker?.message ?? (core.keysPending ? String(localized: "Rick is still starting. Try again in a moment.") : String(localized: "Rick is busy with another message. Try again in a moment."))
             return
         }
         sentRun = chat.runID

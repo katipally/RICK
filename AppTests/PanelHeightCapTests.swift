@@ -307,7 +307,7 @@ final class PanelHeightCapTests: XCTestCase {
         let rig = try makeRig(height: 640)
         let base = Date(timeIntervalSinceNow: -86_400 * 40)
         for index in 0..<40 {
-            let id = try await rig.chat.sessions.todayChat(now: base.addingTimeInterval(Double(index) * 86_400))
+            let id = try await rig.chat.sessions.createSideChat(title: "conversation \(index)", now: base.addingTimeInterval(Double(index) * 86_400))
             try await rig.chat.sessions.append(role: .user, content: [.text("conversation \(index)")], status: .complete, to: id)
         }
         rig.vm.open(on: .chats, landing: .list)

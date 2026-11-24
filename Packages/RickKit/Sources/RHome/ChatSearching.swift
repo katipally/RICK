@@ -41,9 +41,10 @@ public struct ChatExcerpt: Sendable, Equatable {
 
 /// What `chat_search` reads of the conversation history, so `RTools` never imports the database. `RStore.SessionManager` is the implementation.
 public protocol ChatSearching: Sendable {
-    /// Conversations holding every word of `query` (the last may be a prefix), newest first, that were active within `from...to`, never the one named by `excluding`.
+    /// Conversations holding every word of `query` (the last may be a prefix), newest first, that were active within `from...to`.
+    /// `viewing` names the conversation the person is in, which counts only through what its fold has shortened, since the rest is in view already.
     /// Skips `offset` conversations and returns at most `limit`.
-    func search(_ query: String, from: Date?, to: Date?, excluding: String?, limit: Int, offset: Int) async throws -> ChatSearchPage
-    /// The messages within `radius` of the one a hit's `id` names. Nil when that conversation is gone, malformed, or is `excluding`.
-    func excerpt(of id: String, excluding: String?, radius: Int) async throws -> ChatExcerpt?
+    func search(_ query: String, from: Date?, to: Date?, viewing: String?, limit: Int, offset: Int) async throws -> ChatSearchPage
+    /// The messages within `radius` of the one a hit's `id` names. Nil when that conversation is gone or malformed.
+    func excerpt(of id: String, radius: Int) async throws -> ChatExcerpt?
 }

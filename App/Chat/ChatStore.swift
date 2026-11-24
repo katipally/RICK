@@ -19,6 +19,8 @@ struct DisplayMessage: Identifiable, Equatable {
     /// The saved facts that shaped this reply.
     var memory: MemoryUse? { didSet { version &+= 1 } }
     private var version = 0
+    /// The channel a user message came in on, when it was not the notch.
+    var via: TurnChannel?
 
     init(id: String, role: MessageRole, images: [ImageSource] = [], segments: [ComposerSegment] = [], reply: Reply = Reply()) {
         self.id = id; self.role = role; self.images = images; self.segments = segments; self.reply = reply
@@ -44,15 +46,17 @@ struct DisplayMessage: Identifiable, Equatable {
     /// Rows are compared by identity and edit count so a large attachment is never re-compared per update.
     static func == (lhs: DisplayMessage, rhs: DisplayMessage) -> Bool { lhs.id == rhs.id && lhs.version == rhs.version }
 
-    static func user(id: String, content: [ContentBlock]) -> DisplayMessage {
+    static func user(id: String, content: [ContentBlock], via: TurnChannel? = nil) -> DisplayMessage {
         let segments = ComposerSegment.segments(from: content)
-        return DisplayMessage(id: id, role: .user, images: content.compactMap { if case .image(let i) = $0 { i } else { nil } },
-                              segments: segments, reply: Reply(text: ComposerSegment.labelText(of: segments)))
+        var message = DisplayMessage(id: id, role: .user, images: content.compactMap { if case .image(let i) = $0 { i } else { nil } },
+                                     segments: segments, reply: Reply(text: ComposerSegment.labelText(of: segments)))
+        message.via = via
+        return message
     }
 
     static func rows(from stored: [SessionManager.StoredMessage]) -> [DisplayMessage] {
         stored.filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.map { item in
-            guard item.role == .assistant else { return .user(id: item.id, content: item.content) }
+            guard item.role == .assistant else { return .user(id: item.id, content: item.content, via: item.via.flatMap { TurnChannel(rawValue: $0) }) }
             var message = DisplayMessage(id: item.id, role: item.role, reply: item.reply)
             message.memory = MemoryUse(stored: item.memory)
             return message
@@ -113,10 +117,13 @@ final class ChatStore {
     /// A capture slower than this is left behind, so the turn never waits on the screen.
     private static let glanceWait = Duration.milliseconds(1500)
     private var lastSource = TurnSource.notch
+    /// The medium of the newest turn. A phone turn never touches the composer and never opens the notch.
+    private var lastChannel = TurnChannel.notch
+    /// Hands a finished phone turn's reply to whoever carries it to the phone.
+    @ObservationIgnored var onRemoteReply: ((RemoteReply) -> Void)?
     /// The newest turn was spoken, so an approval it raises may be read aloud.
     var lastTurnWasSpoken: Bool { lastSource == .voice }
     /// The finished-tasks line the last message carried. Asking for it clears it, so a retry reuses this copy instead of losing it.
-    private var lastReportLine = ""
     private var lastResumeCheckpointID: String?
     var phase: Phase = .idle
     /// Live "what Rick is doing" for the compact notch and the chat. Held for `minimumWorking` so fast replies still show it.
@@ -291,10 +298,38 @@ final class ChatStore {
         guard !items.isEmpty else { return }
         let text = SteerQueue.joined(items)
         let held = draft
+        let channel = lastChannel
         if !failed {
-            start(content: [.text(text)], source: .notch, unsent: [.text(text)])
+            start(content: [.text(text)], source: .notch, channel: channel, unsent: channel == .notch ? [.text(text)] : nil)
         }
+        guard channel == .notch else { return }
         draft = phase == .responding ? held : ([.text(held.text.isEmpty ? text : text + "\n\n")] + held).normalized
+    }
+
+    /// What a phone turn left behind for the person to read there.
+    struct RemoteReply {
+        var text: String
+        var images: [ImageSource]
+        /// Why the turn ended without an answer, or nil.
+        var failure: String?
+        var conversation: String?
+    }
+
+    /// A message from the owner's phone. It joins a reply in progress or starts a turn just as the notch does, and nothing opens or fills the notch.
+    /// False when it could not go in; `errorText` then says why.
+    @discardableResult
+    func receiveRemote(text: String, attachments: [Attachment] = [], channel: TurnChannel = .telegram) -> Bool {
+        if phase == .responding { return attachments.isEmpty && queue(text) }
+        start(content: ComposerSegment.blocks(from: [.text(text)] + attachments.map { .attachment($0) }), channel: channel)
+        return phase == .responding
+    }
+
+    private func remoteReply(since replyBefore: String?) -> RemoteReply {
+        let after = messages.lastIndex { $0.id == replyBefore }.map { $0 + 1 } ?? 0
+        let replies = messages[after...].filter { $0.role == .assistant && !$0.isNote }
+        let parts = replies.flatMap(\.reply.parts)
+        let images = parts.compactMap { if case .image(let image) = $0 { image } else { nil } }
+        return RemoteReply(text: replies.map(\.reply.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), images: images, failure: errorText, conversation: activeSegmentID)
     }
 
     func addAttachment(_ attachment: Attachment) { if phase == .idle { draft += [.attachment(attachment), .text(" ")] } }
@@ -324,20 +359,10 @@ final class ChatStore {
         if case .file(let url) = item { url.lastPathComponent } else { String(localized: "what you dropped") }
     }
 
-    /// A fresh conversation with `question` in the composer. It is never sent for the person.
-    /// While a reply runs nothing is replaced: the question joins the draft and waits.
+    /// `question` joins the composer of the one conversation. It is never sent for the person.
     func startConversation(asking question: String) {
-        let fill = { [self] in
-            if draft.text.last?.isWhitespace == false { appendText(" ") }
-            appendText(question)
-        }
-        guard phase == .idle else { fill(); return }
-        newSession()
-        let switching = task
-        Task {
-            await switching?.value
-            fill()
-        }
+        if draft.text.last?.isWhitespace == false { appendText(" ") }
+        appendText(question)
     }
     /// `offset` counts characters of the draft's text; chips already at that spot stay before the new ones.
     func insert(_ segments: [ComposerSegment], atTextOffset offset: Int) { draft.insert(segments, atTextOffset: offset) }
@@ -433,9 +458,11 @@ final class ChatStore {
     }
 
     /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
-    private func start(content: [ContentBlock], source: TurnSource = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil) {
+    private func start(content: [ContentBlock], source: TurnSource = .notch, channel: TurnChannel = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil) {
         guard phase == .idle else { return }
         let source = retry ? lastSource : source
+        let channel = retry ? lastChannel : channel
+        lastChannel = channel
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
         let mentioned = TurnRunner.skillName(in: content)
         let skillName = resumeID == nil ? (retry ? (lastSkillName ?? mentioned) : mentioned) : nil
@@ -458,8 +485,10 @@ final class ChatStore {
         errorText = nil
         contextNotice = nil
         let restore = unsent ?? draft
-        draft = []
-        if unsent == nil { draftID += 1 } // dictation hands the same draft back
+        if channel == .notch {
+            draft = []
+            if unsent == nil { draftID += 1 } // dictation hands the same draft back
+        }
         let run = runID
         let replyBefore = latestAssistant?.id
         let shot = source == .voice && !retry ? glance : nil
@@ -467,7 +496,7 @@ final class ChatStore {
         task = Task { [weak self] in
             guard let self else { return }
             var settledFailed = false
-            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
+            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if channel == .notch, self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; if channel != .notch { self.onRemoteReply?(self.remoteReply(since: replyBefore)) }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
             var userPersisted = retry
             do {
                 let shownBefore = activeSegmentID
@@ -475,19 +504,25 @@ final class ChatStore {
                 userPersisted = true
                 activeSegmentID = opened.segmentID
                 if opened.startedNew { messages = [] }
-                else if shownBefore != opened.segmentID { messages = DisplayMessage.rows(from: await sessions.messages(inSegment: opened.segmentID)) } // today's chat reopened after a relaunch
+                else if shownBefore != opened.segmentID { messages = await shownRows(of: opened.segmentID) } // the thread reopened after a relaunch
                 if let removed = opened.removedReplyID { messages.removeAll { $0.id == removed } }
-                if let id = opened.userMessageID, !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: content)) }
+                if let id = opened.userMessageID, channel != .notch {
+                    do { try await sessions.record(via: channel.rawValue, for: id) } catch { RickLog.error("Could not mark a message as from \(channel.rawValue): \(error.localizedDescription)") }
+                }
+                if let id = opened.userMessageID {
+                    let shown = await persisted(content)
+                    if !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: shown, via: channel == .notch ? nil : channel)) }
+                }
                 lastPrompt = content
                 lastSkillName = skillName
                 lastSource = source
                 lastResumeCheckpointID = resumeID
-                if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
                 let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
                 var job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
-                                  skill: skillName, resuming: resumeID, report: lastReportLine)
+                                  skill: skillName, resuming: resumeID)
+                job.channel = channel
                 let glance = await Self.settled(shot, needed: TurnIntent.mayNeedScreen(.init(words)))
                 (job.glance, job.front) = (glance?.image, glance?.front)
                 let firstNew = messages.count
@@ -509,7 +544,7 @@ final class ChatStore {
                 if let message = result.saveError { errorText = message }
                 if result.failure == nil, !Task.isCancelled, frozen == nil {
                     let steps = messages.dropFirst(firstNew).flatMap { $0.role == .assistant ? $0.reply.parts : [] }
-                    suggester.consider(words: words, source: source, usedMemoryTools: steps.contains { if case .tool(let step) = $0 { step.name == "memory" && !step.argument.hasPrefix("search") } else { false } })
+                    if source.isChat { suggester.turnEnded() }
                     if source.isChat, !steps.contains(where: { if case .tool(let step) = $0 { step.name == "schedule" } else { false } }) { onUserWords?(words, opened.segmentID) }
                 }
             } catch is CancellationError {
@@ -520,6 +555,12 @@ final class ChatStore {
                 if !userPersisted { (draft, unsentRun) = (restore, runID) }
             }
         }
+    }
+
+    /// `content` as the database holds it: pictures in files, so the shown message does not keep their base64 text in memory. The turn itself still reads `content`.
+    private func persisted(_ content: [ContentBlock]) async -> [ContentBlock] {
+        guard let store = sessions.attachments, content.contains(where: { if case .image = $0 { true } else { false } }) else { return content }
+        return await Task.detached { content.map { (try? store.stored($0)) ?? $0 } }.value
     }
 
     func beginReply(_ id: String) {
@@ -753,7 +794,7 @@ final class ChatStore {
         if let activeSegmentID { runner.forget(activeSegmentID) }
         pendingReply = nil; flushReply()
         messages = []; lastPrompt = nil; activeSegmentID = nil
-        lastSkillName = nil; lastReportLine = ""; lastResumeCheckpointID = nil; unsentRun = nil
+        lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
         _ = steer.drain(); queued = []
         draft = []; errorText = nil; contextNotice = nil
         suggester.clear()
@@ -761,24 +802,19 @@ final class ChatStore {
         closeBrowser()
     }
 
-    func newSession() {
-        guard phase == .idle else { return }
-        phase = .switching
-        task = Task {
-            defer { phase = .idle; task = nil }
-            do {
-                try await sessions.closeCurrentSegment()
-                resetConversation()
-            } catch { errorText = Self.storageFailure(error) }
-        }
+    /// The newest messages of a conversation, which is all the chat shows at once; History pages through the rest.
+    func shownRows(of segment: String) async -> [DisplayMessage] {
+        DisplayMessage.rows(from: await sessions.recentMessages(inSegment: segment, limit: Self.shownMessages))
     }
+    private static let shownMessages = 100
+
     func continueConversation(segmentID: String) {
         guard phase == .idle else { return }
         phase = .switching
         task = Task {
             defer { phase = .idle; task = nil }
             let stored: [SessionManager.StoredMessage]
-            do { stored = try await sessions.resumeConversation(segmentID) }
+            do { stored = try await sessions.resumeConversation(segmentID, limit: Self.shownMessages) }
             catch { errorText = Self.storageFailure(error); return }
             resetConversation()
             runner.forget(segmentID)

@@ -40,7 +40,7 @@ struct ScaleStoreTests {
         Stress.report("memory remember with 10k on disk", saves.summary)
         let search = try await sample(40) { index in _ = await store.search("person\(index % 331) topic\(index % 97)", limit: 8) }
         let find = try await sample(40) { index in _ = await store.find("thing\(index % 53)") }
-        let snapshot = try await sample(20) { _ in _ = await store.snapshot(matching: "topic5 person7", characters: 4000) }
+        let snapshot = try await sample(20) { _ in _ = await store.standingNote(characters: 4000) }
         let listing = try await sample(20) { _ in _ = await store.list() }
         Stress.report("memory read", "search \(search.summary); find \(find.summary); snapshot \(snapshot.summary); list \(listing.summary)")
         var revisions = Latencies(), forgets = Latencies(), undos = Latencies()
@@ -84,18 +84,15 @@ struct ScaleStoreTests {
         Stress.report("chats append x50k", appends.summary)
         #expect(appends.percentile(0.99) < Stress.hotPath)
         let open = try await sample(50) { index in _ = try await sessions.resumeConversation(ids[index * 10]) }
-        let pageNewest = try await sample(100) { index in _ = try await sessions.page(inSegment: ids[index * 5], before: nil, limit: 30) }
-        let pageDeep = try await sample(100) { index in _ = try await sessions.page(inSegment: ids[index * 5], before: 50, limit: 30) }
         var list = Latencies(), cursor: SessionManager.SegmentCursor?
         repeat {
             let page = try await timed { try await sessions.segments(after: cursor, limit: 40) }
             list.add(page.seconds); cursor = page.value.next
         } while cursor != nil
-        let earlier = try await sample(30) { _ in _ = try await sessions.earlierMessages(excluding: nil, before: nil, limit: 30) }
         let search = try await sample(40) { index in _ = try await sessions.search("needle\(index % 50)") }
         let searchPhrase = try await sample(20) { _ in _ = try await sessions.search("alpha bravo charlie") }
-        Stress.report("chats read", "open \(open.summary); page(newest) \(pageNewest.summary); page(deep) \(pageDeep.summary); segment list \(list.summary); earlierMessages \(earlier.summary); search \(search.summary); multi-word \(searchPhrase.summary)")
-        for latencies in [open, pageNewest, pageDeep, list, earlier, search] { #expect(latencies.percentile(0.99) < Stress.hotPath, "\(latencies.summary)") }
+        Stress.report("chats read", "open \(open.summary); segment list \(list.summary); search \(search.summary); multi-word \(searchPhrase.summary)")
+        for latencies in [open, list, search] { #expect(latencies.percentile(0.99) < Stress.hotPath, "\(latencies.summary)") }
         let (_, reconcile) = await timed { await mirror.reconcile() }
         Stress.report("history mirror reconcile 500 chats", String(format: "%.0f ms", reconcile * 1000))
         let files = try FileManager.default.contentsOfDirectory(atPath: home.history.path)

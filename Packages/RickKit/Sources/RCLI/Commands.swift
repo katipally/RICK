@@ -115,7 +115,7 @@ struct Commands {
         let input: Int, cache_write: Int, cache_read: Int, output: Int
         init(_ used: TurnUsage) { (input, cache_write, cache_read, output) = (used.input, used.cacheWrite, used.cacheRead, used.output) }
     }
-    /// Why a run failed. `kind` is a model failure kind such as `modelNotFound`, or `failed` for any other failure; `action` is what to do next (`retry`, `openSettings`, `newChat`), if anything.
+    /// Why a run failed. `kind` is a model failure kind such as `modelNotFound`, or `failed` for any other failure; `action` is what to do next (`retry`, `openSettings`), if anything.
     private struct RunError: Encodable {
         let kind: String, message: String, action: String?
         init?(_ summary: RunSummary) {

@@ -82,17 +82,17 @@ private func store(_ home: RickHome) -> MemoryStore {
     defer { discard(home) }
     let memory = store(home)
     try await memory.remember("The user's cat is called Pixel.", source: "my cat is Pixel", origin: "chat")
-    try await memory.remember("Agent A tracks the Pixel vet visits.", source: "a", origin: "agent:a")
-    try await memory.remember("Agent B tracks the Pixel food orders.", source: "b", origin: "agent:b")
+    try await memory.remember("Agent A tracks the Pixel vet visits.", source: "a", origin: "agent:a", kind: .preference)
+    try await memory.remember("Agent B tracks the Pixel food orders.", source: "b", origin: "agent:b", kind: .preference)
     let seenByA = await memory.search("Pixel", limit: 10, namespace: "agent:a").map(\.text)
     #expect(seenByA.contains { $0.contains("cat is called") } && seenByA.contains { $0.contains("vet visits") } && !seenByA.contains { $0.contains("food orders") })
     let seenByB = await memory.search("Pixel", limit: 10, namespace: "agent:b").map(\.text)
     #expect(seenByB.contains { $0.contains("food orders") } && !seenByB.contains { $0.contains("vet visits") })
     let shared = await memory.search("Pixel", limit: 10).map(\.text)
     #expect(shared.count == 1 && shared[0].contains("cat is called"), "the shared memory holds no agent's facts")
-    let snapshot = await memory.snapshot(matching: "Pixel", characters: 2_000, namespace: "agent:a")
+    let snapshot = await memory.standingNote(characters: 2_000, namespace: "agent:a")
     #expect(snapshot.contains("vet visits") && !snapshot.contains("food orders"))
-    #expect(!(await memory.snapshot(matching: "Pixel", characters: 2_000)).contains("vet visits"))
+    #expect(!(await memory.standingNote(characters: 2_000)).contains("vet visits"))
     let recalled = await memory.recall(matching: "Pixel", shown: "", since: .distantPast, characters: 2_000, namespace: "agent:a").map(\.text)
     #expect(recalled.contains { $0.contains("vet visits") } && !recalled.contains { $0.contains("food orders") })
 }
@@ -101,7 +101,7 @@ private func store(_ home: RickHome) -> MemoryStore {
     let home = tempHome()
     defer { discard(home) }
     let memory = store(home)
-    let secret = try await memory.remember("Agent B keeps the plan for the surprise party.", source: "b", origin: "agent:b")
+    let secret = try await memory.remember("Agent B keeps the plan for the surprise party.", source: "b", origin: "agent:b", kind: .preference)
     #expect(await memory.search(secret.id, limit: 5, namespace: "agent:a").isEmpty)
     #expect(await memory.search(secret.id, limit: 5, namespace: "agent:b").map(\.id) == [secret.id])
     #expect(await memory.forgetCandidates("surprise party", namespace: "agent:a").isEmpty)
@@ -218,8 +218,8 @@ private func store(_ home: RickHome) -> MemoryStore {
     defer { discard(home) }
     let memory = store(home)
     let global = try await memory.remember("The user likes tea.", source: "tea", origin: "chat")
-    let mine = try await memory.remember("Agent A keeps a list.", source: "a", origin: "agent:a")
-    let theirs = try await memory.remember("Agent B keeps a plan.", source: "b", origin: "agent:b")
+    let mine = try await memory.remember("Agent A keeps a list.", source: "a", origin: "agent:a", kind: .preference)
+    let theirs = try await memory.remember("Agent B keeps a plan.", source: "b", origin: "agent:b", kind: .preference)
     await #expect(throws: MemoryError.self) { try await memory.revise(id: global.id, text: "The user likes coffee.", namespace: "agent:a") }
     await #expect(throws: MemoryError.self) { try await memory.revise(id: theirs.id, text: "Changed.", namespace: "agent:a") }
     #expect(try await memory.revise(id: mine.id, text: "Agent A keeps two lists.", namespace: "agent:a").text == "Agent A keeps two lists.")

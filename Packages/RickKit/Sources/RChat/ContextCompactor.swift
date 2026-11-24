@@ -12,6 +12,7 @@ import RHome
 /// 2. Fold: the oldest turns, then this turn's earlier rounds, become one summary the model writes from a digest; if the
 ///    model fails or says nothing, the digest itself is the summary. Folding aims at `foldedShare` of the limit, so the turns
 ///    that follow fit without folding again, and a fold of earlier turns is kept in `memory` for the next turn to start from.
+///    A conversation whose prompt cache went cold (`foldsEarly`) folds its earlier turns at the start of the turn once it passes `idleFoldShare` of the limit, without pruning first.
 /// 3. Clip: the largest remaining text of the request or the live round is cut in the middle. Only a window too small for the
 ///    instructions and tool definitions alone, or a request made of attachments, still fails with `contextTooLarge`.
 /// The instructions, this turn's request and the live round (the last tool calls and their outputs, which the next model step
@@ -31,6 +32,8 @@ struct ContextCompactor: Sendable {
     let count: @Sendable ([Transcript.Entry]) async throws -> Int
     var summarize: (@Sendable (String) async throws -> String)?
     var memory: FoldMemory?
+    /// Whether the conversation has been idle long enough that the prompt cache is cold, so its older turns fold once the transcript passes `idleFoldShare` of the limit.
+    var foldsEarly = false
     /// Tools whose results the digest leaves out, for a summary written somewhere those results may not go.
     var withholding: Set<String>
     /// Whether a call only reads, so the digest names it without its arguments. A call this does not know is taken to have an effect.
@@ -39,12 +42,14 @@ struct ContextCompactor: Sendable {
     private let headTurns: OSAllocatedUnfairLock<Int?>
 
     init(limit: Int, count: @escaping @Sendable ([Transcript.Entry]) async throws -> Int, summarize: (@Sendable (String) async throws -> String)? = nil,
-         memory: FoldMemory? = nil, summarizedTurns: Int = 0, withholding: Set<String> = [], reads: @escaping @Sendable (Transcript.ToolCall) -> Bool = { _ in false }) {
-        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; self.withholding = withholding; self.reads = reads; headTurns = .init(initialState: summarizedTurns)
+         memory: FoldMemory? = nil, foldsEarly: Bool = false, summarizedTurns: Int = 0, withholding: Set<String> = [], reads: @escaping @Sendable (Transcript.ToolCall) -> Bool = { _ in false }) {
+        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; self.foldsEarly = foldsEarly; self.withholding = withholding; self.reads = reads; headTurns = .init(initialState: summarizedTurns)
     }
 
     /// The share of the limit a fold leaves used. A fold costs a model call and moves the prompt prefix, so it is worth making large.
     private static let foldedShare = 0.6
+    /// A cold-cache conversation folds once it passes this share of the limit, and leaves `idleFoldedShare` of it used. Unmeasured.
+    private static let idleFoldShare = 0.4, idleFoldedShare = 0.2
     /// The share of the limit a prune leaves used, for the same reason as a fold's. Unmeasured.
     private static let prunedShare = 0.85
     static let summaryHeader = "[Earlier turns of this conversation, shortened to fit the model’s context, for reference only. Do not redo anything listed as done. Answer the newest user message.]\n"
@@ -56,11 +61,13 @@ struct ContextCompactor: Sendable {
     func fit(_ original: [Transcript.Entry], turnStart: Int, squeeze: Double = 1) async throws -> Fitted {
         let measured = try await count(original)
         let limit = min(self.limit, Int(Double(measured) * squeeze))
-        guard measured > limit else { return Fitted(entries: original, turnStart: turnStart) }
         var entries = original, start = turnStart
         let live = Self.liveRound(entries, after: start)
+        // Only a turn's first round folds early, so a long turn never folds its own rounds.
+        let cold = foldsEarly && live == start + 1 && measured <= limit && measured > Int(Double(self.limit) * Self.idleFoldShare)
+        guard measured > limit || cold else { return Fitted(entries: original, turnStart: turnStart) }
 
-        let stale = entries.indices.filter { $0 < live && Self.outputSize(entries[$0]) > Self.stubThreshold }
+        let stale = cold ? [] : entries.indices.filter { $0 < live && Self.outputSize(entries[$0]) > Self.stubThreshold }
         func pruned(_ k: Int) -> [Transcript.Entry] { Self.pruning(entries, stale.prefix(k)) }
         let calm = Int(Double(limit) * Self.prunedShare)
         var kept = try await Self.smallest(stale.count) { try await count(pruned($0)) <= calm }
@@ -76,6 +83,7 @@ struct ContextCompactor: Sendable {
         let ends = entries.indices.filter { $0 > headEnd && $0 < start && Self.isPrompt(entries[$0]) } + (start > headEnd ? [start] : [])
         let hasMiddle = live > start + 1
         let units = ends.count + (hasMiddle ? 1 : 0)
+        if cold && units == 0 { return Fitted(entries: original, turnStart: turnStart) }
         let cap = max(Int(RickLimits.Tokens.characters(tokens: Double(limit) / 5)), Self.minimumKept)
         func region(_ unit: Int) -> [Transcript.Entry] {
             let end = unit > ends.count ? start : ends[unit - 1]
@@ -91,7 +99,7 @@ struct ContextCompactor: Sendable {
         var folded = Fitted(entries: entries, turnStart: start, changed: true)
         if units > 0 {
             func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap, withholding: withholding, reads: reads)).entries) <= target }
-            let calm = Int(Double(limit) * Self.foldedShare)
+            let calm = Int(Double(limit) * (cold ? Self.idleFoldedShare : Self.foldedShare))
             var chosen = try await Self.smallest(ends.count) { try await fits($0, calm) }
             if chosen == nil, ends.count > 0, try await fits(ends.count, limit) { chosen = ends.count }
             if chosen == nil { chosen = try await Self.smallest(units) { try await fits($0, limit) } }
@@ -105,21 +113,22 @@ struct ContextCompactor: Sendable {
             catch { RickLog.error("The summarizer failed, so the fold keeps the plain digest of earlier turns: \(error.localizedDescription)") }
             let result = rebuilt(unit, summary)
             folded = Fitted(entries: result.entries, turnStart: result.turnStart, changed: true)
-            remember(unit <= ends.count ? entries[headEnd..<ends[unit - 1]] : nil, summary: summary)
+            remember(unit <= ends.count ? entries[headEnd..<ends[unit - 1]] : nil, summary: summary, keepingPrunedIn: result.entries)
         }
         return try await Self.clipping(folded, limit: limit, count: count)
     }
 
     /// Keeps a fold of earlier turns for the next turn. `folded` is the entries the summary replaced, which may begin with an earlier summary.
     /// A fold that took in this turn's own rounds is not kept, and nothing after it this turn is either.
-    private func remember(_ folded: ArraySlice<Transcript.Entry>?, summary: String) {
+    /// The next turn reloads only `kept`, so the pruned ids of outputs outside it are dropped from the memory.
+    private func remember(_ folded: ArraySlice<Transcript.Entry>?, summary: String, keepingPrunedIn kept: [Transcript.Entry]) {
         let total = headTurns.withLock { head -> Int? in
             guard let folded, let base = head else { head = nil; return nil }
             let prompts = folded.reduce(0) { $0 + (Self.isPrompt($1) ? 1 : 0) }
             head = prompts + max(base - 1, 0)
             return head
         }
-        if let total { memory?.remember(ContextFold(turns: total, summary: summary, limit: limit)) }
+        if let total { memory?.remember(ContextFold(turns: total, summary: summary, limit: limit, carried: memory?.current?.carried ?? 0), keepingPruned: Set(kept.compactMap(Self.outputID))) }
     }
 
     private static func clipping(_ fitted: Fitted, limit: Int, count: ([Transcript.Entry]) async throws -> Int) async throws -> Fitted {

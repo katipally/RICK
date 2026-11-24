@@ -15,8 +15,8 @@ struct TaskDetailView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
-            Button { inbox.opened = nil } label: { Label("Tasks", systemImage: "chevron.left") }
-                .buttonStyle(.rick(.ghost, size: .compact)).accessibilityHint("Back to the task list")
+            Button { inbox.opened = nil } label: { Label("Activity", systemImage: "chevron.left") }
+                .buttonStyle(.rick(.ghost, size: .compact)).accessibilityHint("Back to Activity")
             if let record = inbox.records.first(where: { $0.id == id }) {
                 content(record)
             } else {

@@ -36,4 +36,16 @@ public protocol PersonalSearching: Sendable {
     func search(_ query: String, kinds: Set<PersonalKind>, allowed: Set<PersonalOrigin>, from: Date?, to: Date?, limit: Int) async throws -> [PersonalHit]
     /// A few lines about the known people and places named in `words`, at most `characters` long, or nil when none is named.
     func about(_ words: String, allowed: Set<PersonalOrigin>, characters: Int) async -> String?
+    /// A short string that differs when what `origin` holds for `query` (every row when nil) has changed, for a routine's quiet check. Never prompts: a source that is off answers `unavailable`.
+    func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange
+}
+
+extension PersonalSearching {
+    public func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange { .unavailable("This source cannot be watched.") }
+}
+
+public enum PersonalChange: Sendable, Equatable {
+    case token(String)
+    /// The source cannot be read now, with the reason in a sentence.
+    case unavailable(String)
 }

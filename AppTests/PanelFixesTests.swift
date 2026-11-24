@@ -74,72 +74,46 @@ final class PanelFixesTests: XCTestCase {
         window.close()
     }
 
-    /// A composer with focus in a panel's window, and the number of times it asked the system to stop dictating.
-    private func dictatingComposer() throws -> (vm: NotchViewModel, window: NSWindow, composer: ComposerNSTextView, stops: () -> Int) {
+    /// A composer with focus in a panel's window and some marked text in it.
+    private func markedComposer() throws -> (vm: NotchViewModel, window: NSWindow, composer: ComposerNSTextView) {
         let vm = NotchViewModel(screen: try XCTUnwrap(NSScreen.screens.first))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
         let composer = ComposerNSTextView(usingTextLayoutManager: true)
         composer.frame = NSRect(x: 0, y: 0, width: 300, height: 40)
         window.contentView?.addSubview(composer)
         vm.attach(window: window)
-        var stops = 0
-        composer.stopDictation = { stops += 1 }
         XCTAssertTrue(window.makeFirstResponder(composer))
         composer.setMarkedText("hello", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
-        return (vm, window, composer, { stops })
+        return (vm, window, composer)
     }
 
     func testChangingTabOrModeEndsTheComposersTextInput() throws {
-        let (vm, window, composer, stops) = try dictatingComposer()
+        let (vm, window, composer) = try markedComposer()
         func focus() { XCTAssertTrue(window.makeFirstResponder(composer)); XCTAssertTrue(window.firstResponder === composer) }
         vm.select(.settings)
-        XCTAssertFalse(window.firstResponder === composer, "leaving Chats resigns the field so the system's dictation window goes with it")
-        XCTAssertEqual(stops(), 1, "and dictation is told to stop, since it outlives the field's focus")
+        XCTAssertFalse(window.firstResponder === composer, "leaving Chats resigns the field")
         vm.select(.chats, landing: .live)
         focus()
         vm.select(.chats, landing: .list)
         XCTAssertFalse(window.firstResponder === composer, "the chats list moves the composer too")
-        XCTAssertEqual(stops(), 2)
         focus()
         vm.select(.chats, landing: .list)
         XCTAssertTrue(window.firstResponder === composer, "nothing moved, so focus stays")
-        XCTAssertEqual(stops(), 2, "and dictation goes on")
     }
 
-    func testLeavingTheComposerKeepsWhatDictationHeard() throws {
-        let (vm, _, composer, _) = try dictatingComposer()
+    func testLeavingTheComposerKeepsItsMarkedText() throws {
+        let (vm, _, composer) = try markedComposer()
         XCTAssertTrue(composer.hasMarkedText())
         vm.select(.routines)
-        XCTAssertFalse(composer.hasMarkedText(), "the heard words are committed, not left as a hypothesis")
-        XCTAssertEqual(composer.string, "hello", "and they stay in the field, unsent")
+        XCTAssertFalse(composer.hasMarkedText(), "marked text is committed, not left as a hypothesis")
+        XCTAssertEqual(composer.string, "hello", "and it stays in the field, unsent")
     }
 
-    func testClosingThePanelEndsDictation() throws {
-        let (vm, window, composer, stops) = try dictatingComposer()
+    func testClosingThePanelResignsTheComposer() throws {
+        let (vm, window, composer) = try markedComposer()
         vm.open(on: .chats)
         vm.close()
-        XCTAssertEqual(stops(), 1)
         XCTAssertFalse(window.firstResponder === composer)
         XCTAssertEqual(composer.string, "hello")
-        vm.close()
-        XCTAssertEqual(stops(), 1, "closing a closed panel does nothing")
-    }
-
-    func testTabChangeWithoutTheComposerFocusedLeavesDictationAlone() throws {
-        let (vm, window, _, stops) = try dictatingComposer()
-        window.makeFirstResponder(nil)
-        vm.select(.settings)
-        XCTAssertEqual(stops(), 0, "Rick's own voice and other apps' fields are not the composer's to stop")
-    }
-
-    func testEscapeInTheComposerStopsDictation() throws {
-        let (_, _, composer, stops) = try dictatingComposer()
-        func key(_ code: UInt16, _ characters: String) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
-        }
-        composer.keyDown(with: try key(0, "a"))
-        XCTAssertEqual(stops(), 0)
-        composer.keyDown(with: try key(53, "\u{1b}"))
-        XCTAssertEqual(stops(), 1)
     }
 }

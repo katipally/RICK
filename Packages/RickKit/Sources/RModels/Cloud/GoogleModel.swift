@@ -8,7 +8,7 @@ struct GoogleModel: LanguageModel {
     var modelID: String
     var effort = Effort.default
     var learned = LearnedQuirks()
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(ModelCatalog.traits(.google, modelID).images == true ? [.toolCalling, .vision] : [.toolCalling]) }
+    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(ModelCatalog.traits(.google, modelID).images == true ? [.toolCalling, .vision, .guidedGeneration] : [.toolCalling, .guidedGeneration]) }
     var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef(), effort: effort, learned: learned) }
 
     struct Executor: LanguageModelExecutor {
@@ -141,6 +141,10 @@ struct GoogleModel: LanguageModel {
             if contents.first?.role == "model" { contents.insert(("user", [["text": "(The conversation so far was shortened.)"]]), at: 0) }
             var config: [String: Any] = ["maxOutputTokens": request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens]
             config["thinkingConfig"] = effort.geminiThinking(model: model)
+            if let schema = request.schema {
+                config["responseMimeType"] = "application/json"
+                config["responseJsonSchema"] = try Wire.replySchema(schema, limited: true)
+            }
             var body: [String: Any] = [
                 "contents": contents.map { ["role": $0.role, "parts": $0.parts] },
                 "generationConfig": config,

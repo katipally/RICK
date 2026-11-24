@@ -52,16 +52,6 @@ import Testing
     #expect(transcriptMessage(role: .assistant, content: [report], status: .complete) == nil, "A background note is for the person, never the model")
 }
 
-@Test func aConversationKeepsTheMemoryBlockItsFirstTurnReadUntilAFactIsForgotten() async throws {
-    let sessions = SessionManager(database: try RickDatabase.inMemory())
-    let segment = try await sessions.beginUserTurn().segmentID
-    #expect(await sessions.memoryBlock(for: segment) == nil)
-    try await sessions.setMemoryBlock("- tea", for: segment)
-    #expect(await sessions.memoryBlock(for: segment) == "- tea")
-    try await sessions.scrubMemory(factID: "any")
-    #expect(await sessions.memoryBlock(for: segment) == nil, "a forgotten fact must not come back from a stored block")
-}
-
 @Test func aReplysScreenshotsAreStoredAsFilesAndLoadBackAsTheSameBytesOrTheReplayIsDropped() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("replay-pictures-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: directory) }

@@ -176,7 +176,7 @@ IDs are `r_` and 8 hex. Reminders and follow-ups made before the merge keep thei
 
 `ReminderFiring` hands each reminder to the nudge engine as `Suggestion(kind: .reminder, urgency: .urgent)`: it breaks through the daily budget and the cooldown, waits out a meeting, a fullscreen app, an open notch, typing and Focus, and expires after 6 hours (it is then sent as a notification and stays listed as Due). A reminder or timer that comes up more than `RickLimits.Reminders.lateAfter` (60 seconds) after its time, as after a sleep, says when it was due (a timer reads "Timer ended: <label>"), has an id that starts with `late.` and is never read aloud. A timer on time is also spoken as "Timer done: <label>" through `SpokenAnnouncer.say` when its pill is shown and voice with the task results setting is on (its suggestion id starts with `timer.`). Any other reminder, a meeting or a follow-up is read as its title by the same path when `ProactiveCenter.onShown` reports it (after the policy let it in); memory, side chat, routine and promise suggestions are never spoken (`SpokenProactive`). The buttons are Done (primary), Snooze 1 hour, and the card's Not now (back in 20 minutes, urgent). The id carries the time it was due, so a snoozed or repeating reminder is a new suggestion each time.
 
-**Routines** in the notch lists Due, Scheduled and Done, each loaded 50 rows at a time as its last row appears, refreshed when an item changes, at the next due time, and every 60 seconds while visible. Routines, reminders, timers and follow-ups sit together, and Once is one of the schedule choices in the form. A reminder row shows its words, the time, its reason, links to the chat and the task, and Done, Snooze (15 minutes, 1 hour, tomorrow 9:00) and Remove. A reminder opened from a notification or the `rick://reminders` link lands here.
+**Routines** in the notch opens on Activity, with the sections Needs you, In flight, Waiting, Scheduled and Recently done, each loaded 50 rows at a time as its last row appears, refreshed when an item changes, at the next due time, and every 60 seconds while visible. Routines, reminders, timers and follow-ups sit together, and Once is one of the schedule choices in the form. A reminder row shows its words, the time, its reason, links to the chat and the task, and Done, Snooze (15 minutes, 1 hour, tomorrow 9:00) and Remove. A reminder opened from a notification or the `rick://reminders` link lands here.
 
 **Migration.** `routines_absorb_reminders_follow_ups` adds the columns, copies every `reminders` row into `routines` (a repeating one keeps its rule and next time, a snoozed one its snooze, a done one its end time, a `Timer: ` title becomes a timer) and every pending time wait into a once `prompt` item linked to its task and chat, then drops the `reminders` table and deletes the time waits. Rows move 500 at a time, so it is O(rows) in memory-bounded batches; it runs in one transaction, so a failure leaves the old tables as they were, and a database with no old rows, some of them or already merged runs the same. A fresh install never creates a `reminders` table.
 
@@ -232,10 +232,10 @@ Rick offers a reminder for what you committed to, and checks back on what you ar
 
 | Source | What counts | Grounding |
 |---|---|---|
-| Chat | After a turn, only the person's own words, and only when they say they will do something at a time. Apple's model on this Mac, or patterns when it cannot answer. Skipped when the turn already used `schedule` | The model's quote must be in the words, its task 60% grounded in them, and nothing may look like a secret |
+| Chat | After a turn, only the person's own words, and only when they say they will do something at a time. The selected model (Apple's on-device model or the one chosen in Settings), or patterns when none is selected or it cannot answer. Skipped when the turn already used `schedule` | The model's quote must be in the words, its task 60% grounded in them, and nothing may look like a secret |
 | Meeting | When a write-up is done: action items owned by Me that are still open and have a due day or a time in their words | The action item's own text |
 
-Chat words go to Apple's on-device model, whatever the chat's own route is, and the cloud is never involved.
+Chat words go to the selected side model, the same one the chat uses, so with a cloud model they leave this Mac. With none selected, patterns read them on this Mac. Sent Messages texts are read by patterns only and never leave the Mac (source `messages`, offered as "You texted: ...").
 
 ### Times
 
@@ -290,4 +290,30 @@ Only a follow-up is told to the app, and only a completed turn with a `Draft:` l
 
 ### Cost
 
-The time reader is a handful of regex passes. The chat pass costs nothing unless the words have a first person commitment and a time, and then one short on-device call. The offer step is O(found * (offered + live reminders)) with both capped (200 offered, 500 items read). Nothing is stored beyond the engine's own ledger.
+The time reader is a handful of regex passes. The chat pass costs nothing unless the words have a first person commitment and a time, and then one short model call. The offer step is O(found * (offered + live reminders)) with both capped (200 offered, 500 items read). Nothing is stored beyond the engine's own ledger.
+
+## Mail, Messages and Calendar attention
+
+`AttentionEngine` (App/Core) watches Rick's own source indexes and the calendar for a reply the person owes, a meeting to prepare for and two meetings that overlap. Kind `attention`, switch `proactive.attention` (default on). It reads only sources turned on under Sources, and the calendar only with access already granted.
+
+```
+ new rows (SourcesService.indexed) / EKEventStoreChanged / next_check / 15 min heartbeat (+-20%)
+   v  scan (cursor attention:mail, attention:messages; at most 200 rows, SQL + heuristics, no model)
+ attention_matters: candidate -> open -> nudged -> done | resolved | dismissed | expired
+   v  re-read evidence (answered? then resolved and the pill is withdrawn)
+   v  judge (replies only): one model call per pass, 12 items, 200 chars each, display names only
+   v  ProactiveCenter.submit  id attn.<key>.<revision>, pattern attn:<person or ref>
+```
+
+- Reply owed (Messages): the last row of a 1:1 chat is from them, asks something, is 2 hours to 3 days old, with none from the person after it. Groups and short codes are skipped. Mail: Inbox mail from someone the person has written to about that subject (or has had mail from before), no Sent mail on that subject since, not noreply or notification senders. Mail's index has no body, so the judge sees the subject.
+- Prep: events in the next 48 hours, not all-day, marked busy, with an invitee or a call link. Told 10 minutes before the start as urgent, skipped in quiet hours, at most 6 a day. The card lists invitees, notes, mail and messages of the last 30 days that name them (5 each), the last meeting with them and open reminders that name them. No model.
+- Conflicts: a sweep over busy events, O(n log n). More than 2 hours away it is a line for "brief me".
+- Replies are normal urgency, expire after 3 days, at most 3 a day. Actions: Draft reply (fills the composer, never sends), Show, Done.
+- Each revision is told once. A matter that is over reopens only for a new message or a changed condition, never for a moved time alone. Replies end 7 days after their last news, meetings at their start.
+- Judging calls the selected model at most once per scan, scans 10 minutes apart, 24 calls a day, not in Low Power Mode or when hot. A model off this Mac sees a source only if that source is set to Allowed (Sources > cloud access). With no model, no consent or the cap reached, the code's score stands, capped at 0.65, which at normal volume lands in "brief me" and not in a pill.
+- Sent texts also feed the promise watcher (`PromiseCandidate.Source.messages`), patterns only.
+
+Cost: nothing new means a cursor read per source and one indexed read of due matters. A scan is O(new rows, at most 200) with an indexed probe per chat or subject; the calendar sweep is O(n log n).
+
+Routines can watch these sources: `--when mail-changes|messages-changes [--query WORDS]` and the `watch` and `query` arguments of the `schedule` tool compare the index's newest id and a count, in code, so a quiet tick costs no model call. A chat or task may hold 3 live follow-ups, each at least 10 minutes ahead.
+

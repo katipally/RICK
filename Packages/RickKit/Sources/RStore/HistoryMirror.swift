@@ -89,7 +89,10 @@ public actor HistoryMirror {
         let wanted = Set(snapshot.expected.map(\.id))
         var stale = Set(files.keys.filter { !wanted.contains($0) })
         stale.formUnion(await staleChats(snapshot.expected, fingerprints: snapshot.fingerprints, files: files))
-        for id in stale { await enqueue(id).value }
+        for id in stale {
+            written[id] = nil
+            await enqueue(id).value
+        }
     }
 
     @discardableResult
@@ -119,9 +122,10 @@ public actor HistoryMirror {
     private func sync(_ id: String) async {
         let known = (index ?? scanAndKeep())[id] ?? []
         do {
-            let written = try await write(id, replacing: known)
-            index?[id] = written.map { [$0] }
-            if written == nil { lastWrite[id] = nil } else { writes += 1 }
+            let result = try await write(id, replacing: known, previous: written[id])
+            written[id] = result
+            index?[id] = result.map { [$0.name] }
+            if result == nil { lastWrite[id] = nil } else { writes += 1 }
         } catch {
             RickLog.error("Could not update the history file of chat \(id): \(error.localizedDescription)")
         }
@@ -148,29 +152,76 @@ public actor HistoryMirror {
         return files
     }
 
+    /// What one message row contributed to a written file: its change signature and the bytes of its line (0 when it was left out).
+    private struct Line: Equatable, Sendable {
+        let id: String
+        let status: String
+        let length: Int
+        var bytes = 0
+        func sameRow(_ other: Line) -> Bool { id == other.id && status == other.status && length == other.length }
+    }
+
+    /// The file this actor last wrote for a chat. While it still matches the file on disk and the leading rows, the body is copied
+    /// from it and only the rows after the first changed one are rendered again.
+    private struct Written: Sendable {
+        let name: String
+        let headerBytes: Int
+        let lines: [Line]
+        var size: Int { headerBytes + lines.reduce(0) { $0 + $1.bytes } }
+    }
+
+    private var written: [String: Written] = [:]
+
     /// Writes the chat's file and removes `known` files it replaces; deletes them all when the chat has no active messages.
-    /// Returns the file name, or nil when there is none.
+    /// Returns the file name, or nil when there is none. Cost is O(M) cheap row signatures and a byte copy of the unchanged
+    /// body, plus rendering only the changed tail, so a growing main thread does not decode and encode every message per save.
     @concurrent
-    private nonisolated func write(_ id: String, replacing known: [String]) async throws -> String? {
-        let rendered = try await database.reader.read { [home, timeZone] db -> (name: String, data: Data)? in
+    private nonisolated func write(_ id: String, replacing known: [String], previous: Written?) async throws -> Written? {
+        let usable = previous.flatMap { Self.size(of: home.history.appendingPathComponent($0.name)) == $0.size ? $0 : nil }
+        let rendered = try await database.reader.read { [home, timeZone] db -> (header: Data, name: String, lines: [Line], keep: Int, tail: Data)? in
             guard let segment = try Segment.fetchOne(db, key: id) else { return nil }
-            var body = Data()
-            // A row that does not decode is logged and left out, so one damaged message cannot stop the rest of its chat from being mirrored.
-            let rows = try Row.fetchCursor(db, MessageRecord.filter(Column("segment_id") == id && Column("active") == true).order(Column("seq")))
-            while let row = try rows.next() {
-                if let record = MessageRecord.readable(row) { body.append(HistoryFile.message(record, home: home, timeZone: timeZone)) }
+            let name = HistoryFile.name(for: segment, timeZone: timeZone)
+            var current: [Line] = []
+            let signatures = try Row.fetchCursor(db, sql: "SELECT id, status, length(content_json) FROM message WHERE segment_id = ? AND active = 1 ORDER BY seq", arguments: [id])
+            while let row = try signatures.next() { current.append(Line(id: row[0], status: row[1], length: row[2])) }
+            var keep = 0
+            if let usable, usable.name == name, known == [name] {
+                while keep < min(usable.lines.count, current.count), usable.lines[keep].sameRow(current[keep]) { keep += 1 }
             }
-            guard !body.isEmpty, let fingerprint = try HistoryFile.fingerprints(db, segment: id)[id] else { return nil }
-            return (HistoryFile.name(for: segment, timeZone: timeZone), HistoryFile.header(segment, fingerprint: fingerprint, timeZone: timeZone) + body)
+            var tail = Data()
+            // A row that does not decode is logged and left out, so one damaged message cannot stop the rest of its chat from being mirrored.
+            let seqs = try Int.fetchAll(db, sql: "SELECT seq FROM message WHERE segment_id = ? AND active = 1 ORDER BY seq", arguments: [id])
+            let rows = try Row.fetchCursor(db, MessageRecord.filter(Column("segment_id") == id && Column("active") == true && Column("seq") >= (keep < seqs.count ? seqs[keep] : Int.max)).order(Column("seq")))
+            var index = 0
+            index = keep
+            while let row = try rows.next() {
+                defer { index += 1 }
+                if let record = MessageRecord.readable(row) {
+                    let line = HistoryFile.message(record, home: home, timeZone: timeZone)
+                    current[index].bytes = line.count
+                    tail.append(line)
+                }
+            }
+            for index in 0..<keep { current[index].bytes = usable?.lines[index].bytes ?? 0 }
+            guard current.contains(where: { $0.bytes > 0 }), let fingerprint = try HistoryFile.fingerprints(db, segment: id)[id] else { return nil }
+            return (HistoryFile.header(segment, fingerprint: fingerprint, timeZone: timeZone), name, current, keep, tail)
         }
-        let name = rendered?.name
-        if let rendered {
-            try FileManager.default.createDirectory(at: home.history, withIntermediateDirectories: true)
-            try Self.replace(home.history.appendingPathComponent(rendered.name), with: rendered.data)
+        guard let rendered else {
+            for old in known { unlink(home.history.appendingPathComponent(old).path) }
+            return nil
         }
+        let url = home.history.appendingPathComponent(rendered.name)
+        try FileManager.default.createDirectory(at: home.history, withIntermediateDirectories: true)
+        let reused = usable.map { $0.lines[..<rendered.keep].reduce(0) { $0 + $1.bytes } } ?? 0
+        try Self.replace(url, header: rendered.header, copying: reused, after: usable?.headerBytes ?? 0, tail: rendered.tail)
+        let result = Written(name: rendered.name, headerBytes: rendered.header.count, lines: rendered.lines)
         // unlink never follows a symlink and refuses folders, unlike a recursive remove.
-        for old in known where old != name { unlink(home.history.appendingPathComponent(old).path) }
-        return name
+        for old in known where old != rendered.name { unlink(home.history.appendingPathComponent(old).path) }
+        return result
+    }
+
+    private nonisolated static func size(of url: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
     }
 
     /// Chats whose files are missing, duplicated, misnamed, or whose header line (version and fingerprint included) differs from the database's.
@@ -183,14 +234,8 @@ public actor HistoryMirror {
         }
     }
 
-    /// The new bytes go to a hidden temp file beside the target and are renamed over it, so a crash leaves the old file whole.
     static func replace(_ url: URL, with data: Data) throws {
-        let staged = try stage(data, beside: url)
-        guard rename(staged.path, url.path) == 0 else {
-            let reason = String(cString: strerror(errno))
-            try? FileManager.default.removeItem(at: staged)
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: reason])
-        }
+        try replace(url, header: data, tail: Data())
     }
 
     static func stage(_ data: Data, beside url: URL) throws -> URL {
@@ -206,6 +251,38 @@ public actor HistoryMirror {
             throw error
         }
         return staged
+    }
+
+    /// The new bytes go to a hidden temp file beside the target and are renamed over it, so a crash leaves the old file whole.
+    /// The body is the `copying` bytes found `offset` bytes into the file being replaced, then `tail`.
+    static func replace(_ url: URL, header: Data, copying: Int = 0, after offset: Int = 0, tail: Data) throws {
+        let staged = try stage(header, beside: url)
+        do {
+            let handle = try FileHandle(forWritingTo: staged)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            if copying > 0 {
+                let source = try FileHandle(forReadingFrom: url)
+                defer { try? source.close() }
+                try source.seek(toOffset: UInt64(offset))
+                var left = copying
+                while left > 0, let chunk = try source.read(upToCount: min(left, 1 << 20)), !chunk.isEmpty {
+                    try handle.write(contentsOf: chunk)
+                    left -= chunk.count
+                }
+                if left > 0 { throw CocoaError(.fileReadCorruptFile) }
+            }
+            try handle.write(contentsOf: tail)
+            try handle.synchronize()
+        } catch {
+            try? FileManager.default.removeItem(at: staged)
+            throw error
+        }
+        guard rename(staged.path, url.path) == 0 else {
+            let reason = String(cString: strerror(errno))
+            try? FileManager.default.removeItem(at: staged)
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: reason])
+        }
     }
 
     private static func firstLine(of url: URL) -> String? {

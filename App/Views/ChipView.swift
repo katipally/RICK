@@ -54,7 +54,11 @@ extension ComposerSegment {
 }
 
 @MainActor enum ChipRenderer {
-    private static let cache = NSCache<NSString, NSImage>()
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 200
+        return cache
+    }()
 
     /// One chip image per look: typing next to a chip never renders it again.
     static func image(icon: ChipView.Icon, label: String, height: CGFloat, labelWidth: CGFloat, scale: CGFloat) -> NSImage {

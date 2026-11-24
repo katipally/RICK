@@ -21,6 +21,7 @@ extension RickCore {
     func prepareTurn(_ job: TurnJob) async throws -> PreparedTurn {
         let span = Perf.begin(.turnPrep)
         defer { Perf.end(span, "source=\(job.source)") }
+        await keysReady()
         refreshModelStatus()
         if let blocker = modelBlocker { throw ChatError.unavailable(blocker.noted().message) }
         skillReviewer.cancel()
@@ -32,7 +33,7 @@ extension RickCore {
         var plan: SkillMCPPlan?
         if !readOnly, let skill, !skill.mcp.isEmpty { plan = await mcp.prepare(skill.mcp) }
         // A greeting or a plain question never reads the screen: nothing is captured and no front-window line rides the turn, so the model has nothing to narrate.
-        let glanceOn = (job.source == .notch || job.source == .voice) && settingsFile.value.frontContext
+        let glanceOn = (job.source == .notch || job.source == .voice) && job.channel == .notch && settingsFile.value.frontContext
             && TurnIntent.mayNeedScreen(.init(job.intentWords ?? job.userWords), history: job.history, desktop: readOnly || skill != nil || plan != nil, apps: .init(runningAppNames()))
         var front = "", frontApp = ""
         if glanceOn {
@@ -41,12 +42,13 @@ extension RickCore {
             front = line
         }
         let pending = job.source.isChat ? backgroundTasks.openQuestion(in: job.conversation).map(TurnContext.pendingQuestionNote) ?? "" : ""
-        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .voice ? Self.dictatedNote : "", job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", job.report ?? "", pending, job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .voice ? Self.dictatedNote : "", job.channel == .telegram ? Self.textingNote : "", job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", pending, job.thread?.note ?? "", job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let building = Perf.begin(.turnKit)
         let chosen = router(choice: job.model)
         let capabilities = await chosen.capabilities(local: local.backend.contextSize, localSeesImages: local.seesImages)
+        let ledger = if job.source.delegates { await taskStore.inFlight(waits: waitStore, contextTokens: capabilities?.window ?? local.backend.contextSize) } else { "" }
         let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, window: capabilities?.window, chatOnly: capabilities?.canUseTools == false, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
-                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, memory: job.memory, chatNote: job.chatNote, foldSummary: job.foldSummary, pinned: job.pinned, role: role, front: frontApp)
+                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, chatNote: job.chatNote, foldSummary: job.foldSummary, pinned: job.pinned, role: role, front: frontApp, ledger: ledger)
         Perf.end(building)
         turnMemory.note(kit.memory, for: job.taskID)
         var request = kit.request
@@ -72,11 +74,11 @@ extension RickCore {
         }
         // A saved worker task is carried on from its checkpoint with the selected model.
         if let id = job.resuming {
-            return PreparedTurn(model: kit.computer.modelForResumingTask(id), request: request, context: kit.request.turnContext, memory: kit.memory, cleanup: cleanup, reviewed: review, question: kit.question)
+            return PreparedTurn(model: kit.computer.modelForResumingTask(id), request: request, context: kit.request.turnContext, cleanup: cleanup, reviewed: review, question: kit.question)
         }
         // A crew's Mac helper is one desktop worker run: its own checks and limits, on the task the crew made for it.
         if role?.claimsComputer == true, let id = job.taskID {
-            return PreparedTurn(model: kit.computer.modelForCrewWorker(id, goal: job.prompt), request: request, context: kit.request.turnContext, memory: kit.memory, cleanup: cleanup, reviewed: review, question: kit.question)
+            return PreparedTurn(model: kit.computer.modelForCrewWorker(id, goal: job.prompt), request: request, context: kit.request.turnContext, cleanup: cleanup, reviewed: review, question: kit.question)
         }
         let tools = kit.tools, steer = job.steer, trace = kit.trace
         let chatOnly = capabilities?.chatOnlyNotice
@@ -87,7 +89,7 @@ extension RickCore {
             FoundationChatModel(backend: $0, tools: chatOnly == nil ? RecoveringTools.wrap(tools) : [], trace: trace, steer: steer)
         }
         Perf.end(routing)
-        return PreparedTurn(model: route.model, request: route.request, context: kit.request.turnContext, memory: kit.memory, sent: sent, cleanup: cleanup, reviewed: review, question: kit.question, learned: learn)
+        return PreparedTurn(model: route.model, request: route.request, context: kit.request.turnContext, sent: sent, cleanup: cleanup, reviewed: review, question: kit.question, learned: learn)
     }
 
     /// Whether spoken words point at what is on screen, which is the only reason a spoken turn carries its picture.
@@ -123,6 +125,7 @@ extension RickCore {
 
     static let glanceNote = TurnContext.glanceNote
 
+    static let textingNote = "This message came from Rick's Telegram chat and the reply is read on a phone: plain conversational text, short, no tables or markdown, links as bare URLs. Say plainly when a longer answer is waiting on the Mac."
     static let dictatedNote = "This request was dictated and may be misheard; if a wrong guess would matter, ask instead of guessing."
 
     private static let backgroundNote = "You run in the background for a user who is chatting. No one sees your steps. Finish with a short report. If you truly need an answer, call ask_user."

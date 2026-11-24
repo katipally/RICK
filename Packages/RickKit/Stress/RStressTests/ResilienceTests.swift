@@ -19,14 +19,14 @@ struct ResilienceTests {
         let url = home.settings
         let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         file.start()
-        try file.update { $0 = (try? SettingsSchema.byKey["day_start_hour"]!.write(.int(7), into: $0)) ?? $0 }
+        try file.update { $0 = (try? SettingsSchema.byKey["fan_out_limit"]!.write(.int(7), into: $0)) ?? $0 }
         let good = try Data(contentsOf: url), lastGood = file.value
         var expected = lastGood
         let garbage: [(String, Data)] = [
             ("garbage", Data("not json at all".utf8)), ("truncated", good.prefix(good.count / 2)), ("empty", Data()), ("nul bytes", Data(repeating: 0, count: 4096)),
-            ("array", Data("[1,2,3]".utf8)), ("null", Data("null".utf8)), ("wrong types", Data("{\"day_start_hour\":\"seven\",\"fan_out_limit\":[1]}".utf8)),
+            ("array", Data("[1,2,3]".utf8)), ("null", Data("null".utf8)), ("wrong types", Data("{\"fan_out_limit\":\"seven\",\"fan_out_limit\":[1]}".utf8)),
             ("10 MB", Data(repeating: 0x20, count: 10 << 20) + Data("{}".utf8)), ("deep", Data((String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000)).utf8)),
-            ("invalid utf8", Data([0x7B, 0xFF, 0xFE, 0x7D])), ("huge number", Data("{\"day_start_hour\":1e999}".utf8)),
+            ("invalid utf8", Data([0x7B, 0xFF, 0xFE, 0x7D])), ("huge number", Data("{\"fan_out_limit\":1e999}".utf8)),
         ]
         var accepted: [String] = []
         for (label, bytes) in garbage {
@@ -82,11 +82,9 @@ struct ResilienceTests {
         await attempt("tryawaitroutines.counts") { _ = try await routines.counts(now: noon) }
         await attempt("tryawaitroutines.runs") { _ = try await routines.runs(of: "r_bad2") }
         await attempt("tryawaitroutines.nextDue") { _ = try await routines.nextDue() }
-        await attempt("tryawaitsessions.messages") { _ = try await sessions.messages(inSegment: segment) }
-        await attempt("tryawaitsessions.page") { _ = try await sessions.page(inSegment: segment, before: nil, limit: 30) }
+        await attempt("tryawaitsessions.messages") { _ = await sessions.messages(inSegment: segment) }
         await attempt("tryawaitsessions.resumeConversation") { _ = try await sessions.resumeConversation(segment) }
         await attempt("tryawaitsessions.search") { _ = try await sessions.search("good") }
-        await attempt("tryawaitsessions.earlierMessages") { _ = try await sessions.earlierMessages(excluding: nil, before: nil, limit: 30) }
         await attempt("tryawaittasks.recent") { _ = try await tasks.recent(limit: 20) }
         await attempt("tryawaittasks.events") { _ = try await tasks.events(of: task.id) }
         await attempt("tryawaittasks.newestEvents") { _ = try await tasks.newestEvents(of: task.id) }
@@ -207,10 +205,10 @@ struct ResilienceTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: settingsHome.root.path); try? FileManager.default.removeItem(at: settingsHome.root) }
         let file = ConfigFile(url: settingsHome.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         file.start()
-        try file.update { $0 = (try? SettingsSchema.byKey["day_start_hour"]!.write(.int(5), into: $0)) ?? $0 }
+        try file.update { $0 = (try? SettingsSchema.byKey["fan_out_limit"]!.write(.int(5), into: $0)) ?? $0 }
         let before = try Data(contentsOf: settingsHome.settings)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: settingsHome.root.path)
-        #expect(throws: (any Error).self) { try file.update { $0 = (try? SettingsSchema.byKey["day_start_hour"]!.write(.int(9), into: $0)) ?? $0 } }
+        #expect(throws: (any Error).self) { try file.update { $0 = (try? SettingsSchema.byKey["fan_out_limit"]!.write(.int(9), into: $0)) ?? $0 } }
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: settingsHome.root.path)
         #expect(try Data(contentsOf: settingsHome.settings) == before, "a failed save leaves settings.json as it was")
         #expect(DiskFull.mapped(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)), saving: "x") is DiskFullError)

@@ -62,6 +62,7 @@ public final class ProactiveCenter {
     @ObservationIgnored private var queuedAt: [String: Date] = [:]
     @ObservationIgnored private let launched: Date
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var napping: Task<Void, Never>?
 
     /// How long a non-urgent pill stays on the notch unanswered before it goes to the held list.
     static let displayTTL: TimeInterval = 600
@@ -95,6 +96,7 @@ public final class ProactiveCenter {
     /// Submitting an id that is already waiting refreshes it in place. Never blocks, and never shows anything itself.
     @discardableResult
     public func submit(_ suggestion: Suggestion, perform: Handler? = nil) -> ProactiveDecision {
+        defer { rearm() }
         if let perform { handlers[suggestion.id] = perform }
         if refresh(suggestion) { return .silent(.duplicate) }
         let decision = ProactivePolicy.decide(suggestion, snapshot(for: suggestion))
@@ -162,6 +164,7 @@ public final class ProactiveCenter {
         end(id, response: "notNow", streak: .grow, keepHandler: true)
         held.append(Held(suggestion: suggestion, notBefore: until, rescore: true, notify: false))
         save()
+        rearm()
     }
 
     /// Blocks this id, and its pattern when it has one, for good.
@@ -184,6 +187,7 @@ public final class ProactiveCenter {
     /// Stop Everything: pending pills, parked and waiting items and banners go. Nothing is blocked and no dismissal is counted.
     /// A reminder the person set stays, because it is theirs to finish or snooze.
     public func clearPending() {
+        defer { rearm() }
         let everything = [current].compactMap { $0 } + queue + held.map(\.suggestion)
         for item in everything where item.kind != .reminder { retract(item.id); handlers[item.id] = nil; log.record(item, at: environment.now(), response: "cleared") }
         let kept = ([current].compactMap { $0 } + queue).filter { $0.kind == .reminder }
@@ -197,6 +201,7 @@ public final class ProactiveCenter {
     /// Re-judges what waits: drops what expired, sends an unanswered pill to the held list, parks what a meeting or fullscreen app pushed off the screen,
     /// and shows what the next allowed moment lets through. Called on a timer and whenever the world or the settings change.
     public func tick() {
+        defer { rearm() }
         guard settings().enabled else {
             if current != nil || !queue.isEmpty || !held.isEmpty || !briefQueue.isEmpty { clearPending(); _ = takeBriefQueue(); sweepExpired(environment.now()) }
             return
@@ -226,18 +231,47 @@ public final class ProactiveCenter {
         }
     }
 
-    /// Ticks until `stop()`; the app starts it once.
+    /// Ticks until `stop()`; the app starts it once. While anything is on show or parked it ticks every `interval`, because a meeting, Focus or fullscreen app can change under it;
+    /// otherwise it sleeps until the next expiry or snooze, and with nothing pending until a mutator wakes it.
     public func start(every interval: Duration = .seconds(15)) {
         guard ticker == nil else { return }
-        ticker = Task { [weak self] in
+        ticker = Task(priority: .utility) { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval, tolerance: interval / 3)
-                self?.tick()
+                guard let nap = self?.beginNap(interval) else { return }
+                await nap.value
+                guard let self else { return }
+                if napping == nap { napping = nil }
+                if !nap.isCancelled { tick() }
             }
         }
     }
 
-    public func stop() { ticker?.cancel(); ticker = nil }
+    private func beginNap(_ interval: Duration) -> Task<Void, Never> {
+        let duration = untilNextTick(interval)
+        let nap = Task { _ = try? await Task.sleep(for: duration, tolerance: interval / 3) }
+        napping = nap
+        return nap
+    }
+
+    public func stop() { ticker?.cancel(); ticker = nil; napping?.cancel(); napping = nil }
+
+    /// Ends the current sleep without a tick, so the next one is planned from what changed. No-op while the loop is not asleep.
+    private func rearm() {
+        napping?.cancel()
+    }
+
+    /// A pending deadline sleeps an hour at most, so a changed clock is noticed.
+    private func untilNextTick(_ interval: Duration) -> Duration {
+        let pending = current != nil || !queue.isEmpty || !held.isEmpty || !briefQueue.isEmpty
+        guard pending else { return .seconds(3_600 * 24 * 365) }
+        let now = environment.now()
+        guard settings().enabled, current == nil, queue.isEmpty, !held.contains(where: { ($0.notBefore ?? .distantPast) <= now }) else { return interval }
+        let expiries = (briefQueue + held.map(\.suggestion)).compactMap(\.expires)
+        let briefs = briefQueue.compactMap { queuedAt[$0.id] }.map { $0.addingTimeInterval(Self.briefTTL) }
+        let next = (expiries + briefs + held.compactMap(\.notBefore)).min()
+        guard let next, next > now else { return interval }
+        return .seconds(min(next.timeIntervalSince(now), 3_600))
+    }
 
     // MARK: - Decisions
 
@@ -255,6 +289,7 @@ public final class ProactiveCenter {
     }
 
     private func admit(_ s: Suggestion, notify: Bool, counted: Bool = true) {
+        defer { rearm() }
         let now = environment.now()
         if counted {
             if s.urgency != .urgent { state.usedToday = used(at: now) + 1; state.usageDay = environment.calendar.startOfDay(for: now) }
@@ -280,6 +315,7 @@ public final class ProactiveCenter {
     }
 
     private func enqueueForBrief(_ s: Suggestion) {
+        defer { rearm() }
         briefQueue.removeAll { $0.id == s.id }
         briefQueue.append(s)
         queuedAt[s.id] = environment.now()
@@ -292,6 +328,7 @@ public final class ProactiveCenter {
     /// Takes `id` off the screen and out of every queue, brings the next in, and records how it ended.
     private func end(_ id: String, response: String, streak: Streak = .keep, keepHandler: Bool = false) {
         guard let suggestion = find(id) else { return }
+        defer { rearm() }
         log.record(suggestion, at: environment.now(), response: response)
         switch streak {
         case .keep: break

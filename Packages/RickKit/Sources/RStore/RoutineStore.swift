@@ -17,8 +17,12 @@ public enum RoutineCheck: Codable, Sendable, Equatable {
     case calendarChanged(hours: Int)
     /// Any of Rick's own tasks, other than routine runs, completed or failed.
     case taskFinished
+    /// A mail arrived or went (matching `query` in its subject or sender when given). Reads Rick's own index, so it needs Mail switched on under Sources.
+    case mailChanged(query: String?)
+    /// A message arrived or went (matching `query` in its text or chat when given). Needs Messages switched on under Sources.
+    case messagesChanged(query: String?)
 
-    public static let defaultLookAhead = 24, maxLookAhead = 24 * 14
+    public static let defaultLookAhead = 24, maxLookAhead = 24 * 14, maxQuery = 80
 
     /// A check that reads only the file system. The others need a source, so their first reading is the baseline.
     public func fingerprint() -> String? {
@@ -30,6 +34,10 @@ public enum RoutineCheck: Codable, Sendable, Equatable {
         case .fileChanged(let path): String(localized: "when \((path as NSString).abbreviatingWithTildeInPath) changes", bundle: .module, comment: "Quiet check summary after: runs only; the argument is a file path")
         case .calendarChanged(let hours): String(localized: "when the next \(hours) hours of calendar change", bundle: .module, comment: "Quiet check summary after: runs only")
         case .taskFinished: String(localized: "when one of Rick's tasks finishes", bundle: .module, comment: "Quiet check summary after: runs only")
+        case .mailChanged(let query?): String(localized: "when mail about \(query) changes", bundle: .module, comment: "Quiet check summary after: runs only; the argument is a search word")
+        case .mailChanged: String(localized: "when mail changes", bundle: .module, comment: "Quiet check summary after: runs only")
+        case .messagesChanged(let query?): String(localized: "when messages about \(query) change", bundle: .module, comment: "Quiet check summary after: runs only; the argument is a search word")
+        case .messagesChanged: String(localized: "when messages change", bundle: .module, comment: "Quiet check summary after: runs only")
         }
     }
 }
@@ -225,6 +233,7 @@ public actor RoutineStore {
         switch draft.check {
         case .fileChanged(let path)?: if !path.hasPrefix("/") || path.count > 1024 { throw RoutineError(String(localized: "A watched file needs an absolute path.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         case .calendarChanged(let hours)?: if !(1...RoutineCheck.maxLookAhead).contains(hours) { throw RoutineError(String(localized: "A calendar look-ahead takes 1 to \(RoutineCheck.maxLookAhead) hours.", bundle: .module, comment: "Routine editor error shown in Settings")) }
+        case .mailChanged(let query)?, .messagesChanged(let query)?: if (query?.count ?? 0) > RoutineCheck.maxQuery { throw RoutineError(String(localized: "A watched search takes up to \(RoutineCheck.maxQuery) characters.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         case .taskFinished?, nil: break
         }
     }
@@ -468,6 +477,11 @@ public actor RoutineStore {
     /// The routine a task was started for. O(log n) on `routine_runs_task`.
     public func routineID(of task: TaskID) async throws -> String? {
         try await writer.shieldedRead { db in try String.fetchOne(db, sql: "SELECT routine_id FROM routine_runs WHERE task_id = ?", arguments: [task]) }
+    }
+
+    /// When each live follow-up of `task` fires, nil for one switched off. O(routines), which `maxActive` bounds.
+    public func followUpTimes(of task: TaskID) async throws -> [Date?] {
+        try await writer.shieldedRead { db in try Date?.fetchAll(db, sql: "SELECT next_at FROM routines WHERE task_id = ? AND action = 'prompt' AND status IN ('open', 'snoozed')", arguments: [task]) }
     }
 
     public func routine(_ id: String) async throws -> Routine? { try await writer.shieldedRead { db in try Self.fetch(db, id: id) } }

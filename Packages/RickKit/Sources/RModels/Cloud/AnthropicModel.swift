@@ -58,7 +58,12 @@ struct AnthropicModel: LanguageModel {
     /// The API root; requests go to `v1/messages` under it.
     var baseURL = URL(string: "https://api.anthropic.com")!
     var dialect = AnthropicDialect.anthropic
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(ModelCatalog.traits(dialect.provider, modelID).images == true ? [.toolCalling, .reasoning, .vision] : [.toolCalling, .reasoning]) }
+    var capabilities: LanguageModelCapabilities {
+        var set: [LanguageModelCapabilities.Capability] = [.toolCalling, .reasoning]
+        if dialect == .anthropic { set.append(.guidedGeneration) }
+        if ModelCatalog.traits(dialect.provider, modelID).images == true { set.append(.vision) }
+        return LanguageModelCapabilities(set)
+    }
     var binding = ThinkingBinding()
     var effort = Effort.default
     /// How long the tools and system prompt are kept: an hour pays only where they stay the same for the whole conversation.
@@ -289,6 +294,11 @@ struct AnthropicModel: LanguageModel {
             ]
             body["thinking"] = dialect.thinking(model: model, dropMismatched: dropMismatched, effort: effort)
             if dialect == .anthropic, let level = effort.anthropicEffort { body["output_config"] = ["effort": level] }
+            if dialect == .anthropic, let schema = request.schema {
+                var config = body["output_config"] as? [String: Any] ?? [:]
+                config["format"] = ["type": "json_schema", "schema": try Wire.replySchema(schema, limited: true)]
+                body["output_config"] = config
+            }
             if !system.isEmpty {
                 var block: [String: Any] = ["type": "text", "text": system.joined(separator: "\n\n")]
                 if caches { block["cache_control"] = stable }

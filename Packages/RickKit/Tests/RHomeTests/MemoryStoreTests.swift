@@ -20,7 +20,7 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     let memory = store(folder)
     #expect(await memory.facts().isEmpty)
     #expect(await memory.find("anything").isEmpty)
-    #expect(await memory.snapshot(matching: "cat", characters: 1_000) == "")
+    #expect(await memory.standingNote(characters: 1_000) == "")
     #expect(await memory.journal().isEmpty)
     #expect(!FileManager.default.fileExists(atPath: folder.path))
 }
@@ -65,7 +65,7 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     let first = try await memory.remember("The user's favorite number is 42.", source: "my favorite number is 42")
     for wording in ["User's favorite number is 42", "Favorite number: 42", "the user's favorite number is 42!"] {
         let again = try await memory.remember(wording, source: "my favorite number is 42")
-        #expect(again.id == first.id && again.created > first.created, Comment(rawValue: wording))
+        #expect(again.id == first.id && again.created == first.created && again.seen! > first.created, Comment(rawValue: wording))
     }
     #expect(await memory.facts().count == 1)
     let other = try await memory.remember("The user's favorite number is 43.", source: "my favorite number is 43")
@@ -261,36 +261,49 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     #expect(await memory.find("What is my cat called?").map(\.text) == ["The user's cat is named Pixel."])
     #expect(await memory.find("which pets are named?").map(\.text) == ["The user's dog is named Rex.", "The user's cat is named Pixel."])
     #expect(await memory.find("zzz").isEmpty)
-    let snapshot = await memory.snapshot(matching: "my cat", characters: 1_000)
-    #expect(snapshot.hasPrefix(MemoryStore.header + "\n- The user's cat is named Pixel."))
-    #expect(snapshot.split(separator: "\n").map(String.init).dropFirst().count == 1)
 }
 
-@Test func theSnapshotHoldsOnlyFactsThatMatchTheQuery() async throws {
+@Test func theStandingNoteHoldsTheProfileAndStatedPreferencesInIdOrder() async throws {
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = store(folder)
-    for text in ["The user's cat is named Pixel.", "The user drinks oat milk.", "The user's dog is named Rex."] { try await memory.remember(text, source: "q") }
-    #expect(await memory.snapshot(matching: "zzz", characters: 1_000) == "")
-    #expect(await memory.snapshot(matching: "which pets are named?", characters: 1_000) == MemoryStore.header + "\n- The user's dog is named Rex.\n- The user's cat is named Pixel.")
+    try await memory.updateProfile("Name: Sam")
+    try await memory.remember("The user's cat is named Pixel.", source: "q")
+    try await memory.remember("The user prefers short replies.", source: "q", kind: .preference)
+    try await memory.remember("The user guesses they like tea.", source: "q", kind: .preference, status: .tentative)
+    let note = await memory.standingNote(characters: 1_000)
+    #expect(note == MemoryStore.header + "\n[profile] Name: Sam\n- The user prefers short replies.")
+    #expect(await memory.standingNote(characters: 1_000) == note, "the same bytes on every read")
     #expect(!MemoryStore.header.contains("without a tool"))
 }
 
-@Test func theSnapshotNeverExceedsItsBudgetAndSkipsFactsThatDoNotFit() async throws {
+@Test func theStandingNoteDoesNotChangeWhenAFactThatIsNotAPreferenceIsAdded() async throws {
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = store(folder)
-    for index in 0..<50 { try await memory.remember("Fact \(index) " + String(repeating: "x", count: 40), source: "q") }
+    try await memory.remember("The user prefers short replies.", source: "q", kind: .preference)
+    let before = await memory.standingNote(characters: 1_000)
+    try await memory.remember("The user's cat is named Pixel.", source: "q")
+    try await memory.remember("The user flies to Oslo.", source: "q", kind: .plan, until: "2999-01-01")
+    #expect(await memory.standingNote(characters: 1_000) == before)
+    try await memory.remember("The user wants answers in English.", source: "q", kind: .preference)
+    #expect(await memory.standingNote(characters: 1_000) != before)
+}
+
+@Test func theStandingNoteNeverExceedsItsBudgetAndSkipsLinesThatDoNotFit() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    for index in 0..<50 { try await memory.remember("Preference \(index) " + String(repeating: "x", count: 40), source: "q", kind: .preference) }
     for budget in [0, 50, MemoryStore.header.count, 300, 720, 4_000] {
-        let snapshot = await memory.snapshot(matching: "fact", characters: budget)
-        #expect(snapshot.count <= budget)
+        #expect(await memory.standingNote(characters: budget).count <= budget)
     }
-    try await memory.remember("Tiny", source: "q")
-    let tight = await memory.snapshot(matching: "tiny", characters: MemoryStore.header.count + 10)
+    try await memory.remember("Tiny", source: "q", kind: .preference)
+    let tight = await memory.standingNote(characters: MemoryStore.header.count + 10)
     #expect(tight == MemoryStore.header + "\n- Tiny")
 }
 
-@Test func theSnapshotBudgetScalesWithTheContextWindow() {
+@Test func theStandingNoteBudgetScalesWithTheContextWindow() {
     #expect(MemoryStore.snapshotCharacters(contextTokens: 8_192) == 716)
     #expect(MemoryStore.snapshotCharacters(contextTokens: 16_384) == 1_433)
     #expect(MemoryStore.snapshotCharacters(contextTokens: 1_000_000) == MemoryStore.snapshotCeiling)
@@ -340,12 +353,10 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     let meaning = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder())
     for text in ["The user's cat is named Pixel.", "The user drinks oat milk.", "The user's dog is named Rex."] { try await meaning.remember(text, source: "q") }
     #expect(await meaning.search("what is my feline called", limit: 5).map(\.text) == ["The user's cat is named Pixel."])
-    #expect(await meaning.snapshot(matching: "my feline", characters: 1_000).hasPrefix(MemoryStore.header + "\n- The user's cat is named Pixel."))
     #expect(await meaning.search("zzz", limit: 5).isEmpty)
 
     let words = store(folder)
     #expect(await words.search("what is my feline called", limit: 5).isEmpty)
-    #expect(await words.snapshot(matching: "my feline", characters: 1_000) == "")
 }
 
 @Test func withoutAWorkingEmbedderSearchFallsBackToSharedWords() async throws {
@@ -355,7 +366,6 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     for text in ["The user's cat is named Pixel.", "The user drinks oat milk.", "The user's dog is named Rex."] { try await words.remember(text, source: "q") }
     let broken = MemoryStore(directory: folder, now: ticking(), embedder: MemoryEmbedder(revision: "none") { _ in nil })
     for query in ["which pets are named?", "my cat", "zzz"] {
-        #expect(await broken.snapshot(matching: query, characters: 1_000) == (await words.snapshot(matching: query, characters: 1_000)))
         #expect(await broken.search(query, limit: 5) == (await words.search(query, limit: 5)))
     }
     try await broken.remember("Likes tea.", source: "q")
@@ -518,7 +528,6 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     let embeds = OSAllocatedUnfairLock(initialState: 0)
     let memory = MemoryStore(directory: folder, now: ticking(), embedder: MemoryEmbedder(revision: "counting") { _ in embeds.withLock { $0 += 1 }; return [1, 0] })
     #expect(await memory.search("what is my cat called", limit: 5).isEmpty)
-    #expect(await memory.snapshot(matching: "what is my cat called", characters: 1_000) == "")
     #expect(await memory.recall(matching: "what is my cat called", shown: "", since: .distantPast, characters: 1_000).isEmpty)
     #expect(embeds.withLock { $0 } == 0, "a query is embedded to compare it with facts, and there are none")
     _ = try await memory.remember("The user's cat is called Pixel.", source: "my cat is called Pixel")
@@ -527,7 +536,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     #expect(embeds.withLock { $0 } > 0)
 }
 
-@Test func recallIsItsCandidatesFilteredByWhatTheSnapshotShowed() async throws {
+@Test func recallIsItsCandidatesFilteredByWhatTheStandingNoteShowed() async throws {
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = store(folder)
@@ -537,6 +546,128 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     let direct = await memory.recall(matching: "cat dog", shown: shown, since: since, characters: 1_000)
     let split = MemoryStore.recalled(from: await memory.recallCandidates(matching: "cat dog", since: since), shown: shown, characters: 1_000)
     #expect(direct == split)
-    #expect(!direct.contains { $0.text.contains("Pixel") }, "a fact the snapshot lists is not repeated")
+    #expect(!direct.contains { $0.text.contains("Pixel") }, "a fact the standing note lists is not repeated")
     #expect(direct.contains { $0.text.contains("Rex") })
+}
+
+@Test func anOldFileLoadsWithDefaultsAndAnUnknownKeyIsIgnored() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try "---\ncreated: 2026-11-01T12:00:00Z\nsource: \"my cat is Pixel\"\norigin: chat\nmood: happy\n---\nThe user's cat is Pixel.\n".write(to: folder.appendingPathComponent("old.md"), atomically: true, encoding: .utf8)
+    try "The user likes tea.\n".write(to: folder.appendingPathComponent("hand.md"), atomically: true, encoding: .utf8)
+    try "---\nkind: bogus\nstatus: nonsense\nuntil: soon\nconfirmations: 0\n---\nThe user likes jam.\n".write(to: folder.appendingPathComponent("odd.md"), atomically: true, encoding: .utf8)
+    let facts = await store(folder).facts()
+    for id in ["old", "hand", "odd"] {
+        let fact = try #require(facts.first { $0.id == id })
+        #expect(fact.kind == .fact && fact.status == .stated && fact.on == nil && fact.until == nil && fact.confirmations == 1 && fact.seen == nil && fact.supersedes == nil && fact.archive == nil)
+        #expect(fact.lastSeen == fact.created)
+    }
+    #expect(try #require(facts.first { $0.id == "old" }).origin == "chat")
+}
+
+@Test func theNewKeysRoundTripAndAPlainFactWritesNoneOfThem() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let plain = try await memory.remember("The user's cat is named Pixel.", source: "q")
+    #expect(!(try String(contentsOf: folder.appendingPathComponent(plain.id + ".md"), encoding: .utf8)).contains("kind:"))
+    let trip = try await memory.remember("The user flies to Oslo.", source: "q", kind: .plan, status: .tentative, on: "2999-03-04", until: "2999-03-09")
+    let loaded = try #require(await store(folder).fact(id: trip.id))
+    #expect(loaded.kind == .plan && loaded.status == .tentative && loaded.on == "2999-03-04" && loaded.until == "2999-03-09" && loaded.labeled == "The user flies to Oslo. (on 2999-03-04 until 2999-03-09)")
+    await #expect(throws: MemoryError.date("2999-02-30")) { try await memory.remember("x", source: "q", until: "2999-02-30") }
+    await #expect(throws: MemoryError.date("tomorrow")) { try await memory.remember("x", source: "q", on: "tomorrow") }
+}
+
+@Test func aFactPastItsUntilDateIsHiddenFromEveryReader() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    try await memory.remember("The user is in Paris.", source: "q", until: "2020-01-01")
+    try await memory.remember("The user is in Rome.", source: "q", until: "2999-01-01")
+    #expect(await memory.list().map(\.text) == ["The user is in Rome."])
+    #expect(await memory.search("user", limit: 5).map(\.text) == ["The user is in Rome."])
+    #expect(await memory.recall(matching: "Paris Rome", shown: "", since: .distantPast, characters: 1_000).map(\.text) == ["The user is in Rome."])
+    #expect(await memory.facts().count == 2, "the file stays until maintenance archives it")
+}
+
+@Test func rememberingTheSameFactAgainConfirmsItAndKeepsItsDateAndOrigin() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let first = try await memory.remember("The user's cat is named Pixel.", source: "first", origin: "chat", status: .tentative)
+    let again = try await memory.remember("the user's cat is named pixel", source: "second", origin: "", status: .stated)
+    #expect(again.id == first.id && again.created == first.created && again.origin == "chat")
+    #expect(again.confirmations == 2 && again.seen != nil && again.seen! > first.created && again.status == .stated)
+    #expect(await memory.facts().count == 1)
+    #expect(try #require(await memory.fact(id: first.id)).confirmations == 2)
+}
+
+@Test func archivingMovesTheFileOutOfSearchJournalsItAndUndoBringsItBack() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder())
+    let fact = try await memory.remember("The user's cat is named Pixel.", source: "q", origin: "chat")
+    #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(".vectors").path))
+    let archived = try await memory.archive(id: fact.id, reason: .contradicted, by: "reflect")
+    #expect(archived.archive?.reason == .contradicted)
+    #expect(await memory.facts().isEmpty)
+    let kept = try #require(await memory.archived().first)
+    #expect(kept.id == fact.id && kept.text == fact.text && kept.archive?.by == "reflect" && kept.archive?.reason == .contradicted)
+    #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(fact.id + ".md").path))
+    #expect(await memory.search("cat", limit: 5).isEmpty)
+    let entry = try #require(await memory.lastChange(of: fact.id))
+    #expect(entry.operation == "archive" && entry.before != nil && entry.after == nil)
+
+    try await memory.undo(entry.id)
+    let left = await memory.archived()
+    #expect(await memory.facts().map(\.id) == [fact.id] && left.isEmpty)
+    #expect(try #require(await memory.fact(id: fact.id)).created == fact.created)
+}
+
+@Test func restoringAnArchivedFactIsItselfUndoable() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let fact = try await memory.remember("The user's cat is named Pixel.", source: "q", origin: "chat")
+    try await memory.archive(id: fact.id, reason: .manual, by: "user")
+    let back = try await memory.restore(id: fact.id)
+    #expect(back.archive == nil && back.text == fact.text)
+    let afterRestore = await memory.archived()
+    #expect(await memory.facts().map(\.id) == [fact.id] && afterRestore.isEmpty)
+    try await memory.undoChange(to: fact.id)
+    let afterUndo = await memory.archived().map(\.id)
+    #expect(await memory.facts().isEmpty && afterUndo == [fact.id], "undoing a restore archives it again")
+    await #expect(throws: MemoryError.unknown("nope")) { try await memory.restore(id: "nope") }
+    await #expect(throws: MemoryError.unknown("nope")) { try await memory.archive(id: "nope", reason: .manual, by: "user") }
+}
+
+@Test func aReplacementIsSavedBeforeTheOldFactIsArchivedAsSuperseded() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let old = try await memory.remember("The user lives in Oslo.", source: "q", origin: "chat")
+    let new = try await memory.remember("The user lives in Bergen.", source: "q", origin: "chat", replacing: old.id)
+    #expect(new.supersedes == old.id)
+    #expect(await memory.facts().map(\.id) == [new.id])
+    let kept = try #require(await memory.archived().first)
+    #expect(kept.id == old.id && kept.archive?.reason == .superseded && kept.archive?.by == new.id)
+    let journal = await memory.journal().map { "\($0.operation):\($0.factID)" }
+    #expect(journal == ["archive:\(old.id)", "remember:\(new.id)", "remember:\(old.id)"], "the new fact is written first, newest entry first here")
+    await #expect(throws: MemoryError.unknown("nope")) { try await memory.remember("x", source: "q", replacing: "nope") }
+    #expect(await memory.facts().count == 1, "nothing is written when the fact to replace is missing")
+}
+
+@Test func anAgentCannotReplaceOrArchiveTheSharedMemoryThroughReplacing() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let shared = try await memory.remember("The user lives in Oslo.", source: "q", origin: "chat")
+    await #expect(throws: MemoryError.unknown(shared.id)) { try await memory.remember("The user lives in Bergen.", source: "q", origin: "agent:a", replacing: shared.id) }
+    #expect(await memory.facts().map(\.id) == [shared.id])
+}
+
+@Test func theRecallPutsATentativeFactAfterAnEqualMatch() {
+    let facts = [MemoryFact(id: "t", text: "alpha one", source: "", created: .distantPast, status: .tentative), MemoryFact(id: "s", text: "beta two", source: "", created: .distantPast)]
+    #expect(MemoryStore.fused(facts, against: "alpha", similarity: ["s": 0.9]).map(\.fact.id) == ["s", "t"], "equal weight, so the tentative one follows")
 }

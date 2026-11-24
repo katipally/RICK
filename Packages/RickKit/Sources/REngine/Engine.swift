@@ -21,12 +21,10 @@ public struct PreparedTurn: Sendable {
     public var question: QuestionBox?
     /// The context lines the turn's message carried, which a conversation keeps on the message.
     public var context: String
-    /// The remembered facts the turn read, which a conversation keeps for its whole length.
-    public var memory: String
     /// The newest message exactly as the model was sent it, when that holds more than the stored one does (a glance picture and its note ride only the request). The conversation keeps it in memory so a later turn replays it.
     public var sent: NeutralMessage?
-    public init(model: any ChatModel, request: ModelRequest, context: String = "", memory: String = "", sent: NeutralMessage? = nil, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil, learned: (@Sendable (ReplyEnd, String?) async -> Void)? = nil) {
-        self.model = model; self.request = request; self.context = context; self.memory = memory; self.sent = sent; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question; self.learned = learned
+    public init(model: any ChatModel, request: ModelRequest, context: String = "", sent: NeutralMessage? = nil, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil, learned: (@Sendable (ReplyEnd, String?) async -> Void)? = nil) {
+        self.model = model; self.request = request; self.context = context; self.sent = sent; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question; self.learned = learned
     }
 }
 

@@ -3,6 +3,7 @@ import Foundation
 import RHome
 import Testing
 @testable import REngine
+@testable import REngineWire
 
 private func mode(_ path: String) -> mode_t { var info = stat(); stat(path, &info); return info.st_mode & 0o777 }
 

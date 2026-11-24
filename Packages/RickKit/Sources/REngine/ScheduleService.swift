@@ -14,6 +14,8 @@ public struct ScheduleService: Scheduling {
     /// Items `list` reads, soonest first. The tool shows fewer.
     static let listed = 200
     static let horizon: TimeInterval = 366 * 86_400
+    /// A chat or task may hold this many follow-ups at once, each set at least this far ahead, so a wait never turns into a poll.
+    static let followUpsPerTask = 3, followUpLead: TimeInterval = 600
     let waits: WaitStore
     let routines: RoutineStore
     let tasks: TaskStore
@@ -41,22 +43,36 @@ public struct ScheduleService: Scheduling {
             case .followUp:
                 guard taskID != nil else { throw ChatError.invalidRequest("A follow-up needs a chat or task to continue.") }
                 guard repeating == nil else { throw ChatError.invalidRequest("A follow-up happens once. Use run for a repeat.") }
+                guard request.when >= now().addingTimeInterval(Self.followUpLead) else { throw ChatError.invalidRequest("Set a follow-up at least \(Int(Self.followUpLead / 60)) minutes ahead. Checking sooner is polling: use wait for something that finishes soon.") }
             case .routine: try ScheduleTool.checkAllowed(request.allow)
             }
-            try RoutineStore.validate(draft(request, repeating: repeating, chat: nil), now: now())
+            try RoutineStore.validate(try draft(request, repeating: repeating, chat: nil), now: now())
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
         let first = request.kind == .remind ? request.when : (repeating ?? .once(request.when)).next(after: now(), in: zone)
-        return (ScheduleEntry(id: "", kind: request.kind, title: Self.title(request), summary: repeating?.summary(in: zone) ?? "once", next: Self.fires(first, repeating, in: zone), isTimer: request.timer, repeats: repeating.map(Self.pattern) ?? .once), repeating)
+        return (ScheduleEntry(id: "", kind: request.kind, title: Self.title(request), summary: (repeating?.summary(in: zone) ?? "once") + (try Self.check(request.check).map { ", only " + $0.summary } ?? ""), next: Self.fires(first, repeating, in: zone), isTimer: request.timer, repeats: repeating.map(Self.pattern) ?? .once), repeating)
     }
 
     private static func title(_ request: ScheduleRequest) -> String { request.kind == .followUp ? request.note.clipped(characters: RoutineStore.maxName) : request.title }
 
-    private func draft(_ request: ScheduleRequest, repeating: RoutineSchedule?, chat: String?) -> RoutineDraft {
+    private func draft(_ request: ScheduleRequest, repeating: RoutineSchedule?, chat: String?) throws -> RoutineDraft {
         let schedule = repeating ?? .once(request.when)
         switch request.kind {
         case .remind: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, action: .remind, timer: request.timer, chatID: chat, taskID: taskID)
         case .followUp: return RoutineDraft(name: Self.title(request), prompt: String(request.note.prefix(RoutineStore.maxWhy)), schedule: schedule, chatID: chat, taskID: taskID)
-        case .routine: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule)
+        case .routine: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, check: try Self.check(request.check))
+        }
+    }
+
+    /// The routine check a tool request names. A file needs its absolute path and the calendar looks ahead a day; mail and messages take words or none.
+    static func check(_ check: ScheduleCheck?) throws -> RoutineCheck? {
+        guard let check else { return nil }
+        switch check.watch {
+        case .mail: return .mailChanged(query: check.query)
+        case .messages: return .messagesChanged(query: check.query)
+        case .calendar: return .calendarChanged(hours: RoutineCheck.defaultLookAhead)
+        case .file:
+            guard let path = check.query, path.hasPrefix("/") else { throw ChatError.invalidRequest("watch file needs query, the file's absolute path.") }
+            return .fileChanged(path: path)
         }
     }
 
@@ -90,9 +106,12 @@ public struct ScheduleService: Scheduling {
 
     public func add(_ request: ScheduleRequest) async throws -> ScheduleEntry {
         let (planned, repeating) = try resolve(request), zone = zone()
+        if request.kind == .followUp, let taskID, try await routines.followUpTimes(of: taskID).count >= Self.followUpsPerTask {
+            throw ChatError.invalidRequest("This chat already has \(Self.followUpsPerTask) follow-ups waiting. Cancel one with schedule cancel, or wait for one to fire.")
+        }
         do {
             let chat = request.kind == .routine ? nil : try await taskID.asyncFlatMap { try await tasks.task($0)?.conversation }
-            let added = try await routines.add(draft(request, repeating: repeating, chat: chat), now: now(), system: zone)
+            let added = try await routines.add(try draft(request, repeating: repeating, chat: chat), now: now(), system: zone)
             if request.kind == .routine, !request.allow.isEmpty {
                 let grants = request.allow.map { name in
                     let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
@@ -118,7 +137,7 @@ public struct ScheduleService: Scheduling {
     /// A reminder surfaced and not yet finished says it is due, whether or not it repeats.
     private static func entry(_ routine: Routine, system: TimeZone) -> ScheduleEntry {
         let zone = routine.timeZone(system: system)
-        let summary = (routine.enabled ? "" : "off, ") + (routine.notifiedAt != nil ? "due, " : "") + (routine.repeats ? routine.schedule.summary(in: zone) : "once")
+        let summary = (routine.enabled ? "" : "off, ") + (routine.notifiedAt != nil ? "due, " : "") + (routine.repeats ? routine.schedule.summary(in: zone) : "once") + (routine.check.map { ", only " + $0.summary } ?? "")
         return ScheduleEntry(id: routine.id, kind: kind(routine), title: routine.name, summary: summary, next: routine.enabled ? routine.nextAt.map { fires($0, routine.schedule, in: zone) } ?? [] : [], isTimer: routine.timer,
                              repeats: pattern(routine.schedule), enabled: routine.enabled)
     }

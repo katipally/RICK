@@ -2,7 +2,7 @@ import Foundation
 
 /// Something the person committed to, or a deadline they face, found in a chat or a meeting, with the words it rests on and the moment to remind them.
 public struct PromiseCandidate: Sendable, Equatable {
-    public enum Source: String, Sendable, Equatable { case chat, meeting }
+    public enum Source: String, Sendable, Equatable { case chat, meeting, messages }
 
     /// What to do, in a few words.
     public var what: String

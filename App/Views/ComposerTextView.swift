@@ -63,8 +63,6 @@ final class ComposerNSTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     var onFocusChange: (() -> Void)?
-    /// The system's dictation is not tied to focus: it keeps listening, with its orb over the panel, after the field resigns. `stopDictation:` is the action of the Edit menu's Stop Dictation item and has no public API.
-    var stopDictation: () -> Void = { NSApp.sendAction(Selector(("stopDictation:")), to: nil, from: nil) }
     private let placeholder = NSAttributedString(string: String(localized: "Ask Rick…"), attributes: [.font: NSFont.rickInput, .foregroundColor: NSColor.white.withAlphaComponent(0.45)])
 
     static let font = NSFont.rickInput
@@ -96,18 +94,6 @@ final class ComposerNSTextView: NSTextView {
         fitted = (width, layoutVersion, height)
         return height
     }
-
-    /// Ends the system's dictation and keeps what it heard in the field as ordinary text.
-    func endDictation() {
-        stopDictation()
-        if hasMarkedText() { unmarkText() }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == Self.escapeKeyCode { stopDictation() }
-        super.keyDown(with: event)
-    }
-    private static let escapeKeyCode: UInt16 = 53
 
     func rebuild(_ draft: [ComposerSegment]) {
         layoutVersion &+= 1

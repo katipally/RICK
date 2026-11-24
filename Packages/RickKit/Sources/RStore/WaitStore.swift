@@ -88,6 +88,23 @@ public actor WaitStore {
         }
     }
 
+    /// When each of `tasks` next looks again: the earliest check or deadline of its pending waits, or the next run of its follow-ups. A task with neither is absent.
+    /// One grouped query. O(k log n) on `waits_task` and `routines_follow_up` for k tasks.
+    public func nextChecks(of tasks: [TaskID]) async throws -> [TaskID: Date] {
+        guard !tasks.isEmpty else { return [:] }
+        let marks = databaseQuestionMarks(count: tasks.count)
+        return try await writer.shieldedRead { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT task_id, MIN(at) AS at FROM (
+                    SELECT task_id, MIN(next_check_at, deadline_at) AS at FROM waits WHERE state = 'pending' AND task_id IN (\(marks))
+                    UNION ALL
+                    SELECT task_id, next_at AS at FROM routines WHERE action = 'prompt' AND status IN ('open', 'snoozed') AND next_at IS NOT NULL AND task_id IN (\(marks))
+                ) GROUP BY task_id
+                """, arguments: StatementArguments(tasks + tasks))
+            return Dictionary(rows.compactMap { row in (row["at"] as Date?).map { (row["task_id"] as String, $0) } }, uniquingKeysWith: min)
+        }
+    }
+
     /// Pending waits whose task has stopped to wait and whose check or deadline has come. A wait set by a task that is still running is not checked,
     /// so it cannot fire before the task parks. O(log n + limit) on `waits_due`.
     public func due(now: Date, limit: Int = 20) async throws -> [WaitRecord] {

@@ -30,6 +30,35 @@ final class LearnedModel {
     }
 }
 
+extension MemoryFact {
+    /// What kind of fact it is and when it holds, such as "Preference, until 2026-12-01"; nil for a plain, lasting fact.
+    var kindLine: String? {
+        let kindName: String? = switch kind {
+        case .fact: nil
+        case .preference: String(localized: "Preference")
+        case .plan: String(localized: "Plan")
+        case .event: String(localized: "Event")
+        case .possession: String(localized: "Possession")
+        }
+        let parts = [kindName, on.map { String(localized: "on \($0)") }, until.map { String(localized: "until \($0)") }, status == .tentative ? String(localized: "not sure") : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+}
+
+extension MemoryArchiveReason {
+    var label: String {
+        switch self {
+        case .superseded: String(localized: "Replaced by a newer fact")
+        case .merged: String(localized: "Merged into another")
+        case .duplicate: String(localized: "Duplicate of another")
+        case .expired: String(localized: "Expired")
+        case .stale: String(localized: "Not mentioned again")
+        case .contradicted: String(localized: "No longer true")
+        case .manual: String(localized: "Archived by hand")
+        }
+    }
+}
+
 /// Memory > Learned today and Lessons: what Rick saved on its own, with a way back, and the rules it kept from your corrections.
 struct LearnedMemory: View {
     @Bindable var core: RickCore
@@ -86,8 +115,8 @@ private struct LearnedRow: View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                 Text(fact.text).font(.rickRow).lineLimit(6).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                Text(fact.origin == "screen" ? String(localized: "From your screen, \(when)") : String(localized: "From chat, \(when)"))
-                    .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1)
+                Text([fact.kindLine, fact.origin == "screen" ? String(localized: "From your screen, \(when)") : String(localized: "From chat, \(when)")].compactMap { $0 }.joined(separator: ". "))
+                    .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(2)
             }
             HStack(spacing: RickSpacing.sm) {
                 Spacer(minLength: 0)

@@ -16,6 +16,9 @@ private extension ToolGate {
 @Generable public struct MemoryArguments: Sendable {
     public var action: MemoryAction
     @Guide(description: "save: a short sentence, for example: The user's cat is named Pixel. search: what to look for, in your own words, or a fact's id. delete: the user's words for what to forget, or a fact's id. profile: one line as Label: value, such as Name: Sam; empty value removes it") public var text: String
+    @Guide(description: "save: preference (how the user wants things done), plan, event, possession or fact (the default)") public var kind: String?
+    @Guide(description: "save: the last day the fact holds as YYYY-MM-DD, for something temporary. Leave out for a lasting fact") public var until: String?
+    @Guide(description: "save: the id of a saved fact this one corrects or replaces, from memory search. The old one is archived") public var replaces: String?
 }
 
 public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
@@ -32,7 +35,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
 
     public func call(arguments a: MemoryArguments) async throws -> String {
         switch a.action {
-        case .save: try await save(a.text)
+        case .save: try await save(a)
         case .search: try await search(a.text)
         case .delete: try await delete(a.text)
         case .profile: try await profile(a.text)
@@ -46,14 +49,26 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
         return await gate.runsUnasked(name, "search", ask: { nil })
     }
 
-    private func save(_ text: String) async throws -> String {
-        try await gate.run(name, "save", Page.clip(text, 60), ask: {
+    private func save(_ a: MemoryArguments) async throws -> String {
+        let text = a.text
+        var kind = MemoryKind.fact
+        return try await gate.run(name, "save", Page.clip(text, 60), ask: {
             let (fact, quote) = try MemoryStore.checked(fact: text, source: userWords)
+            if let named = a.kind.nonEmpty?.lowercased() {
+                guard let parsed = MemoryKind(rawValue: named) else { throw ChatError.invalidRequest("kind must be one of \(MemoryKind.allCases.map(\.rawValue).joined(separator: ", ")). Nothing was saved.") }
+                kind = parsed
+            }
+            _ = try MemoryStore.checked(date: a.until)
+            var old: MemoryFact?
+            if let id = a.replaces.nonEmpty {
+                guard let found = await store.list(namespace: namespace).first(where: { $0.id == id }) else { throw ChatError.invalidRequest("No saved fact has the id \(id) to replace. Nothing was saved.") }
+                old = found
+            }
             // Nothing grounds the fact in the user's words, so only a message that asks to remember skips the prompt. Any other message may be read by a page that tells the model to save something.
             let requested = Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) }
-            return Ask("Remember: \(fact)\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: requested)
+            return Ask("Remember: \(fact)" + (a.until.nonEmpty.map { " (until \($0))" } ?? "") + (old.map { "\nReplaces: \($0.text)" } ?? "") + "\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: requested)
         }) {
-            let saved = try await store.remember(text, source: userWords, origin: namespace ?? "chat")
+            let saved = try await store.remember(text, source: userWords, origin: namespace ?? "chat", kind: kind, until: a.until.nonEmpty, replacing: a.replaces.nonEmpty)
             if let change = await store.lastChange(of: saved.id) { await gate.keepUndo(name, "Remember: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
             return "Saved. It will show up in new chats."
         }

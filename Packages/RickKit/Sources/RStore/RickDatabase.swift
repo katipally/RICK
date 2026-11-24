@@ -5,8 +5,6 @@ import RHome
 public final class RickDatabase: Sendable {
     public let writer: any DatabaseWriter
     public var reader: any DatabaseReader { writer }
-    /// True for the old `Application Support/Rick` database used when copying into `~/.rick` failed. Rick does not own it.
-    public let isLegacyFallback: Bool
     /// Launch migrations wait synchronously on the database queue, so it runs at user-initiated, never lower; store reads and writes are async and do not block callers.
     static var configuration: Configuration {
         var configuration = Configuration()
@@ -27,26 +25,26 @@ public final class RickDatabase: Sendable {
         configuration.busyMode = .timeout(10)
         return configuration
     }
-    private init(writer: any DatabaseWriter, keepsSettingTable: Bool = false) throws {
+    private init(writer: any DatabaseWriter) throws {
         self.writer = writer
-        isLegacyFallback = keepsSettingTable
-        try Self.migrator(keepsSettingTable: keepsSettingTable).migrate(writer)
+        try Self.migrator().migrate(writer)
     }
-    /// `keepsSettingTable` leaves the legacy `setting` table in place for a database Rick does not own.
     /// GRDB's blocking calls would stall a cooperative-pool thread, so opening and migrating run on a plain dispatch thread.
-    public static func open(directory: URL, keepsSettingTable: Bool = false) async throws -> RickDatabase {
+    public static func open(directory: URL) async throws -> RickDatabase {
         try await offCooperativePool {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let path = directory.appendingPathComponent(RickHome.databaseName).path
             do {
-                return try RickDatabase(writer: DatabasePool(path: path, configuration: configuration), keepsSettingTable: keepsSettingTable)
-            } catch let error as DatabaseError where !keepsSettingTable && [.SQLITE_CORRUPT, .SQLITE_NOTADB].contains(error.resultCode) {
+                return try RickDatabase(writer: DatabasePool(path: path, configuration: configuration))
+            } catch let error as DatabaseError where [.SQLITE_CORRUPT, .SQLITE_NOTADB].contains(error.resultCode) {
                 RickHome.setAsideCorruptDatabase(atPath: path)
-                return try RickDatabase(writer: DatabasePool(path: path, configuration: configuration), keepsSettingTable: keepsSettingTable)
+                return try RickDatabase(writer: DatabasePool(path: path, configuration: configuration))
             }
         }
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue(configuration: configuration)) }
+    /// Lets SQLite refresh the planner's statistics for tables that changed a lot; it does nothing when none did. The app runs it daily.
+    public func optimize() async { try? await writer.writeWithoutTransaction { try $0.execute(sql: "PRAGMA optimize") } }
     /// After this every store call throws instead of writing, so nothing can recreate files once the data folder is erased.
     public func close() async throws { try await Self.offCooperativePool { [writer] in try writer.close() } }
     /// Runs blocking work on a dispatch thread, because GRDB's synchronous API called on a cooperative-pool thread blocks it and forces a sync hop.
@@ -55,7 +53,7 @@ public final class RickDatabase: Sendable {
             DispatchQueue.global(qos: .userInitiated).async { continuation.resume(with: Result { try work() }) }
         }
     }
-    static func migrator(keepsSettingTable: Bool) -> DatabaseMigrator {
+    static func migrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1_chat") { db in
             try db.create(table: "session") { t in
@@ -101,10 +99,8 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "DROP TABLE IF EXISTS provider_account")
             try db.execute(sql: "DELETE FROM setting WHERE key IN ('chat_model', 'role_assignments')")
         }
-        if !keepsSettingTable {
-            migrator.registerMigration("v3_drop_setting") { db in
-                try db.execute(sql: "DROP TABLE IF EXISTS setting")
-            }
+        migrator.registerMigration("v3_drop_setting") { db in
+            try db.execute(sql: "DROP TABLE IF EXISTS setting")
         }
         migrator.registerMigration("v4_history") { db in
             try db.execute(sql: "ALTER TABLE segment ADD COLUMN preview TEXT NOT NULL DEFAULT ''")
@@ -276,6 +272,22 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("segment_parent") { db in
             try db.execute(sql: "ALTER TABLE segment ADD COLUMN parent_id TEXT")
             try db.execute(sql: "CREATE INDEX segment_parent ON segment (parent_id) WHERE parent_id IS NOT NULL")
+        }
+        migrator.registerMigration("task_ledger") { db in
+            for column in ["title", "done_when", "waiting_on", "key"] { try db.execute(sql: "ALTER TABLE tasks ADD COLUMN \(column) TEXT") }
+            try db.execute(sql: "CREATE INDEX tasks_open ON tasks (updated_at DESC) WHERE status IN ('queued', 'running', 'waiting', 'needsApproval', 'needsInput', 'paused')")
+            try db.execute(sql: "CREATE INDEX tasks_key ON tasks (key) WHERE key IS NOT NULL")
+        }
+        migrator.registerMigration("segment_fold") { db in
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN fold_json TEXT")
+        }
+        migrator.registerMigration("message_via") { db in
+            try db.execute(sql: """
+                CREATE TABLE message_via (
+                    message_id TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+                    channel TEXT NOT NULL
+                )
+                """)
         }
         return migrator
     }

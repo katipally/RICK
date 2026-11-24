@@ -61,8 +61,8 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick routines add NAME [PROMPT] --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
                                      [--remind]: a reminder that shows a notice instead of running PROMPT, which is then an optional note
                                      [--zone Europe/Berlin] [--missed run|skip]
-                                     [--watch FILE | --when calendar-changes [--ahead HOURS] | --when task-finished]: the model
-                                     runs only when the check finds a change; a quiet tick costs no tokens
+                                     [--watch FILE | --when calendar-changes [--ahead HOURS] | --when mail-changes|messages-changes [--query WORDS]
+                                     | --when task-finished]: the model runs only when the check finds a change; a quiet tick costs no tokens
                                      Adding or switching on a routine shows a card with all of it in Rick; a person allows it there.
   rick routines on|off|rm|run|runs ID
   rick waits [list | cancel ID]      tasks paused until a file, page or process changes

@@ -7,7 +7,7 @@ public actor AgentTaskJournal {
     public init(store: any TaskStoring) { self.store = store }
 
     public func recoverInterrupted() async throws { try await store.recoverInterrupted() }
-    public func list(limit: Int = 20) async throws -> [TaskRecord] { try await store.recent(limit: min(max(limit, 1), 2000), excluding: TaskRecord.chatOrigin) }
+    public func list(limit: Int = 20) async throws -> [TaskRecord] { try await store.inbox(limit: min(max(limit, 1), 2000)) }
     public func read(_ id: String) async throws -> TaskRecord {
         guard let record = try await store.task(id) else { throw SoftFailure("Use an exact task checkpoint ID from the task list.") }
         return record
@@ -71,45 +71,8 @@ public actor AgentTaskJournal {
         }
     }
 
-    /// Imports the JSON tasks the journal used to keep in `directory`. Files stay in place, IDs already stored or pruned are skipped, so it is safe on every launch.
-    @discardableResult
-    public func importLegacy(from directory: URL) async throws -> Int {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return 0 }
-        var records: [TaskRecord] = []
-        for file in files.prefix(2000) where file.pathExtension == "json" {
-            let id = file.deletingPathExtension().lastPathComponent
-            guard UUID(uuidString: id)?.uuidString == id, try await !store.knows(id) else { continue }
-            if let record = Self.legacyRecord(at: file, id: id) { records.append(record) }
-        }
-        return records.isEmpty ? 0 : try await store.importRecords(records)
-    }
-
     private func modify(_ id: String, _ change: @escaping @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord {
         guard let record = try await store.update(id, change) else { throw SoftFailure("Use an exact task checkpoint ID from the task list.") }
         return record
-    }
-
-    private struct Legacy: Decodable {
-        enum Status: String, Decodable { case running, completed, interrupted, failed, cancelled, needsReview }
-        let id: String, goal: String, status: Status, progress: String, report: String, attempts: Int
-        let createdAt: Date, updatedAt: Date
-        let verification: AgentTaskVerification?
-    }
-
-    private static func legacyRecord(at file: URL, id: String) -> TaskRecord? {
-        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? .max) <= 65536,
-              let data = try? Data(contentsOf: file), let old = try? JSONDecoder().decode(Legacy.self, from: data), old.id == id else { return nil }
-        let outcome: TaskOutcome, progress: String
-        switch old.status {
-        case .completed where old.verification?.satisfied == true: (outcome, progress) = (.completed, old.progress)
-        case .running, .completed: (outcome, progress) = (old.status == .running ? .interrupted : .needsReview, "This task lacks verified completion. Some actions may have completed. Observe current app state before continuing.")
-        case .interrupted: (outcome, progress) = (.interrupted, old.progress)
-        case .failed: (outcome, progress) = (.failed, old.progress)
-        case .cancelled: (outcome, progress) = (.cancelled, old.progress)
-        case .needsReview: (outcome, progress) = (.needsReview, old.progress)
-        }
-        return TaskRecord(id: id, goal: old.goal, status: outcome.status, outcome: outcome, progress: progress, report: old.report, attempts: old.attempts,
-                          verification: old.verification, createdAt: old.createdAt, updatedAt: old.updatedAt)
     }
 }

@@ -20,6 +20,8 @@ public struct ModelRequest: Sendable {
     public var haltsOnLoop = true
     /// Where a local turn keeps the summary it wrote for the start of this conversation, so the next turn reuses it.
     public var folds: FoldMemory?
+    /// The conversation has sat idle past the life of the provider's prompt cache, so folding its older turns now costs no cached prefix.
+    public var foldsEarly = false
     /// The task this turn runs for, named in the log lines of its model rounds and its spoken reply.
     public var turnID: String?
     /// Set for a task a turn started, so its trust ledger begins from the starting turn instead of the brief.
@@ -35,26 +37,59 @@ struct ContextFold: Sendable {
     var summary: String
     /// The context limit it was written for.
     var limit: Int
+    /// How many of those turns the conversation no longer holds, because it was read back from the store past them. The summary stands in for them whatever the limit.
+    var carried = 0
+}
+
+/// A conversation's fold as the store keeps it, so a relaunch starts from the summary and not from the whole conversation.
+public struct FoldSnapshot: Codable, Sendable, Equatable {
+    public var summary: String
+    public var turns: Int
+    public var limit: Int
+    /// The ids of the tool outputs shortened to a stub.
+    public var pruned: [String]
+    public init(summary: String, turns: Int, limit: Int, pruned: [String]) { self.summary = summary; self.turns = turns; self.limit = limit; self.pruned = pruned }
 }
 
 /// The newest fold of one conversation, and the tool outputs it pruned. Folding is an extra model call and a new summary breaks the cached prompt prefix,
 /// so a turn that has to fold writes it here and every later turn starts from the same summary text. The messages stay whole;
 /// only what a local model reads is shortened. The owner of the conversation resets it when the conversation changes.
 public final class FoldMemory: Sendable {
-    private let fold = OSAllocatedUnfairLock<ContextFold?>(initialState: nil)
-    private let stubbed = OSAllocatedUnfairLock<Set<String>>(initialState: [])
-    public init() {}
+    private let fold: OSAllocatedUnfairLock<ContextFold?>
+    private let stubbed: OSAllocatedUnfairLock<Set<String>>
+    private let save: (@Sendable (FoldSnapshot) -> Void)?
+    /// `restored` is a fold read from the store, whose turns the conversation no longer holds. `save` is told of every change once there is a fold.
+    public init(restoring restored: FoldSnapshot? = nil, save: (@Sendable (FoldSnapshot) -> Void)? = nil) {
+        fold = .init(initialState: restored.map { ContextFold(turns: $0.turns, summary: $0.summary, limit: $0.limit, carried: $0.turns) })
+        stubbed = .init(initialState: Set(restored?.pruned ?? []))
+        self.save = save
+    }
     var current: ContextFold? { fold.withLock { $0 } }
     /// The ids of the tool outputs a request shortened to a stub. They are never expanded again, so the bytes after a prune repeat in every later request.
     var pruned: Set<String> { stubbed.withLock { $0 } }
     func remember(pruned ids: some Sequence<String>) {
         let added = Set(ids)
-        stubbed.withLock { $0.formUnion(added) }
+        let grew = stubbed.withLock { held -> Bool in
+            let before = held.count
+            held.formUnion(added)
+            return held.count != before
+        }
+        if grew { saveCurrent() }
     }
     /// What the folded turns said, or nil before the first fold.
     public var summary: String? { current?.summary }
-    func remember(_ value: ContextFold) { fold.withLock { $0 = value } }
+    /// `keepingPruned` limits the remembered prune ids to outputs a later request can still hold, so they do not outlive the folded turns they belonged to.
+    func remember(_ value: ContextFold, keepingPruned: Set<String>? = nil) {
+        fold.withLock { $0 = value }
+        if let keepingPruned { stubbed.withLock { $0.formIntersection(keepingPruned) } }
+        saveCurrent()
+    }
     public func reset() { fold.withLock { $0 = nil }; stubbed.withLock { $0 = [] } }
+
+    private func saveCurrent() {
+        guard let save, let held = current else { return }
+        save(FoldSnapshot(summary: held.summary, turns: held.turns, limit: held.limit, pruned: pruned.sorted()))
+    }
 }
 
 /// What `--model` asks for, for one run: `apple`, `pcc`, or a provider with an optional model id, such as `anthropic:claude-opus-5-5`.

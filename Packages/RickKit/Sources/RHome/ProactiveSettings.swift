@@ -13,6 +13,8 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     public var followUps = true
     public var sideChats = true
     public var routines = true
+    /// Mail, Messages and Calendar: a reply that is owed, a meeting to prepare for, two meetings that overlap. Reads only what the person turned on under Sources.
+    public var attention = true
     public var quietHours = false
     public var quietStartMinute = 22 * 60
     public var quietEndMinute = 8 * 60
@@ -30,6 +32,7 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
         try c.fill(&followUps, .followUps)
         try c.fill(&sideChats, .sideChats)
         try c.fill(&routines, .routines)
+        try c.fill(&attention, .attention)
         try c.fill(&quietHours, .quietHours)
         try c.fill(&quietStartMinute, .quietStartMinute)
         try c.fill(&quietEndMinute, .quietEndMinute)
@@ -38,7 +41,7 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, volume, reminders, promises, followUps, sideChats, routines, quietHours, quietStartMinute, quietEndMinute, respectFocus
+        case enabled, volume, reminders, promises, followUps, sideChats, routines, attention, quietHours, quietStartMinute, quietEndMinute, respectFocus
     }
 
     /// Whether the person turned this kind's source on. Meetings and other follow their own switches elsewhere.
@@ -49,6 +52,7 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
         case .followUp: followUps
         case .sideChat: sideChats
         case .routine: routines
+        case .attention: attention
         case .memory, .meeting, .other: true
         }
     }

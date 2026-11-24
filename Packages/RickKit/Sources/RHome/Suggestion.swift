@@ -2,7 +2,7 @@ import Foundation
 
 /// Something Rick might tell the person unprompted. Producers build one and hand it to `ProactiveCenter.submit`, which alone decides whether, when and how it is shown.
 public struct Suggestion: Sendable, Equatable, Identifiable {
-    public enum Kind: String, Codable, Sendable, CaseIterable { case reminder, promise, followUp, memory, sideChat, routine, meeting, other }
+    public enum Kind: String, Codable, Sendable, CaseIterable { case reminder, promise, followUp, memory, sideChat, routine, meeting, attention, other }
     public enum Urgency: Int, Codable, Sendable, Comparable {
         case low, normal, urgent
         public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }

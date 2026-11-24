@@ -53,10 +53,8 @@ public struct AttachmentStore: Sendable {
     /// keeps it. At most `limit` files get the full text search per call, and it runs on a reader so it never holds up writes; the rest wait
     /// for a later call. The files are removed in a short write that re-checks each one's age and reference row, because saving an image
     /// touches the file before the message that names it commits. O(F) over the F files in the folder plus O(limit * saved rows).
-    /// Does nothing on the legacy fallback database.
     @discardableResult
     public func removeOrphans(from database: RickDatabase, olderThan grace: TimeInterval = 7 * 24 * 3600, limit: Int = 100, now: Date = .now) async throws -> Int {
-        guard !database.isLegacyFallback else { return 0 }
         let cutoff = now.addingTimeInterval(-grace)
         let listed = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         let old = listed.filter { Self.isStoredName($0.lastPathComponent) && Self.modified($0) < cutoff }
@@ -97,6 +95,7 @@ public struct AttachmentStore: Sendable {
     }
 
     private static let movedMarker = "inline_images_moved"
+    private static let stalledMarker = "inline_images_stalled"
 
     private static func isStoredName(_ name: String) -> Bool {
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
@@ -116,11 +115,9 @@ public struct AttachmentStore: Sendable {
 
     /// One-time move of base64 images in saved messages into files. Safe to interrupt and to rerun: a file is written and
     /// verified before its message changes, and each message changes in one transaction. Returns how many messages moved.
-    /// Once every image has moved it is recorded in `maintenance`, so later launches skip the scan of all messages.
-    /// Does nothing on the legacy fallback database, which Rick promised to leave untouched.
+    /// Once every image has moved, or two passes in a row move none because the rest cannot, it is recorded in `maintenance`, so later launches skip the scan of all messages.
     @discardableResult
     public func moveInlineImages(from database: RickDatabase) async throws -> Int {
-        guard !database.isLegacyFallback else { return 0 }
         let ids = try await database.reader.read { db -> [String]? in
             if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM maintenance WHERE name = ?)", arguments: [Self.movedMarker]) == true { return nil }
             return try String.fetchAll(db, sql: #"SELECT id FROM message WHERE content_json LIKE '%"base64Data":"_%'"#)
@@ -134,8 +131,16 @@ public struct AttachmentStore: Sendable {
         // No VACUUM: it holds the only writer for the whole rebuild, so the first send would wait behind it on a large
         // database. The freed pages are reused by later writes instead of returned to the disk.
         if moved > 0 { RickLog.notice("Moved images of \(moved) messages to \(directory.path)") }
-        if moved == ids.count {
-            try await database.writer.mappedWrite { try $0.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.movedMarker]) }
+        let (movedAll, stalled) = (moved == ids.count, moved == 0)
+        if movedAll || stalled {
+            // One pass that moves nothing may be a transient failure, so only a second such pass in a row ends the scans.
+            try await database.writer.mappedWrite { db in
+                let stalledBefore = try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM maintenance WHERE name = ?)", arguments: [Self.stalledMarker]) == true
+                if movedAll || stalledBefore { try db.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.movedMarker]) }
+                else { try db.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.stalledMarker]) }
+            }
+        } else {
+            try await database.writer.mappedWrite { try $0.execute(sql: "DELETE FROM maintenance WHERE name = ?", arguments: [Self.stalledMarker]) }
         }
         return moved
     }

@@ -4,14 +4,13 @@ public enum BriefKind: String, Codable, Sendable, CaseIterable { case morning, e
 
 /// What a brief row's button does. The id travels through `Suggestion.Action.id`, so the app maps it back with `init(id:)`.
 public enum BriefAction: Equatable, Sendable {
-    case openReminders, openMemory, remindTomorrow
+    case openReminders, openMemory
     case openChat(String), openTask(String), done(reminder: String)
 
     public var id: String {
         switch self {
         case .openReminders: "reminders"
         case .openMemory: "memory"
-        case .remindTomorrow: "tomorrow"
         case .openChat(let id): "chat:\(id)"
         case .openTask(let id): "task:\(id)"
         case .done(let id): "done:\(id)"
@@ -24,7 +23,6 @@ public enum BriefAction: Equatable, Sendable {
         switch head {
         case "reminders" where rest.isEmpty: self = .openReminders
         case "memory" where rest.isEmpty: self = .openMemory
-        case "tomorrow" where rest.isEmpty: self = .remindTomorrow
         case "chat" where !rest.isEmpty: self = .openChat(rest)
         case "task" where !rest.isEmpty: self = .openTask(rest)
         case "done" where !rest.isEmpty: self = .done(reminder: rest)
@@ -282,11 +280,5 @@ public struct BriefBuilder: Sendable {
     static func clip(_ text: String) -> String {
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return flat.count > textLimit ? String(flat.prefix(textLimit - 1)) + "…" : flat
-    }
-
-    /// 9:00 on the day after `date`, in the calendar's zone, for "Remind me tomorrow".
-    public static func tomorrowMorning(after date: Date, calendar: Calendar) -> Date {
-        let next = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date)) ?? date.addingTimeInterval(86_400)
-        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: next) ?? next.addingTimeInterval(9 * 3_600)
     }
 }

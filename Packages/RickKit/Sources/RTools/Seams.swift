@@ -113,9 +113,13 @@ public struct EventItem: Codable, Sendable, Equatable {
     public var location: String
     public var notes: String
     public var calendar: String
-    public init(id: String, title: String, start: Date, end: Date, allDay: Bool = false, location: String = "", notes: String = "", calendar: String = "") {
+    /// Display names of the other people invited. Nil when the store does not say, as in an event made here.
+    public var attendees: [String]?
+    /// Whether the event blocks the person's time: not marked free, declined or cancelled. Nil when the store does not say.
+    public var busy: Bool?
+    public init(id: String, title: String, start: Date, end: Date, allDay: Bool = false, location: String = "", notes: String = "", calendar: String = "", attendees: [String]? = nil, busy: Bool? = nil) {
         self.id = id; self.title = title; self.start = start; self.end = end; self.allDay = allDay
-        self.location = location; self.notes = notes; self.calendar = calendar
+        self.location = location; self.notes = notes; self.calendar = calendar; self.attendees = attendees; self.busy = busy
     }
 }
 

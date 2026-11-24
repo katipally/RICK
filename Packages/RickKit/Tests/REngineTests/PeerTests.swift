@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import REngine
+@testable import REngineWire
 
 /// Runs `/usr/bin/nc -U` as a separate, differently signed process and returns what the engine sent back before closing.
 private func ncReply(_ path: String) async throws -> String {

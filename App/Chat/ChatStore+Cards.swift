@@ -53,13 +53,13 @@ extension ChatStore {
         }
         do {
             let shownBefore = activeSegmentID
-            if messages.isEmpty { try await sessions.closeCurrentSegment(startsFresh: false) } // the greeting is what the person sees, so an unseen live chat is not where the action goes
+            if messages.isEmpty { try await sessions.closeCurrentSegment() } // the greeting is what the person sees, so an unseen live chat is not where the action goes
             let opened = try await core.runner.open(.live, content: [.text(line)], source: .notch)
             core.runner.release(opened.segmentID)
             activeSegmentID = opened.segmentID
             if opened.startedNew { messages = [] }
-            else if shownBefore != opened.segmentID { messages = DisplayMessage.rows(from: await sessions.messages(inSegment: opened.segmentID)) }
-            if let id = opened.userMessageID { messages.append(.user(id: id, content: [.text(line)])) }
+            else if shownBefore != opened.segmentID { messages = await shownRows(of: opened.segmentID) }
+            if let id = opened.userMessageID, !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: [.text(line)])) }
             let content: [ContentBlock] = [.tool(result.step)] + (result.card.map { [.widget($0)] } ?? [])
             guard let id = try await core.runner.appendReply(content, to: opened.segmentID) else { errorText = Self.unrecorded; return true }
             messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: content, end: .complete)))

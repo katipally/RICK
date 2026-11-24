@@ -8,6 +8,7 @@ import RMCP
 import RStore
 import RTools
 @testable import REngine
+@testable import REngineWire
 
 @MainActor final class SilentPresenter: ApprovalPresenter {
     func present(_ request: ApprovalRequest) async -> ApprovalDecision {

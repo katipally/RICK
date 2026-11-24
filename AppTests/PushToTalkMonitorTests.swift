@@ -10,17 +10,28 @@ final class PushToTalkMonitorTests: XCTestCase {
     private final class Gate: @unchecked Sendable {
         private let lock = NSLock()
         private var isOpen = false
+        private var passes = 0
         private(set) var delays: [Duration] = []
         func open() { lock.withLock { isOpen = true } }
+        /// Lets the next sleep through and holds the ones after it, to stop a press between its grace and its hold delay.
+        func pass() { lock.withLock { passes += 1 } }
         func wait(_ delay: Duration) async throws {
             lock.withLock { delays.append(delay) }
-            while !lock.withLock({ isOpen }) { try await Task.sleep(for: .milliseconds(1)) }
+            while !lock.withLock({ admits() }) { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        private func admits() -> Bool {
+            if isOpen { return true }
+            guard passes > 0 else { return false }
+            passes -= 1
+            return true
         }
     }
     private final class Keys: @unchecked Sendable {
         private let lock = NSLock()
         private var flags: NSEvent.ModifierFlags = [.option]
+        private var downs: UInt32 = 0
         var current: NSEvent.ModifierFlags { get { lock.withLock { flags } } set { lock.withLock { flags = newValue } } }
+        var keyDowns: UInt32 { get { lock.withLock { downs } } set { lock.withLock { downs = newValue } } }
     }
 
     private var engine = FakeEngine(heard: "hello")
@@ -34,7 +45,7 @@ final class PushToTalkMonitorTests: XCTestCase {
         voice = VoiceController(makeEngine: { [unowned self] in engine },
                                 send: { [unowned self] in sent.append($0); return true }, noticeDuration: .milliseconds(40))
         monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
-                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
+                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current }, keyDownCount: { [keys] in keys.keyDowns })
         monitor.apply(enabled: false, key: .option)
     }
 
@@ -57,19 +68,53 @@ final class PushToTalkMonitorTests: XCTestCase {
         monitor.apply(enabled: false, key: .option)
     }
 
+    func testAClickListensAtOnceWarmsLikeAPressAndRunsUntilStopped() async {
+        var presses = 0
+        monitor.onPress = { presses += 1 }
+        monitor.startByClick()
+        XCTAssertEqual(presses, 1)
+        await eventually { voice.phase == .preparing }
+        XCTAssertTrue(gate.delays.isEmpty, "a click never waits out the hold delay")
+        XCTAssertEqual(voice.source, .click)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        XCTAssertEqual(voice.phase, .listening, "the talk key neither joins nor ends a click session")
+        XCTAssertEqual(engine.aheads, 0)
+        voice.finish()
+        await eventually { sent == ["hello"] }
+    }
+
+    func testAClickDuringAKeyHoldDoesNotStartASecondSession() async {
+        var presses = 0
+        monitor.onPress = { presses += 1 }
+        await holdUntilListening()
+        monitor.startByClick()
+        XCTAssertEqual(presses, 1)
+        XCTAssertEqual(voice.source, .hold)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually { sent == ["hello"] }
+    }
+
     func testThresholdIsTwoHundredMilliseconds() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
-        await eventually { gate.delays == [.milliseconds(200)] }
+        gate.open()
+        let grace = PushToTalkMonitor.listenAheadGrace
+        await eventually { gate.delays == [grace, .milliseconds(200) - grace] }
         monitor.flagsChanged(keyCode: 58, flags: [])
     }
 
-    func testTheMicrophoneOpensOnTheBarePressAndAHoldKeepsThatEngine() async {
+    func testTheMicrophoneOpensAfterTheGraceAndAHoldKeepsThatEngine() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
-        XCTAssertEqual(engine.aheads, 1, "listening starts before the hold delay passes")
+        XCTAssertEqual(engine.aheads, 0, "the bare press opens nothing")
+        gate.pass()
+        await eventually { engine.aheads == 1 }
         XCTAssertEqual(engine.starts, 0)
         XCTAssertEqual(voice.phase, .idle)
         gate.open()
         await eventually { voice.phase == .preparing }
+        XCTAssertEqual(engine.aheads, 1)
         XCTAssertEqual(engine.starts, 1)
         XCTAssertEqual(engine.discards, 0, "a confirmed hold keeps what was heard from the press")
         engine.emit(.listening)
@@ -78,21 +123,68 @@ final class PushToTalkMonitorTests: XCTestCase {
         await eventually { sent == ["hello"] }
     }
 
-    func testTheBarePressWarmsTheSpeechOutputBeforeTheHoldIsDecided() async {
+    func testCommandJoiningWithinTheGraceNeverOpensTheMicrophone() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 55, flags: [.option, .command])
+        gate.open()
+        await settle()
+        XCTAssertEqual(engine.aheads, 0)
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+    }
+
+    func testOptionPressedWithCommandAlreadyDownOpensNothing() async {
+        keys.current = [.option, .command]
+        monitor.flagsChanged(keyCode: 58, flags: [.option, .command])
+        gate.open()
+        await settle()
+        XCTAssertEqual(engine.aheads, 0)
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertTrue(gate.delays.isEmpty)
+    }
+
+    func testACommandThatLandsAfterTheGraceIsCaughtFromTheLiveModifierState() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.pass()
+        await eventually { engine.aheads == 1 }
+        keys.current = [.option, .command]
+        gate.open()
+        await eventually { engine.discards == 1 }
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+    }
+
+    func testASwallowedKeyHeldPastTheThresholdNeverListens() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.pass()
+        await eventually { engine.aheads == 1 }
+        keys.keyDowns += 1
+        gate.open()
+        await eventually { engine.discards == 1 }
+        await settle()
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testTheBarePressWarmsTheSpeechOutputOnceTheKeyHasStoodAlone() async {
         var presses = 0
         monitor.onPress = { presses += 1 }
         monitor.flagsChanged(keyCode: 58, flags: .option)
-        XCTAssertEqual(presses, 1)
+        XCTAssertEqual(presses, 0)
+        gate.pass()
+        await eventually { presses == 1 }
         XCTAssertEqual(voice.phase, .idle)
         monitor.flagsChanged(keyCode: 58, flags: [])
     }
 
-    func testATapDiscardsWhatWasHeardAndNeverStartsATurn() async {
+    func testATapInsideTheGraceOpensNothingAndNeverStartsATurn() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
         monitor.flagsChanged(keyCode: 58, flags: [])
-        await eventually { engine.discards == 1 }
         gate.open()
         await settle()
+        XCTAssertEqual(engine.aheads, 0)
         XCTAssertEqual(engine.starts, 0)
         XCTAssertEqual(voice.phase, .idle)
         XCTAssertTrue(sent.isEmpty)
@@ -158,6 +250,8 @@ final class PushToTalkMonitorTests: XCTestCase {
 
     func testAnotherKeyWithTheOptionKeyDownDiscardsAtOnce() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.pass()
+        await eventually { engine.aheads == 1 }
         monitor.keyDown(keyCode: 0)
         await eventually { engine.discards == 1 }
         gate.open()
@@ -170,6 +264,8 @@ final class PushToTalkMonitorTests: XCTestCase {
 
     func testAMouseClickWithTheOptionKeyDownDiscardsAtOnce() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.pass()
+        await eventually { engine.aheads == 1 }
         monitor.route(type: .leftMouseDown, keyCode: 0, flags: .option)
         await eventually { engine.discards == 1 }
         gate.open()
@@ -180,6 +276,8 @@ final class PushToTalkMonitorTests: XCTestCase {
 
     func testAnotherModifierJoiningDiscardsAtOnce() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.pass()
+        await eventually { engine.aheads == 1 }
         monitor.flagsChanged(keyCode: 55, flags: [.option, .command])
         await eventually { engine.discards == 1 }
         gate.open()
@@ -218,7 +316,6 @@ final class PushToTalkMonitorTests: XCTestCase {
         monitor.flagsChanged(keyCode: 58, flags: .option)
         monitor.flagsChanged(keyCode: 58, flags: [])
         XCTAssertEqual(voice.phase, .idle)
-        await eventually { engine.discards == 1 }
         engine = FakeEngine(heard: "hello")
 
         await holdUntilListening()
@@ -272,7 +369,7 @@ final class PushToTalkMonitorTests: XCTestCase {
         voice = VoiceController(makeEngine: { [unowned self] in engine },
                                 send: { [unowned self] in sent.append($0); return true }, noticeDuration: .seconds(30))
         monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
-                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
+                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current }, keyDownCount: { [keys] in keys.keyDowns })
         voice.begin()
         engine.emit(.failed("The microphone changed. Try again."))
         await eventually { voice.phase == .notice }
@@ -295,6 +392,7 @@ final class PushToTalkMonitorTests: XCTestCase {
 
     func testFnKeyStartsTheHold() async {
         monitor.apply(enabled: false, key: .fn)
+        keys.current = [.function]
         monitor.flagsChanged(keyCode: 63, flags: .function)
         gate.open()
         await eventually { voice.phase == .preparing }
@@ -306,7 +404,7 @@ final class PushToTalkMonitorTests: XCTestCase {
         gate.open()
         await eventually { voice.phase == .preparing }
         await settle()
-        XCTAssertEqual(gate.delays.count, 1)
+        XCTAssertEqual(gate.delays.count, 2, "one grace and one remainder, from the first press only")
     }
 
     func testPressDuringAMicButtonSessionDoesNotTakeItOver() async {
@@ -325,7 +423,7 @@ final class PushToTalkMonitorTests: XCTestCase {
         voice = VoiceController(makeEngine: { hung }, send: { [unowned self] in sent.append($0); return true },
                                 noticeDuration: .milliseconds(40), stopLimit: .milliseconds(80))
         monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
-                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
+                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current }, keyDownCount: { [keys] in keys.keyDowns })
         monitor.flagsChanged(keyCode: 58, flags: .option)
         gate.open()
         await eventually { voice.phase == .preparing }

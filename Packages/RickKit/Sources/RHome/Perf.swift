@@ -64,7 +64,6 @@ public enum Perf {
     }
 
     private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
-    private static let breachCounts = OSAllocatedUnfairLock<[String: Int]>(initialState: [:])
     private static let observer = OSAllocatedUnfairLock<(@Sendable (String, Duration) -> Void)?>(initialState: nil)
 
     /// Calls `sink` with the name and time of every span that ends, until it is set to nil. For a benchmark that reports each span's own time.
@@ -101,15 +100,11 @@ public enum Perf {
         return try await body()
     }
 
-    /// How many times `span` ran over its budget since launch. O(1).
-    public static func breaches(of span: Span) -> Int { breachCounts.withLock { $0["\(span.name)"] ?? 0 } }
-
-    /// The sink behind `end`: counts a breach and logs the line when one is due. Returns the line, nil when quiet, so tests need no clock or log file.
+    /// The sink behind `end`: logs the line when one is due. Returns the line, nil when quiet, so tests need no clock or log file.
     @discardableResult
     static func record(_ span: Span, elapsed: Duration, detail: () -> String = { "" }, logAll: Bool = Perf.logAll) -> String? {
         if let sink = observer.withLock({ $0 }) { sink("\(span.name)", elapsed) }
         let over = span.budget.map { elapsed > $0 } ?? false
-        if over { breachCounts.withLock { $0["\(span.name)", default: 0] += 1 } }
         guard over || logAll || elapsed >= RickLimits.Budget.logFloor else { return nil }
         var line = "perf \(span.name) \(milliseconds(elapsed)) ms"
         if let budget = span.budget { line += " budget \(milliseconds(budget))" }

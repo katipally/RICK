@@ -17,16 +17,16 @@ private func image(_ seed: Int, size: Int = 64) -> ImageSource {
     ImageSource(mediaType: "image/jpeg", base64Data: Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ seed) }).base64EncodedString())
 }
 
-/// One conversation starting at `start`: a user turn then replies, a minute apart. Returns its segment id.
+/// One side chat starting at `start`: a user turn then replies, a minute apart. Returns its segment id.
 @discardableResult
 private func converse(_ sessions: SessionManager, at start: Date, _ lines: [String], images: [ImageSource] = []) async throws -> String {
-    let turn = try await sessions.beginUserTurn(now: start)
+    let id = try await sessions.createSideChat(title: "", now: start)
     for (index, line) in lines.enumerated() {
         let role: MessageRole = index.isMultiple(of: 2) ? .user : .assistant
         let extra = index == 0 ? images.map(ContentBlock.image) : []
-        try await sessions.append(role: role, content: [.text(line)] + extra, status: .complete, now: start + Double(index) * 60)
+        try await sessions.append(role: role, content: [.text(line)] + extra, status: .complete, to: id, now: start + Double(index) * 60)
     }
-    return turn.segmentID
+    return id
 }
 
 private func allPages(_ sessions: SessionManager, limit: Int) async throws -> [SessionManager.SegmentSummary] {
@@ -110,6 +110,11 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
     try await sessions.search(query, limit: 100).hits
 }
 
+/// Rows in the full-text index for a word, whichever chat they belong to: a migrated day chat is no longer a search result, but its index stays complete.
+private func indexed(_ database: RickDatabase, _ word: String) async throws -> Int {
+    try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM message_fts WHERE message_fts MATCH ?", arguments: [word])! }
+}
+
 @Test func searchFindsPrefixesAndHighlightsTheMatch() async throws {
     let sessions = SessionManager(database: try RickDatabase.inMemory())
     let match = try await converse(sessions, at: origin, ["Plan the Lisbon trip", "Lisbon has great pastries and trams"])
@@ -126,7 +131,7 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
     let database = try RickDatabase.inMemory()
     let sessions = SessionManager(database: database)
     let segment = try await converse(sessions, at: origin, ["alpha question"])
-    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, now: origin + 5)
+    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, to: segment, now: origin + 5)
     #expect(try await hits(sessions, "alpha").count == 1)
     #expect(try await hits(sessions, "bravo").isEmpty)
 
@@ -150,8 +155,8 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
 @Test func aStreamingReplyIsIndexedOnceWhenItSettlesNotOnEveryCheckpoint() async throws {
     let database = try RickDatabase.inMemory()
     let sessions = SessionManager(database: database)
-    try await converse(sessions, at: origin, ["question"])
-    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, now: origin + 5)
+    let chat = try await converse(sessions, at: origin, ["question"])
+    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, to: chat, now: origin + 5)
     let keys = { try await database.reader.read { try Int.fetchAll($0, sql: "SELECT rowid FROM message_fts") } }
     let before = try await keys()
     for words in ["delta", "delta echo", "delta echo foxtrot"] {
@@ -166,8 +171,8 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
 
 @Test func anInterruptedReplyBecomesSearchableWhenItsStatusSettles() async throws {
     let sessions = SessionManager(database: try RickDatabase.inMemory())
-    try await converse(sessions, at: origin, ["question"])
-    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, now: origin + 5)
+    let chat = try await converse(sessions, at: origin, ["question"])
+    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, to: chat, now: origin + 5)
     try await sessions.updateStatus(messageID: reply, status: .streaming, content: [.text("partial golf")])
     try await sessions.updateStatus(messageID: reply, status: .interrupted)
     #expect(try await hits(sessions, "golf").map(\.messageID) == [reply])
@@ -220,35 +225,34 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
     var seen: [String] = []
     var offset = 0
     while true {
-        let page: ChatSearchPage = try await sessions.search("needle", from: nil, to: nil, excluding: newest[0], limit: 4, offset: offset)
+        let page: ChatSearchPage = try await sessions.search("needle", from: nil, to: nil, viewing: newest[0], limit: 4, offset: offset)
         seen += page.hits.map { String($0.id.prefix { $0 != ":" }) }
         offset += page.hits.count
         if !page.more { break }
     }
     #expect(seen == Array(newest.dropFirst()))
-    #expect(try await sessions.search("needle", from: nil, to: nil, excluding: nil, limit: 4, offset: 99).hits.isEmpty)
+    #expect(try await sessions.search("needle", from: nil, to: nil, viewing: nil, limit: 4, offset: 99).hits.isEmpty)
 }
 
 @Test func searchOnAnEmptyHistoryFindsNothing() async throws {
     let sessions = SessionManager(database: try RickDatabase.inMemory())
-    let page: ChatSearchPage = try await sessions.search("anything", from: nil, to: nil, excluding: nil, limit: 6, offset: 0)
+    let page: ChatSearchPage = try await sessions.search("anything", from: nil, to: nil, viewing: nil, limit: 6, offset: 0)
     #expect(page.hits.isEmpty && !page.more)
-    #expect(try await sessions.excerpt(of: "nope:3", excluding: nil, radius: 3) == nil)
+    #expect(try await sessions.excerpt(of: "nope:3", radius: 3) == nil)
 }
 
 @Test func anExcerptHoldsTheMessagesAroundTheMatchAndRefusesTheCurrentChat() async throws {
     let sessions = SessionManager(database: try RickDatabase.inMemory())
     let id = try await converse(sessions, at: origin, (0..<12).map { $0 == 6 ? "the zebra answer" : "line \($0)" })
-    let hit = try #require(try await sessions.search("zebra", from: nil, to: nil, excluding: nil, limit: 6, offset: 0).hits.first)
+    let hit = try #require(try await sessions.search("zebra", from: nil, to: nil, viewing: nil, limit: 6, offset: 0).hits.first)
     #expect(hit.id == "\(id):6")
-    let excerpt = try #require(try await sessions.excerpt(of: hit.id, excluding: nil, radius: 2))
+    let excerpt = try #require(try await sessions.excerpt(of: hit.id, radius: 2))
     #expect(excerpt.lines.map(\.text) == ["line 4", "line 5", "the zebra answer", "line 7", "line 8"])
     #expect(excerpt.lines.map(\.isMatch) == [false, false, true, false, false])
     #expect(excerpt.lines.map(\.fromUser) == [true, false, true, false, true])
-    let edge = try #require(try await sessions.excerpt(of: "\(id):0", excluding: nil, radius: 2))
+    let edge = try #require(try await sessions.excerpt(of: "\(id):0", radius: 2))
     #expect(edge.lines.map(\.text) == ["line 0", "line 1", "line 2"])
-    #expect(try await sessions.excerpt(of: hit.id, excluding: id, radius: 2) == nil)
-    for bad in ["", id, "\(id):x", ":3", "\(id):"] { #expect(try await sessions.excerpt(of: bad, excluding: nil, radius: 2) == nil, "\(bad)") }
+    for bad in ["", id, "\(id):x", ":3", "\(id):"] { #expect(try await sessions.excerpt(of: bad, radius: 2) == nil, "\(bad)") }
 }
 
 // MARK: - Migrations against a pre-history database
@@ -262,7 +266,7 @@ private func legacyContent(_ text: String, image: ImageSource? = nil) -> String 
 private func makeLegacyDatabase(in directory: URL, conversations: Int) throws -> [String: ImageSource] {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let pool = try DatabasePool(path: directory.appendingPathComponent("rick.sqlite").path)
-    try RickDatabase.migrator(keepsSettingTable: false).migrate(pool, upTo: "v3_drop_setting")
+    try RickDatabase.migrator().migrate(pool, upTo: "v3_drop_setting")
     var images: [String: ImageSource] = [:]
     try pool.write { db in
         try db.execute(sql: "INSERT INTO session (id, created_at) VALUES ('orphan', ?)", arguments: [origin])
@@ -300,8 +304,8 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     #expect(items.first?.preview == "question 59 about zebras")
     #expect(items.allSatisfy { $0.messageCount == 3 })
     #expect(items.first?.lastActivityAt == origin + 59 * 2 * hour + 3)
-    #expect(try await hits(sessions, "zebras").count == 60)
-    #expect(try await hits(sessions, "retried").isEmpty)
+    #expect(try await indexed(database, "zebras") == 60)
+    #expect(try await indexed(database, "retried") == 0)
     let orphan = try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM session WHERE id = 'orphan'") }
     #expect(orphan == 0)
     #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM session") } == 30)
@@ -334,7 +338,7 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     }
     let files = try FileManager.default.contentsOfDirectory(atPath: store.directory.path)
     #expect(files.count == images.count)
-    #expect(try await hits(sessions, "zebras").count == 60)
+    #expect(try await indexed(database, "zebras") == 60)
 }
 
 @Test func movingLargeImagesLeavesFreePagesInsteadOfRebuildingTheFile() async throws {
@@ -347,21 +351,6 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     #expect(try await AttachmentStore(directory: directory.appendingPathComponent("attachments")).moveInlineImages(from: database) == 1)
     // A VACUUM would hold the only writer through a rebuild and leave nothing free.
     #expect(try await database.reader.read { try Int.fetchOne($0, sql: "PRAGMA freelist_count") } ?? 0 > 0)
-}
-
-@Test func theLegacyFallbackDatabaseIsNeverEditedByTheImageMove() async throws {
-    let directory = tempDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    _ = try makeLegacyDatabase(in: directory, conversations: 6)
-    let database = try await RickDatabase.open(directory: directory, keepsSettingTable: true)
-    #expect(database.isLegacyFallback)
-    let attachments = directory.appendingPathComponent("attachments")
-    let store = AttachmentStore(directory: attachments)
-    let before = try await database.reader.read { try String.fetchAll($0, sql: "SELECT content_json FROM message ORDER BY id") }
-    #expect(try await store.moveInlineImages(from: database) == 0)
-    #expect(try await database.reader.read { try String.fetchAll($0, sql: "SELECT content_json FROM message ORDER BY id") } == before)
-    #expect(!FileManager.default.fileExists(atPath: attachments.path))
-    #expect(try await RickDatabase.open(directory: tempDirectory()).isLegacyFallback == false)
 }
 
 @Test func interruptedOrFailingMovesLoseNothingAndFinishOnTheNextRun() async throws {
@@ -482,73 +471,6 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
     #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM session") } == 1)
 }
 
-// MARK: - Paging through messages
-
-@Test func earlierSegmentsPageNewestFirstAcrossBoundariesWithoutRepeats() async throws {
-    let sessions = SessionManager(database: try RickDatabase.inMemory())
-    var created: [String] = []
-    for index in 0..<4 { created.append(try await converse(sessions, at: origin + Double(index) * 2 * hour, (0..<5).map { "c\(index)m\($0)" })) }
-    let current = try await converse(sessions, at: origin + 20 * hour, ["now"])
-
-    var rows: [SessionManager.HistoryRow] = []
-    var cursor: SessionManager.HistoryCursor?
-    var pages: [[String]] = []
-    repeat {
-        let page = try await sessions.earlierMessages(excluding: current, before: cursor, limit: 7)
-        pages.insert(page.rows.map(\.id), at: 0)
-        rows.insert(contentsOf: page.rows, at: 0)
-        cursor = page.next
-    } while cursor != nil
-
-    #expect(rows.count == 20 && Set(rows.map(\.id)).count == 20)
-    #expect(rows.map(\.segmentID) == created.flatMap { Array(repeating: $0, count: 5) })
-    #expect(rows.map(\.message.seq) == Array(0..<4).flatMap { _ in Array(0..<5) })
-    #expect(rows.filter(\.startsSegment).map(\.segmentID) == created)
-    #expect(pages.dropFirst().allSatisfy { $0.count == 7 })
-}
-
-@Test func earlierPagingSurvivesNewMessagesAndDeletionsBetweenPages() async throws {
-    let sessions = SessionManager(database: try RickDatabase.inMemory())
-    let old = try await converse(sessions, at: origin, (0..<6).map { "old\($0)" })
-    let middle = try await converse(sessions, at: origin + 2 * hour, (0..<6).map { "mid\($0)" })
-    let current = try await converse(sessions, at: origin + 4 * hour, ["now"])
-    let first = try await sessions.earlierMessages(excluding: current, limit: 4)
-    #expect(first.rows.map(\.segmentID) == Array(repeating: middle, count: 4))
-    // The conversation in progress keeps growing and the next older one is deleted meanwhile.
-    try await sessions.append(role: .assistant, content: [.text("more")], status: .complete, now: origin + 5 * hour)
-    try await sessions.deleteSegment(old)
-    let second = try await sessions.earlierMessages(excluding: current, before: first.next, limit: 4)
-    #expect(second.rows.count == 2 && second.rows.allSatisfy { $0.segmentID == middle })
-    #expect(second.next == nil)
-}
-
-@Test func earlierPagingWithNoHistoryOrOnlyHiddenMessagesIsEmpty() async throws {
-    let sessions = SessionManager(database: try RickDatabase.inMemory())
-    #expect(try await sessions.earlierMessages(excluding: nil).rows.isEmpty)
-    let hidden = try await converse(sessions, at: origin, ["x"])
-    try await sessions.append(role: .system, content: [.text("note")], status: .complete, kind: .summary, now: origin + 1)
-    let current = try await converse(sessions, at: origin + 3 * hour, ["y"])
-    let page = try await sessions.earlierMessages(excluding: current)
-    #expect(page.rows.map(\.segmentID) == [hidden] && page.next == nil)
-}
-
-@Test func segmentPagesRunBothDirectionsAroundAnyMessage() async throws {
-    let sessions = SessionManager(database: try RickDatabase.inMemory())
-    let segment = try await converse(sessions, at: origin, (0..<25).map { "line \($0)" })
-    let newest = try await sessions.page(inSegment: segment, limit: 10)
-    #expect(newest.rows.map(\.message.seq) == Array(15..<25) && newest.next != nil)
-    let older = try await sessions.page(inSegment: segment, before: newest.next?.beforeSeq, limit: 10)
-    #expect(older.rows.map(\.message.seq) == Array(5..<15))
-    let oldest = try await sessions.page(inSegment: segment, before: older.next?.beforeSeq, limit: 10)
-    #expect(oldest.rows.map(\.message.seq) == Array(0..<5) && oldest.next == nil && oldest.rows.first?.startsSegment == true)
-
-    let after = try await sessions.page(inSegment: segment, after: 20, limit: 3)
-    #expect(after.rows.map(\.message.seq) == [21, 22, 23] && after.hasMore)
-    let tail = try await sessions.page(inSegment: segment, after: 22, limit: 5)
-    #expect(tail.rows.map(\.message.seq) == [23, 24] && !tail.hasMore)
-    #expect(try await sessions.page(inSegment: "missing").rows.isEmpty)
-}
-
 @Test func movedImagesAreRecordedSoLaterLaunchesSkipTheScan() async throws {
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -580,7 +502,6 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
     try await database.writer.write { db in try db.execute(sql: "UPDATE segment SET started_at = 'garbage' WHERE id = ?", arguments: [bad]) }
     #expect(try await sessions.segments().items.map(\.id) == [fresh, old])
     #expect(await sessions.segment(bad) == nil)
-    #expect(try await sessions.earlierMessages(excluding: fresh).rows.count == 1, "history walks past the bad conversation to the older one")
 }
 
 @Test func aPageOfOnlyUnreadableConversationsStillLeadsToTheNextPage() async throws {

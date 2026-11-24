@@ -34,7 +34,7 @@ final class SideChatOffer {
 
     private static var mayWake: Bool {
         let system = ProcessInfo.processInfo
-        return !system.isLowPowerModeEnabled && system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        return !system.isLowPowerModeEnabled && !system.onLowBattery && system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
 
     /// Looks once per chat, after a turn: two cheap questions, one index read each. Nothing runs for a side chat or when proactive nudges are off.

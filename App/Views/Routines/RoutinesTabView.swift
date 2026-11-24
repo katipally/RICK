@@ -1,18 +1,19 @@
+import RChat
 import RStore
 import SwiftUI
 
 enum RoutinesSection: String, CaseIterable, Identifiable {
-    case routines, meetings, memory
+    case activity, meetings, memory
     var id: String { rawValue }
 
     var label: String {
-        switch self { case .routines: String(localized: "Routines"); case .meetings: String(localized: "Meetings"); case .memory: String(localized: "Memory") }
+        switch self { case .activity: String(localized: "Activity"); case .meetings: String(localized: "Meetings"); case .memory: String(localized: "Memory") }
     }
 }
 
 private struct DueWatch: Equatable { let hidden: Bool; let next: Date? }
 
-/// The Routines tab: build a routine by hand, then see everything Rick does at a set time: what is due, what repeats and what happens once, as a reminder, a task or a follow-up.
+/// The Routines tab: Activity shows everything Rick does or will do, delegated tasks and what happens at a set time, as a reminder, a routine or a follow-up, and builds a routine by hand.
 /// Meetings holds what Rick recorded, and Memory what Rick remembers.
 struct RoutinesTabView: View {
     private static let quietRunRefresh = Duration.seconds(60)
@@ -21,21 +22,25 @@ struct RoutinesTabView: View {
     @Binding var routinesRequested: Bool
     /// Something outside the panel, such as a suggestion, asked to see Memory; this shows it and clears this.
     @Binding var memoryRequested: Bool
+    /// A task something outside the panel, such as a notification, asked to see; Activity opens it and clears this.
+    @Binding var taskFocus: String?
+    let canResumeTask: Bool
+    let onResumeTask: (TaskRecord) -> Void
     @Environment(\.rickContentHidden) private var hidden
     @State private var report = SettingsReport()
     /// Outlives this view, which a tab swap tears down, so the list last loaded shows at once when Routines comes back.
     let keep: ModelKeep<RoutinesModel>
-    @State private var section = RoutinesSection.routines
-    @State private var form = RoutineForm()
-    @State private var expanded: String?
-    @State private var edits: [String: RoutineEdit] = [:]
-    @State private var removing: Routine?
+    @State private var section = RoutinesSection.activity
 
-    init(core: RickCore, keep: ModelKeep<RoutinesModel> = ModelKeep(), routinesRequested: Binding<Bool> = .constant(false), memoryRequested: Binding<Bool> = .constant(false)) {
+    init(core: RickCore, keep: ModelKeep<RoutinesModel> = ModelKeep(), routinesRequested: Binding<Bool> = .constant(false), memoryRequested: Binding<Bool> = .constant(false),
+         taskFocus: Binding<String?> = .constant(nil), canResumeTask: Bool = false, onResumeTask: @escaping (TaskRecord) -> Void = { _ in }) {
         self.core = core
         self.keep = keep
         _routinesRequested = routinesRequested
         _memoryRequested = memoryRequested
+        _taskFocus = taskFocus
+        self.canResumeTask = canResumeTask
+        self.onResumeTask = onResumeTask
     }
     private var model: RoutinesModel {
         keep.model {
@@ -49,7 +54,7 @@ struct RoutinesTabView: View {
             RickSegmented(label: "Routines section", options: RoutinesSection.allCases, selection: $section, title: \.label)
             SettingsBanner(report: report)
             switch section {
-            case .routines: routines
+            case .activity: ActivityView(core: core, model: model, focus: $taskFocus, canResumeTask: canResumeTask, onResumeTask: onResumeTask)
             case .meetings: MeetingsPane(core: core)
             case .memory:
                 SettingsPage {
@@ -62,8 +67,11 @@ struct RoutinesTabView: View {
         .environment(\.settingsReport, report)
         .onChange(of: routinesRequested, initial: true) { _, requested in
             guard requested else { return }
-            section = .routines
+            section = .activity
             routinesRequested = false
+        }
+        .onChange(of: taskFocus, initial: true) { _, id in
+            if id != nil { section = .activity }
         }
         .onChange(of: memoryRequested, initial: true) { _, requested in
             guard requested else { return }
@@ -83,61 +91,5 @@ struct RoutinesTabView: View {
             guard !Task.isCancelled else { return }
             await model.load()
         }
-        .heldConfirmationDialog("Remove “\(removing?.name ?? "")”?", item: $removing) { routine in
-            Button("Remove", role: .destructive) { Task { await model.remove(routine) } }
-        } message: { _ in Text("Its run history goes with it.") }
-    }
-
-    private var routines: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: RickSpacing.md) {
-                RoutineNotices(model: model)
-                SettingsDisclosure("Add by hand") {
-                    VStack(alignment: .leading, spacing: RickSpacing.sm) {
-                        RoutineFormFields(form: $form)
-                        HStack {
-                            Spacer(minLength: 0)
-                            Button("Add") { Task { if await model.add(form.draft()) { form = RoutineForm() } } }.buttonStyle(.rick(.primary)).disabled(form.problem != nil)
-                        }
-                    }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
-                }
-                Text("Routines run with nobody watching, so anything that needs your approval is blocked. Run one with you here to see what it needs.").settingsFootnote()
-                if !model.loaded {
-                    ProgressView().controlSize(.small)
-                } else if model.showsEmptyState {
-                    RickEmptyState(symbol: "clock.arrow.2.circlepath", title: "Nothing scheduled", message: "Type /routine in the composer, or ask Rick, for example “Remind me at 5 to call mom”.")
-                        .frame(minHeight: 180)
-                }
-                // A page of each part is fifty rows, and the next loads as the last one appears. A row being edited keeps its draft in `edits`, so a row that scrolls away and back is unharmed.
-                bucketSection(.due, title: "Due")
-                bucketSection(.upcoming, title: "Scheduled")
-                bucketSection(.finished, title: "Done")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, RickSpacing.xs)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .rickScrollEdges()
-    }
-
-    @ViewBuilder private func bucketSection(_ scope: RoutineStore.Scope, title: LocalizedStringKey) -> some View {
-        let bucket = model.bucket(scope)
-        if !bucket.items.isEmpty {
-            LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
-                RickSectionHeader(title: title)
-                ForEach(bucket.items) { routine in
-                    RoutineRow(routine: routine, model: model, expanded: expanded == routine.id, onToggle: { expanded = expanded == routine.id ? nil : routine.id },
-                               onOpenTask: openTask, onOpenChat: { show(.chat($0)) }, onRemove: { removing = routine },
-                               edit: Binding(get: { edits[routine.id] }, set: { edits[routine.id] = $0 }))
-                        .onAppear { if routine.id == bucket.items.last?.id { model.loadMore(scope) } }
-                }
-            }
-        }
-    }
-
-    private func show(_ link: DeepLink) { Task { await link.show() } }
-
-    private func openTask(_ id: String) {
-        Task { if let services = try? await RickRuntime.shared.ready() { services.manager.openTask(id) } }
     }
 }

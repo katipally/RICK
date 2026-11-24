@@ -4,7 +4,7 @@ import Foundation
 public enum FollowUpReply {
     public static let marker = "Draft:"
     /// Added to the note a resumed follow-up reads.
-    public static let instruction = "Check it now. Never send or post anything yourself. If it has not happened, say so in one short sentence, then end your reply with a line starting \(marker) holding a short message the person could send. If it has happened, say so and add no \(marker) line."
+    public static let instruction = "Read current state first. Check it now. Never send or post anything yourself. If it has not happened, say so in one short sentence, then end your reply with a line starting \(marker) holding a short message the person could send. If it has happened, say so and add no \(marker) line."
 
     public struct Parsed: Equatable, Sendable {
         /// The first line of the reply, which says how things stand.

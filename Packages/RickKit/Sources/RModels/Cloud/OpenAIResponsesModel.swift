@@ -12,7 +12,7 @@ struct OpenAIResponsesModel: LanguageModel {
     var effort = Effort.default
     /// False for a model known to read text only, so a turn with images is routed elsewhere instead of failing here.
     var vision = true
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(vision ? [.toolCalling, .reasoning, .vision] : [.toolCalling, .reasoning]) }
+    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(vision ? [.toolCalling, .reasoning, .vision, .guidedGeneration] : [.toolCalling, .reasoning, .guidedGeneration]) }
     var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, clock: TurnClockRef(), effort: effort, vision: vision) }
 
     struct Executor: LanguageModelExecutor {
@@ -183,6 +183,9 @@ struct OpenAIResponsesModel: LanguageModel {
             // Only api.openai.com is known to take it; another server that speaks Responses may refuse an unknown field.
             if cacheKey, !system.isEmpty { body["prompt_cache_key"] = Wire.cacheKey(system) }
             if let level = effort.chatValue(model: model) { body["reasoning"] = ["effort": level, "summary": "auto"] }
+            if let schema = request.schema {
+                body["text"] = ["format": ["type": "json_schema", "name": "reply", "strict": true, "schema": try OpenAIChatModel.Executor.strictReply(schema)]]
+            }
             if !request.enabledToolDefinitions.isEmpty {
                 body["tools"] = try request.enabledToolDefinitions.map { ["type": "function", "name": $0.name, "description": $0.description, "parameters": try Wire.schema($0), "strict": false] }
                 if request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = "none" }

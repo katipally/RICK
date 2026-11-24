@@ -53,6 +53,7 @@ struct ProactiveSettingsView: View {
         SettingsToggle("Follow-ups", footnote: "A message or task still waiting on you.", isOn: binding(\.followUps))
         SettingsToggle("Side chats", footnote: "Moving a long topic to its own chat.", isOn: binding(\.sideChats))
         SettingsToggle("Routines", footnote: "A blocked routine, or one Rick spotted from your habits.", isOn: binding(\.routines))
+        SettingsToggle("Mail, Messages and Calendar", footnote: "A reply you owe, a meeting to prepare for, two meetings that overlap. Uses the sources you turned on under Sources. Judging which replies matter needs a model, and a model off this Mac reads a source only if you allowed it there; otherwise Rick uses simple checks and these wait in your brief.", isOn: binding(\.attention))
     }
 
     @ViewBuilder private var quiet: some View {

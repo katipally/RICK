@@ -13,7 +13,7 @@ import RTools
 import os
 
 /// A turn's request and tools. Every source builds them here, so a prompt or tool change lands in all of them.
-/// The system text is one fixed prompt, the chat's context and the memory snapshot; the tools are the always-loaded set (`ToolDeferral.cloud` for a cloud model, `core` for any other), with the rest behind a search (`find`, or the provider's own). The prompt does not depend on the model, and the tools only on which of those two it is.
+/// The system text is one fixed prompt, the chat's context and the standing memory note; the tools are the always-loaded set (`ToolDeferral.cloud` for a cloud model, `core` for any other), with the rest behind a search (`find`, or the provider's own). The prompt does not depend on the model, and the tools only on which of those two it is.
 struct TurnKit {
     var request: ModelRequest
     var tools: [any Tool]
@@ -23,7 +23,7 @@ struct TurnKit {
     var trace: ToolTrace
     /// The turn's plan. Once all its steps pass their checks, `completion` holds the verified plan and the calls that did it.
     var plan: PlanState
-    /// The remembered facts this turn read. A conversation keeps them for its whole length so the prompt prefix holds.
+    /// The standing note this turn carried: the profile and the preferences. Its bytes change only when one of those does, so the prompt prefix holds.
     var memory: String
     /// Filled by `ask_user`. A turn that ends with a question in it parks until the person answers.
     var question: QuestionBox?
@@ -57,13 +57,13 @@ extension RickCore {
         return DesktopWorkflows.methodNote
     }
 
-    /// The remembered facts for a prompt, newline first, sized to the window, or "" when none fit. The caller holds it for as long as the prompt prefix must stay put.
-    nonisolated static func memoryNote(from store: MemoryStore?, matching query: String, contextTokens: Int, namespace: String? = nil) async -> String {
-        let block = await store?.snapshot(matching: query, characters: MemoryStore.snapshotCharacters(contextTokens: contextTokens), namespace: namespace) ?? ""
+    /// The standing memory (profile and preferences) for a prompt, newline first, sized to the window, or "" when none fit. Read every turn: it holds still until the profile or a preference changes.
+    nonisolated static func memoryNote(from store: MemoryStore?, contextTokens: Int, namespace: String? = nil) async -> String {
+        let block = await store?.standingNote(characters: MemoryStore.standingCharacters(contextTokens: contextTokens), namespace: namespace) ?? ""
         return block.isEmpty ? "" : "\n" + block
     }
 
-    /// What `memoryRecall` chooses from. It needs nothing the snapshot read, so a turn reads it beside the snapshot.
+    /// What `memoryRecall` chooses from. It needs nothing the standing note read, so a turn reads it beside the note.
     struct RecallCandidates: Sendable {
         var lessons: [MemoryFact] = []
         var facts: [MemoryFact] = []
@@ -76,7 +76,7 @@ extension RickCore {
         return await RecallCandidates(lessons: taught, facts: found)
     }
 
-    /// What one message adds to the frozen snapshot: the lessons that apply, the facts that match it and those saved since the chat began, none that `shown` (the snapshot and the earlier messages' contexts) already lists. "" when there are none.
+    /// What one message adds to the standing note: the lessons that apply, the facts that match it and those saved recently, none that `shown` (the note and the earlier messages' contexts) already lists. "" when there are none.
     /// It rides the turn's context, never the cached prompt, and the facts it lists are noted for `task` so the reply's memory note names them.
     nonisolated static func memoryRecall(from candidates: RecallCandidates, store: MemoryStore?, shown: String, contextTokens: Int, task: TaskID?) async -> String {
         guard let store else { return "" }
@@ -90,7 +90,7 @@ extension RickCore {
         }
         let facts = MemoryStore.recalled(from: candidates.facts, shown: shown, characters: room)
         if let task { await store.noteRecalled(facts.map(\.id), task: task) }
-        return [facts.isEmpty ? "" : "Memory relevant to this message:\n" + facts.map { "- " + String($0.text.prefix(MemoryStore.maxFactCharacters)) }.joined(separator: "\n"),
+        return [facts.isEmpty ? "" : "Memory relevant to this message:\n" + facts.map { "- " + $0.labeled }.joined(separator: "\n"),
                 lessonLines.isEmpty ? "" : "Lessons from the user's past corrections, follow them:\n" + lessonLines.joined(separator: "\n")]
             .filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -105,7 +105,6 @@ extension RickCore {
         var messages: [NeutralMessage]
         /// A read-only turn, a picked skill or its MCP plan: the turn is about the desktop whatever the words say.
         var desktop: Bool
-        var memory: String?
         var namespace: String?
         var taskID: TaskID?
         var window: Int?
@@ -163,7 +162,7 @@ extension RickCore {
         let recalls = runsModel && input.source != .voice
         let memoryWindow = if !runsModel { input.local.contextSize } else if let window = input.window { window } else { await input.router.firstWindow(local: input.local, localSeesImages: input.localSeesImages) }
         let (probes, mcp, workspace, ownPID) = (input.probes, input.mcp, input.workspace, input.ownPID)
-        async let remembered = input.memory == nil && runsModel ? memoryNote(from: input.store, matching: input.intentWords, contextTokens: memoryWindow, namespace: input.namespace) : input.memory ?? ""
+        async let remembered = runsModel ? memoryNote(from: input.store, contextTokens: memoryWindow, namespace: input.namespace) : ""
         async let candidates = recalls ? recallCandidates(from: input.store, lessons: input.lessons, matching: input.intentWords, namespace: input.namespace) : RecallCandidates()
         async let warmed: Void = input.window == nil ? input.router.warm(local: input.local) : ()
         async let people: String? = runsModel ? input.about(input.userWords, input.leavesMac, 700) : nil
@@ -194,13 +193,13 @@ extension RickCore {
     /// `waits` gives the turn `wait_until` for its task.
     /// `intentWords` is what decides the turn's kind and which memories are read when it is not `userWords`: a background task or routine has no words of the person's, and its brief says what the work is. It picks the prompt and tools, never what is allowed.
     /// `skill` is the skill the message picked and `plan` the MCP tools it declared; those tools are listed directly.
-    /// `memory` is the block an earlier turn of this conversation read; nil reads it now.
     /// `front` is the app in front, which a learned route may match; "" when the surface has none.
     /// `gathered` stands in for everything the turn reads before it builds, which only a warm-up skips; nil reads it.
     /// `pinned` is a long job's goal. It ends the prompt.
     /// `window` is the context window of the model, read from the route when nil.
     func turnKit(source: TurnSource, local: DeferredBackend, localSeesImages: Bool, model: ModelArgument? = nil, window: Int? = nil, chatOnly: Bool = false, messages: [NeutralMessage], turnContext: String, userWords: String, intentWords: String? = nil,
-                 taskID: TaskID?, caller: String? = nil, conversation: String? = nil, readOnly: Bool = false, waits: WaitStore? = nil, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil, memory: String? = nil, chatNote: String? = nil, foldSummary: String? = nil, pinned: String? = nil, role: WorkerRole? = nil, front: String = "", gathered: TurnRead? = nil) async -> TurnKit {
+                 taskID: TaskID?, caller: String? = nil, conversation: String? = nil, readOnly: Bool = false, waits: WaitStore? = nil, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil, chatNote: String? = nil, foldSummary: String? = nil, pinned: String? = nil, role: WorkerRole? = nil, front: String = "", ledger: String = "", gathered: TurnRead? = nil) async -> TurnKit {
+        await keysReady()
         let intentText = intentWords ?? userWords
         let caller = caller ?? source.caller
         let tasks = source.delegates ? delegate : nil
@@ -213,7 +212,7 @@ extension RickCore {
         let leavesMac = router.selection?.leavesMac == true
         let nativeSearch = if case .cloud(let provider, _)? = router.selection { provider.searchesToolsItself } else { false }
         let core = router.selection?.provider == nil ? ToolDeferral.core : ToolDeferral.cloud
-        let inputs = TurnReads(source: source, intentWords: intentText, messages: messages, desktop: readOnly || plan != nil || skill != nil, memory: memory, namespace: role?.memoryNamespace, taskID: taskID, window: window, userWords: userWords, about: personalAbout(), leavesMac: leavesMac, router: router, local: local,
+        let inputs = TurnReads(source: source, intentWords: intentText, messages: messages, desktop: readOnly || plan != nil || skill != nil, namespace: role?.memoryNamespace, taskID: taskID, window: window, userWords: userWords, about: personalAbout(), leavesMac: leavesMac, router: router, local: local,
                                       localSeesImages: localSeesImages, store: toolSystem.memory, routes: routes, coveredApps: AppPlaybooks.covered(by: enabledSkills.filter { $0.directory != nil }.map(\.name)), front: front, lessons: lessons, probes: probes, mcp: mcp, skillServers: skillServers, servers: servers.map(\.name), workspace: toolSystem.workspace, ownPID: toolSystem.ownPID, earlier: earlier)
         let trace = ToolTrace()
         let planState = PlanState()
@@ -370,6 +369,7 @@ extension RickCore {
         if source == .voice { parts.append(SystemPrompt.voice) }
         if !chatOnly, TurnIntent.launchesAnApp(words, apps: apps) { parts.append(TurnIntent.appNote) }
         parts.append(Self.changed(blocked, prefix: "Not working right now", gone: "Not working right now: nothing.", since: earlier))
+        parts.append(Self.changed(ledger, prefix: "In flight", gone: "In flight: nothing.", since: earlier))
         var request = ModelRequest(system: system + notes + (pinned.map { "\n\n" + $0 } ?? ""), messages: messages, maxTokens: Self.maxReplyTokens, turnContext: parts.filter { !$0.isEmpty }.joined(separator: "\n"))
         if !available.isEmpty, !chatOnly {
             let hint = CapabilityCatalog.skillHint(for: intentText, skills: available, servers: states, index: skillIndex)

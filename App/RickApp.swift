@@ -65,6 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     /// The mark's share of the menu bar's height: the dots span most of their square, so it matches the system icons beside it.
     private static let menuBarMarkShare: CGFloat = 0.8
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Keeps macOS system dictation off the composer; Rick has its own voice input.
+        UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true, "NSDisabledCharacterPaletteMenuItem": true])
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !TestRun.isActive else { return }
         guard !Self.olderInstanceRunning else { NSApp.terminate(nil); return }
@@ -105,27 +110,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let home = RickHome.resolved()
                 // Reading the team verifies the signature chain, which must not run on the main actor; it overlaps the steps below and is awaited where the engine is built.
                 async let peers = PeerPolicy.sameTeam(identifiers: AppEngine.clientIdentifiers)
+                async let keeperPeers = PeerPolicy.sameTeam(identifiers: AppEngine.keeperIdentifiers)
                 try await Perf.measure(.launchHomePrepare) { try await Self.prepared(home) }
                 RickLog.use(file: home.logFile)
                 Diagnostics.start(home: home)
                 async let meetingsDatabase = Perf.measure(.launchMeetings) { try await MeetingDatabase.open(directory: home.meetings) }
-                let database = try await Perf.measure(.launchMigrate) { try await RickMigration.run(home: home) }
+                let database = try await Perf.measure(.launchMigrate) { try await RickDatabase.open(directory: home.data) }
                 var meetingStore: MeetingStore?
                 do { meetingStore = MeetingStore(database: try await meetingsDatabase, directory: home.meetings) }
                 catch { RickLog.error("Meetings could not open its store: \(error.localizedDescription)") }
                 let core = RickCore(database: database, home: home, meetings: meetingStore)
                 let attachments = AttachmentStore(directory: home.attachments)
-                // A database Rick fell back to is not the one ~/.rick/history may describe.
-                let history = database.isLegacyFallback ? nil : HistoryMirror(database: database, home: home)
+                let history = HistoryMirror(database: database, home: home)
                 let sessions = SessionManager(database: database, attachments: attachments, history: history)
                 Task.detached(priority: .userInitiated) {
                     do { try await attachments.moveInlineImages(from: database) }
                     catch { RickLog.error("Could not move saved images out of the database: \(error.localizedDescription)") }
-                    await history?.reconcile()
+                    do { try await sessions.purgePastDayChats() }
+                    catch { RickLog.error("Could not remove past day chats: \(error.localizedDescription)") }
+                    await history.reconcile()
                 }
                 core.chatSearch = sessions
                 SideModel.use { await core.sideBackend() }
-                core.onSessionGapChange = { minutes, hour in Task { await sessions.setDayStart(hour: hour); await sessions.setIdleGap(Double(minutes) * 60) } }
                 async let recovered: Void = sessions.recoverOrphanedSegments()
                 try await Perf.measure(.launchCoreLoad) { try await core.load() }
                 self.core = core
@@ -145,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
                 await chat.watchForgetting()
+                chat.suggester.start()
                 let audio = VoiceAudioEngine()
                 let speech = NeuralSpeechOutput(model: core.voiceModel, audio: audio, busy: { chat.phase != .idle || (self.voice?.phase ?? .idle) != .idle })
                 let canHear = { core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable }
@@ -178,13 +185,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                                             notchOpen: { [weak self] in self?.manager?.isShowingTasks ?? false }, open: { [weak self] in self?.manager?.openTask($0) })
                 notifier.start()
                 self.notifier = notifier
+                let keeperHub = KeeperHub()
+                let telegram = TelegramService(core: core, chat: chat, attachments: attachments, hub: keeperHub)
+                telegram.stopEverything = { [weak self] in self?.stopEverythingNow() }
+                telegram.notchOpen = { [weak self] in self?.manager?.isNotchOpen ?? false }
+                telegram.start()
+                core.telegram = telegram
+                core.onQuiesce { await telegram.stop() }
                 notifier.onReminder = { [weak self] in self?.manager?.openRoutines() }
                 let pills = ReminderPills(center: core.proactive, store: core.routineStore)
                 pills.start()
                 core.onQuiesce { pills.stop() }
                 core.fireReminders = { [weak self] due, now in ReminderFiring.fire(due, at: now, center: core.proactive, store: core.routineStore, pills: pills, notify: { due, now in Task { await notifier.remind(due, at: now) } }, openList: { self?.manager?.openRoutines() }) }
-                core.proactive.onShown = { if let line = SpokenProactive.line(for: $0), core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } }
-                core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0) }
+                core.proactive.onShown = { if let line = SpokenProactive.line(for: $0) { telegram.nudge(line); if core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } } }
+                core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0); telegram.consider($0) }
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
                 chat.onStopLeftWork = { replies.announce(String(localized: "Say stop everything to stop the background tasks.")) }
                 pushToTalk.onPress = { core.warmForTurn(); if core.voiceReady { speech.prewarm() } }
@@ -243,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     service.start()
                     meetingService = service
                 }
-                manager.start(core: core, chat: chat, voice: voice)
+                manager.start(core: core, chat: chat, voice: voice, pushToTalk: pushToTalk)
                 manager.speechLevel = { speech.level }
                 if let launchSpan {
                     let ready = Int(-Self.processStart.timeIntervalSinceNow * 1_000)
@@ -304,13 +318,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 watchSpeaking(of: speech) { manager.isSpeaking = $0 }
                 let policy = await peers
                 if policy.description.hasPrefix("unsigned") { RickLog.error(policy.description) }
-                let engine = try AppEngine(core: core, policy: policy)
+                let engine = try AppEngine(core: core, policy: policy, keeper: (keeperHub, await keeperPeers))
                 self.engine = engine
                 do {
                     try await engine.start()
+                    let keeperWanted = core.settingsFile.value.telegramEnabled
                     Task.detached(priority: .utility) {
                         CommandLineTool.installAndExposeOnPath()
                         await LoginItem.ensureRegistered()
+                        if keeperWanted { await KeeperControl.ensureRegistered() }
                     }
                 } catch let error as EngineError where error.message == EngineServer.alreadyRunning {
                     Self.requestQuit()

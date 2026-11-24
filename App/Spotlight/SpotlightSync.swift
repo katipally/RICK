@@ -42,7 +42,7 @@ extension AppCommand {
 /// The whole index is rebuilt only when it was never filled or `version` changed.
 actor SpotlightSync {
     /// Bump when what is indexed, or how, changes, so the next launch rebuilds.
-    static let version = Data("3".utf8)
+    static let version = Data("4".utf8)
     static let maxChats = 2_000
     static let settle: Duration = .seconds(5)
 
@@ -157,7 +157,7 @@ actor SpotlightSync {
                 try await index.remove(domain: SpotlightItem.chatDomain)
                 var cursor: SessionManager.SegmentCursor?, seen = 0
                 repeat {
-                    let page = try await sessions.segments(after: cursor, limit: SpotlightIndex.pageSize)
+                    let page = try await sessions.segments(after: cursor, limit: SpotlightIndex.pageSize, switcherOnly: true)
                     try writable()
                     try await index.upsert(page.items.compactMap(SpotlightItem.chat))
                     (cursor, seen) = (page.next, seen + page.items.count)

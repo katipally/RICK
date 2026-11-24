@@ -1,9 +1,10 @@
 import Foundation
 import RHome
 import RMeetings
+import RSources
 import RStore
 
-/// Offers a reminder for what the person committed to: from their own words in a chat and from the action items of a meeting that are theirs.
+/// Offers a reminder for what the person committed to: from their own words in a chat, the texts they sent in Messages and the action items of a meeting that are theirs.
 /// Every source reduces to a grounded `PromiseCandidate`; the same commitment seen twice is offered once; a reminder already in Rick's list is never offered again.
 /// Yes puts it in Rick's own list. The chat words stay on this Mac.
 @MainActor
@@ -48,6 +49,17 @@ final class PromiseWatcher {
             guard let self, !Task.isCancelled else { return }
             await offer(PromiseSpotter.candidates(found, from: words, chatID: chatID, confidence: confidence, now: at, calendar: calendar))
         }
+    }
+
+    /// Texts the person sent in Messages, read by patterns alone so nothing leaves the Mac. Each is read as of the moment it was sent, so "tomorrow" means the day after it was sent.
+    func considerTexts(_ texts: [AttentionOutgoing]) async {
+        guard isOn() else { return }
+        let calendar = calendar()
+        var found: [PromiseCandidate] = []
+        for text in texts where PromiseSpotter.mayCommit(text.text, now: text.at, calendar: calendar) {
+            found += PromiseSpotter.candidates(PromiseSpotter.heuristic(from: text.text, now: text.at, calendar: calendar), from: text.text, chatID: nil, source: .messages, confidence: PromiseSpotter.patternConfidence, now: text.at, calendar: calendar)
+        }
+        await offer(found)
     }
 
     /// When a meeting's write-up is done: the action items that are the person's own.
@@ -109,6 +121,7 @@ final class PromiseWatcher {
         let when = whenText(item.due, now: now, calendar: calendar), what = line(item.what, limit: whatLimit), quote = line(item.quote, limit: quoteLimit)
         let detail = switch item.source {
         case .chat: String(localized: "You said: “\(quote)”")
+        case .messages: String(localized: "You texted: “\(quote)”")
         case .meeting: String(localized: "From the meeting “\(item.origin)”: “\(quote)”")
         }
         return Suggestion(id: Promises.id(item, calendar: calendar), kind: .promise, urgency: Promises.urgency(due: item.due, now: now), confidence: item.confidence,

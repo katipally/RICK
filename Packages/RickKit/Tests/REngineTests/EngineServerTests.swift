@@ -7,6 +7,7 @@ import RMCP
 import RStore
 import Testing
 @testable import REngine
+@testable import REngineWire
 
 private func connect(_ rig: Rig, name: String = "test") async throws -> EngineClient { try await EngineClient.connect(path: rig.path, name: name) }
 

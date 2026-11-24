@@ -78,19 +78,13 @@ private struct ReportOnlyWorker: ChatModel {
     }
 }
 
-@Test func journalDoesNotAcceptUnverifiedCompletedStatusAndImportsLegacyClaimsForReview() async throws {
+@Test func journalDoesNotAcceptUnverifiedCompletedStatus() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let journal = try await openJournal(in: directory)
     let initial = try await journal.start(goal: "Fixture")
     try await journal.finish(id: initial.id, outcome: .completed, report: "Trust me")
     #expect(try await journal.read(initial.id).status == .needsInput)
-    // The older on-disk schema treated a finished report as completion.
-    let legacyID = UUID().uuidString
-    try writeLegacyTask(id: legacyID, status: "completed", in: directory.appendingPathComponent("tasks"))
-    #expect(try await journal.importLegacy(from: directory.appendingPathComponent("tasks")) == 1)
-    let imported = try await journal.read(legacyID)
-    #expect(imported.status == .needsInput && imported.outcome == .needsReview)
 }
 
 @Test @MainActor func completionReviewIsInsideTheWorkerDeadline() async throws {

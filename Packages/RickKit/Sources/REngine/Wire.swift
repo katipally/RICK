@@ -8,7 +8,7 @@ import RStore
 public enum Wire {
     public static let proto = 1
     /// Longest line either side accepts. Longer input closes the connection.
-    public static let maxLine = 1 << 20
+    public static let maxLine = Connection.maxLine
 }
 
 public struct RunOptions: Codable, Sendable, Equatable {

@@ -131,7 +131,7 @@ struct MemoryToolTests {
         _ = try await tool.call(arguments: .init(action: .profile, text: "name: Samantha"))
         #expect(await store.profileLines() == ["name: Samantha"])
         #expect(await store.facts().isEmpty)
-        #expect(await store.snapshot(matching: "", characters: 4_000).contains("[profile] name: Samantha"))
+        #expect(await store.standingNote(characters: 4_000).contains("[profile] name: Samantha"))
     }
 
     @Test func theToolAppearsOnlyWithAStore() {
@@ -187,7 +187,7 @@ func realAppleModelStoresAFactAndANewChatRecallsIt() async throws {
     defer { h.cleanUp() }
     let window = AppleSystemModel.contextSize
     func run(_ message: String, memoryQuery: String) async throws -> String {
-        let block = await store.snapshot(matching: memoryQuery, characters: MemoryStore.snapshotCharacters(contextTokens: window))
+        let block = await store.standingNote(characters: MemoryStore.snapshotCharacters(contextTokens: window))
         let system = SystemPrompt.text(customInstructions: "") + (block.isEmpty ? "" : "\n" + block)
         let tools = RickTools.make(h.system, approver: h.approver, trace: h.trace, userWords: message)
         var answer = ""

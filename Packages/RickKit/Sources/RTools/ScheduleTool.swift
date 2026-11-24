@@ -18,10 +18,19 @@ public struct ScheduleRequest: Sendable, Equatable {
     public var allow: [String]
     /// A once reminder that is a timer: it is read aloud when it ends, and `system` lists it.
     public var timer: Bool
+    /// A routine's quiet check: each time it comes up the prompt runs only if this changed since the last time, at no model cost otherwise.
+    public var check: ScheduleCheck?
 
-    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, allow: [String] = [], timer: Bool = false) {
-        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.allow = allow; self.timer = timer
+    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, allow: [String] = [], timer: Bool = false, check: ScheduleCheck? = nil) {
+        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.allow = allow; self.timer = timer; self.check = check
     }
+}
+
+/// What a routine watches, as the tool names it. `query` is a file's absolute path, or words to find in mail or messages, and is not used for the calendar.
+public struct ScheduleCheck: Sendable, Equatable {
+    public var watch: ScheduleWatch
+    public var query: String?
+    public init(watch: ScheduleWatch, query: String? = nil) { self.watch = watch; self.query = query }
 }
 
 public struct ScheduleEntry: Sendable, Equatable {
@@ -95,6 +104,8 @@ extension Scheduling {
 /// What an added item does when its time comes.
 @Generable public enum ScheduleDoes: String, Sendable { case remind, run, follow_up }
 
+@Generable public enum ScheduleWatch: String, Sendable { case mail, messages, calendar, file }
+
 @Generable public enum ScheduleRepeat: String, Sendable { case once, daily, weekdays, weekly, interval }
 
 @Generable public struct ScheduleArguments: Sendable {
@@ -108,6 +119,8 @@ extension Scheduling {
     @Guide(description: "remind: why. follow_up: your note. run and edit: what to do") public var note: String?
     @Guide(description: "From list. edit: the item, with only what changes") public var id: String?
     @Guide(description: "run: tool.action names it may do while the user is away, comma separated, such as files.write. Only what it needs.") public var allow: String?
+    @Guide(description: "run: only when this changed since the last time, at no cost otherwise. mail and messages need those sources on in Settings") public var watch: ScheduleWatch?
+    @Guide(description: "watch file: the absolute path. mail, messages: words to match, omit for any") public var query: String?
 }
 
 /// Rick's own reminders, follow-ups and routines, which are all one thing: something at a time. A reminder or follow-up is reversible and Rick's own, so it runs without a card when the user asked in their last message
@@ -228,7 +241,9 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
         case .followUp: guard !note.isEmpty else { throw ChatError.invalidRequest("Give note, what to do when you continue.") }
         case .routine: guard a.title.nonEmpty != nil, !note.isEmpty else { throw ChatError.invalidRequest("Give title and note: the name and what to do each time.") }
         }
-        return ScheduleRequest(kind: kind, title: a.title.nonEmpty ?? "", note: note, when: try moment(a.when), repeats: try a.repeats == .once ? nil : repetition(a), allow: kind == .routine ? try allowances(a) : [])
+        guard a.watch == nil || kind == .routine else { throw ChatError.invalidRequest("watch only applies to a run: it decides whether the prompt runs each time.") }
+        return ScheduleRequest(kind: kind, title: a.title.nonEmpty ?? "", note: note, when: try moment(a.when), repeats: try a.repeats == .once ? nil : repetition(a), allow: kind == .routine ? try allowances(a) : [],
+                               check: a.watch.map { ScheduleCheck(watch: $0, query: a.query.nonEmpty) })
     }
 
     /// The `tool.action` names the model proposed, checked so what the card shows is what is stored.

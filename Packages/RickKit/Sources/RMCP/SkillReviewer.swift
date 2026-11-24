@@ -30,7 +30,7 @@ public final class SkillReviewer {
         let hardFailed = if case .failed? = end { true } else { false }
         guard end == .complete || (hardFailed && patching != nil), SkillReview.isTypedRequest(turn.request), patching != nil || (SkillReview.qualifies(steps: turn.steps, end: end) && turnsSince >= 3),
               last.map({ ContinuousClock.now - $0 >= SkillReview.cooldown }) ?? true,
-              !system.isLowPowerModeEnabled, system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+              !system.isLowPowerModeEnabled, !system.onLowBattery, system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
         last = .now
         if patching == nil { turnsSince = 0 }
         var review = SkillReview(model: backend.model, library: library)

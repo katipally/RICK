@@ -1,0 +1,184 @@
+import RChat
+import RStore
+import SwiftUI
+
+/// What Activity lists: delegated tasks and routines in one pass, each task once. A routine run's task is a task row tagged with its routine,
+/// and a follow-up that is already a Waiting task row is not scheduled a second time. O(T + R log R) for T tasks and R routines.
+@MainActor
+struct ActivityModel {
+    enum Entry: Identifiable {
+        case task(TaskRecord)
+        case routine(Routine)
+
+        var id: String {
+            switch self {
+            case .task(let task): "task-" + task.id
+            case .routine(let routine): "routine-" + routine.id
+            }
+        }
+
+        fileprivate var date: Date {
+            switch self {
+            case .task(let task): task.updatedAt
+            case .routine(let routine): routine.completedAt ?? routine.createdAt
+            }
+        }
+    }
+
+    private(set) var needsYou: [Entry] = []
+    private(set) var inFlight: [Entry] = []
+    private(set) var waiting: [Entry] = []
+    private(set) var scheduled: [Entry] = []
+    /// Newest first, cut to the `doneLimit` the model was made with.
+    private(set) var done: [Entry] = []
+    private(set) var doneCount = 0
+    /// The routine each run's task belongs to.
+    private(set) var routineNames: [TaskID: String] = [:]
+    /// The tasks that have a row on screen.
+    private(set) var shownTasks: Set<TaskID> = []
+
+    var isEmpty: Bool { needsYou.isEmpty && inFlight.isEmpty && waiting.isEmpty && scheduled.isEmpty && doneCount == 0 }
+
+    init(inbox: DelegateInbox, routines model: RoutinesModel, query: String, doneLimit: Int?) {
+        var names: [TaskID: String] = [:]
+        for routine in model.routines {
+            for id in [routine.lastRun?.taskID, routine.taskID] { if let id, names[id] == nil { names[id] = routine.name } }
+        }
+        let words = query.split(separator: " ")
+        func matches(_ fields: [String]) -> Bool { words.allSatisfy { word in fields.contains { $0.localizedCaseInsensitiveContains(word) } } }
+        var seen: Set<TaskID> = []
+        func tasks(_ section: DelegateInbox.Section) -> [TaskRecord] {
+            inbox.rows(section).filter { record in
+                matches([record.goal, record.title ?? "", record.doneWhen ?? "", names[record.id] ?? ""]) && seen.insert(record.id).inserted
+            }
+        }
+        let parked = tasks(.waiting)
+        let parkedIDs = Set(parked.map(\.id))
+        func routineEntries(_ list: [Routine]) -> [Entry] {
+            list.filter { !($0.isFollowUp && $0.taskID.map(parkedIDs.contains) == true) && matches([$0.name, $0.prompt]) }.map(Entry.routine)
+        }
+        let finished = (tasks(.done).map(Entry.task) + routineEntries(model.finished.items)).sorted { $0.date > $1.date }
+        needsYou = tasks(.needsYou).map(Entry.task) + routineEntries(model.due.items)
+        inFlight = tasks(.running).map(Entry.task)
+        waiting = parked.map(Entry.task)
+        scheduled = routineEntries(model.upcoming.items.sorted { ($0.nextAt ?? .distantFuture) < ($1.nextAt ?? .distantFuture) })
+        doneCount = finished.count
+        done = doneLimit.map { Array(finished.prefix($0)) } ?? finished
+        routineNames = names
+        shownTasks = Set((needsYou + inFlight + waiting + done).compactMap { entry -> TaskID? in
+            if case .task(let task) = entry { return task.id }
+            return nil
+        })
+    }
+}
+
+/// Routines > Activity: what needs you, what Rick is doing, what waits, what is scheduled and what finished, for delegated tasks and routines alike.
+/// A task opens in place, and a notification or the task strip lands here with its task open.
+struct ActivityView: View {
+    private static let doneShown = 8
+    let core: RickCore
+    let model: RoutinesModel
+    /// A task something outside the panel asked to see; this opens it and clears this.
+    @Binding var focus: String?
+    let canResumeTask: Bool
+    let onResumeTask: (TaskRecord) -> Void
+    @State private var query = ""
+    @State private var showAllDone = false
+    @State private var form = RoutineForm()
+    @State private var expanded: String?
+    @State private var edits: [String: RoutineEdit] = [:]
+    @State private var removing: Routine?
+    @Environment(\.rickContentHidden) private var hidden
+
+    private var inbox: DelegateInbox { core.inbox }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: RickSpacing.md) {
+                if let id = inbox.opened {
+                    TaskDetailView(inbox: inbox, id: id, canResumeInChat: canResumeTask, onResumeInChat: onResumeTask)
+                } else {
+                    content
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, RickSpacing.xs)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .rickScrollEdges()
+        .onChange(of: focus, initial: true) { _, id in
+            guard let id else { return }
+            inbox.opened = id
+            focus = nil
+        }
+        .task(id: hidden) {
+            guard !hidden else { return }
+            await ChangeFeed.follow([.rickTasksChanged]) { await inbox.refresh() }
+        }
+        .heldConfirmationDialog("Remove “\(removing?.name ?? "")”?", item: $removing) { routine in
+            Button("Remove", role: .destructive) { Task { await model.remove(routine) } }
+        } message: { _ in Text("Its run history goes with it.") }
+    }
+
+    @ViewBuilder private var content: some View {
+        let activity = ActivityModel(inbox: inbox, routines: model, query: query, doneLimit: showAllDone ? nil : Self.doneShown)
+        ListSearchField(title: "Filter", prompt: "Filter tasks and routines", text: $query)
+        RoutineNotices(model: model)
+        if !model.loaded {
+            ProgressView().controlSize(.small)
+        } else if activity.isEmpty {
+            if query.isEmpty {
+                RickEmptyState(symbol: "clock.arrow.2.circlepath", title: "Nothing going on", message: "Ask Rick to start a task and carry on, or type /routine in the composer. Remind me at 5 to call mom works too.")
+                    .frame(minHeight: 180)
+            } else {
+                RickEmptyState(symbol: "magnifyingglass", title: "No matches")
+            }
+        }
+        section("Needs you", activity.needsYou, activity)
+        section("In flight", activity.inFlight, activity)
+        section("Waiting", activity.waiting, activity)
+        section("Scheduled", activity.scheduled, activity, loadMore: .upcoming)
+        section("Recently done", activity.done, activity, loadMore: showAllDone ? .finished : nil)
+        if activity.doneCount > Self.doneShown {
+            Button(showAllDone ? "Show fewer" : "Show \(activity.doneCount - Self.doneShown) more") { showAllDone.toggle() }
+                .buttonStyle(.rick(.ghost, size: .compact))
+        }
+        SettingsDisclosure("Add by hand") {
+            VStack(alignment: .leading, spacing: RickSpacing.sm) {
+                RoutineFormFields(form: $form)
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Add") { Task { if await model.add(form.draft()) { form = RoutineForm() } } }.buttonStyle(.rick(.primary)).disabled(form.problem != nil)
+                }
+            }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
+        }
+        Text("Routines run with nobody watching, so anything that needs your approval is blocked. Run one with you here to see what it needs.").settingsFootnote()
+    }
+
+    /// A page of each part of the routines is fifty rows, and the next loads as the last one appears. A row being edited keeps its draft in `edits`, so a row that scrolls away and back is unharmed.
+    @ViewBuilder private func section(_ title: LocalizedStringKey, _ entries: [ActivityModel.Entry], _ activity: ActivityModel, loadMore scope: RoutineStore.Scope? = nil) -> some View {
+        if !entries.isEmpty {
+            LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
+                RickSectionHeader(title: title)
+                ForEach(entries) { entry in
+                    row(entry, activity)
+                        .onAppear { if let scope, entry.id == entries.last?.id { model.loadMore(scope) } }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ entry: ActivityModel.Entry, _ activity: ActivityModel) -> some View {
+        switch entry {
+        case .task(let record):
+            InboxRow(inbox: inbox, record: record, canResumeInChat: canResumeTask, onResumeInChat: onResumeTask, routineName: activity.routineNames[record.id], onOpenChat: openChat)
+        case .routine(let routine):
+            RoutineRow(routine: routine, model: model, expanded: expanded == routine.id, onToggle: { expanded = expanded == routine.id ? nil : routine.id },
+                       onOpenTask: { inbox.opened = $0 }, onOpenChat: openChat, onRemove: { removing = routine },
+                       showsLastRun: !(routine.lastRun?.taskID.map(activity.shownTasks.contains) ?? false),
+                       edit: Binding(get: { edits[routine.id] }, set: { edits[routine.id] = $0 }))
+        }
+    }
+
+    private func openChat(_ id: String) { Task { await DeepLink.chat(id).show() } }
+}

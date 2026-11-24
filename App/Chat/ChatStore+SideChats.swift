@@ -5,6 +5,8 @@ import RStore
 
 extension ChatStore {
     private static let moveMessages = 6, moveCharacters = 300
+    /// How many of the thread's newest messages a topic is looked for in.
+    private static let moveLookback = 400
 
     /// Keeps a background task's note where its result belongs, and on screen when that chat is open.
     func keepNote(_ step: ToolStep, for task: TaskRecord) {
@@ -30,9 +32,9 @@ extension ChatStore {
         return try await sessions.resultHome(origin: task.conversation)
     }
 
-    /// Moves a topic out of `segment` into a side chat that starts from the lines about it, and leaves a link in `segment`. O(messages in segment).
+    /// Moves a topic out of `segment` into a side chat that starts from the lines about it, and leaves a link in `segment`. O(moveLookback).
     func moveTopic(_ topic: String, keywords: [String], from segment: String) async {
-        let lines = await sessions.messages(inSegment: segment).filter { $0.kind == "chat" && !$0.content.isTaskReport }.compactMap { message -> (user: Bool, text: String)? in
+        let lines = await sessions.recentMessages(inSegment: segment, limit: Self.moveLookback).filter { $0.kind == "chat" && !$0.content.isTaskReport }.compactMap { message -> (user: Bool, text: String)? in
             message.transcriptMessage?.plainText.nonBlank.map { (message.role == .user, String($0.prefix(Self.moveCharacters))) }
         }
         let about = lines.filter { line in keywords.contains { line.text.localizedCaseInsensitiveContains($0) } }

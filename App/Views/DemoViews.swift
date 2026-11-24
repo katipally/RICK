@@ -37,16 +37,21 @@ final class DemoIndicatorPanel {
 private struct DemoIndicatorView: View {
     let session: DemoSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
+    private let activity = RickActivity.shared
 
     /// The bar grows with its text up to this width, then the note under it wraps.
     private static let widest: CGFloat = 420
+    private static let pulsePeriod = 1.8
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
             HStack(spacing: RickSpacing.sm) {
-                Image(systemName: "record.circle.fill").foregroundStyle(Color.rickError)
-                    .opacity(pulse && !reduceMotion ? RickOpacity.disabled : 1).accessibilityHidden(true)
+                TimelineView(.animation(minimumInterval: activity.frameInterval, paused: reduceMotion)) { context in
+                    let phase = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.pulsePeriod) / Self.pulsePeriod
+                    Image(systemName: "record.circle.fill").foregroundStyle(Color.rickError)
+                        .opacity(1 - (1 - RickOpacity.disabled) * (0.5 - 0.5 * cos(2 * .pi * phase)))
+                }
+                .accessibilityHidden(true)
                 Text("Recording a demo · \(session.stepCount) steps").font(.rickRow).monospacedDigit()
                 Button("Stop") { Task { await session.finish() } }.buttonStyle(.rick(.primary, size: .compact)).accessibilityHint("Ends the recording and drafts a skill")
                 Button("Cancel") { session.cancel() }.buttonStyle(.rick(.ghost, size: .compact)).accessibilityHint("Throws the recording away")
@@ -63,7 +68,6 @@ private struct DemoIndicatorView: View {
         .overlay(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous).strokeBorder(Color.rickStroke))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Rick is recording a demo")
-        .onAppear { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true } }
     }
 }
 

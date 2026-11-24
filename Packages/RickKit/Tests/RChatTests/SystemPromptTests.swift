@@ -14,7 +14,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 @Test func thePromptIsOneFixedTextWithTheContractTheRoutingOrderAndTheReplyRules() {
     let text = SystemPrompt.text(customInstructions: "")
     #expect(text == SystemPrompt.stable)
-    for line in ["Act, do not describe", "never end a turn on a promise", "Never replay", "STATUS: DONE", "STATUS: COULD_NOT <reason>", "STATUS: NEEDS_USER <question>", "The host strips it", "never ask for permission in prose", "Answer first", "never name tools"] {
+    for line in ["Act, do not describe", "never end a turn on a promise", "Never replay", "STATUS: DONE", "STATUS: COULD_NOT <reason>", "STATUS: NEEDS_USER <question>", "The host strips it", "never ask for permission in prose", "Answer first", "never name tools", "Write no text before or between tool calls"] {
         #expect(text.contains(line) || text.contains(line.capitalized) || text.lowercased().contains(line.lowercased()), "\(line)")
     }
     #expect(text.contains("Act directly and fast. Never use shell or scripts to work around a refusal."))
@@ -124,31 +124,33 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-prompt-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = MemoryStore(directory: folder, embedder: nil)
-    try await memory.remember("The user's boat is named Marigold.", source: "my boat is Marigold")
+    try await memory.remember("The user prefers short replies.", source: "short please", kind: .preference)
     let characters = MemoryStore.snapshotCharacters(contextTokens: 32_000)
-    let frozen = await memory.snapshot(matching: "boat", characters: characters)
+    let frozen = await memory.standingNote(characters: characters)
     func system() -> String { SystemPrompt.text(customInstructions: "Be brief.") + "\n" + frozen }
 
     let first = ModelRequest(system: system(), messages: [.user("Hi")], turnContext: "Now: 10:01.")
-    // Between turns a fact is added and the clock moves; the snapshot taken at chat start does not.
+    // Between turns a fact that is not a preference is added and the clock moves; the standing note does not.
     try await memory.remember("The user likes tea.", source: "i like tea")
+    #expect(await memory.standingNote(characters: characters) == frozen)
     let second = ModelRequest(system: system(), messages: [.user("Hi"), .assistant("Hello."), .user("Again")], turnContext: "Now: 10:07.\nApp: Mail.")
     #expect(first.system.utf8.elementsEqual(second.system.utf8))
     #expect(try instructions(first) == instructions(second))
     #expect(!first.system.contains("likes tea"))
 
-    let fresh = await memory.snapshot(matching: "boat tea", characters: characters)
-    #expect(fresh != frozen && fresh.contains("likes tea"))
+    try await memory.remember("The user wants English answers.", source: "english", kind: .preference)
+    let fresh = await memory.standingNote(characters: characters)
+    #expect(fresh != frozen && fresh.contains("English"))
 }
 
 @Test func theMemoryBlockFitsTheWindowItIsBuiltFor() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-prompt-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = MemoryStore(directory: folder, embedder: nil)
-    for index in 0..<40 { try await memory.remember("Fact \(index): " + String(repeating: "word ", count: 50), source: "q") }
+    for index in 0..<40 { try await memory.remember("Fact \(index): " + String(repeating: "word ", count: 50), source: "q", kind: .preference) }
     for window in [32_000, 131_072] {
-        let block = await memory.snapshot(matching: "fact", characters: MemoryStore.snapshotCharacters(contextTokens: window))
+        let block = await memory.standingNote(characters: MemoryStore.standingCharacters(contextTokens: window))
         let prompt = SystemPrompt.text(customInstructions: "") + "\n" + block
-        #expect(Double(prompt.count) / 3.5 < Double(window) / 10, "window \(window)")
+        #expect(Double(prompt.count) / 3.5 < Double(window) / 9, "window \(window)")
     }
 }

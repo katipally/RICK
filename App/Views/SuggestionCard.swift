@@ -11,6 +11,7 @@ extension Suggestion.Kind {
         case .sideChat: "bubble.left.and.bubble.right.fill"
         case .routine: "clock.arrow.circlepath"
         case .meeting: "person.2.fill"
+        case .attention: "envelope.badge.fill"
         case .other: "sparkles"
         }
     }

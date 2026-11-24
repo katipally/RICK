@@ -5,10 +5,6 @@ public enum ApprovalMode: String, Codable, Sendable, CaseIterable { case askOnce
 
 /// Contents of `settings.json`. Missing keys take defaults; unknown top-level keys are kept when the file is rewritten.
 public struct RickSettings: Codable, Sendable, Equatable {
-    /// Idle minutes after which a new conversation starts; 0 keeps one conversation per day.
-    public var sessionGapMinutes = 0
-    /// The hour a day's chat begins, so late nights stay in the same chat. Clamped to 0...12.
-    public var dayStartHour = 4
     public var customInstructions = ""
     public var disabledSkills: [String] = []
     /// `tool.action` keys the user chose to stop being asked about.
@@ -81,6 +77,12 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var learnAutomatically = true
     /// Meetings may be offered for recording. Off until the person turns it on; each meeting still asks first.
     public var meetingsEnabled = false
+    /// Rick listens for the owner's Telegram messages. Only the person turns it on, in Settings.
+    public var telegramEnabled = false
+    /// Rick Keeper holds this Mac awake so Telegram keeps answering. Only the person turns it on, in Settings.
+    public var stayReachable = false
+    /// With `stayReachable`, the awake hold also survives a closed lid on battery. Needs the admin helper; only the person turns it on.
+    public var lidAwake = false
     /// Meeting audio, transcripts and summaries older than this many days are dropped, clamped to 1...365.
     public var meetingsRetentionDays = 14
     /// When Sentinel asks before a request leaves for a domain you have not allowed.
@@ -97,33 +99,23 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, meetingsRetentionDays
+        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, telegramEnabled, stayReachable, lidAwake, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case fanOutLimit, longJobMinutes
     case proactive
         case sources
-        case dayStartHour
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
     }
     /// The top-level keys of `settings.json`, snake_case, for a check that every one has a row in `SettingsSchema`.
     public static var keyNames: [String] { CodingKeys.allCases.map { IgnoredKeys.snakeCased($0.rawValue) } }
 
-    /// Switches that no longer exist; a rewrite drops them.
-    private static let retiredKeys: Set<String> = ["neverAllow", "computerUseEnabled", "visualComputerUseEnabled", "deepMode", "computerRealPointer", "contextTokens", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "localReplyTokens", "modelIdleMinutes", "naturalVoice", "timelineEnabled", "timelinePaused", "timelineRetentionDays", "timelineExcludedApps", "timelineRedactEmails", "timelinePowerProfile", "timelineCloudAccess", "timelineSiteIcons", "timelineDigest", "timelineCaptions", "route", "fallbackToLocal", "helperModel", "imageRoute", "modelChain", "cloudModels", "auxModels", "crewModels", "cursorCompanion", "dictation"]
-
     public init() {}
 
     /// Every property starts at its default, so a key that is missing, null or of the wrong type leaves only that property alone.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        try c.fill(&sessionGapMinutes, .sessionGapMinutes)
-        sessionGapMinutes = min(max(sessionGapMinutes, 0), 10_080)
-        // A file from before days were a choice holds the old default of 30, which becomes the new default; the key only exists once this version has written the file.
-        if !c.contains(.dayStartHour), sessionGapMinutes == 30 { sessionGapMinutes = 0 }
-        try c.fill(&dayStartHour, .dayStartHour)
-        dayStartHour = min(max(dayStartHour, 0), 12)
         try c.fill(&customInstructions, .customInstructions)
         try c.fill(&disabledSkills, .disabledSkills)
         try c.fill(&alwaysAllow, .alwaysAllow)
@@ -133,7 +125,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&voiceKey, .voiceKey)
         try c.fill(&voiceTapToType, .voiceTapToType)
         try c.fill(&voiceDictionary, .voiceDictionary)
-        if !c.contains(.voiceDictionary), let words = (try? LegacyDictation(from: decoder))?.dictation?.dictionary { voiceDictionary = words }
         voiceDictionary = Array(voiceDictionary.prefix(Self.maxVoiceDictionaryWords))
         try c.fill(&autoOpenOnAnswer, .autoOpenOnAnswer)
         try c.fill(&browserUseRealProfile, .browserUseRealProfile)
@@ -171,21 +162,18 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&proactive, .proactive)
         try c.fill(&sources, .sources)
         try c.fill(&meetingsEnabled, .meetingsEnabled)
+        try c.fill(&telegramEnabled, .telegramEnabled)
+        try c.fill(&stayReachable, .stayReachable)
+        try c.fill(&lidAwake, .lidAwake)
         try c.fill(&meetingsRetentionDays, .meetingsRetentionDays)
         meetingsRetentionDays = min(max(meetingsRetentionDays, 1), 365)
-    }
-
-    /// Where a file written before dictation was removed keeps the spelled words.
-    private struct LegacyDictation: Decodable {
-        struct Words: Decodable { var dictionary: [String]? }
-        var dictation: Words?
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         var settings = try IgnoredKeys.$current.withValue(IgnoredKeys.current ?? IgnoredKeys()) { try decoder.decode(RickSettings.self, from: data) }
-        let known = Set(CodingKeys.allCases.map(\.rawValue)).union(retiredKeys)
+        let known = Set(CodingKeys.allCases.map(\.rawValue))
         for (key, value) in (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:] where !known.contains(camelCased(key)) {
             settings.unknown[key] = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
         }

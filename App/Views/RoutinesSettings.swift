@@ -274,12 +274,14 @@ struct RoutineForm: Equatable {
         }
     }
     enum Watch: String, CaseIterable, Identifiable {
-        case file = "A file changes", calendar = "My calendar changes", tasks = "A task of Rick's finishes"
+        case file = "A file changes", calendar = "My calendar changes", mail = "Mail changes", messages = "Messages change", tasks = "A task of Rick's finishes"
         var id: String { rawValue }
         var title: String {
             switch self {
             case .file: String(localized: "A file changes")
             case .calendar: String(localized: "My calendar changes")
+            case .mail: String(localized: "Mail changes")
+            case .messages: String(localized: "Messages change")
             case .tasks: String(localized: "A task of Rick's finishes")
             }
         }
@@ -324,6 +326,8 @@ struct RoutineForm: Equatable {
     var watch = Watch.file
     var path = ""
     var lookAheadHours = RoutineCheck.defaultLookAhead
+    /// Words a mail or messages check looks for. Empty watches everything the source holds.
+    var query = ""
 
     /// Why a quiet check on a file cannot be saved yet.
     var problem: String? {
@@ -341,9 +345,12 @@ struct RoutineForm: Equatable {
         case .once: schedule = .once(moment)
         }
         let file = (path as NSString).expandingTildeInPath
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let check: RoutineCheck? = switch watch {
         case .file: file.isEmpty ? nil : .fileChanged(path: file)
         case .calendar: .calendarChanged(hours: lookAheadHours)
+        case .mail: .mailChanged(query: words.isEmpty ? nil : words)
+        case .messages: .messagesChanged(query: words.isEmpty ? nil : words)
         case .tasks: .taskFinished
         }
         return RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: pinZone ? pinnedZone ?? calendar.timeZone.identifier : nil, missed: runWhenMissed ? .run : .skip, check: does == .prompt && watching ? check : nil, action: does.action)
@@ -375,6 +382,8 @@ extension RoutineForm {
         switch check {
         case .fileChanged(let file): watch = .file; path = file
         case .calendarChanged(let hours): watch = .calendar; lookAheadHours = hours
+        case .mailChanged(let words): watch = .mail; query = words ?? ""
+        case .messagesChanged(let words): watch = .messages; query = words ?? ""
         case .taskFinished: watch = .tasks
         }
     }
@@ -453,6 +462,9 @@ struct RoutineFormFields: View {
         case .calendar:
             SettingsRow("Look ahead") { RickStepper(label: "Look ahead", value: $form.lookAheadHours, range: 1...RoutineCheck.maxLookAhead, format: { String(localized: "\($0) hours", comment: "Look-ahead window of a calendar check") }) }
             Text("Uses the Calendar access Rick already has. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+        case .mail, .messages:
+            RickTextField("Only about (optional)", text: $form.query)
+            Text("Reads Rick's own index, so \(form.watch == .mail ? "Mail" : "Messages") must be on under Sources. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
         case .tasks:
             Text("Routine runs do not count, so a routine cannot start itself.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
         }

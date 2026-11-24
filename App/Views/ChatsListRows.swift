@@ -2,6 +2,11 @@ import RChat
 import RStore
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Where stored images live, for thumbnails of past messages.
+    @Entry var attachmentStore: AttachmentStore?
+}
+
 /// A side chat's pinned facts as typed: one per line. The store keeps at most `maxPinnedFacts`, each cut to `maxFactCharacters`.
 enum PinnedFacts {
     static func lines(_ text: String) -> [String] {
@@ -115,80 +120,6 @@ struct InlineDeleteRow: View {
     }
 }
 
-/// The chat the panel is live on, pinned at the top of the list; a tap goes back to it.
-/// A side chat gets the same management as its card: pinned facts, rename, archive.
-struct CurrentChatRow: View {
-    let title: String
-    var subtitle: String? = nil
-    let messageCount: Int
-    let open: () -> Void
-    var rename: (() -> Void)? = nil
-    /// Asks to delete this chat; nil while a reply is being written, since the live transcript cannot be removed mid-run.
-    var delete: (() -> Void)? = nil
-    var toggleArchive: (() -> Void)? = nil
-    var archived = false
-    /// Saves the pinned facts of a side chat; nil for any other chat.
-    var savePinned: (([String]) -> Void)? = nil
-    var pinnedFacts: [String] = []
-    @State private var isHovering = false
-    @State private var editingPinned = false
-
-    var body: some View {
-        Button(action: open) {
-            HStack(spacing: RickSpacing.md) {
-                Circle().fill(Color.rickAccent).frame(width: RickSize.dot, height: RickSize.dot).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                    Text(title).font(.rickBody.weight(.medium)).foregroundStyle(Color.rickTextPrimary).lineLimit(1)
-                    if let subtitle { Text(subtitle).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1) }
-                    HStack(spacing: RickSpacing.xs) {
-                        Text("\(messageCount) messages")
-                        if !pinnedFacts.isEmpty {
-                            Text("·")
-                            Text("\(pinnedFacts.count) pinned")
-                        }
-                    }
-                    .font(.rickFootnote).monospacedDigit().foregroundStyle(Color.rickTextTertiary)
-                }
-                Spacer(minLength: 0)
-                if isHovering {
-                    HStack(spacing: RickSpacing.hair) {
-                        if savePinned != nil { IconAction(symbol: "pin", label: "Pinned facts") { editingPinned = true } }
-                        if let rename { IconAction(symbol: "pencil", label: "Rename conversation", action: rename) }
-                        if let toggleArchive { IconAction(symbol: archived ? "tray.and.arrow.up" : "archivebox", label: archived ? "Unarchive side chat" : "Archive side chat", action: toggleArchive) }
-                        if let delete { IconAction(symbol: "trash", label: "Delete conversation", action: delete) }
-                    }
-                    .transition(.opacity)
-                }
-                Image(systemName: "chevron.right").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary)
-            }
-            .padding(RickSpacing.md)
-            .contentShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
-        .background(
-            RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
-                .fill(Color.rickAccent.opacity(isHovering ? RickOpacity.tint : RickOpacity.wash))
-                .strokeBorder(Color.rickAccent.opacity(RickOpacity.edge), lineWidth: RickSize.hairline)
-        )
-        .contextMenu {
-            if savePinned != nil { Button("Pinned facts…") { editingPinned = true } }
-            if let rename { Button("Rename…", action: rename) }
-            if let toggleArchive { Button(archived ? "Unarchive" : "Archive", action: toggleArchive) }
-            if let delete { Button("Delete", role: .destructive, action: delete) }
-        }
-        .heldPopover(isPresented: $editingPinned) {
-            PinnedFactsEditor(facts: pinnedFacts, save: { savePinned?($0); editingPinned = false }, cancel: { editingPinned = false })
-        }
-        .tracksHover($isHovering)
-        .accessibilityLabel(Text("Current chat, \(title)"))
-        .accessibilityAction(named: Text("Pinned facts")) { if savePinned != nil { editingPinned = true } }
-        .accessibilityAction(named: Text("Rename")) { rename?() }
-        .accessibilityAction(named: Text(archived ? "Unarchive" : "Archive")) { toggleArchive?() }
-        .accessibilityAction(named: Text("Delete")) { delete?() }
-    }
-}
-
 extension View {
     /// Keeps `isHovering` true while the pointer is over this row. `onHover` reports only crossings, so a row rebuilt under a still pointer
     /// (an inline confirm cancelled, a lazy row scrolled in) would never learn it is hovered; the continuous phase also reports every move over it.
@@ -225,7 +156,36 @@ struct IconAction: View {
     }
 }
 
-/// Starts a side chat: a topic kept apart from the daily chat.
+/// The search box over a list: a magnifier, the text, and a clear button once something is typed.
+struct ListSearchField: View {
+    let title: LocalizedStringResource
+    let prompt: LocalizedStringResource
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: RickSpacing.sm) {
+            Image(systemName: "magnifyingglass")
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickTextTertiary)
+            RickTextField(title, text: $text, prompt: prompt, bare: true)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.rickCaption)
+                        .foregroundStyle(Color.rickTextTertiary)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.rick(.ghost, size: .bare))
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, RickSpacing.md)
+        .padding(.vertical, RickSpacing.sm)
+        .background(Color.rickSurface, in: .rect(cornerRadius: RickRadius.card))
+    }
+}
+
+/// Starts a side chat: a topic kept apart from the main chat. ⌘N does the same from anywhere in the panel.
 struct NewSideChatButton: View {
     /// A reply is still being written, so the button is off.
     var busy = false
@@ -233,26 +193,9 @@ struct NewSideChatButton: View {
 
     var body: some View {
         Button(action: action) {
-            Label("Side chat", systemImage: "bubble.left.and.text.bubble.right").lineLimit(1)
+            Label("Side chat", systemImage: "plus").lineLimit(1)
         }
         .buttonStyle(.rick(.secondary, size: .compact))
-        .help(busy ? String(localized: "Available when Rick finishes its reply") : String(localized: "Start a side chat for a topic that needs its own place"))
-    }
-}
-
-/// Starts a fresh conversation; the Chats tab's one ⌘N.
-struct NewChatButton: View {
-    /// A reply is still being written, so the button is off.
-    var busy = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label("New chat", systemImage: "square.and.pencil").lineLimit(1)
-        }
-        .buttonStyle(.rick(.secondary, size: .compact))
-        .keyboardShortcut("n", modifiers: .command)
-        .help(busy ? String(localized: "Available when Rick finishes its reply") : String(localized: "Start a new conversation (⌘N). It opens as a side chat when today's chat already exists."))
-        .accessibilityHint("Starts a side chat when today's chat already exists")
+        .help(busy ? String(localized: "Available when Rick finishes its reply") : String(localized: "Start a side chat for a topic that needs its own place (⌘N)"))
     }
 }

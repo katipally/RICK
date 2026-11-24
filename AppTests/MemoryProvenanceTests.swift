@@ -15,21 +15,21 @@ final class MemoryProvenanceTests: XCTestCase {
     func testABlockMapsBackToTheFactsItListsInBlockOrder() async throws {
         let (memory, directory) = try store()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let cat = try await memory.remember("The user's cat is named Pixel.", source: "remember my cat is Pixel")
-        let tea = try await memory.remember("The user drinks green tea.", source: "remember I drink green tea")
-        let block = await memory.snapshot(matching: "user cat", characters: 4_000)
+        let cat = try await memory.remember("The user's cat is named Pixel.", source: "remember my cat is Pixel", kind: .preference)
+        let tea = try await memory.remember("The user drinks green tea.", source: "remember I drink green tea", kind: .preference)
+        let block = await memory.standingNote(characters: 4_000)
         let facts = await memory.facts()
         let ids = MemoryProvenance.ids(in: "\n" + block, facts: facts)
         XCTAssertEqual(Set(ids), [cat.id, tea.id])
-        XCTAssertEqual(ids.first, cat.id)
+        XCTAssertEqual(ids, [cat.id, tea.id].sorted())
     }
 
     func testAFactForgottenSinceMatchesNothing() async throws {
         let (memory, directory) = try store()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let tea = try await memory.remember("The user drinks green tea.", source: "remember tea")
-        let cat = try await memory.remember("The user owns a cat.", source: "remember cat")
-        let block = "\n" + (await memory.snapshot(matching: "tea", characters: 4_000))
+        let tea = try await memory.remember("The user drinks green tea.", source: "remember tea", kind: .preference)
+        let cat = try await memory.remember("The user owns a cat.", source: "remember cat", kind: .preference)
+        let block = "\n" + (await memory.standingNote(characters: 4_000))
         try await memory.forget(id: cat.id)
         let facts = await memory.facts()
         XCTAssertEqual(MemoryProvenance.ids(in: block, facts: facts), [tea.id])
@@ -44,8 +44,8 @@ final class MemoryProvenanceTests: XCTestCase {
     func testAFactForgottenBeforeTheReplyIsSavedKeepsNoText() async throws {
         let (memory, directory) = try store()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let tea = try await memory.remember("The user drinks green tea.", source: "remember tea")
-        let cat = try await memory.remember("The user owns a cat.", source: "remember cat")
+        let tea = try await memory.remember("The user drinks green tea.", source: "remember tea", kind: .preference)
+        let cat = try await memory.remember("The user owns a cat.", source: "remember cat", kind: .preference)
         let dog = try await memory.remember("The user owns a dog.", source: "remember dog")
         try await memory.forget(id: cat.id)
         try await memory.forget(id: dog.id)
@@ -124,15 +124,11 @@ final class MemoryProvenanceTests: XCTestCase {
         let use = MemoryUse(snapshot: ["a"], recalled: ["b"], texts: ["a": "The user's cat is named Pixel.", "b": "The user drinks green tea."])
         try await sessions.recordMemory(use.stored, for: [reply])
 
-        let feed = HistoryFeed(sessions: sessions)
-        await feed.reset(.segment(turn.segmentID))
-        XCTAssertNil(feed.items.first?.message.memory, "a question has no memory note")
-        let loaded = try XCTUnwrap(feed.items.last?.message.memory)
+        let rows = DisplayMessage.rows(from: try await sessions.resumeConversation(turn.segmentID))
+        XCTAssertNil(rows.first?.memory, "a question has no memory note")
+        let loaded = try XCTUnwrap(rows.last?.memory)
         XCTAssertEqual(loaded, use)
         XCTAssertEqual(loaded.texts["a"], "The user's cat is named Pixel.", "the note reads as the reply used it, whatever the fact says now")
-
-        let resumed = DisplayMessage.rows(from: try await sessions.resumeConversation(turn.segmentID))
-        XCTAssertEqual(resumed.last?.memory, use)
     }
 
     func testForgettingFromTheNoteScrubsTheSavedTextAndTheReloadedNoteShowsAPlaceholder() async throws {
@@ -145,8 +141,8 @@ final class MemoryProvenanceTests: XCTestCase {
         let chat = ChatStore(core: RickCore(database: database, home: home), sessions: sessions)
         let live = try XCTUnwrap(chat.core.toolSystem.memory)
         await chat.watchForgetting()
-        let tea = try await live.remember("The user drinks green tea.", source: "remember tea")
-        let cat = try await live.remember("The user owns a cat.", source: "remember cat")
+        let tea = try await live.remember("The user drinks green tea.", source: "remember tea", kind: .preference)
+        let cat = try await live.remember("The user owns a cat.", source: "remember cat", kind: .preference)
 
         let turn = try await sessions.beginUserTurn()
         try await sessions.append(role: .user, content: [.text("What do I drink?")], status: .complete)
@@ -160,9 +156,8 @@ final class MemoryProvenanceTests: XCTestCase {
         let note = MemoryPaneModel(store: live)
         await note.forget(tea)
 
-        let feed = HistoryFeed(sessions: sessions)
-        await feed.reset(.segment(turn.segmentID))
-        var loaded = try XCTUnwrap(feed.items.last?.message.memory)
+        var rows = DisplayMessage.rows(from: try await sessions.resumeConversation(turn.segmentID))
+        var loaded = try XCTUnwrap(rows.last?.memory)
         XCTAssertTrue(loaded.isForgotten(tea.id), "the reloaded note shows the placeholder")
         XCTAssertEqual(loaded.texts[tea.id], "", "the saved text is gone")
         XCTAssertFalse(loaded.isForgotten(cat.id))
@@ -171,8 +166,8 @@ final class MemoryProvenanceTests: XCTestCase {
         XCTAssertEqual(chat.messages.first?.memory?.texts[cat.id], cat.text)
 
         await note.undo()
-        await feed.reset(.segment(turn.segmentID))
-        loaded = try XCTUnwrap(feed.items.last?.message.memory)
+        rows = DisplayMessage.rows(from: try await sessions.resumeConversation(turn.segmentID))
+        loaded = try XCTUnwrap(rows.last?.memory)
         XCTAssertTrue(loaded.isForgotten(tea.id), "undoing the forget does not bring the old note text back")
         let restored = await live.fact(id: tea.id)
         XCTAssertEqual(restored?.text, tea.text, "the fact itself is back")

@@ -134,11 +134,13 @@ public protocol TaskStoring: Sendable {
     /// Applies `change` and appends its events in one transaction. Returns nil when the task does not exist.
     func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord?
     func task(_ id: TaskID) async throws -> TaskRecord?
-    /// True when the task is stored or was pruned by retention, so an old file for it must not be imported again.
-    func knows(_ id: TaskID) async throws -> Bool
     func recent(limit: Int, excluding origin: String?) async throws -> [TaskRecord]
+    /// The tasks the Tasks inbox lists: those not from a chat, and the chat turns on the in-flight list.
+    func inbox(limit: Int) async throws -> [TaskRecord]
     /// Applies the restart policy to every task left `running` by a dead process.
     func recoverInterrupted() async throws
-    /// Inserts records whose IDs are new. Returns how many were inserted.
-    func importRecords(_ records: [TaskRecord]) async throws -> Int
+}
+
+extension TaskStoring {
+    public func inbox(limit: Int) async throws -> [TaskRecord] { try await recent(limit: limit, excluding: TaskRecord.chatOrigin) }
 }

@@ -11,13 +11,13 @@ private final class FakeChats: ChatSearching, @unchecked Sendable {
     private let log = OSAllocatedUnfairLock(initialState: [(excluding: String?, limit: Int, offset: Int, from: Date?, to: Date?)]())
     var searched: [(excluding: String?, limit: Int, offset: Int, from: Date?, to: Date?)] { log.withLock { $0 } }
 
-    func search(_ query: String, from: Date?, to: Date?, excluding: String?, limit: Int, offset: Int) async throws -> ChatSearchPage {
+    func search(_ query: String, from: Date?, to: Date?, viewing excluding: String?, limit: Int, offset: Int) async throws -> ChatSearchPage {
         log.withLock { $0.append((excluding, limit, offset, from, to)) }
         let rest = hits.filter { !$0.id.hasPrefix((excluding ?? "\u{0}") + ":") }.dropFirst(offset)
         return ChatSearchPage(hits: Array(rest.prefix(limit)), more: rest.count > limit)
     }
 
-    func excerpt(of id: String, excluding: String?, radius: Int) async throws -> ChatExcerpt? { id.hasPrefix((excluding ?? "\u{0}") + ":") ? nil : excerpt }
+    func excerpt(of id: String, radius: Int) async throws -> ChatExcerpt? { excerpt }
 }
 
 private func hit(_ index: Int, snippet: String = "the \u{1}zebra\u{2} plan") -> ChatHit {
@@ -62,7 +62,7 @@ struct ChatSearchToolTests {
         #expect(!text.contains("\u{1}") && !text.contains("\u{2}"))
     }
 
-    @Test func theCurrentChatIsLeftOutOfSearchAndOpen() async throws {
+    @Test func theCurrentChatIsPassedToSearchAsViewed() async throws {
         let h = Harness()
         defer { h.cleanUp() }
         let chats = FakeChats()
@@ -71,7 +71,6 @@ struct ChatSearchToolTests {
         let tool = tool(h, chats, current: "c1")
         let text = try await tool.call(arguments: .init(query: "zebra"))
         #expect(!text.contains("c1:1") && text.contains("c2:1") && chats.searched.first?.excluding == "c1")
-        #expect(try await tool.call(arguments: .init(open: "c1:1")).hasPrefix("No past chat"))
     }
 
     @Test func pagesByOffsetAndSaysHowToContinue() async throws {

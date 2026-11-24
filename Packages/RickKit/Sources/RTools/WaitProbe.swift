@@ -1,10 +1,11 @@
+import CoreGraphics
 import Darwin
 import Foundation
 import RHome
 
 /// What a task is waiting for. Every kind is decided in code: no model runs between setting a wait and its firing.
 public struct WaitSpec: Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable { case fileExists, fileChanged, urlContains, processExit }
+    public enum Kind: String, Codable, Sendable { case fileExists, fileChanged, urlContains, processExit, screenUnlocked }
     public var kind: Kind
     public var path: String?
     public var url: String?
@@ -47,6 +48,8 @@ public struct WaitProbe: Sendable {
         case .processExit:
             guard let pid = spec.pid else { return .met("No process was named.") }
             return Self.startTime(of: pid) == spec.started ? .pending : .met("Process \(pid) has exited.")
+        case .screenUnlocked:
+            return Self.screenLocked ? .pending : .met("The screen is unlocked.")
         case .urlContains:
             guard let text = spec.text, let url = spec.url.flatMap(URL.init(string:)), WebGuard.allows(url) else { return .unreachable("The address is not a public web page.") }
             do {
@@ -58,6 +61,11 @@ public struct WaitProbe: Sendable {
                 return readable.localizedCaseInsensitiveContains(text) ? .met("The page at \(url.host() ?? url.absoluteString) now contains \"\(text)\".") : .pending
             } catch is CancellationError { return .pending } catch { return .unreachable(error.localizedDescription) }
         }
+    }
+
+    /// The login session's lock flag. Absent means unlocked.
+    static var screenLocked: Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 
     /// Start time of a running process in epoch seconds, or nil when no such process runs.

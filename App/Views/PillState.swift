@@ -17,8 +17,6 @@ enum PillState: Equatable {
     case approval, failure
     /// An outward action the person already allowed is about to run: the seconds left and Cancel. See `CancelWindow`.
     case countdown
-    /// A past chat is open on the Chats tab: the pill offers to carry on in it.
-    case continueChat
     /// A short reply, shown whole in the closed pill: word by word with the voice, or fading in when nothing is said. See `PillReply`.
     case reply(String)
     /// A longer reply waits in the panel; the closed pill says so, and the notch opens on hover.
@@ -75,7 +73,7 @@ enum PillState: Equatable {
     /// A closed notch floats what the user watches or answers; the composer and the browsing states belong to the open panel.
     var floatsWhenClosed: Bool {
         switch self {
-        case .hidden, .composer, .latest, .continueChat: false
+        case .hidden, .composer, .latest: false
         default: true
         }
     }
@@ -87,7 +85,7 @@ enum PillState: Equatable {
     /// Without it they fall back to a name that stays the same while the detail changes, so it also tells whether a new state began. Nil where the state's own controls speak.
     func spoken(detail: String? = nil) -> String? {
         switch self {
-        case .hidden, .composer, .approval, .countdown, .question, .meetingPrompt, .latest, .continueChat, .suggestionCard, .card: nil
+        case .hidden, .composer, .approval, .countdown, .question, .meetingPrompt, .latest, .suggestionCard, .card: nil
         case .paused: String(localized: "Paused, you took over", comment: "Pill: Rick stopped because the person moved the mouse or pressed a key while it was using them")
         case .suggestion: detail ?? String(localized: "Rick has a suggestion", comment: "Pill: Rick offers something unprompted")
         case .meetingRecording: String(localized: "Recording a meeting", comment: "Pill: a meeting is being recorded")
@@ -136,8 +134,6 @@ enum PillState: Equatable {
         var responding = false
         /// The run ended without an answer. Only a closed notch says so, so the open panel passes false and keeps its composer; the transcript and the error banner carry Retry there.
         var failed = false
-        /// A chat that is not the live one is open on the Chats tab.
-        var viewingPastChat = false
         /// Rick is speaking aloud.
         var speaking = false
         /// The panel is open: it keeps its composer while Rick speaks and no run is going.
@@ -170,7 +166,7 @@ enum PillState: Equatable {
         if input.meeting == .prompt { return .meetingPrompt }
         let busy = input.responding || input.status != nil
         if input.paused, busy { return .paused }
-        if input.tab == .chats, input.scrolledUp, !input.viewingPastChat { return .latest(stop: input.responding) }
+        if input.tab == .chats, input.scrolledUp { return .latest(stop: input.responding) }
         if busy {
             if input.speaking, input.status?.yieldsToSpeech ?? true { return .speaking }
             switch input.status {
@@ -181,7 +177,6 @@ enum PillState: Equatable {
         }
         switch input.tab {
         case .chats:
-            if input.viewingPastChat { return .continueChat }
             if input.failed { return .failure }
             if input.taskDone { return .taskDone }
             if input.speaking, !input.open { return input.glance.map(PillState.reply) ?? .speaking }

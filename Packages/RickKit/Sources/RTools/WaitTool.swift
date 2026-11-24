@@ -3,7 +3,7 @@ import FoundationModels
 import RChat
 import RHome
 
-@Generable public enum WaitKind: String, Sendable { case file_exists, file_changed, url_contains, process_exit }
+@Generable public enum WaitKind: String, Sendable { case file_exists, file_changed, url_contains, process_exit, screen_unlocked }
 
 @Generable public struct WaitArguments: Sendable {
     public var kind: WaitKind
@@ -18,7 +18,7 @@ import RHome
 public struct WaitTool: Tool, RepeatTolerant {
     public static let defaultHours = 24, maxHours = 168
     public let name = "wait_until"
-    public let description = "Pause this task until something happens, then continue it. Kinds: file_exists or file_changed (path), url_contains (url and text), process_exit (pid). Rick checks in code, so waiting costs nothing. After calling it, tell the user what you wait for and end your reply."
+    public let description = "Pause this task until something happens, then continue it. Kinds: file_exists or file_changed (path), url_contains (url and text), process_exit (pid), screen_unlocked (the person unlocks the Mac). Rick checks in code, so waiting costs nothing. After calling it, tell the user what you wait for and end your reply."
     let gate: ToolGate
     let paths: FilePaths
     let now: @Sendable () -> Date
@@ -54,6 +54,9 @@ public struct WaitTool: Tool, RepeatTolerant {
                 guard let pid = a.pid.flatMap({ Int32(exactly: $0) }), pid > 1, let started = WaitProbe.startTime(of: pid) else { throw ChatError.invalidRequest("No running process has that id.") }
                 spec = WaitSpec(kind: .processExit, pid: pid, started: started)
                 summary = "process \(pid) to exit"
+            case .screen_unlocked:
+                spec = WaitSpec(kind: .screenUnlocked)
+                summary = "the Mac to be unlocked"
             }
             let id = try await register(spec, summary, now().addingTimeInterval(TimeInterval(hours) * 3600))
             return "Waiting (\(id)) for \(summary). This task pauses when your reply ends and continues when it happens, or in \(hours) hours if it never does. Tell the user what you are waiting for, then stop."

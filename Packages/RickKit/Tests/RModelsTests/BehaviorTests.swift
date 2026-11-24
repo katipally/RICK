@@ -316,11 +316,11 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat, a 200K one where the computer and board rules live in the prompt.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 4f69a1ce697a"),
-    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find bb71d7df4917"),
-    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find b51e78ee763f"),
-    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 4f69a1ce697a"),
-    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 83f895d9746f")
+    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 74c0c2c3d7e4"),
+    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 300c66ffa08a"),
+    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 003e53f11c8f"),
+    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 74c0c2c3d7e4"),
+    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 0fe8441ebcaf")
 ]
 
 // MARK: Models
@@ -416,7 +416,7 @@ private func milliseconds(_ duration: Duration) -> Int { Int(duration.components
         var notes = ""
         if let store = sandbox.system.memory, let facts = turn.memory {
             for fact in facts { try await store.remember(fact, source: words) }
-            let block = await store.snapshot(matching: words, characters: MemoryStore.snapshotCharacters(contextTokens: backend.contextSize))
+            let block = await store.standingNote(characters: MemoryStore.snapshotCharacters(contextTokens: backend.contextSize))
             notes = block.isEmpty ? "" : "\n" + block
         }
         sandbox.log.setStubs(turn.stubs ?? [:])

@@ -17,9 +17,9 @@ private let used = [
 
 @Test func memoryMigrationAddsTheTableWithItsCascade() throws {
     let queue = try DatabaseQueue()
-    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue, upTo: "v17_audit_retention")
+    try RickDatabase.migrator().migrate(queue, upTo: "v17_audit_retention")
     #expect(try !queue.read { try $0.tableExists("message_memory") })
-    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue)
+    try RickDatabase.migrator().migrate(queue)
     try queue.read { db in
         #expect(try db.columns(in: "message_memory").map(\.name) == ["message_id", "fact_id", "text", "recalled"])
         let key = try #require(try db.foreignKeys(on: "message_memory").first)
@@ -33,13 +33,8 @@ private let used = [
     let (segment, id) = try await reply(sessions)
     try await sessions.recordMemory(used, for: [id])
 
-    let page = try await sessions.page(inSegment: segment, limit: 10)
-    let stored = try #require(page.rows.last?.message)
-    #expect(stored.memory == used)
     #expect(await sessions.messages(inSegment: segment).last?.memory == used)
     #expect(try await sessions.resumeConversation(segment).last?.memory == used)
-    #expect(try await sessions.earlierMessages(excluding: nil).rows.last?.message.memory == used)
-    #expect(page.rows.first?.message.memory.isEmpty == true)
 }
 
 @Test func recordingAgainReplaces() async throws {

@@ -32,7 +32,7 @@ final class CloudTransport: Hashable, Sendable {
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 
     /// Posts `request` and calls `handle` with the JSON of every `data:` line of the reply, a keep-alive ping included, so the caller
-    /// each line is progress for `clock`, which the turn's stall watchdog reads. Memory is one line at a time, so a reply of any length streams.
+    /// each chunk is progress for `clock`, which the turn's stall watchdog reads. Lines are parsed as chunks arrive and none is kept after its line is handled, but the chunk stream itself is unbounded, so a handler slower than the network lets undelivered chunks queue.
     /// A request that fails before `handle` has seen anything but an error event (no connection, no first line in time, 429 or a 5xx) is sent once more, so nothing is shown twice.
     func stream(_ request: URLRequest, key: String, clock: TurnClockRef = TurnClockRef(nil), handle: ([String: Any]) async throws -> Void) async throws {
         // The default 60 seconds would fail a slow model load or a long prefill before the turn's own stall watchdog gives up.
@@ -60,48 +60,81 @@ final class CloudTransport: Hashable, Sendable {
         }
     }
 
-    /// Cancels the request's URLSession task when the first line is late, which `URLSession` cannot do by itself without also cutting off later gaps.
-    private final class LateStart: NSObject, URLSessionTaskDelegate, Sendable {
+    /// One request's task delegate. It hands the response head and each received chunk to `events`, and cancels the task when the first line is late,
+    /// which `URLSession` cannot do by itself without also cutting off later gaps. Ending `events` early cancels the task.
+    private final class Reply: NSObject, URLSessionDataDelegate, Sendable {
+        enum Event { case head(URLResponse), body(Data) }
+        let events: AsyncThrowingStream<Event, Error>
+        private let out: AsyncThrowingStream<Event, Error>.Continuation
         private let state = OSAllocatedUnfairLock<(task: URLSessionTask?, late: Bool)>(initialState: (nil, false))
         var late: Bool { state.withLock { $0.late } }
-        func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { state.withLock { $0.task = task } }
+        override init() { (events, out) = AsyncThrowingStream.makeStream(); super.init() }
+
+        func start(_ request: URLRequest, on session: URLSession) {
+            let task = session.dataTask(with: request)
+            task.delegate = self
+            out.onTermination = { _ in task.cancel() }
+            if state.withLock({ $0.task = task; return $0.late }) { task.cancel() }
+            task.resume()
+        }
         func expire() { state.withLock { $0.late = true; return $0.task }?.cancel() }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            out.yield(.head(response)); completionHandler(.allow)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) { out.yield(.body(data)) }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            state.withLock { $0.task = nil }
+            out.finish(throwing: error)
+        }
     }
 
     private func once(_ request: URLRequest, key: String, clock: TurnClockRef, handle: ([String: Any]) async throws -> Void) async throws {
-        let start = LateStart()
-        let timer = firstLineTimeout.map { limit in Task { if (try? await Task.sleep(for: limit)) != nil { start.expire() } } }
+        let reply = Reply()
+        let timer = firstLineTimeout.map { limit in Task { if (try? await Task.sleep(for: limit)) != nil { reply.expire() } } }
         defer { timer?.cancel() }
-        do { try await read(request, key: key, clock: clock, delegate: start, firstLine: { timer?.cancel() }, handle: handle) }
-        catch where start.late { throw URLError(.timedOut) }
+        do { try await read(request, key: key, clock: clock, reply: reply, firstLine: { timer?.cancel() }, handle: handle) }
+        catch where reply.late { throw URLError(.timedOut) }
     }
 
-    private func read(_ request: URLRequest, key: String, clock: TurnClockRef, delegate: LateStart, firstLine: () -> Void, handle: ([String: Any]) async throws -> Void) async throws {
-        let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
+    private func read(_ request: URLRequest, key: String, clock: TurnClockRef, reply: Reply, firstLine: () -> Void, handle: ([String: Any]) async throws -> Void) async throws {
+        reply.start(request, on: session)
+        var events = reply.events.makeAsyncIterator()
+        guard case .head(let response)? = try await events.next() else {
+            try Task.checkCancellation()
+            throw URLError(.badServerResponse)
+        }
         guard let http = response as? HTTPURLResponse else { throw HTTPFailure(status: 502, message: "The provider sent no HTTP answer.") }
         guard (200..<300).contains(http.statusCode) else {
             var body = Data()
-            for try await byte in bytes { body.append(byte); if body.count >= 16_384 { break } }
+            while case .body(let chunk)? = try await events.next() { body.append(chunk); if body.count >= 16_384 { body = body.prefix(16_384); break } }
+            try Task.checkCancellation()
             throw HTTPFailure(status: http.statusCode, retryAfter: HTTPFailure.retryAfter(in: http), message: Self.scrub(Self.message(in: body) ?? "", key: key), code: Self.code(in: body))
         }
         var lost = (count: 0, first: "")
-        for try await line in SSELines(bytes) {
-            firstLine()
-            clock.clock?.touch()
+        func emit(_ line: String) async throws {
             // Comments, `event:` and `id:` lines and blank lines carry no payload.
-            guard line.hasPrefix("data:") else { continue }
+            guard line.hasPrefix("data:") else { return }
             let body = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if body == "[DONE]" { try await handle(["done": true]); continue }
-            if body.isEmpty { continue }
+            if body == "[DONE]" { return try await handle(["done": true]) }
+            if body.isEmpty { return }
             guard let payload = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else {
                 let shown = String(Self.scrub(body, key: key).prefix(200))
                 if lost.count == 0 { lost.first = shown }
                 lost.count += 1
                 RickLog.error("A provider stream line was not a JSON object and was dropped: \(shown)")
-                continue
+                return
             }
             try await handle(payload)
         }
+        var splitter = LineSplitter()
+        while case .body(let chunk)? = try await events.next() {
+            firstLine()
+            clock.clock?.touch()
+            for line in try splitter.push(chunk) { try await emit(line) }
+        }
+        try Task.checkCancellation()
+        if let line = splitter.finish() { try await emit(line) }
         if lost.count > 0 { throw HTTPFailure(status: 502, message: "The provider stream held \(lost.count) unreadable data line\(lost.count == 1 ? "" : "s"), so part of the reply was lost. First: \(lost.first)") }
     }
 
@@ -153,6 +186,9 @@ struct LineSplitter {
         return nil
     }
 
+    /// Every line a chunk completes, in order.
+    mutating func push(_ chunk: Data) throws -> [String] { try chunk.compactMap { try push($0) } }
+
     /// The unterminated last line, if any.
     mutating func finish() -> String? { pending.isEmpty ? nil : take() }
 
@@ -161,25 +197,4 @@ struct LineSplitter {
         defer { pending.removeAll(keepingCapacity: true) }
         return String(decoding: pending, as: UTF8.self)
     }
-}
-
-struct SSELines<Bytes: AsyncSequence>: AsyncSequence where Bytes.Element == UInt8 {
-    typealias Element = String
-    let bytes: Bytes
-    let limit: Int
-    init(_ bytes: Bytes, limit: Int = LineSplitter.maxLine) { self.bytes = bytes; self.limit = limit }
-
-    struct Iterator: AsyncIteratorProtocol {
-        var source: Bytes.AsyncIterator
-        var splitter: LineSplitter
-        var done = false
-        mutating func next() async throws -> String? {
-            while !done {
-                guard let byte = try await source.next() else { done = true; break }
-                if let line = try splitter.push(byte) { return line }
-            }
-            return splitter.finish()
-        }
-    }
-    func makeAsyncIterator() -> Iterator { Iterator(source: bytes.makeAsyncIterator(), splitter: LineSplitter(limit: limit)) }
 }

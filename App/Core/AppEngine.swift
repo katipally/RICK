@@ -5,6 +5,7 @@ import RComputer
 import RHome
 import REngine
 import RMCP
+import RSources
 import RStore
 import RTools
 
@@ -12,13 +13,16 @@ import RTools
 @MainActor
 final class AppEngine {
     static let clientIdentifiers = ["com.rick.app", "com.rick.cli", "rick"]
+    static let keeperIdentifiers = ["com.rick.keeper"]
+    /// What the model reads when computer use hits a locked screen. `wait_until` resumes the turn's task when the Mac unlocks, and a Telegram reply goes back to the phone the same way as any task result.
+    nonisolated static let lockedLine = "The Mac is locked. Tell the user: the Mac is locked; unlock it or I'll do it when you're back. Then park the work with wait_until screen_unlocked and end your reply."
     let engine: Engine
     private let core: RickCore
     private let server: EngineServer
     private let awake = StayAwake()
     private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
-    init(core: RickCore, policy: PeerPolicy) throws {
+    init(core: RickCore, policy: PeerPolicy, keeper: (hub: KeeperHub, policy: PeerPolicy)? = nil) throws {
         self.core = core
         let tools: @Sendable (TaskID?) async -> [any Tool] = { taskID in
             // A task started by `rick mcp serve` has the origin `mcp:NAME`; its audit rows say who asked.
@@ -41,6 +45,7 @@ final class AppEngine {
         AgentProfiles.open(home: core.home)
         host.crewBackend = { await core.crewBackend() }
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
+        host.routineProbe = RoutineProbe(personal: { await core.sources })
         host.tools = tools
         host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)
         host.undo = { id in
@@ -61,10 +66,17 @@ final class AppEngine {
             await Self.checks(core) + [DoctorCheck("stay-awake", .ok, awake.since().map { "on since \($0.formatted(date: .omitted, time: .shortened)); the Mac will not idle-sleep" } ?? "off")]
         }
         host.stayAwake = { [awake] action in
-            switch action {
-            case .on(let seconds): try awake.on(seconds: seconds); RickLog.info("Stay-awake on for up to \(seconds) s.")
-            case .off: awake.off(); RickLog.info("Stay-awake off.")
-            case .status: break
+            do {
+                switch action {
+                case .on(let seconds): try awake.on(seconds: seconds); RickLog.info("Stay-awake on for up to \(seconds) s.")
+                case .off: awake.off(); RickLog.info("Stay-awake off.")
+                case .status: break
+                }
+            } catch let error as PowerError {
+                switch error {
+                case .usage(let message): throw EngineError(.usage, message)
+                case .refused(let message): throw EngineError(.unavailable, message)
+                }
             }
             return awake.since()
         }
@@ -74,9 +86,11 @@ final class AppEngine {
         host.stopEverything = { await core.stopEverything?() }
         host.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         host.peers = policy.description
+        DriverHost.shared.onLocked = { Self.lockedLine }
         engine = Engine(host: host)
-        core.delegate = EngineTaskDelegate(engine: engine, store: core.taskStore)
-        server = EngineServer(location: try SocketLocation.resolve(home: core.home), policy: policy, backend: engine)
+        core.delegate = EngineTaskDelegate(engine: engine, store: core.taskStore, waits: core.waitStore)
+        server = EngineServer(location: try SocketLocation.resolve(home: core.home), policy: policy, keeperPolicy: keeper?.policy, keeper: keeper?.hub, backend: engine)
+        keeper?.hub.sender = { [server] seq, push in server.pushToKeeper(seq: seq, push) }
         core.onQuiesce { [weak self] in await self?.stop() }
     }
 
@@ -93,6 +107,7 @@ final class AppEngine {
         let workspace = NSWorkspace.shared.notificationCenter, center = NotificationCenter.default
         observers = [(workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: nudge))]
             + [NSNotification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange].map { (center, center.addObserver(forName: $0, object: nil, queue: nil, using: nudge)) }
+            + ScreenAway.watch().map { (workspace, $0) }
         if let socketFailure { throw socketFailure }
     }
 

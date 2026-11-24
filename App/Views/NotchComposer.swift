@@ -10,6 +10,8 @@ import SwiftUI
 struct NotchComposer: View {
     @Bindable var chat: ChatStore
     var voice: VoiceController?
+    /// The mic button starts a session through this monitor, so a click warms up like the talk key's press does.
+    var pushToTalk: PushToTalkMonitor?
     /// The loudness of Rick's speech, 0...1, for the speaking pill.
     var speechLevel: () -> Float = { 0 }
     let state: PillState
@@ -38,7 +40,6 @@ struct NotchComposer: View {
     var attachRoom = AttachRoom()
     /// What a tap on the status does; nil leaves the status inert.
     var onOpen: (() -> Void)?
-    var onContinue: () -> Void = {}
     var onBackToLatest: () -> Void = {}
     /// The tallest the text field has been, for the zone the panel reserves under it.
     var onTrayHeight: (CGFloat) -> Void = { _ in }
@@ -103,7 +104,6 @@ struct NotchComposer: View {
     private var displayed: PillState { shown ?? state }
     private var inComposer: Bool { displayed == .composer }
     private var radius: CGFloat { displayed.isCard ? NotchMetrics.cardRadius : NotchMetrics.composerRadius }
-    private var micMode: Bool { !chat.canSend && voice != nil }
     /// Reduce Motion fades the pill in place instead of dropping it.
     private var faded: Bool { detached && reduceMotion && drop < 1 }
     private var inked: Bool { detached && !reduceMotion }
@@ -296,7 +296,7 @@ struct NotchComposer: View {
         ZStack(alignment: .leading) {
             field
             // Laid out at the width the pill is heading to, and anchored at the leading edge, so a growing pill unveils the content instead of squeezing it into ellipses or sliding it.
-            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, speaking: speaking, hint: dwell?.hint == true, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest, pointerOver: hovered)
+            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, speaking: speaking, hint: dwell?.hint == true, onOpen: onOpen, onBackToLatest: onBackToLatest, pointerOver: hovered)
                 .frame(width: max(layout.size.width, min(ideal.width, width)), alignment: .leading)
                 .transaction(value: layout.size.width) { $0.animation = nil }
                 .id(displayed.isMarkLed ? "mark" : displayed.contentIdentity)
@@ -382,13 +382,12 @@ struct NotchComposer: View {
     /// With nothing to send, the end button is Stop whenever Rick works or speaks.
     private var trailing: some View {
         let action = EndAction(stoppable: stoppable, canSend: chat.canSend, hasVoice: voice != nil)
-        let dictate: LocalizedStringKey = chat.core.voiceEnabled ? "Click to dictate, or hold \(chat.core.voiceKey.label)" : "Click to dictate"
         return button(symbol: action.symbol, label: action.label,
-                      help: action == .stop ? "Stop (Esc)" : action == .dictate ? dictate : action.label,
+                      help: action.help,
                       tint: action == .send && chat.canSend ? .rickAccent : nil, enabled: action != .send || chat.canSend, side: -1) {
             switch action {
             case .stop: onStop()
-            case .dictate: voice?.begin()
+            case .dictate: pushToTalk?.startByClick()
             case .send: if chat.canSend { send() }
             }
         }
@@ -741,7 +740,7 @@ private struct DwellHairline: View {
                 .fill(Color.rickTextTertiary)
                 .frame(height: RickSize.hairline)
                 .scaleEffect(x: drain, anchor: .leading)
-                .animation(.linear(duration: ClosedPill.tick), value: drain)
+                .animation(.linear(duration: source.drainStep), value: drain)
                 .accessibilityHidden(true)
         }
     }
@@ -844,8 +843,16 @@ enum EndAction: Equatable {
     var label: LocalizedStringKey {
         switch self {
         case .stop: "Stop"
-        case .dictate: "Dictate"
+        case .dictate: "Talk"
         case .send: "Send message"
+        }
+    }
+
+    var help: LocalizedStringKey {
+        switch self {
+        case .stop: "Stop (Esc)"
+        case .dictate: "Click to talk, click Stop to send"
+        case .send: label
         }
     }
 }
@@ -890,10 +897,13 @@ final class ClosedPill {
     private(set) var shown = PillState.thinking
     /// How much of a held reply's reading time is left, 1 down to 0. Nil when nothing counts down.
     private(set) var drain: Double?
+    /// How long the hairline takes to reach the `drain` just set: the countdown's step, so it moves steadily between wakes.
+    private(set) var drainStep = ClosedPill.tick
     /// A held long reply has waited long enough to say how to read it.
     private(set) var hint = false
     /// The pointer is over the notch or the pill, which stops the countdown.
-    @ObservationIgnored var pointerOver = false
+    @ObservationIgnored var pointerOver = false { didSet { napping?.cancel() } }
+    @ObservationIgnored private var napping: Task<Void, Never>?
     @ObservationIgnored private var hold: Task<Void, Never>?
     @ObservationIgnored private var replying = false
     @ObservationIgnored private let minimum: TimeInterval
@@ -915,8 +925,9 @@ final class ClosedPill {
     /// Someone using the mouse or keyboard in the last `activeWindow` seconds is busy elsewhere and takes this much longer to look up.
     static let busyStretch = 1.6
     nonisolated static let activeWindow = 3.0
-    /// The countdown's step, which is also how often the person's activity is read: three cheap system queries.
-    static let tick = 0.1
+    /// The countdown's longest step, which is also how often the person's activity is read: three cheap system queries.
+    /// The pointer wakes it at once, and the hint, the end and the drain are timed to the instant, so only the idle exit and the busy stretch lag, by under a step.
+    static let tick = 0.5
 
     init(minimum: TimeInterval = ClosedPill.minimumSeconds, userActive: @escaping () -> Bool = ClosedPill.systemActive, idleSince: @escaping () -> TimeInterval = ClosedPill.systemIdleSince) {
         self.minimum = minimum
@@ -968,19 +979,38 @@ final class ClosedPill {
         hold = Task { await countdown(for: target) }
     }
 
+    /// A sleep the pointer can cut short, so a pause or resume lands when the pointer does.
+    private func nap(_ seconds: Double) async {
+        let nap = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
+        napping = nap
+        await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+    }
+
     private func countdown(for state: PillState) async {
         let reading = Self.dwell(state)
         let total = max(reading ?? Self.idleSeconds, minimum)
-        var left = total, waited = 0.0
-        if reading != nil { drain = 1 }
+        let clock = ContinuousClock()
+        var left = total, waited = 0.0, last = clock.now
+        if reading != nil {
+            (drainStep, drain) = (ClosedPill.tick, 1)
+            try? await Task.sleep(for: .milliseconds(16))
+        }
         while left > 0 {
-            try? await Task.sleep(for: .seconds(Self.tick))
+            let paused = pointerOver
+            let stretch = !paused && userActive() ? Self.busyStretch : 1
+            // Paused, only the hint is due; the pointer's return cuts the sleep short.
+            var step = paused ? 60 : min(Self.tick, left * stretch)
+            if state.isChip, !hint { step = min(step, max(Self.hintDelay - waited, 0)) }
+            if reading != nil, !paused { (drainStep, drain) = (step, max((left - step / stretch) / total, 0)) }
+            await nap(step)
             guard !Task.isCancelled else { return }
-            waited += Self.tick
+            let elapsed = last.duration(to: clock.now) / .seconds(1)
+            last = clock.now
+            waited += elapsed
             if state.isChip, waited >= Self.hintDelay, !hint { hint = true }
-            guard !pointerOver else { continue }
+            guard !paused else { continue }
             if waited >= minimum, idleSince() < waited - minimum { break }
-            left -= Self.tick / (userActive() ? Self.busyStretch : 1)
+            left -= elapsed / stretch
             if reading != nil { drain = max(left / total, 0) }
         }
         (target, drain) = (nil, nil)

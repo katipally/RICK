@@ -88,18 +88,8 @@ private struct GeneralSettingsView: View {
                                footnote: "After a reply, Rick may offer to remember a lasting fact you stated about yourself, such as a pet's name. It reads only your own words, on this Mac. With Learn automatically off, nothing is saved until you say Yes.",
                                isOn: Binding(get: { core.memorySuggestions }, set: { value in report.attempt { try core.setMemorySuggestions(value) } }))
                 SettingsToggle("Learn automatically",
-                               footnote: "Rick saves everyday facts you state about yourself without asking, and with a Side jobs model chosen in Settings, Brain, keeps rules from your corrections. Health, money, legal, home location and other people's private details still ask first. See and undo it all in Routines, Memory.",
+                               footnote: "Rick saves everyday facts you state about yourself without asking, and with a model selected, keeps rules from your corrections. Health, money, legal, home location and other people's private details still ask first. See and undo it all in Routines, Memory.",
                                isOn: Binding(get: { core.learnAutomatically }, set: { value in report.attempt { try core.setLearnAutomatically(value) } }))
-                SettingsRow("New conversation", footnote: "Each day keeps one main chat a day. Side chats never split. Earlier chats stay in Chats.") {
-                    SettingsMenu(selection: Binding(get: { core.sessionGapMinutes }, set: { value in report.perform { try await core.setSessionGap(value) } }),
-                                 options: [0, 5, 15, 30, 60, 240], title: { $0 == 0 ? String(localized: "Each day") : String(localized: "After \(Self.duration($0))") })
-                }
-                if core.sessionGapMinutes == 0 {
-                    SettingsRow("Day starts at", footnote: "Messages before this hour stay in the previous day's chat.") {
-                        SettingsMenu(selection: Binding(get: { core.dayStartHour }, set: { value in report.perform { try await core.setDayStartHour(value) } }),
-                                     options: [0, 3, 4, 5, 6], title: Self.hour)
-                    }
-                }
             }
             SettingsSection("Proactive") { ProactiveSettingsView(core: core) }
             if updater.isEnabled {
@@ -159,14 +149,6 @@ private struct GeneralSettingsView: View {
 
     private static let versionLine = ["Rick", (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).map { String(localized: "Version \($0)") }, "macOS 27+"]
         .compactMap { $0 }.joined(separator: " · ")
-
-    private static func hour(_ hour: Int) -> String {
-        (Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: .now) ?? .now).formatted(date: .omitted, time: .shortened)
-    }
-
-    private static func duration(_ minutes: Int) -> String {
-        Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
-    }
 }
 
 private struct SensitiveAppsView: View {

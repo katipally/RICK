@@ -136,8 +136,8 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     try await sessions.deactivateMessage(replaced)
     try await sessions.append(role: .assistant, content: [.text("First chat answer")], status: .complete)
     try await sessions.closeCurrentSegment()
-    let second = try await sessions.beginUserTurn().segmentID
-    try await sessions.append(role: .user, content: [.text("Private second chat")], status: .complete)
+    let second = try await sessions.createSideChat(title: "")
+    try await sessions.append(role: .user, content: [.text("Private second chat")], status: .complete, to: second)
 
     let stored = try await sessions.resumeConversation(first)
     let context = await sessions.modelTranscript(from: stored)
@@ -166,20 +166,17 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     #expect(await sessions.messages(inSegment: active).count == 2)
 }
 
-@Test func newAndExpiredSessionsHaveNoPreviousConversationContext() async throws {
+@Test func theMainThreadContinuesAcrossTimeAndClosing() async throws {
     let database = try RickDatabase.inMemory()
-    let sessions = SessionManager(database: database, idleGap: 60)
+    let sessions = SessionManager(database: database)
     let now = Date()
     let first = try await sessions.beginUserTurn(now: now).segmentID
     try await sessions.append(role: .user, content: [.text("Old context")], status: .complete, now: now)
-    let expired = try await sessions.beginUserTurn(now: now + 61)
-    #expect(expired.startedNewSegment && expired.segmentID != first)
-    #expect(await sessions.messages(inSegment: expired.segmentID).isEmpty)
-    try await sessions.append(role: .user, content: [.text("Expired session replacement")], status: .complete, now: now + 61)
+    let later = try await sessions.beginUserTurn(now: now + 86_400)
+    #expect(later.segmentID == first && !later.startedNewSegment)
     try await sessions.closeCurrentSegment(now: now + 62)
-    let fresh = try await sessions.beginUserTurn(now: now + 63)
-    #expect(fresh.startedNewSegment && fresh.segmentID != expired.segmentID)
-    #expect(await sessions.messages(inSegment: fresh.segmentID).isEmpty)
+    let reopened = try await sessions.beginUserTurn(now: now + 63)
+    #expect(reopened.segmentID == first && !reopened.startedNewSegment)
     #expect(await sessions.messages(inSegment: first).count == 1)
 }
 
@@ -238,7 +235,5 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     let opened = try await manager.resumeConversation(segment)
     #expect(opened.map(\.id).contains(damaged) == false && opened.count == 3)
     #expect(await manager.messages(inSegment: segment).count == 3)
-    let page = try await manager.page(inSegment: segment, before: nil, limit: 30)
-    #expect(page.rows.count == 3 && !page.rows.contains { $0.message.id == damaged })
     #expect(try await manager.excerpt(inSegment: segment, around: 1, radius: 3)?.messages.count == 3)
 }

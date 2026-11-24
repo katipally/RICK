@@ -27,6 +27,8 @@ public struct ApprovalRequest: Sendable, Equatable {
     public var caller: String
     /// The routine whose run asked, set by the approver from the run it knows.
     public var routineID: String?
+    /// The medium of the turn that asked, read when the request is made.
+    public var channel = TurnChannel.current
     public var badge: Risk { shownRisk ?? risk }
     /// `tool.action`, then `#risk` unless it is a reversible write, then `@scope`. The risk is the classified one a card shows, so an answer about a harmless call never covers a dangerous one under the same name.
     public var key: String { "\(tool).\(action)" + (badge == .reversibleWrite ? "" : "#" + badge.rawValue) + (scope.map { "@" + $0 } ?? "") }
@@ -315,13 +317,13 @@ public final class Approver {
         return .accepted
     }
 
-    /// `alwaysAllow` and the scoped answers mean allow once when the answer was spoken or the request cannot be remembered, and a scope the request does not have means once too.
+    /// `alwaysAllow` and the scoped answers mean allow once when the answer was spoken or typed on a phone or the request cannot be remembered, and a scope the request does not have means once too.
     private static func settled(_ decision: ApprovalDecision, for request: ApprovalRequest, by surface: Surface) -> ApprovalDecision {
         switch decision {
-        case .alwaysAllow: surface == .voice || request.askEveryTime ? .allowOnce : decision
-        case .allowTask: surface == .voice || !request.isGrantable || (request.parentTaskID ?? request.taskID) == nil ? .allowOnce : decision
-        case .allowRoutine: surface == .voice || !request.isGrantable || request.routineID == nil ? .allowOnce : decision
-        case .allowHour: surface == .voice || !request.isGrantable ? .allowOnce : decision
+        case .alwaysAllow: surface.isRemote || request.askEveryTime ? .allowOnce : decision
+        case .allowTask: surface.isRemote || !request.isGrantable || (request.parentTaskID ?? request.taskID) == nil ? .allowOnce : decision
+        case .allowRoutine: surface.isRemote || !request.isGrantable || request.routineID == nil ? .allowOnce : decision
+        case .allowHour: surface.isRemote || !request.isGrantable ? .allowOnce : decision
         case .allowOnce, .deny: decision
         }
     }
@@ -453,7 +455,7 @@ public final class Approver {
     /// and a reversible write or a read is not worth the wait. A cancel is a soft failure, so the model does not retry.
     private func holdForCancel(_ request: ApprovalRequest, nobodyHere: Bool) async throws {
         guard let cancelWindow, settings.value.cancelWindow, !nobodyHere, request.caller == "chat", request.tool != Self.passTool, request.risk == .externalEffect || request.risk == .destructive else { return }
-        guard try await cancelWindow.confirm(request.headline) else {
+        guard try await cancelWindow.confirm(request.headline, window: request.channel.cancelWindow) else {
             await log(request, .denied, by: .notch)
             throw ChatError.declined("Cancelled by the user before it ran. Nothing was changed. Do not retry it unless the user asks.")
         }
@@ -536,4 +538,9 @@ public final class Approver {
             if let parent = request.parentTaskID, parent != id { _ = try await tasks.update(parent) { _ in [event] } }
         } catch { RickLog.error("Could not publish an approval event for \(request.key): \(error.localizedDescription). The card is still listed by `rick approvals`.") }
     }
+}
+
+extension Surface {
+    /// An answer from outside the Mac screen, so it only ever allows once.
+    var isRemote: Bool { self == .voice || self == .telegram }
 }

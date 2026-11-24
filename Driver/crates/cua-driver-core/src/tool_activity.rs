@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cua AI, Inc.
 
 //! Per-call activity hook: the platform shell learns that an agent is
-//! working each time the registry dispatches a tool.
+//! working each time the registry dispatches a tool that is not read-only.
 //!
 //! macOS uses it to keep the display awake while an agent works, because the
 //! screen saver and display sleep put the session behind the lock screen,

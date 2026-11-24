@@ -213,14 +213,13 @@ private struct WordFadeRenderer: TextRenderer {
 
 /// One frame every 1/`rate` second until `until`, then nothing: the timeline stops with the last fade.
 private struct FadeSchedule: TimelineSchedule {
-    /// A swept line fades in about a tenth of a second, which takes 60 frames a second to draw without steps.
-    static let rate = 60.0
-
+    /// A swept line fades in about a tenth of a second, which takes 60 frames a second to draw without steps; Low Power halves it.
+    let rate: Double
     let until: Date
 
     func entries(from start: Date, mode: Mode) -> some Sequence<Date> {
-        let frames = max(0, Int((until.timeIntervalSince(start) * Self.rate).rounded(.up)))
-        return (0...frames).lazy.map { start.addingTimeInterval(Double($0) / Self.rate) }
+        let frames = max(0, Int((until.timeIntervalSince(start) * rate).rounded(.up)))
+        return (0...frames).lazy.map { start.addingTimeInterval(Double($0) / rate) }
     }
 }
 
@@ -415,6 +414,7 @@ struct FadingMarkdown: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.replyPaceSource) private var paceSource
     @Environment(\.rickContentHidden) private var hidden
+    private let activity = RickActivity.shared
 
     private var live: Bool { message != nil && paceSource?.liveReplyID == message }
     private var shownBefore: String { message.flatMap { paceSource?.shown(part: part, of: $0) } ?? "" }
@@ -427,9 +427,9 @@ struct FadingMarkdown: View {
             ForEach(pieces.indices, id: \.self) { piece in
                 let live = box != nil && piece == pieces.count - 1
                 // Out of sight nothing is drawn, so the frames stop; `measure` below keeps the reveal's bookkeeping going.
-                TimelineView(FadeSchedule(until: live && !hidden ? max(fadeEnd, seenAt) : .distantPast)) { context in
+                TimelineView(FadeSchedule(rate: 1 / activity.frameInterval, until: live && !hidden ? max(fadeEnd, seenAt) : .distantPast)) { context in
                     ReplyMarkdown(text: pieces[piece].text).equatable()
-                        .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate * FadeSchedule.rate) : 0, blur: blur))
+                        .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval) : 0, blur: blur))
                 }
                 .padding(.top, pieces[piece].gap)
             }

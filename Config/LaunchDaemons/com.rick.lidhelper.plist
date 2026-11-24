@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.rick.lidhelper</string>
+    <key>BundleProgram</key>
+    <string>Contents/Helpers/rick-lidhelper</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>rick-lidhelper</string>
+    </array>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.rick.app</string>
+    </array>
+    <key>MachServices</key>
+    <dict>
+        <key>com.rick.lidhelper</key>
+        <true/>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+</dict>
+</plist>

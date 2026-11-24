@@ -65,13 +65,13 @@ enum PromiseSpotter {
     }
 
     /// What survives checking against the words: the quote is really there, the task rests on them, nothing looks like a secret and the time is one `PromiseTime` can read. O(F * length).
-    static func candidates(_ found: [Found], from words: String, chatID: String?, confidence: Double, now: Date, calendar: Calendar) -> [PromiseCandidate] {
+    static func candidates(_ found: [Found], from words: String, chatID: String?, source: PromiseCandidate.Source = .chat, confidence: Double, now: Date, calendar: Calendar) -> [PromiseCandidate] {
         let words = String(words.prefix(maxCharacters))
         return found.compactMap { item in
             let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !task.isEmpty, Promises.contains(item.quote, in: words), MemorySuggestions.isGrounded(task, in: words), !SecretGuard.looksSecret(task + " " + item.quote),
                   let due = PromiseTime.when(in: item.when, now: now, calendar: calendar) ?? PromiseTime.when(in: item.quote, now: now, calendar: calendar) else { return nil }
-            return PromiseCandidate(what: task, quote: item.quote.trimmingCharacters(in: .whitespacesAndNewlines), due: due, source: .chat, confidence: confidence, chatID: chatID)
+            return PromiseCandidate(what: task, quote: item.quote.trimmingCharacters(in: .whitespacesAndNewlines), due: due, source: source, confidence: confidence, chatID: chatID)
         }
     }
 }

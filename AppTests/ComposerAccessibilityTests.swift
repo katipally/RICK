@@ -76,7 +76,7 @@ final class ComposerAccessibilityTests: XCTestCase {
     func testTheEndButtonIsNamedByItsActionAndTheGlyphLeavesTheTree() async throws {
         let voice = VoiceController(makeEngine: { fatalError("not started") }, send: { _ in true })
         let dictate = try await endButtonLabel(voice: voice)
-        XCTAssertEqual(dictate, "Dictate", "the mic glyph's own name must not replace the button's")
+        XCTAssertEqual(dictate, "Talk", "the mic glyph's own name must not replace the button's")
     }
 
     func testTheEndButtonsGlyphAndNameAlwaysComeFromOneAction() {
@@ -85,7 +85,7 @@ final class ComposerAccessibilityTests: XCTestCase {
                 for hasVoice in [false, true] {
                     let action = EndAction(stoppable: stoppable, canSend: canSend, hasVoice: hasVoice)
                     let name = Mirror(reflecting: action.label).children.first { $0.label == "key" }?.value as? String
-                    XCTAssertEqual(["stop.fill": "Stop", "mic.fill": "Dictate", "arrow.up": "Send message"][action.symbol], name)
+                    XCTAssertEqual(["stop.fill": "Stop", "mic.fill": "Talk", "arrow.up": "Send message"][action.symbol], name)
                 }
             }
         }
@@ -109,7 +109,7 @@ final class ComposerAccessibilityTests: XCTestCase {
     func testPressingTheEndButtonWithNothingToStopStillDictates() async throws {
         var stops = 0
         let nodes = try await tree(stoppable: false, voice: VoiceController(makeEngine: { fatalError("not started") }, send: { _ in true }), onStop: { stops += 1 })
-        XCTAssertEqual(buttons(in: nodes).last.map(label(of:)), "Dictate")
+        XCTAssertEqual(buttons(in: nodes).last.map(label(of:)), "Talk")
         XCTAssertEqual(stops, 0)
     }
 
@@ -123,7 +123,7 @@ final class ComposerAccessibilityTests: XCTestCase {
     func testButtonsMergedIntoARunningPillLeaveTheTree() async throws {
         for state in [PillState.thinking, .working, .replying, .speaking] {
             let names = try await buttons(in: tree(state: state, stoppable: true, voice: VoiceController(makeEngine: { fatalError("not started") }, send: { _ in true }))).map(label(of:))
-            XCTAssertFalse(names.contains { ["Attach files", "Dictate", "Send message"].contains($0) }, "\(state): \(names)")
+            XCTAssertFalse(names.contains { ["Attach files", "Talk", "Send message"].contains($0) }, "\(state): \(names)")
             XCTAssertEqual(names.filter { $0 == "Stop" }.count, 0, "\(state): the collapsed end button is not a second Stop on the pill's frame")
         }
     }

@@ -126,7 +126,7 @@ private let routes: [(words: String, tool: String)] = [
     let registry = Set(turnTools(h).map(\.name)).union(TurnIntent.desktopTools).union(TurnSource.hiddenFromExternal).union(["read_skill", "find", "ask_user", "wait_until", "app", "agents"])
     let text = (FeatureSkills.all.map(\.instructions) + [SystemPrompt.stable, SystemPrompt.chatOnly]).joined(separator: "\n")
     let named = text.matches(of: /\b([a-z]+(?:_[a-z]+)*) tool\b/).map { String($0.output.1) }
-    let generic: Set<String> = ["dedicated", "connector", "the", "a", "each", "one", "this", "that", "no", "another", "every", "its", "which", "same", "whole", "real", "right", "my", "own", "rick", "for", "any", "built", "per", "and", "in", "actual", "of", "to", "on", "an", "at", "by", "or", "your", "their", "other", "only", "next", "first", "last", "full", "new", "native", "browse", "from", "lightest", "making"]
+    let generic: Set<String> = ["dedicated", "connector", "the", "a", "each", "one", "this", "that", "no", "another", "every", "its", "which", "same", "whole", "real", "right", "my", "own", "rick", "for", "any", "built", "per", "and", "in", "actual", "of", "to", "on", "an", "at", "by", "or", "your", "their", "other", "only", "next", "first", "last", "full", "new", "native", "browse", "from", "lightest", "making", "between"]
     for name in Set(named).subtracting(generic) { #expect(registry.contains(name), "\(name) is named as a tool but is not registered") }
     for name in ["personal", "meeting_search", "chat_search", "schedule", "memory", "brief", "task"] { #expect(registry.contains(name)) }
 }

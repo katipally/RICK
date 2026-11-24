@@ -2610,7 +2610,10 @@ impl ToolRegistry {
         if has_adapter(crate::security_prompt::ADAPTER_ID) {
             crate::security_prompt::PromptInput::for_mode(context.mode()).stamp(&mut args);
         }
-        crate::tool_activity::note_tool_activity();
+        // Diagnostics and perception reads do not hold the display awake.
+        if !tool.def().read_only && resolved_name != "check_permissions" {
+            crate::tool_activity::note_tool_activity();
+        }
         let invoke = tool.invoke(args.clone());
         let mut result =
             crate::recording::scope_dispatch_click_capture(pending_turn.as_ref(), async {

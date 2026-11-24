@@ -55,6 +55,8 @@ public final class SourcesService: Sendable {
     /// Posted when a source starts or ends a pass, is switched, or is wiped, so Settings shows its status without asking on a timer.
     public static let statusChanged = Notification.Name("RickSourcesStatusChanged")
     private static func announce() { NotificationCenter.default.post(name: statusChanged, object: nil) }
+    /// Posted when a pass stored new Messages or Mail rows, so what watches them wakes for news and not on a timer.
+    public static let indexed = Notification.Name("RickSourcesIndexed")
 
     /// After `start()`, passes wait this long, so reading Messages, Mail and the browser history does not compete with the launch and the first answer. Measured: no.
     static let settle: TimeInterval = 30
@@ -73,6 +75,7 @@ public final class SourcesService: Sendable {
 
     let database: SourceDatabase
     let graph: PersonalGraph
+    public let attention: AttentionStore
     private let environment: SourcesEnvironment
     let settings: @Sendable () -> RickSettings
     private let state = Mutex(State())
@@ -84,6 +87,7 @@ public final class SourcesService: Sendable {
     public init(database: SourceDatabase, environment: SourcesEnvironment, settings: @escaping @Sendable () -> RickSettings) {
         self.database = database
         self.graph = PersonalGraph(database: database)
+        self.attention = AttentionStore(database: database)
         self.environment = environment
         self.settings = settings
         visits = LocationVisits()
@@ -331,11 +335,11 @@ public final class SourcesService: Sendable {
                 await resolveContacts()
             case .messages:
                 guard SQLiteAccess.canRead(MessagesIndexer.url) else { break }
-                try await MessagesIndexer(database: database, graph: feed, redactor: redactor).run(since: cutoff)
+                if try await MessagesIndexer(database: database, graph: feed, redactor: redactor).run(since: cutoff) > 0 { NotificationCenter.default.post(name: Self.indexed, object: nil) }
                 await resolveContacts()
             case .mail:
                 guard let file = MailIndexer.index(), SQLiteAccess.canRead(file) else { break }
-                try await MailIndexer(database: database, graph: feed, redactor: redactor).run(index: file, since: cutoff)
+                if try await MailIndexer(database: database, graph: feed, redactor: redactor).run(index: file, since: cutoff) > 0 { NotificationCenter.default.post(name: Self.indexed, object: nil) }
                 await resolveContacts()
             case .health:
                 guard HealthIndexer.unavailableReason == nil, state.withLock(\.healthAsked) else { break }

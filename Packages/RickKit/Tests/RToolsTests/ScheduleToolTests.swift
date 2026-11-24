@@ -484,4 +484,15 @@ struct ScheduleToolTests {
         _ = try await tool(h, service).call(arguments: args(.add, does: .remind, title: "x", when: "tomorrow 3pm", repeats: .once))
         #expect(service.added.last?.repeats == nil, "once on an add is no repeat")
     }
+
+    @Test func watchAndQueryBecomeACheckOnARoutineRequestAndOnlyOnARoutine() async throws {
+        let h = Harness([.allowOnce], journal: true)
+        defer { h.cleanUp() }
+        let service = FakeScheduling()
+        let call = ScheduleArguments(action: .add, does: .run, title: "Inbox", when: "tomorrow 8am", repeats: .daily, note: "Read mail", watch: .mail, query: "budget")
+        _ = try await tool(h, service).call(arguments: call)
+        #expect(service.added.first?.check == ScheduleCheck(watch: .mail, query: "budget"))
+        let reminder = ScheduleArguments(action: .add, does: .remind, title: "Call", when: "tomorrow 8am", watch: .mail)
+        #expect(try await tool(h, service).call(arguments: reminder).contains("watch only applies to a run") && service.added.count == 1)
+    }
 }

@@ -21,7 +21,7 @@ public struct ChatSearchTool: Tool, ConcurrentRead, ReadOnlyCall {
     let chats: any ChatSearching
     let calendar: Calendar
     let now: @Sendable () -> Date
-    /// The conversation this turn belongs to, which is never searched or opened.
+    /// The conversation this turn belongs to, which is searched only through its fold.
     let current: String?
 
     public func runsUnasked(_ a: ChatSearchArguments) async -> Bool { await gate.runsUnasked(name, a.open.nonEmpty == nil ? "search" : "open", ask: { nil }) }
@@ -34,7 +34,7 @@ public struct ChatSearchTool: Tool, ConcurrentRead, ReadOnlyCall {
             guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query, or open with a result id.") }
             let (from, to) = try range(a, DateParser(calendar: calendar, now: now()))
             let offset = max(a.offset ?? 0, 0)
-            let page = try await chats.search(query, from: from, to: to, excluding: current, limit: Self.limit, offset: offset)
+            let page = try await chats.search(query, from: from, to: to, viewing: current, limit: Self.limit, offset: offset)
             guard !page.hits.isEmpty else { return offset > 0 ? "No more chats match." : "No past chat matches." }
             let rows = page.hits.map { hit in
                 ["chat \(hit.id)", calendar.compact(hit.started), Page.clip(plain(hit.title).nonEmpty ?? "Untitled", 80), "\(hit.messages) messages", Page.clip(plain(hit.snippet), 200)].joined(separator: " | ")
@@ -45,7 +45,7 @@ public struct ChatSearchTool: Tool, ConcurrentRead, ReadOnlyCall {
 
     /// Each message gets an equal share of the page, so a long one never crowds out its neighbours.
     private func open(_ id: String) async throws -> String {
-        guard let found = try await chats.excerpt(of: id, excluding: current, radius: Self.radius) else { return "No past chat \(Page.clip(id, 60)). It may be deleted, or it is this chat." }
+        guard let found = try await chats.excerpt(of: id, radius: Self.radius) else { return "No past chat \(Page.clip(id, 60)). It may be deleted." }
         let share = min(max(gate.window / (2 * Self.radius + 1), 150), 800)
         let lines = found.lines.map { "\($0.isMatch ? "* " : "")\($0.fromUser ? "Me" : "Rick"): " + Page.clip(plain($0.text), share) }
         return ([chatNote, "\(Page.clip(plain(found.title).nonEmpty ?? "Untitled", 80)) | \(calendar.compact(found.started)) | * marks the match"] + lines).joined(separator: "\n")

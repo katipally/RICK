@@ -24,7 +24,7 @@ final class FileControl: SelfControlling, @unchecked Sendable {
             if let failure { throw failure }
         }
     }
-    let links = OSAllocatedUnfairLock(initialState: [Connection]())
+    let links = OSAllocatedUnfairLock(initialState: [RTools.Connection]())
     func providers() async -> [ModelProviderInfo] { [ModelProviderInfo(name: "anthropic", configured: true, consented: true)] }
     func canonical(_ field: ModelField, _ text: String) -> String? {
         let provider = String(text.prefix { $0 != ":" })
@@ -34,8 +34,8 @@ final class FileControl: SelfControlling, @unchecked Sendable {
         case .provider: provider == "anthropic" ? text : nil
         }
     }
-    func connections() async -> [Connection] { links.withLock { $0 } }
-    func setConnection(_ kind: Connection.Kind, _ name: String, enabled: Bool) async throws {
+    func connections() async -> [RTools.Connection] { links.withLock { $0 } }
+    func setConnection(_ kind: RTools.Connection.Kind, _ name: String, enabled: Bool) async throws {
         try links.withLock { links in
             guard let index = links.firstIndex(where: { $0.kind == kind && $0.name == name }) else { throw ChatError.invalidRequest("No such connection.") }
             links[index].enabled = enabled
@@ -81,7 +81,7 @@ final class FileControl: SelfControlling, @unchecked Sendable {
     }
 }
 
-private let intKeys = ["session_gap_minutes", "day_start_hour", "fan_out_limit", "long_job_minutes"]
+private let intKeys = ["fan_out_limit", "long_job_minutes"]
 
 private func undoID(in text: String) -> String? {
     text.split(separator: "\n").first { $0.hasPrefix("[Undo with id ") }.map { String($0.dropFirst("[Undo with id ".count).dropLast()) }
@@ -97,8 +97,8 @@ struct ConcurrencyTests {
         let actions = CardActions { trace in [SettingsTool(gate: ToolGate(approver: approver, trace: trace, results: ResultBudget(contextTokens: 16_384)), control: control, log: log)] }
         func set(_ key: String, _ value: Int) -> WidgetAction { WidgetAction(tool: "settings", args: ["action": "set", "key": .text(key), "value": .text(String(value))]) }
 
-        var built: [WidgetAction] = (0..<100).map { set(intKeys[$0 % 4], $0 % 12 + 1) }
-        built += (0..<40).flatMap { index in [set(intKeys[index % 4], 20 + index % 10), set(intKeys[index % 4], 20 + index % 10)] }
+        var built: [WidgetAction] = (0..<100).map { set(intKeys[$0 % intKeys.count], $0 % 12 + 1) }
+        built += (0..<40).flatMap { index in [set(intKeys[index % intKeys.count], 20 + index % 10), set(intKeys[index % intKeys.count], 20 + index % 10)] }
         built += (0..<20).map { WidgetAction(tool: "settings", args: ["action": "undo", "id": .text("s\($0 + 1)")]) }
         let taps = built
         let results = OSAllocatedUnfairLock(initialState: [CardActions.Result]())
@@ -140,7 +140,7 @@ struct ConcurrencyTests {
         let bench = try ToolBench("storm-settings")
         defer { bench.cleanUp() }
         let tool = bench.settingsTool()
-        let hammerKeys = ["fan_out_limit", "long_job_minutes", "session_gap_minutes"]
+        let hammerKeys = ["fan_out_limit", "long_job_minutes"]
         async let others: [(status: Int32, out: String, err: String)] = withThrowingTaskGroup(of: (Int32, String, String).self) { group in
             for key in hammerKeys { group.addTask { try await Stress.soak(["config-hammer", key, "400"], home: bench.home) } }
             return try await group.reduce(into: []) { $0.append($1) }
@@ -153,7 +153,7 @@ struct ConcurrencyTests {
                         do {
                             let text = index % 4 == 3
                                 ? try await tool.call(arguments: .init(action: .undo))
-                                : try await tool.call(arguments: .init(action: .set, key: "day_start_hour", value: String(index % 13)))
+                                : try await tool.call(arguments: .init(action: .set, key: "audit_retention_days", value: String(index % 13 + 1)))
                             outcomes.withLock { $0.append(text) }
                         } catch { outcomes.withLock { $0.append("error: \(error.localizedDescription)") } }
                     }
@@ -162,13 +162,13 @@ struct ConcurrencyTests {
         }
         let finished = try await others
         #expect(finished.allSatisfy { $0.status == 0 }, "hammer processes: \(finished.map(\.err))")
-        #expect(finished.count == 3 && finished.allSatisfy { $0.out.contains("failures 0") })
-        Stress.report("100 settings set/undo + 3 processes x 400 edits", "\(outcomes.withLock(\.count)) calls answered, errors \(outcomes.withLock { $0.filter { $0.hasPrefix("error") }.count })")
+        #expect(finished.count == hammerKeys.count && finished.allSatisfy { $0.out.contains("failures 0") })
+        Stress.report("100 settings set/undo + 2 processes x 400 edits", "\(outcomes.withLock(\.count)) calls answered, errors \(outcomes.withLock { $0.filter { $0.hasPrefix("error") }.count })")
         bench.file.reload()
         let data = try Data(contentsOf: bench.home.settings)
         _ = try JSONSerialization.jsonObject(with: data)
         let onDisk = try RickSettings.decode(data)
-        let final = try #require(SettingsSchema.byKey["fan_out_limit"]?.read(from: onDisk))
+        let final = try #require(SettingsSchema.byKey["audit_retention_days"]?.read(from: onDisk))
         #expect(bench.file.error == nil)
         // The other processes each wrote their key 400 times, the last being 399 mod range, and no write of ours may have undone one.
         for key in hammerKeys {

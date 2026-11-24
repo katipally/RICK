@@ -176,6 +176,43 @@ enum Wire {
         catch { throw ChatError.invalidRequest("The schema of the \(definition.name) tool could not be encoded, so the request was not sent: \(error.localizedDescription)") }
     }
 
+    /// The schema a reply must fit, for a provider that enforces one. An object closes to the listed fields, which strict structured output requires.
+    /// `limited` drops what Anthropic's structured output rejects: numeric, string and array-size bounds, patterns, and the framework's `x-order`. Source: platform.claude.com structured-outputs, 2026-11-22.
+    static func replySchema(_ schema: GenerationSchema, limited: Bool = false) throws -> Any {
+        do {
+            let encoded = closing(sortingRequired(try JSONSerialization.jsonObject(with: JSONEncoder().encode(schema))))
+            return limited ? droppingBounds(encoded) : encoded
+        }
+        catch { throw ChatError.invalidRequest("The shape asked of the reply could not be encoded, so the request was not sent: \(error.localizedDescription)") }
+    }
+
+    private static let unsupportedKeywords: Set<String> = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "pattern", "maxItems", "uniqueItems", "x-order"]
+
+    /// `properties` and `$defs` map names to schemas, so their keys are names and stay even when one reads `pattern`.
+    private static func droppingBounds(_ node: Any, namesKeys: Bool = false) -> Any {
+        switch node {
+        case var object as [String: Any]:
+            if !namesKeys {
+                unsupportedKeywords.forEach { object[$0] = nil }
+                if let least = object["minItems"] as? Int, least > 1 { object["minItems"] = nil }
+            }
+            return object.reduce(into: [String: Any]()) { $0[$1.key] = droppingBounds($1.value, namesKeys: !namesKeys && ["properties", "$defs"].contains($1.key)) }
+        case let list as [Any]: return list.map { droppingBounds($0) }
+        default: return node
+        }
+    }
+
+    private static func closing(_ node: Any) -> Any {
+        switch node {
+        case var object as [String: Any]:
+            object = object.mapValues(closing)
+            if object["properties"] != nil, object["additionalProperties"] == nil { object["additionalProperties"] = false }
+            return object
+        case let list as [Any]: return list.map(closing)
+        default: return node
+        }
+    }
+
     private static func sortingRequired(_ node: Any) -> Any {
         switch node {
         case let object as [String: Any]:

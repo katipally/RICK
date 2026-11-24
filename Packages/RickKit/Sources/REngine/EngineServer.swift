@@ -35,6 +35,16 @@ extension EngineBackend {
     public func abandon(_ tasks: [TaskID]) async {}
 }
 
+/// What the server needs from the app for the keeper's calls. The keeper's pushes go the other way, through `EngineServer.pushToKeeper`.
+public protocol KeeperEndpoint: Sendable {
+    /// Calls arrive one at a time, in the order the keeper made them.
+    func keeperCall(_ call: KeeperCall) async throws -> KeeperReply
+    /// The reply to `call` is on the wire. Whatever must not overtake that reply, such as the pushes an attach resends, goes here.
+    func keeperAnswered(_ call: KeeperCall) async
+    /// The connection the last `keeperCall` came over has gone, and no newer keeper connection replaced it.
+    func keeperDropped() async
+}
+
 /// Where the socket is. `~/.rick/run/rick.sock` unless that path cannot fit in `sun_path`, then `rick-<uid>.sock` in a per-user temp folder.
 /// Either way the chosen path is written to `~/.rick/run/endpoint`, which is where clients look first.
 public struct SocketLocation: Sendable, Equatable {
@@ -56,19 +66,29 @@ public struct SocketLocation: Sendable, Equatable {
     }
 }
 
-/// Accepts clients on a Unix socket. Every peer passes `policy` before any byte is read.
+/// Accepts clients on a Unix socket. Every peer passes `policy`, or `keeperPolicy` for the keeper, before any byte is read.
 public final class EngineServer: @unchecked Sendable {
     public static let alreadyRunning = "Another Rick engine is already running."
     /// Each client costs two threads, so a runaway script that keeps connecting is refused instead of exhausting them.
     static let maxClients = 64
-    private struct State { var listener: Int32 = -1, running = false, connections: [ObjectIdentifier: Connection] = [:] }
+    private struct State { var listener: Int32 = -1, wake: Int32 = -1, running = false, connections: [ObjectIdentifier: Connection] = [:], keeper: Connection? }
     private let location: SocketLocation
     private let policy: PeerPolicy
+    private let keeperPolicy: PeerPolicy?
+    private let keeper: (any KeeperEndpoint)?
     private let backend: any EngineBackend
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    public init(location: SocketLocation, policy: PeerPolicy, backend: any EngineBackend) {
-        self.location = location; self.policy = policy; self.backend = backend
+    /// Without `keeper` and `keeperPolicy` no keeper is admitted.
+    public init(location: SocketLocation, policy: PeerPolicy, keeperPolicy: PeerPolicy? = nil, keeper: (any KeeperEndpoint)? = nil, backend: any EngineBackend) {
+        self.location = location; self.policy = policy; self.keeperPolicy = keeperPolicy; self.keeper = keeper; self.backend = backend
+    }
+
+    /// Sends one push to the newest keeper connection. False when none is linked or the write failed, so the caller keeps it for the next attach.
+    @discardableResult
+    public func pushToKeeper(seq: UInt64, _ push: KeeperPush) -> Bool {
+        guard let connection = state.withLock({ $0.keeper }), let line = try? KeeperFrame.kPush(seq: seq, push: push).line() else { return false }
+        return connection.send(line)
     }
 
     /// Throws `.unavailable` when another engine already answers on the path. A socket file nobody answers on is stale and replaced.
@@ -79,18 +99,24 @@ public final class EngineServer: @unchecked Sendable {
         try clearStaleNode()
         var addr = try Posix.address(location.path)
         let fd = try Posix.socket()
+        var pipeEnds: [Int32] = [0, 0]
+        guard pipe(&pipeEnds) == 0 else { Darwin.close(fd); throw SocketError.errno("pipe") }
+        for end in pipeEnds { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
         let previous = umask(0o177)
         let bound = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
         let bindError = errno
         umask(previous)
         guard bound == 0, listen(fd, 16) == 0 else {
             let problem = bound == 0 ? SocketError.errno("listen") : SocketError(message: "bind: \(String(cString: strerror(bindError)))")
-            Darwin.close(fd); throw problem
+            Darwin.close(fd); pipeEnds.forEach { Darwin.close($0) }; throw problem
         }
-        try Data(location.path.utf8).write(to: location.endpointFile, options: .atomic)
+        do { try Data(location.path.utf8).write(to: location.endpointFile, options: .atomic) } catch {
+            Darwin.close(fd); pipeEnds.forEach { Darwin.close($0) }; throw error
+        }
         chmod(location.endpointFile.path, 0o600)
-        state.withLock { $0.listener = fd; $0.running = true }
-        Thread.detachNewThread { [self] in acceptLoop(fd) }
+        let (readEnd, writeEnd) = (pipeEnds[0], pipeEnds[1])
+        state.withLock { $0.listener = fd; $0.wake = writeEnd; $0.running = true }
+        Thread.detachNewThread { [self] in acceptLoop(fd, wake: readEnd, wakeWriter: writeEnd) }
     }
 
     /// Disconnects every client and removes the socket, but only when it is still this server's node.
@@ -98,6 +124,7 @@ public final class EngineServer: @unchecked Sendable {
         let connections = state.withLock { s -> [Connection] in
             guard s.running else { return [] }
             s.running = false
+            _ = write(s.wake, "x", 1)
             return Array(s.connections.values)
         }
         connections.forEach { $0.close() }
@@ -115,28 +142,46 @@ public final class EngineServer: @unchecked Sendable {
         unlink(location.path)
     }
 
-    private func acceptLoop(_ listener: Int32) {
-        defer { Darwin.close(listener) }
+    /// Blocks in `poll` until a client arrives or `stop` writes to the wake pipe.
+    private func acceptLoop(_ listener: Int32, wake: Int32, wakeWriter: Int32) {
+        defer {
+            state.withLock { if $0.wake == wakeWriter { $0.wake = -1 } }
+            Darwin.close(wakeWriter); Darwin.close(wake); Darwin.close(listener)
+        }
         while state.withLock({ $0.running }) {
-            var ready = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-            guard poll(&ready, 1, 200) > 0 else { continue }
+            var ready = [pollfd(fd: listener, events: Int16(POLLIN), revents: 0), pollfd(fd: wake, events: Int16(POLLIN), revents: 0)]
+            guard poll(&ready, 2, -1) > 0 else { continue }
+            if ready[1].revents != 0 { return }
+            guard ready[0].revents & Int16(POLLIN) != 0 else { continue }
             let fd = accept(listener, nil, nil)
-            guard fd >= 0 else { continue }
+            guard fd >= 0 else {
+                // The backlog stays readable while descriptors are exhausted, so without a pause this loop would spin.
+                if errno == EMFILE || errno == ENFILE { usleep(100_000) }
+                continue
+            }
             var on: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             let connection = Connection(fd: fd)
-            guard policy.allows(fd) else { connection.discard(); continue }
-            serve(connection)
+            if policy.allows(fd) { serve(connection, asKeeper: false) }
+            else if keeper != nil, keeperPolicy?.allows(fd) == true { serve(connection, asKeeper: true) }
+            else { connection.discard() }
         }
     }
 
-    private func serve(_ connection: Connection) {
+    private func serve(_ connection: Connection, asKeeper: Bool) {
         let key = ObjectIdentifier(connection)
-        let session = Session(connection: connection, backend: backend, channel: .socket(pid: connection.peerPID))
+        let session = Session(connection: connection, backend: backend, channel: .socket(pid: connection.peerPID), keeper: asKeeper ? keeper : nil,
+                              adopt: { [state] in state.withLock { s in let old = s.keeper; s.keeper = connection; return old } })
         guard state.withLock({ s in s.running && s.connections.count < Self.maxClients ? { s.connections[key] = connection; return true }() : false }) else { connection.discard(); return }
-        connection.start(onLine: { session.receive($0) }, onClose: { [state] in
+        connection.start(onLine: { session.receive($0) }, onClose: { [state, keeper] in
             session.closed()
-            state.withLock { _ = $0.connections.removeValue(forKey: key) }
+            let wasKeeper = state.withLock { s in
+                s.connections.removeValue(forKey: key)
+                guard s.keeper === connection else { return false }
+                s.keeper = nil
+                return true
+            }
+            if wasKeeper, let keeper { Task { await keeper.keeperDropped() } }
         })
     }
 }
@@ -146,12 +191,45 @@ private final class Session: @unchecked Sendable {
     private let connection: Connection
     private let backend: any EngineBackend
     private let channel: Channel
-    private let work = OSAllocatedUnfairLock(initialState: (greeted: false, over: false, tasks: [UUID: Task<Void, Never>](), abandonable: [TaskID]()))
+    /// Set for a keeper peer, which speaks only `KeeperFrame`. `adopt` makes this connection the keeper's and returns the one it replaced.
+    private let keeper: (any KeeperEndpoint)?
+    private let adopt: @Sendable () -> Connection?
+    private let work = OSAllocatedUnfairLock(initialState: (greeted: false, over: false, tasks: [UUID: Task<Void, Never>](), abandonable: [TaskID](), tail: nil as Task<Void, Never>?))
 
-    init(connection: Connection, backend: any EngineBackend, channel: Channel) { self.connection = connection; self.backend = backend; self.channel = channel }
+    init(connection: Connection, backend: any EngineBackend, channel: Channel, keeper: (any KeeperEndpoint)? = nil, adopt: @escaping @Sendable () -> Connection? = { nil }) {
+        self.connection = connection; self.backend = backend; self.channel = channel; self.keeper = keeper; self.adopt = adopt
+    }
 
     func receive(_ line: Data) {
-        guard let frame = try? Frame.decode(line) else { return reject(id: 0, "That line is not a frame.") }
+        if let frame = try? Frame.decode(line) {
+            guard keeper == nil else { return reject(id: 0, "A keeper speaks only keeper frames.") }
+            return receive(frame)
+        }
+        guard let frame = try? KeeperFrame.decode(line) else { return reject(id: 0, "That line is not a frame.") }
+        guard let keeper else { return reject(id: 0, "Keeper frames are for the keeper.") }
+        receive(frame, from: keeper)
+    }
+
+    private func receive(_ frame: KeeperFrame, from keeper: any KeeperEndpoint) {
+        let greeted = work.withLock { $0.greeted }
+        switch frame {
+        case .kHello where !greeted:
+            work.withLock { $0.greeted = true }
+            adopt()?.close()
+            send(.kAck)
+        case .kCall(let id, let call) where greeted:
+            serially { [self] in
+                do {
+                    send(.kReply(id: id, reply: try await keeper.keeperCall(call)))
+                    await keeper.keeperAnswered(call)
+                } catch { send(.kFail(id: id, message: error.localizedDescription)) }
+            }
+        default:
+            reject(id: 0, "Expected hello first, then calls.")
+        }
+    }
+
+    private func receive(_ frame: Frame) {
         let greeted = work.withLock { $0.greeted }
         switch frame {
         case .hello(let proto, _) where !greeted:
@@ -181,6 +259,18 @@ private final class Session: @unchecked Sendable {
         }
     }
 
+    /// The keeper's calls run one after another: an update must be taken before the next, and `done` after the send it finishes.
+    private func serially(_ body: @escaping @Sendable () async -> Void) {
+        let key = UUID()
+        work.withLock { state in
+            guard !state.over else { return }
+            let previous = state.tail
+            let next = Task { await previous?.value; await body(); work.withLock { _ = $0.tasks.removeValue(forKey: key) } }
+            state.tail = next
+            state.tasks[key] = next
+        }
+    }
+
     private func reject(id: Int, _ message: String) {
         send(.failure(id: id, code: .usage, message: message))
         connection.close()
@@ -188,6 +278,9 @@ private final class Session: @unchecked Sendable {
 
     @discardableResult
     private func send(_ frame: Frame) -> Bool { (try? frame.line()).map(connection.send) ?? false }
+
+    @discardableResult
+    private func send(_ frame: KeeperFrame) -> Bool { (try? frame.line()).map(connection.send) ?? false }
 
     private func handle(_ id: Int, _ op: Op) async {
         do {

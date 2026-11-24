@@ -54,3 +54,14 @@ public enum TurnSource: String, Sendable, CaseIterable {
         "card", "board", "walkthrough", "chat_search", "personal", "find"
     ]).union(TurnIntent.selfControlTools)
 }
+
+/// Which medium a person's message arrived on. A phone message runs as a `.notch` turn, so tools, prompts and allowances stay the same; only how Rick talks back and the few things below differ.
+public enum TurnChannel: String, Sendable, CaseIterable {
+    case notch, telegram
+
+    /// The channel of the turn running this code. Approvals and the cancel window read it.
+    @TaskLocal public static var current = TurnChannel.notch
+
+    /// A phone has no countdown to glance at, so the cancel window is a little longer there. Nil keeps the window's own length.
+    public var cancelWindow: Duration? { self == .telegram ? .seconds(12) : nil }
+}

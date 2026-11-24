@@ -39,7 +39,7 @@ struct ChatEntityQuery: EntityStringQuery, IndexedEntityQuery {
     func entities(matching string: String) async throws -> [ChatEntity] { try await Self.find(string, in: RickRuntime.shared.sessions()) }
 
     static func recent(in sessions: SessionManager) async throws -> [ChatEntity] {
-        try await sessions.segments(limit: listed).items.map(ChatEntity.init)
+        try await sessions.segments(limit: listed, switcherOnly: true).items.map(ChatEntity.init)
     }
 
     /// Chats whose messages hold every word, then the newest ones whose name has the text, without repeats.
@@ -47,7 +47,7 @@ struct ChatEntityQuery: EntityStringQuery, IndexedEntityQuery {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return try await recent(in: sessions) }
         let said = try await sessions.search(text, limit: found).hits.map(\.summary)
-        let named = try await sessions.segments(limit: titleScan).items.filter { $0.displayTitle.localizedStandardContains(text) }
+        let named = try await sessions.segments(limit: titleScan, switcherOnly: true).items.filter { $0.displayTitle.localizedStandardContains(text) }
         var seen: Set<String> = []
         return (said + named).filter { seen.insert($0.id).inserted }.prefix(found).map(ChatEntity.init)
     }

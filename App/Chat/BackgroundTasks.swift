@@ -74,7 +74,6 @@ final class BackgroundTasks {
     @ObservationIgnored private var options: [TaskID: [String]] = [:]
     /// The last status a notice went out for, so the several events of one ending say it once.
     @ObservationIgnored private var told: [TaskID: TaskStatus] = [:]
-    @ObservationIgnored private var unreported: [TaskID] = []
     @ObservationIgnored private let questionLifetime: Duration
     @ObservationIgnored private var expiries: [TaskID: Task<Void, Never>] = [:]
     /// Tasks stopped because nobody answered, so their ending is told as that.
@@ -152,7 +151,7 @@ final class BackgroundTasks {
         seen[id] = envelope.seq
         switch envelope.event {
         case .checkpoint(let progress):
-            if let item = items.first(where: { $0.id == id }) { upsert(BackgroundSummary(id: id, title: item.title, status: item.status, outcome: item.outcome, progress: progress, report: item.report, updatedAt: envelope.at, conversation: item.conversation)) }
+            if let item = items.first(where: { $0.id == id }) { upsert(BackgroundSummary(id: id, title: item.title, status: item.status, outcome: item.outcome, progress: progress, report: item.report, updatedAt: envelope.at, conversation: item.conversation, waitingOn: item.waitingOn, doneWhen: item.doneWhen)) }
         case .question(_, let text, let choices):
             options[id] = choices
             dismissed.remove(id)
@@ -185,7 +184,6 @@ final class BackgroundTasks {
             guard status != .cancelled, status != .needsInput else { return }
             unseenFinished += 1
             lastFinishedTitle = item.title
-            unreported.append(id)
         default: break
         }
     }
@@ -219,15 +217,6 @@ final class BackgroundTasks {
     }
 
     func markSeen() { unseenFinished = 0 }
-
-    /// One line for the next message to the model about tasks that ended since it last heard, or "" when there are none. Asking clears them.
-    func takeReportLine() -> String {
-        let done = unreported.compactMap { id in items.first { $0.id == id } }
-        unreported = []
-        guard !done.isEmpty else { return "" }
-        let listed = done.prefix(5).map { "\($0.id) \"\($0.title)\" \($0.status == .completed ? "done" : "failed")" }.joined(separator: "; ")
-        return "Background tasks that ended since your last reply: \(listed). The user may already have seen them. Use tasks with op result to read one."
-    }
 
     func answer(_ id: TaskID, text: String) {
         let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)

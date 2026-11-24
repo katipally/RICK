@@ -10,7 +10,8 @@
 //! an idle Mac (no one touching the keyboard or mouse) hits this as soon as
 //! the idle timer fires.
 //!
-//! Each tool call holds an IOKit `PreventUserIdleDisplaySleep` assertion (the
+//! Each tool call that is not read-only (diagnostics and perception reads
+//! skip it) holds an IOKit `PreventUserIdleDisplaySleep` assertion (the
 //! one `caffeinate -d` and video players take) until no tool has run for the
 //! idle window. It only stops the *idle* timer: it never wakes a sleeping
 //! display, dismisses the screen saver, or gets past a lock or password, and

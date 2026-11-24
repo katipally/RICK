@@ -131,7 +131,6 @@ final class PromptCacheTests: XCTestCase {
             var job = TurnJob(taskID: nil, source: source, prompt: words, userWords: words)
             job.front = "Front app now: Mail."
             if spoken { job.glance = ImageSource(mediaType: "image/png", base64Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==") }
-            if odd { job.report = "  Task done:\n\n\ttabs and trailing   \r\nCRLF caf\u{E9} e\u{301} \u{1F600} \u{201C}quotes\u{201D} \u{200B}end\n  " }
             let result = await core.runner.run(job, in: opened.segmentID, recorder: nil) { _ in }
             XCTAssertNil(result.failure)
         }

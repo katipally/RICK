@@ -212,7 +212,7 @@ struct TurnLoop: Sendable {
     static let handedBackNote = "Not run: the user took control and has handed it back, so the screen may have changed. Observe the current state first, then continue the task from there."
     /// Every message the app writes into the conversation opens the same way, so the model can trust it.
     static func note(_ words: String) -> String { SystemPrompt.notePrefix + " " + words }
-    static let finalAnswerNudge = note("Give your final answer to the user now.")
+    static let finalAnswerNudge = note("Give your final answer to the user now. Lead with the result and say only what is new.")
     static let statusNudge = note("Your last reply made no tool call and had no STATUS line. If the task is not finished, make the tool calls it needs now. Otherwise end your reply with one final line: STATUS: DONE, STATUS: COULD_NOT <reason>, or STATUS: NEEDS_USER <question>.")
     static let degenerateFinalNudge = note("Your previous message ended the turn with a fragment that is not a usable answer. If the task is unfinished, continue it and then give the complete answer. If that fragment WAS your complete answer, send it again exactly as before.")
     static let calledAsTextNudge = note("That was written as text. Call the tool instead.")

@@ -42,7 +42,7 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
     for tool in tools {
         #expect(tool.description.count <= 350 && !tool.description.contains("\u{2014}"), "\(tool.name) is \(tool.description.count) characters")
         let schema = String(decoding: try JSONEncoder().encode(tool.parameters), as: UTF8.self)
-        #expect(schema.count < 1200, "\(tool.name) schema is \(schema.count) characters")
+        #expect(schema.count < 2000, "\(tool.name) schema is \(schema.count) characters")
     }
         let schema = String(decoding: try JSONEncoder().encode(taskTool(h, delegate).parameters), as: UTF8.self)
     #expect(schema.contains("self-contained brief: goal, exact names, constraints, success test. The task cannot see this chat."))

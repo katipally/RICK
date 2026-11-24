@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum ConnectionsSection: String, CaseIterable, Identifiable {
-    case apps, mcp, skills
+    case apps, mcp, skills, telegram
     var id: String { rawValue }
 
     var label: String {
@@ -9,11 +9,12 @@ enum ConnectionsSection: String, CaseIterable, Identifiable {
         case .apps: String(localized: "Apps")
         case .mcp: String(localized: "MCP")
         case .skills: String(localized: "Skills")
+        case .telegram: String(localized: "Telegram")
         }
     }
 }
 
-/// The Connections tab: the apps Rick may control, the MCP servers it can call, and the skills it can use.
+/// The Connections tab: the apps Rick may control, the MCP servers it can call, the skills it can use, and the Telegram bot it answers on.
 struct ConnectionsTabView: View {
     @Bindable var core: RickCore
     @Bindable var draft: SettingsDraft
@@ -28,6 +29,7 @@ struct ConnectionsTabView: View {
             case .apps: AppsPane(core: core)
             case .mcp: SettingsPage { MCPPane(core: core, draft: draft) }
             case .skills: SettingsPage { SkillsPane(core: core) }
+            case .telegram: TelegramPane(core: core)
             }
         }
         .toggleStyle(RickToggleStyle())

@@ -488,7 +488,7 @@ private let claude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
     let offline = ErrorClassifier.failure(for: URLError(.notConnectedToInternet), model: name)
     #expect(offline.message.contains(name) && offline.message.contains("won’t switch models") && offline.actions == [.retry])
     #expect(ErrorClassifier.failure(for: HTTPFailure(status: 401), model: name).actions == [.openSettings])
-    #expect(ErrorClassifier.failure(for: HTTPFailure(status: 413), model: name).actions == [.newChat])
+    #expect(ErrorClassifier.failure(for: HTTPFailure(status: 413), model: name).actions == [.retry])
     #expect(ModelFailure.noModelSelected.actions == [.openSettings] && ModelFailure.emptyReply(model: name).actions == [.retry])
 }
 
@@ -727,10 +727,89 @@ private func cutOffOutcome<M: LanguageModel>(_ model: (URLSession, String) -> M,
         #expect(try lines([Array("12345678\n".utf8)], limit: 8) == ["12345678"])
     }
 
-    @Test func asyncAdapterYieldsLines() async throws {
-        let stream = AsyncStream<UInt8> { c in for b in "a\r\nb\n".utf8 { c.yield(b) }; c.finish() }
-        var out: [String] = []
-        for try await line in SSELines(stream) { out.append(line) }
-        #expect(out == ["a", "b"])
+    @Test func dataChunksYieldLinesInOrder() throws {
+        var splitter = LineSplitter()
+        var out = try splitter.push(Data("a\r\nb".utf8))
+        out += try splitter.push(Data("\nc".utf8))
+        if let rest = splitter.finish() { out.append(rest) }
+        #expect(out == ["a", "b", "c"])
     }
+}
+
+@Generable struct CloudReplyShape {
+    @Guide(description: "A name", .minimumCount(2)) var tags: [String]
+    @Guide(.range(1...5)) var rating: Int
+    var note: String?
+}
+
+@Test func aStructuredReplyAsksForAJSONSchemaWithoutUnsupportedBounds() async throws {
+    func sentBody(structured: Bool) async throws -> [String: Any] {
+        let key = freshKey(), seen = Seen()
+        let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("{}")) }
+        let chat = LanguageModelSession(model: claudeModel(session, key: key))
+        if structured { _ = try? await chat.respond(to: "x", generating: CloudReplyShape.self) } else { _ = try await chat.respond(to: "x") }
+        return try #require(seen.requests.first).body
+    }
+    let format = try #require(((try await sentBody(structured: true))["output_config"] as? [String: Any])?["format"] as? [String: Any])
+    #expect(format["type"] as? String == "json_schema")
+    let schema = try #require(format["schema"] as? [String: Any])
+    #expect(schema["additionalProperties"] as? Bool == false)
+    let text = String(decoding: try JSONSerialization.data(withJSONObject: schema), as: UTF8.self)
+    for keyword in ["minimum", "maximum", "minItems", "x-order"] { #expect(!text.contains("\"\(keyword)\""), "\(keyword) must not reach the API") }
+    let plain = try await sentBody(structured: false)
+    #expect((plain["output_config"] as? [String: Any])?["format"] == nil)
+}
+
+private func structuredBody<M: LanguageModel>(_ reply: [String], structured: Bool, _ make: (URLSession, String) -> M) async throws -> [String: Any] {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: reply) }
+    let chat = LanguageModelSession(model: make(session, key))
+    if structured { _ = try? await chat.respond(to: "x", generating: CloudReplyShape.self) } else { _ = try await chat.respond(to: "x") }
+    return try #require(seen.requests.first).body
+}
+
+private func expectStrictClosed(_ schema: [String: Any]) {
+    #expect(schema["additionalProperties"] as? Bool == false && schema["required"] as? [String] == ["note", "rating", "tags"])
+    let text = String(decoding: (try? JSONSerialization.data(withJSONObject: schema)) ?? Data(), as: UTF8.self)
+    for keyword in ["minimum", "maximum", "minItems", "x-order"] { #expect(!text.contains("\"\(keyword)\"")) }
+    let note = (schema["properties"] as? [String: Any])?["note"] as? [String: Any]
+    #expect((note?["anyOf"] as? [[String: Any]])?.last?["type"] as? String == "null")
+}
+
+@Test func aNullOptionalDecodesToNil() throws {
+    let reply = try CloudReplyShape(GeneratedContent(json: #"{"tags":["a","b"],"rating":3,"note":null}"#))
+    #expect(reply.note == nil && reply.rating == 3)
+}
+
+@Test func openAIChatAsksForAStrictJSONSchemaOnlyWhenOneIsGiven() async throws {
+    let openAI: (URLSession, String) -> OpenAIChatModel = { openAIModel($0, key: $1, quirks: .openAI) }
+    let body = try await structuredBody(openAIText("{}"), structured: true, openAI)
+    let format = try #require(body["response_format"] as? [String: Any]), json = try #require(format["json_schema"] as? [String: Any])
+    #expect(format["type"] as? String == "json_schema" && json["strict"] as? Bool == true && json["name"] as? String == "reply")
+    expectStrictClosed(try #require(json["schema"] as? [String: Any]))
+    #expect(try await structuredBody(openAIText("hi"), structured: false, openAI)["response_format"] == nil)
+}
+
+@Test func anOpenAICompatibleServerIsNotToldItEnforcesSchemas() {
+    let session = URLSession(configuration: .ephemeral)
+    #expect(!openAIModel(session, key: "k").capabilities.contains(.guidedGeneration))
+    #expect(openAIModel(session, key: "k", quirks: .openAI).capabilities.contains(.guidedGeneration))
+}
+
+@Test func theResponsesAPIAsksForAStrictJSONSchemaOnlyWhenOneIsGiven() async throws {
+    let body = try await structuredBody(responsesText("{}"), structured: true) { responsesModel($0, key: $1) }
+    let format = try #require((body["text"] as? [String: Any])?["format"] as? [String: Any])
+    #expect(format["type"] as? String == "json_schema" && format["strict"] as? Bool == true && format["name"] as? String == "reply")
+    expectStrictClosed(try #require(format["schema"] as? [String: Any]))
+    #expect(try await structuredBody(responsesText("hi"), structured: false) { responsesModel($0, key: $1) }["text"] == nil)
+}
+
+@Test func geminiAsksForAJSONSchemaOnlyWhenOneIsGiven() async throws {
+    let body = try await structuredBody(geminiText("{}"), structured: true) { geminiModel($0, key: $1) }
+    let config = try #require(body["generationConfig"] as? [String: Any])
+    #expect(config["responseMimeType"] as? String == "application/json")
+    let schema = try #require(config["responseJsonSchema"] as? [String: Any])
+    #expect(schema["additionalProperties"] as? Bool == false && schema["required"] as? [String] == ["rating", "tags"])
+    let plain = try #require(try await structuredBody(geminiText("hi"), structured: false) { geminiModel($0, key: $1) }["generationConfig"] as? [String: Any])
+    #expect(plain["responseMimeType"] == nil && plain["responseJsonSchema"] == nil)
 }

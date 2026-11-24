@@ -5,6 +5,7 @@ struct NotchView: View {
     var core: RickCore?
     var chat: ChatStore?
     var voice: VoiceController?
+    var pushToTalk: PushToTalkMonitor?
     @State private var historyUI = HistoryUIState()
     @State private var settingsDraft = SettingsDraft()
     @State private var latestTick = 0
@@ -85,7 +86,7 @@ struct NotchView: View {
         PillState.resolve(.init(voice: voicePhase, clickDictation: voice?.source == .click,
                                 approval: awaitingApproval, countdown: core?.cancelWindow.current != nil, question: awaitingAnswer, paused: chat?.handHeld ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .chats, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
-                                failed: !isOpen && chat?.showsFailure == true, viewingPastChat: isOpen && historyUI.viewingPastChat, speaking: vm.isSpeaking, open: isOpen, glance: glanceReply,
+                                failed: !isOpen && chat?.showsFailure == true, speaking: vm.isSpeaking, open: isOpen, glance: glanceReply,
                                 meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer))
     }
     /// Dictation that starts while a pill is out takes that pill over at once, so it never goes home and comes back when audio arrives.
@@ -124,14 +125,13 @@ struct NotchView: View {
                         .onTapGesture { vm.attachCard.close() }
                 }
                 if let chat, now.composerShown {
-                    NotchComposer(chat: chat, voice: voice, speechLevel: vm.speechLevel, state: isOpen ? now.pill : closedPill.shown, width: trayWidth,
+                    NotchComposer(chat: chat, voice: voice, pushToTalk: pushToTalk, speechLevel: vm.speechLevel, state: isOpen ? now.pill : closedPill.shown, width: trayWidth,
                                   drop: isOpen ? 1 : dropper.progress, dropContent: isOpen ? 1 : dropper.content, speaking: vm.isSpeaking, dwell: isOpen ? nil : closedPill,
                                   detached: !isOpen, notch: size, canFocus: !vm.isAutoOpened, card: vm.attachCard,
                                   stoppable: stoppable, onStop: stop,
                                   attachRoom: vm.attachRoom(composerTop: size.height + composerGap, composerWidth: trayWidth),
-                                  onOpen: tapOpens ? { openPanel(card: closedPill.shown == .suggestion) } : nil, onContinue: {
-                        if let id = historyUI.selected?.id { continueConversation(id) }
-                    }, onBackToLatest: { vm.select(.chats); homeUI.followLatest(); latestTick += 1 }, onTrayHeight: { vm.noteTrayHeight($0) },
+                                  onOpen: tapOpens ? { openPanel(card: closedPill.shown == .suggestion) } : nil,
+                                  onBackToLatest: { vm.select(.chats); homeUI.followLatest(); latestTick += 1 }, onTrayHeight: { vm.noteTrayHeight($0) },
                                   onHeight: { vm.noteComposerHeight($0) },
                                   onMentionOpen: { vm.setMentionOpen($0) })
                     .offset(y: size.height + composerGap)
@@ -253,13 +253,6 @@ struct NotchView: View {
             core?.proactive.tick()
         }
         .onChange(of: chat?.runID) { if isOpen, !vm.isOnboarding { closeForSend() } }
-        .onChange(of: vm.taskFocus) { _, id in
-            guard let id else { return }
-            historyUI.closeDetail()
-            historyUI.section = .tasks
-            historyUI.focusedTask = id
-            vm.taskFocus = nil
-        }
         .onChange(of: core?.approvals.current?.id) { _, id in
             if id != nil, vm.state == .open { vm.select(.chats) }
         }
@@ -277,10 +270,7 @@ struct NotchView: View {
             if !Task.isCancelled { core?.backgroundTasks.markSeen() }
         }
         .onChange(of: vm.chatsMode) { _, mode in
-            if mode == .live { historyUI.closeDetail() } else { homeUI.followLatest(); chat?.errorText = nil }
-        }
-        .onChange(of: vm.selectedTab) { old, _ in
-            if old == .chats { historyUI.closeDetail() }
+            if mode == .list { homeUI.followLatest(); chat?.errorText = nil }
         }
         // After the close animation, so the transcript does not relayout while it fades.
         .onChange(of: vm.isTransitioning) { _, transitioning in
@@ -329,16 +319,16 @@ struct NotchView: View {
         vm.close(forSend: true)
     }
 
-    private func continueConversation(_ id: String) {
+    private func switchChat(to id: String) {
         chat?.continueConversation(segmentID: id)
-        historyUI.closeDetail()
         vm.select(.chats)
     }
 
-    private func newChat() {
-        historyUI.closeDetail()
-        chat?.newSession()
-        vm.select(.chats)
+    /// ⌘N: the Chats list with the new side chat's name field open.
+    private func newSideChat() {
+        guard chat?.phase == .idle else { return }
+        historyUI.newSideChatRequested = true
+        vm.select(.chats, landing: .list)
     }
 
     /// The wrapper stays so the insertion has a stable parent to animate under.
@@ -411,11 +401,14 @@ struct NotchView: View {
             .background { tabShortcuts }
     }
 
-    /// ⌘1 to ⌘4 in tab order. A person arriving on Chats this way lands on its list, as with a click.
+    /// ⌘1 to ⌘4 in tab order, and ⌘N for a new side chat. A person arriving on Chats this way lands on its list, as with a click.
     private var tabShortcuts: some View {
-        ForEach(NotchViewModel.Tab.allCases) { tab in
-            Button(tab.label) { vm.select(tab, landing: .list) }
-                .keyboardShortcut(KeyEquivalent(Character("\(tab.index + 1)")), modifiers: .command)
+        Group {
+            ForEach(NotchViewModel.Tab.allCases) { tab in
+                Button(tab.label) { vm.select(tab, landing: .list) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(tab.index + 1)")), modifiers: .command)
+            }
+            Button("New side chat", action: newSideChat).keyboardShortcut("n", modifiers: .command)
         }
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -439,7 +432,7 @@ struct NotchView: View {
     @ViewBuilder private var chatsContent: some View {
         if let core, let chat {
             ChatsTabView(core: core, chat: chat, ui: historyUI, homeUI: homeUI, vm: vm, scrollToLatestTick: latestTick,
-                         onDelete: { chat.conversationDeleted($0) }, onContinue: continueConversation, onNewChat: newChat)
+                         onDelete: { chat.conversationDeleted($0) }, onSwitch: switchChat)
         } else { ProgressView().controlSize(.small) }
     }
 
@@ -448,7 +441,8 @@ struct NotchView: View {
             switch vm.selectedTab {
             case .chats: EmptyView()
             case .routines:
-                RoutinesTabView(core: core, keep: routinesKeep, routinesRequested: $vm.routinesRequested, memoryRequested: $vm.memoryRequested)
+                RoutinesTabView(core: core, keep: routinesKeep, routinesRequested: $vm.routinesRequested, memoryRequested: $vm.memoryRequested, taskFocus: $vm.taskFocus,
+                                canResumeTask: chat?.canResumeTask ?? false, onResumeTask: { chat?.resumeTask($0); vm.select(.chats) })
             case .connections: ConnectionsTabView(core: core, draft: settingsDraft)
             case .settings: SettingsView(core: core, draft: settingsDraft)
             }

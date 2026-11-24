@@ -14,12 +14,13 @@ public struct RickHome: Sendable, Equatable {
         return RickHome(root: URL.homeDirectory.appendingPathComponent(".rick", isDirectory: true))
     }
 
-    /// Pre-`~/.rick` location, read only by the one-time migration.
+    /// Pre-`~/.rick` location, whose old database the format upgrade and the data eraser delete.
     public static var legacyDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Rick", isDirectory: true)
     }
 
     public var settings: URL { root.appendingPathComponent("settings.json") }
+    public var telegram: URL { root.appendingPathComponent("telegram.json") }
     public var mcp: URL { root.appendingPathComponent("mcp.json") }
     public var skills: URL { root.appendingPathComponent("skills", isDirectory: true) }
     /// One `<bundle id>.json` command map per app that has a generated CLI.

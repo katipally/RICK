@@ -19,6 +19,8 @@ struct RoutineRow: View {
     let onOpenTask: (String) -> Void
     var onOpenChat: (String) -> Void = { _ in }
     let onRemove: () -> Void
+    /// False when the last run's task is already a row of its own, so it is not told twice.
+    var showsLastRun = true
     @Binding var edit: RoutineEdit?
     @State private var runs: [RoutineRun] = []
 
@@ -76,7 +78,7 @@ struct RoutineRow: View {
 
     /// A reminder shows its reason; anything that runs shows how its last run went.
     private var detailLine: String? {
-        routine.action == .remind ? (routine.prompt.isEmpty ? nil : routine.prompt) : RoutinesModel.lastLine(routine)
+        routine.action == .remind ? (routine.prompt.isEmpty ? nil : routine.prompt) : showsLastRun ? RoutinesModel.lastLine(routine) : nil
     }
 
     @ViewBuilder private var remindActions: some View {

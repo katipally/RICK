@@ -61,8 +61,8 @@ struct PillContent: View {
     var hint = false
     /// A tap on the label rather than a button; set on a closed notch's pill, whose status opens the panel.
     var onOpen: (() -> Void)?
-    var onContinue: () -> Void = {}
     var onBackToLatest: () -> Void = {}
+    private let activity = RickActivity.shared
 
     /// The last label seen, so a pill fading out never shows an empty or stale one.
     @State private var status = WorkingStatus.thinking
@@ -159,8 +159,6 @@ struct PillContent: View {
             }
         case .latest(let responding):
             button("Latest", symbol: "arrow.down", stop: responding ? stop : nil, action: onBackToLatest)
-        case .continueChat:
-            button("Continue this chat", symbol: "arrow.uturn.left", action: onContinue)
         case .failure:
             failure
         case .done, .taskDone:
@@ -509,15 +507,21 @@ struct PillContent: View {
     }
 
     /// The seconds first, so a long action never pushes them out of a narrow pill.
-    private var countdownLabel: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { context in
-            let pending = chat.core.cancelWindow.current
-            HStack(spacing: RickSpacing.xs) {
-                Text(Duration.seconds(pending?.remaining(at: context.date) ?? 0), format: .units(allowed: [.seconds], width: .narrow)).monospacedDigit().foregroundStyle(Color.rickAccent)
-                Text(pending?.headline ?? "").lineLimit(1).truncationMode(.tail).foregroundStyle(Color.rickTextPrimary)
-            }
-            .font(.rickStatus)
+    @ViewBuilder private var countdownLabel: some View {
+        if activity.dormant {
+            countdownRow(at: .now)
+        } else {
+            TimelineView(.periodic(from: .now, by: 0.25)) { countdownRow(at: $0.date) }
         }
+    }
+
+    private func countdownRow(at date: Date) -> some View {
+        let pending = chat.core.cancelWindow.current
+        return HStack(spacing: RickSpacing.xs) {
+            Text(Duration.seconds(pending?.remaining(at: date) ?? 0), format: .units(allowed: [.seconds], width: .narrow)).monospacedDigit().foregroundStyle(Color.rickAccent)
+            Text(pending?.headline ?? "").lineLimit(1).truncationMode(.tail).foregroundStyle(Color.rickTextPrimary)
+        }
+        .font(.rickStatus)
     }
 
     private func statusLabel(_ title: String) -> some View {

@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import os
 import RChat
+import RHome
 import RStore
 import RTools
 import Testing
@@ -693,5 +694,30 @@ private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendab
     #expect(after.count == before + 1, "ten days of missed hours are one run")
     let next = try #require(try await rig.host.routines?.routine(hourly.id)?.nextAt)
     #expect(next > time.now && next.timeIntervalSince(first).truncatingRemainder(dividingBy: 3600) == 0)
+    await rig.stop()
+}
+
+private final class FakeIndex: PersonalSearching, @unchecked Sendable {
+    let change = OSAllocatedUnfairLock<PersonalChange>(initialState: .token("1:1"))
+    func search(_ query: String, kinds: Set<PersonalKind>, allowed: Set<PersonalOrigin>, from: Date?, to: Date?, limit: Int) async throws -> [PersonalHit] { [] }
+    func about(_ words: String, allowed: Set<PersonalOrigin>, characters: Int) async -> String? { nil }
+    func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange { change.withLock { $0 } }
+}
+
+@Test @MainActor func aMailCheckIsQuietOnAnUnchangedTokenAndWhenTheSourceIsOffAndRunsWhenMailArrives() async throws {
+    let time = TestTime(start), index = FakeIndex()
+    let rig = try Rig(time: time) { $0.routineProbe = RoutineProbe(events: FakeCalendar(), grant: { _ in .denied }, personal: { index }) }
+    _ = await rig.engine.makeScheduler()
+    let notes = JobNotes()
+    rig.script(routinePrefix) { job, _, c in notes.add(job); c.yield(.textSnapshot("New mail.")); c.yield(.stop(.endTurn)) }
+    let routine = try await add(rig, daily(check: .mailChanged(query: "budget"), schedule: .every(seconds: 3600)))
+    await ticks(rig, time, 3)
+    #expect(try await runs(rig, routine).allSatisfy { $0.kind == .quiet } && notes.all.isEmpty)
+    index.change.withLock { $0 = .unavailable("Mail is off under Sources, so nothing was checked.") }
+    await ticks(rig, time)
+    #expect(try await runs(rig, routine).first?.note.contains("Mail is off") == true)
+    index.change.withLock { $0 = .token("2:2") }
+    await ticks(rig, time)
+    #expect(await waitUntil { !notes.all.isEmpty })
     await rig.stop()
 }

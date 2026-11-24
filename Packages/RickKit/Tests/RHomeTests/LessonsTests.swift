@@ -3,11 +3,8 @@ import Testing
 @testable import RHome
 
 struct LessonsTests {
-    @Test func correctionsPassThePrefilterAndOrdinaryMessagesDoNot() {
-        #expect(Lessons.mayCorrect("No, I meant the work calendar"))
-        #expect(Lessons.mayCorrect("Next time ask before you send it"))
-        #expect(!Lessons.mayCorrect("What's the weather in Oslo?"))
-        #expect(!Lessons.mayCorrect(String(repeating: "no ", count: 400)))
+    @Test func aLessonThatQuotesASecretIsRefused() {
+        #expect(Lessons.vet("Use the key sk-proj-abcdefghijklmnopqrstuvwx for uploads.", from: "use the key sk-proj-abcdefghijklmnopqrstuvwx for uploads") == nil)
     }
 
     @Test func aLessonMustRestOnTheUsersWords() {

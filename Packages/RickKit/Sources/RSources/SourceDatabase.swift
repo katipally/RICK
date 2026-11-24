@@ -172,6 +172,40 @@ public final class SourceDatabase: Sendable {
         migrator.registerMigration("v2_drop_screen_origin") { db in
             try db.execute(sql: "UPDATE entities SET origins = origins & ~64; DELETE FROM entities WHERE origins = 0; DELETE FROM cursors WHERE key = 'digest'")
         }
+        migrator.registerMigration("v3_attention") { db in
+            try db.execute(sql: """
+                CREATE TABLE attention_matters (
+                    key TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL CHECK (kind IN ('reply', 'prep', 'conflict')),
+                    origin TEXT NOT NULL,
+                    ref TEXT NOT NULL,
+                    person_key TEXT,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('candidate', 'open', 'nudged', 'done', 'resolved', 'dismissed', 'expired')),
+                    revision INTEGER NOT NULL,
+                    evidence_sig TEXT NOT NULL,
+                    judged_sig TEXT,
+                    score REAL NOT NULL,
+                    due_ts INTEGER,
+                    next_check INTEGER NOT NULL,
+                    first_ts INTEGER NOT NULL,
+                    last_ts INTEGER NOT NULL,
+                    notified_rev INTEGER NOT NULL DEFAULT 0,
+                    notified_ts INTEGER,
+                    material_change TEXT
+                );
+                CREATE INDEX attention_due ON attention_matters (state, next_check);
+                CREATE INDEX attention_ref ON attention_matters (origin, ref);
+                CREATE INDEX messages_chat_ts ON messages (chat, ts);
+                """)
+        }
+        migrator.registerMigration("v4_mail_conversation") { db in
+            try db.execute(sql: """
+                ALTER TABLE mail ADD COLUMN conversation_id INTEGER;
+                CREATE INDEX mail_conversation ON mail (conversation_id, ts) WHERE conversation_id IS NOT NULL;
+                """)
+        }
         return migrator
     }
 }
@@ -202,6 +236,7 @@ extension SourceDatabase {
             try db.execute(sql: "DELETE FROM health_days WHERE day < ?", arguments: [at])
             try db.execute(sql: "DELETE FROM entities WHERE last_ts < ?", arguments: [at])
             try db.execute(sql: "DELETE FROM habit_offers WHERE at < ?", arguments: [at])
+            try db.execute(sql: "DELETE FROM attention_matters WHERE last_ts < ?", arguments: [at])
             try db.execute(sql: """
                 DELETE FROM entities WHERE id IN (SELECT id FROM entities ORDER BY count ASC, last_ts ASC LIMIT max((SELECT count(*) FROM entities) - ?, 0))
                 """, arguments: [PersonalGraph.entityLimit])
@@ -214,8 +249,8 @@ extension SourceDatabase {
         try await writer.write { db in
             switch source {
             case .browser: try db.execute(sql: "DELETE FROM browser; DELETE FROM cursors WHERE key LIKE 'browser:%'")
-            case .messages: try db.execute(sql: "DELETE FROM messages; DELETE FROM cursors WHERE key = 'messages'")
-            case .mail: try db.execute(sql: "DELETE FROM mail; DELETE FROM cursors WHERE key = 'mail'")
+            case .messages: try db.execute(sql: "DELETE FROM messages; DELETE FROM attention_matters WHERE origin = 'messages'; DELETE FROM cursors WHERE key IN ('messages', 'attention:messages', 'attention:commit')")
+            case .mail: try db.execute(sql: "DELETE FROM mail; DELETE FROM attention_matters WHERE origin = 'mail'; DELETE FROM cursors WHERE key IN ('mail', 'attention:mail')")
             case .location: try db.execute(sql: "DELETE FROM visits")
             case .health: try db.execute(sql: "DELETE FROM health_days")
             }
@@ -228,7 +263,7 @@ extension SourceDatabase {
     /// Deletes every row of every table, the cursors included, so the next pass starts over.
     func wipeAll() async throws {
         try await writer.write { db in
-            for table in ["browser", "messages", "mail", "visits", "health_days", "edges", "entity_names", "entity_keys", "entities", "habit_offers", "cursors"] {
+            for table in ["browser", "messages", "mail", "visits", "health_days", "edges", "entity_names", "entity_keys", "entities", "habit_offers", "attention_matters", "cursors"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
         }

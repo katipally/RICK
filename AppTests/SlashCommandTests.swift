@@ -138,17 +138,17 @@ final class SlashCommandTests: XCTestCase {
         XCTAssertTrue(created, chat.errorText ?? "")
     }
 
-    func testAnActionFromTheGreetingGoesToAFreshChatNotTheLiveOneThePersonCannotSee() async throws {
+    func testAnActionFromTheGreetingLandsInTheMainThreadOnceNotTwice() async throws {
         let (chat, cleanUp) = try store()
         defer { cleanUp() }
-        let hidden = try await chat.sessions.beginUserTurn().segmentID
+        let main = try await chat.sessions.beginUserTurn().segmentID
         XCTAssertTrue(chat.messages.isEmpty)
         let created = await chat.runDirect(RoutineSlashForm(what: "Call the vet", when: Date.now.addingTimeInterval(86_400)).action(), line: "/routine Call the vet")
         XCTAssertTrue(created, chat.errorText ?? "")
-        XCTAssertNotEqual(chat.activeSegmentID, hidden)
+        XCTAssertEqual(chat.activeSegmentID, main)
         XCTAssertEqual(chat.messages.map(\.role), [.user, .assistant])
-        let untouched = await chat.sessions.messages(inSegment: hidden)
-        XCTAssertTrue(untouched.isEmpty)
+        let stored = await chat.sessions.messages(inSegment: main)
+        XCTAssertEqual(stored.count, 2)
     }
 
     func testADeclinedFormChangesNothingAndLeavesTheChatAlone() async throws {

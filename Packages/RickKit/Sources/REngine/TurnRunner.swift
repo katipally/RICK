@@ -35,18 +35,16 @@ public struct TurnJob: Sendable {
     public var skill: String?
     /// A saved worker task to carry on from its checkpoint instead of answering the message.
     public var resuming: TaskID?
-    /// The line telling which background tasks ended since the last reply. Only the Notch tells of them, and a retry reuses the line its first try took.
-    public var report: String?
     /// The `WorkerRole` id of a crew helper's turn, which limits the tools it is built with.
     public var role: String?
     /// Set when the prompt is a brief the model wrote, so what the turn may send to starts from this and not from the brief.
     public var trust: TrustSeed?
-    /// The memory block the conversation read when it began, so the prompt prefix holds. Filled in by the runner.
-    public var memory: String?
     /// The conversation this turn belongs to, or nil for a turn that keeps none. Filled in by the runner.
     public var conversation: String?
     /// The side chat's title and pinned facts, when the conversation is one. Filled in by the runner.
     public var chatNote: String?
+    /// How the conversation stood before this turn: what it ended with and how long the person was away. Filled in by the runner.
+    public var thread: SessionManager.ThreadState?
     /// The summary the conversation's earlier turns were folded into, once there is one. Filled in by the runner.
     public var foldSummary: String?
     /// A long job's goal note and latest progress, added to the instructions so a context squeeze never folds them.
@@ -57,11 +55,13 @@ public struct TurnJob: Sendable {
     public var glance: ImageSource?
     /// The front-app line read together with `glance`, so the two describe the same moment. A turn without it reads the front app when it is prepared.
     public var front: String?
+    /// The medium the message arrived on. A phone turn is a `.notch` turn in every other respect.
+    public var channel = TurnChannel.notch
 
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
-                model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil, role: String? = nil) {
+                model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, role: String? = nil) {
         self.taskID = taskID; self.source = source; self.prompt = prompt; self.content = content ?? [.text(prompt)]; self.userWords = userWords; self.intentWords = intentWords; self.history = history
-        self.budget = budget; self.model = model; self.revealed = revealed; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report; self.role = role
+        self.budget = budget; self.model = model; self.revealed = revealed; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.role = role
     }
 }
 
@@ -123,12 +123,13 @@ public final class TurnRunner: Sendable {
 
     /// The most conversations kept in memory. A history holds its pictures, so this stays small; one that is dropped reloads from the store.
     private static let kept = 4
+    /// How many of a conversation's newest messages a retry looks through for the reply to take back.
+    private static let retryLookback = 20
     static let noAnswer = "The model returned no answer. Try again or start a new conversation."
 
     private struct Conversation {
         var transcript: [NeutralMessage] = []
-        let folds = FoldMemory()
-        var memory: String?
+        let folds: FoldMemory
         var busy = false
     }
 
@@ -205,12 +206,12 @@ public final class TurnRunner: Sendable {
             try await sessions.resumeSegment(id)
             segment = id
         }
-        if startedNew { state.withLock { $0.install(Conversation(), for: segment) } } else { try await load(segment, from: sessions) }
+        if startedNew { state.withLock { $0.install(conversation(for: segment, in: sessions), for: segment) } } else { try await load(segment, from: sessions) }
         guard state.withLock({ $0.claim(segment) }) else { throw ChatError.invalidRequest("That conversation is still replying. Wait for it to finish.") }
         do {
             if case .retry = target {
                 var removed: String?
-                if let last = await sessions.messages(inSegment: segment).last(where: { !$0.content.isTaskReport }), last.role == .assistant {
+                if let last = await sessions.recentMessages(inSegment: segment, limit: Self.retryLookback).last(where: { !$0.content.isTaskReport }), last.role == .assistant {
                     try await sessions.deactivateMessage(last.id)
                     removed = last.id
                 }
@@ -272,11 +273,20 @@ public final class TurnRunner: Sendable {
     /// Drops what is held for a conversation, so the next message reads it again from the store.
     public func forget(_ segment: String) { state.withLock { $0.conversations[segment] = nil; $0.order.removeAll { $0 == segment } } }
 
+    /// A conversation that keeps its fold with `segment` as it changes.
+    private func conversation(for segment: String, in sessions: SessionManager, transcript: [NeutralMessage] = [], restoring fold: FoldSnapshot? = nil) -> Conversation {
+        Conversation(transcript: transcript, folds: FoldMemory(restoring: fold, save: { snapshot in
+            Task { do { try await sessions.setFold(snapshot, for: segment) } catch { RickLog.error("Could not save the conversation's fold: \(error.localizedDescription)") } }
+        }))
+    }
+
+    /// Reads a conversation from the store: its saved fold, and only the messages after the fold, so a long conversation costs what its recent turns do. O(log N + messages after the fold).
     private func load(_ segment: String, from sessions: SessionManager) async throws {
         if state.withLock({ $0.touch(segment) }) { return }
-        let transcript = await sessions.modelTranscript(from: await sessions.messages(inSegment: segment))
-        let memory = await sessions.memoryBlock(for: segment)
-        state.withLock { if $0.conversations[segment] == nil { $0.install(Conversation(transcript: transcript, memory: memory), for: segment) } }
+        let saved = await sessions.fold(for: segment)
+        let transcript = await sessions.modelTranscript(from: await sessions.messages(inSegment: segment, after: saved?.boundary ?? -1))
+        let held = conversation(for: segment, in: sessions, transcript: transcript, restoring: saved?.fold)
+        state.withLock { if $0.conversations[segment] == nil { $0.install(held, for: segment) } }
     }
 
     // MARK: running
@@ -286,6 +296,11 @@ public final class TurnRunner: Sendable {
     /// Cost per event is O(1) plus one snapshot save a second; the history is read once per turn.
     public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool) async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
                     observe: (TurnUpdate) async -> Void) async -> TurnResult {
+        await TurnChannel.$current.withValue(job.channel) { await runTurn(job, in: segment, recorder: recorder, beforeEnd: beforeEnd, isolation: isolation, observe: observe) }
+    }
+
+    private func runTurn(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool) async -> Bool)?, isolation: isolated (any Actor)?,
+                         observe: (TurnUpdate) async -> Void) async -> TurnResult {
         defer { if let segment { release(segment) } }
         let sessions = segment == nil ? nil : self.sessions
         var job = job
@@ -328,33 +343,26 @@ public final class TurnRunner: Sendable {
                 // A turn that goes on from a reply has no new message to answer, so its own content stands. History the job brought, such as the chat a task started from, comes after the conversation's.
                 let transcript = held?.transcript ?? []
                 if let latest = transcript.last, latest.role == .user { job.content = latest.content; job.history = Array(transcript.dropLast()) + job.history } else { job.history = transcript + job.history }
-                job.memory = held?.memory
                 job.conversation = segment
                 job.chatNote = await sessions.sideNote(for: segment)
+                job.thread = await sessions.threadState(segment: segment)
                 job.foldSummary = held?.folds.summary
             }
             try Task.checkCancellation()
             let ready = try await prepare(job)
             prepared = ready
             var request = ready.request
+            request.foldsEarly = (job.thread?.idle ?? 0) >= SessionManager.ThreadState.awayAfter
             request.turnID = job.taskID
             request.trust = job.trust
             if let segment {
                 // Only the message this turn answers carries the context it was sent with; a turn that goes on from a reply answers none.
                 let answering = state.withLock { $0.conversations[segment]?.transcript.last?.role == .user }
-                let remembered = state.withLock { state in
-                    guard state.conversations[segment]?.memory == nil else { return false }
-                    state.conversations[segment]?.memory = ready.memory
-                    return true
-                }
                 request.folds = state.withLock { state in
                     if answering, let latest = state.conversations[segment]?.transcript.indices.last {
                         if let sent = ready.sent { state.conversations[segment]?.transcript[latest] = sent } else { state.conversations[segment]?.transcript[latest].context = ready.context.isEmpty ? nil : ready.context }
                     }
                     return state.conversations[segment]?.folds
-                }
-                if remembered {
-                    do { try await sessions?.setMemoryBlock(ready.memory, for: segment) } catch { RickLog.error("Could not save the conversation's memory block: \(error.localizedDescription)") }
                 }
                 if answering {
                     do { try await sessions?.setTurnContext(ready.context, inSegment: segment) } catch { RickLog.error("Could not save the message's turn context: \(error.localizedDescription)") }

@@ -102,7 +102,7 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     let path = directory.appendingPathComponent("legacy.sqlite")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let queue = try DatabaseQueue(path: path.path)
-    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue, upTo: "v7_audit")
+    try RickDatabase.migrator().migrate(queue, upTo: "v7_audit")
     let t0 = Date(timeIntervalSince1970: 1_700_000_000)
     try await queue.write { db in
         for (id, lastSeq) in [("a", 7), ("b", 2)] {
@@ -113,7 +113,7 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
             try db.execute(sql: "INSERT INTO task_events (task_id, seq, turn_id, at, v, event_json) VALUES (?, ?, 'a1', ?, 1, ?)", arguments: [task, seq, t0.addingTimeInterval(offset), #"{"notice":{"text":"\#(task)\#(seq)"}}"#])
         }
     }
-    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue)
+    try RickDatabase.migrator().migrate(queue)
     let (events, a, b, clock) = try await queue.read { db in
         (try Row.fetchAll(db, sql: "SELECT task_id, seq FROM task_events ORDER BY seq").map { ($0["task_id"] as String, $0["seq"] as Int64) },
          try counters(db, "a"), try counters(db, "b"), try counters(db, nil))
@@ -266,8 +266,8 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     do { _ = try await store.remove(root.id); Issue.record("a running task was removed") } catch let error as TaskStoreError { #expect(error.message.contains("Stop it first")) }
     for id in [root.id, child.id] { _ = try await store.update(id) { $0.status = .completed; return [.taskStatus(status: .completed, reason: nil)] } }
     #expect(try await store.remove(root.id) == 2)
-    let gone = try await store.task(root.id), goneChild = try await store.task(child.id), kept = try await store.task(other.id), remembered = try await store.knows(root.id)
-    #expect(gone == nil && goneChild == nil && kept != nil && remembered)
+    let gone = try await store.task(root.id), goneChild = try await store.task(child.id), kept = try await store.task(other.id)
+    #expect(gone == nil && goneChild == nil && kept != nil)
     #expect(try await store.events(of: root.id).events.isEmpty)
     do { _ = try await store.remove("missing"); Issue.record("an unknown task was removed") } catch let error as TaskStoreError { #expect(error.message.contains("No task")) }
 }

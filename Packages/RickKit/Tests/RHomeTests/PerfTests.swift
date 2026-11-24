@@ -8,22 +8,20 @@ import Testing
     var detailRan = false
     #expect(Perf.record(span, elapsed: .milliseconds(10), detail: { detailRan = true; return "k=v" }, logAll: false) == nil)
     #expect(!detailRan)
-    #expect(Perf.breaches(of: span) == 0)
 }
 
-@Test func aSpanOverItsBudgetLogsTheLineAndCountsABreach() {
+@Test func aSpanOverItsBudgetLogsTheLine() {
     let span = Perf.Span("test.over", budget: .milliseconds(250))
     #expect(Perf.record(span, elapsed: .milliseconds(300), detail: { "tool=read" }, logAll: false) == "perf test.over 300.0 ms budget 250.0 tool=read")
-    Perf.record(span, elapsed: .milliseconds(251), logAll: false)
-    Perf.record(span, elapsed: .milliseconds(250), logAll: false)
-    #expect(Perf.breaches(of: span) == 2)
+    let tight = Perf.Span("test.tight", budget: .milliseconds(10))
+    #expect(Perf.record(tight, elapsed: .milliseconds(11), logAll: false) != nil)
+    #expect(Perf.record(tight, elapsed: .milliseconds(10), logAll: false) == nil)
 }
 
 @Test func aSpanAtTheFloorLogsWithoutABudgetAndAUnbudgetedSpanNeverBreaches() {
     let span = Perf.Span("test.floor")
     #expect(Perf.record(span, elapsed: RickLimits.Budget.logFloor, logAll: false) == "perf test.floor 50.0 ms")
     #expect(Perf.record(span, elapsed: .seconds(30), logAll: false) != nil)
-    #expect(Perf.breaches(of: span) == 0)
 }
 
 @Test func everySpanLogsWhenAllIsSet() {

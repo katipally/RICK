@@ -301,3 +301,16 @@ private final class StoppingDelegate: TaskDelegating, @unchecked Sendable {
     let reminder = try await store.add(RoutineDraft(name: "Call", prompt: "", schedule: .once(noon.addingTimeInterval(60)), zone: "UTC", action: .remind), now: noon, system: utc)
     await #expect(throws: RoutineError.self) { _ = try await store.startNow(reminder.id, via: delegate, now: noon) }
 }
+
+@Test func mailAndMessagesChecksRoundTripValidateAndOldChecksStillDecode() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    for check in [RoutineCheck.mailChanged(query: "budget"), .mailChanged(query: nil), .messagesChanged(query: "sam")] {
+        let routine = try await store.add(draft(check: check), now: noon)
+        #expect(try await store.routine(routine.id)?.check == check)
+    }
+    await #expect(throws: RoutineError.self) { try await store.add(draft(check: .mailChanged(query: String(repeating: "x", count: RoutineCheck.maxQuery + 1))), now: noon) }
+    #expect(RoutineCheck.mailChanged(query: "a").fingerprint() == nil && RoutineCheck.messagesChanged(query: nil).summary.contains("messages"))
+    let old = try JSONDecoder().decode(RoutineCheck.self, from: Data(#"{"calendarChanged":{"hours":12}}"#.utf8))
+    #expect(old == .calendarChanged(hours: 12))
+    #expect(try JSONDecoder().decode(RoutineCheck.self, from: Data(#"{"taskFinished":{}}"#.utf8)) == .taskFinished)
+}

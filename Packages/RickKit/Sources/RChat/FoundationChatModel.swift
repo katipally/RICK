@@ -155,7 +155,7 @@ public struct FoundationChatModel: ChatModel {
                             guard hasImages else { throw error }
                             return 0
                         }
-                    }, summarize: { try await Self.summary(of: $0, using: await summarizer?() ?? backend) }, memory: request.folds, summarizedTurns: prepared.foldedTurns, withholding: withholding, reads: { call in
+                    }, summarize: { try await Self.summary(of: $0, using: await summarizer?() ?? backend) }, memory: request.folds, foldsEarly: request.foldsEarly, summarizedTurns: prepared.foldedTurns, withholding: withholding, reads: { call in
                         let loaded = tools.lazy.compactMap { ($0 as? any ToolLoading)?.loader.loaded }.first ?? []
                         return (tools + loaded).first { $0.name == call.toolName }.map { RepeatTolerance.reads($0, call.arguments) } ?? false
                     })
@@ -297,10 +297,12 @@ struct LocalTranscript {
         let prompt = try prompt(forSegments: latestSegments)
         let promptEntry = Transcript.Entry.prompt(.init(segments: latestSegments))
         var folded = 0
-        if let fold = request.folds?.current, limit <= fold.limit {
+        // A fold of turns the conversation no longer holds is used whatever the limit, since nothing else says what they said.
+        if let fold = request.folds?.current, limit <= fold.limit || fold.carried > 0 {
             let starts = history.indices.filter { if case .prompt = history[$0] { true } else { false } }
-            if starts.count >= fold.turns {
-                let cut = fold.turns < starts.count ? starts[fold.turns] : history.count
+            let held = fold.turns - fold.carried
+            if starts.count >= held {
+                let cut = held < starts.count ? starts[held] : history.count
                 history = ContextCompactor.summary(fold.summary) + ServerBlock.pinned(from: history[..<cut], keeping: history[cut...]) + history[cut...]
                 folded = fold.turns
             }

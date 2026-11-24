@@ -113,10 +113,6 @@ public actor TaskStore: TaskStoring {
         }
     }
 
-    public func knows(_ id: TaskID) async throws -> Bool {
-        try await writer.shieldedRead { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [id, id])! }
-    }
-
     public func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord? {
         await takeTurn()
         defer { endTurn() }
@@ -141,6 +137,67 @@ public actor TaskStore: TaskStoring {
             try Row.fetchAll(db, sql: "SELECT * FROM tasks \(origin == nil ? "" : "WHERE origin <> ? ")ORDER BY updated_at DESC, id DESC LIMIT ?",
                              arguments: StatementArguments(origin.map { [$0] } ?? []) + [max(limit, 0)]).compactMap(Self.readable)
         }
+    }
+
+    /// The statuses of a task that is not over. `tasks_open` is built on exactly this text, so a query must repeat it to use the index.
+    static let openStatuses = "status IN ('queued', 'running', 'waiting', 'needsApproval', 'needsInput', 'paused')"
+    /// A task Rick keeps on its in-flight list: a started task or crew, one given a done-when, or a parked chat turn. Mirrors `TaskRecord.inLedger`.
+    private static let member = "parent_id IS NULL AND role IS NULL AND (origin IN ('\(TaskRecord.backgroundOrigin)', '\(TaskRecord.crewOrigin)') OR done_when IS NOT NULL OR status = 'waiting')"
+    public static let maxOpenTracked = 50
+
+    /// What the Tasks inbox lists: every task not from a chat, and the chat turns that are on the ledger. O(log n + limit) on `tasks_updated`, plus the chat rows met on the way.
+    public func inbox(limit: Int) async throws -> [TaskRecord] {
+        try await writer.shieldedRead { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE origin <> ? OR (parent_id IS NULL AND role IS NULL AND (done_when IS NOT NULL OR status = 'waiting')) ORDER BY updated_at DESC, id DESC LIMIT ?",
+                             arguments: [TaskRecord.chatOrigin, max(limit, 0)]).compactMap(Self.readable)
+        }
+    }
+
+    /// The ledger in one read: up to `openLimit` open items, up to `endedLimit` that ended after `since`, newest first, and how many are open in all.
+    /// O(log n + openLimit + open count) on `tasks_open`, and O(log n + endedLimit + rows from `since` that are not members) on `tasks_updated`.
+    public func ledger(openLimit: Int, endedLimit: Int, endedSince since: Date) async throws -> (open: [TaskRecord], ended: [TaskRecord], openCount: Int) {
+        try await writer.shieldedRead { db in
+            let open = try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE \(Self.openStatuses) AND \(Self.member) ORDER BY updated_at DESC, id DESC LIMIT ?", arguments: [openLimit]).compactMap(Self.readable)
+            let ended = try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status IN ('completed', 'failed', 'cancelled') AND updated_at >= ? AND \(Self.member) ORDER BY updated_at DESC, id DESC LIMIT ?", arguments: [since, endedLimit]).compactMap(Self.readable)
+            let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tasks WHERE \(Self.openStatuses) AND \(Self.member)")!
+            return (open, ended, count)
+        }
+    }
+
+    /// The in-flight block a chat turn carries, "" when nothing is in flight or the store cannot be read. Three queries.
+    public func inFlight(waits: WaitStore, contextTokens: Int, now: Date = .now) async -> String {
+        guard let found = try? await ledger(openLimit: 40, endedLimit: 8, endedSince: now.addingTimeInterval(-3 * 24 * 3600)) else { return "" }
+        let checks = (try? await waits.nextChecks(of: found.open.filter { $0.status == .waiting }.map(\.id))) ?? [:]
+        return TaskLedger.render(open: found.open, ended: found.ended, openCount: found.openCount, checks: checks, now: now, contextTokens: contextTokens)
+    }
+
+    /// Tasks whose id starts with `prefix`, at most `limit`, by a range scan of the primary key. O(log n + limit).
+    public func tasks(withPrefix prefix: String, limit: Int = 5) async throws -> [TaskRecord] {
+        try await writer.shieldedRead { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE id >= ? AND id < ? ORDER BY id LIMIT ?", arguments: [prefix, prefix + "\u{10FFFF}", max(limit, 0)]).compactMap(Self.readable)
+        }
+    }
+
+    /// Puts task `id` on the ledger, or, when `key` names another open item, updates that item instead. Returns the item and whether it is that other one.
+    /// Throws when the ledger already holds `maxOpenTracked` open items and this would add one. O(log n) on `tasks_key` and `tasks_open`.
+    public func track(_ id: TaskID, title: String?, doneWhen: String, waitingOn: String?, key: String?, now: String?) async throws -> (task: TaskRecord, merged: Bool)? {
+        await takeTurn()
+        defer { endTurn() }
+        let result = try await writer.shieldedWrite { db -> (TaskRecord, [EventEnvelope], Bool)? in
+            let twin = try key.flatMap { try Row.fetchOne(db, sql: "SELECT * FROM tasks WHERE key = ? AND \(Self.openStatuses) AND \(Self.member) LIMIT 1", arguments: [$0]) }
+            guard let row = try twin ?? Row.fetchOne(db, sql: "SELECT * FROM tasks WHERE id = ?", arguments: [id]) else { return nil }
+            var record = try Self.record(row)
+            if !record.inLedger, try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tasks WHERE \(Self.openStatuses) AND \(Self.member)")! >= Self.maxOpenTracked {
+                throw TaskStoreError("The in-flight list already holds \(Self.maxOpenTracked) open items. Finish or cancel one first.")
+            }
+            record.apply(title: title, doneWhen: doneWhen, waitingOn: waitingOn, now: now)
+            record.key = key.map { String($0.prefix(TaskRecord.Ledger.key)) } ?? record.key
+            record.updatedAt = .now
+            return (record, try Self.commit(&record, [.notice(text: "Tracking: " + (record.title ?? record.doneWhen ?? ""))], db, keeping: keeping, inserting: false), twin != nil && record.id != id)
+        }
+        guard let (saved, sent, merged) = result.map({ ($0.0, $0.1, $0.2) }) else { return nil }
+        publish(sent)
+        return (saved, merged)
     }
 
     /// When the newest completed or failed task not from `origin` last changed. O(log n + k) on `tasks_updated`, k the newer rows that are still working or are from `origin`.
@@ -187,22 +244,6 @@ public actor TaskStore: TaskStoring {
             return sent
         }
         publish(sent)
-    }
-
-    public func importRecords(_ records: [TaskRecord]) async throws -> Int {
-        await takeTurn()
-        defer { endTurn() }
-        let (count, sent) = try await writer.shieldedWrite { db -> (Int, [EventEnvelope]) in
-            var count = 0, sent: [EventEnvelope] = []
-            for var record in records where try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [record.id, record.id])! {
-                record.lastSeq = 0
-                sent += try Self.commit(&record, [.taskCreated(goal: record.goal, origin: record.origin), .taskStatus(status: record.status, reason: "imported")], db, keeping: keeping, inserting: true)
-                count += 1
-            }
-            return (count, sent)
-        }
-        publish(sent)
-        return count
     }
 
     /// Events of `id` with `seq > since`, oldest first, at most `limit`. O(log n + limit) on the `(task_id, seq)` key.
@@ -278,17 +319,18 @@ public actor TaskStore: TaskStoring {
         }
         let verification = try record.verification.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
         let values: StatementArguments = [record.status.rawValue, record.outcome?.rawValue, record.progress, record.report, record.attempts, record.restarts,
-                                          record.pendingTool, record.outwardAt, verification, Int64(record.lastSeq), record.updatedAt, envelopes.count, record.id]
+                                          record.pendingTool, record.outwardAt, verification, Int64(record.lastSeq), record.updatedAt, envelopes.count]
+        let ledger: StatementArguments = [record.title, record.doneWhen, record.waitingOn, record.key]
         if inserting {
             try db.execute(sql: """
-                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id, conversation, role)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, arguments: values + [record.origin, record.goal, record.createdAt, record.parentID, record.rootID, record.conversation, record.role])
+                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id, conversation, role, title, done_when, waiting_on, key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: values + [record.id, record.origin, record.goal, record.createdAt, record.parentID, record.rootID, record.conversation, record.role] + ledger)
         } else {
             try db.execute(sql: """
                 UPDATE tasks SET status = ?, outcome = ?, progress = ?, report = ?, attempts = ?, restarts = ?, pending_tool = ?, outward_at = ?,
-                    verification_json = ?, last_seq = ?, updated_at = ?, event_count = event_count + ? WHERE id = ?
-                """, arguments: values)
+                    verification_json = ?, last_seq = ?, updated_at = ?, event_count = event_count + ?, title = ?, done_when = ?, waiting_on = ?, key = ? WHERE id = ?
+                """, arguments: values + ledger + [record.id])
         }
         guard !envelopes.isEmpty else { return [] }
         try db.execute(sql: "UPDATE event_clock SET last_seq = ?", arguments: [clock])
@@ -323,7 +365,8 @@ public actor TaskStore: TaskStoring {
                           pendingTool: try row.decode(forColumn: "pending_tool"), outwardAt: try row.decode(forColumn: "outward_at"),
                           verification: (row["verification_json"] as String?).flatMap { try? JSONDecoder().decode(AgentTaskVerification.self, from: Data($0.utf8)) },
                           lastSeq: UInt64(clamping: try row.decode(forColumn: "last_seq") as Int64), createdAt: try row.decode(forColumn: "created_at"), updatedAt: try row.decode(forColumn: "updated_at"),
-                          parentID: try row.decode(forColumn: "parent_id"), rootID: try row.decode(forColumn: "root_id"), conversation: try row.decode(forColumn: "conversation"), role: try row.decode(forColumn: "role"))
+                          parentID: try row.decode(forColumn: "parent_id"), rootID: try row.decode(forColumn: "root_id"), conversation: try row.decode(forColumn: "conversation"), role: try row.decode(forColumn: "role"),
+                          title: try row.decode(forColumn: "title"), doneWhen: try row.decode(forColumn: "done_when"), waitingOn: try row.decode(forColumn: "waiting_on"), key: try row.decode(forColumn: "key"))
     }
 }
 

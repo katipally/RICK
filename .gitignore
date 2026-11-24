@@ -12,3 +12,6 @@ Config/Release.local.xcconfig
 __pycache__/
 .build-dev/
 Driver/target/
+Rick.xcodeproj/project.pbxproj
+Rick.xcodeproj/xcshareddata/
+Rick.xcodeproj/project.xcworkspace/contents.xcworkspacedata

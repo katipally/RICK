@@ -17,7 +17,7 @@ final class NotchViewModel {
             switch self { case .chats: String(localized: "Chats"); case .routines: String(localized: "Routines"); case .connections: String(localized: "Connections"); case .settings: String(localized: "Settings") }
         }
     }
-    /// The Chats tab shows the current conversation or the list of chats.
+    /// The Chats tab shows the current conversation or the switcher between the main chat and the side chats.
     enum ChatsMode { case live, list }
     private(set) var state: State = .closed
     /// Opened by Rick, not the user, and not touched since. Such a panel never takes the keyboard and collapses after the reply.
@@ -35,7 +35,7 @@ final class NotchViewModel {
     /// The last change of tab moved to a later one, which the content swap slides toward.
     private(set) var tabForward = true
     private(set) var chatsMode = ChatsMode.live { didSet { if chatsMode != oldValue { endTextInput() } } }
-    /// A task a notification asked to see; the Chats tab takes it and clears it.
+    /// A task a notification asked to see; Routines > Activity takes it and clears it.
     var taskFocus: String?
     /// Something outside the panel, such as a suggestion, asked to see Routines > Memory; the panel shows it and clears this.
     var memoryRequested = false
@@ -129,7 +129,7 @@ final class NotchViewModel {
     }
     /// The Chats tab's top bar and the gap under it, which the live chat's height adds to what its transcript wants.
     static var chatsBarReserve: CGFloat { RickSize.iconAction + RickSpacing.sm }
-    /// The bar (Chats, New chat) is for the panel grown to browse history; a compact reply is just the reply.
+    /// The bar (the Chats back button) is for the panel grown to browse history; a compact reply is just the reply.
     var showsChatsBar: Bool { homeHistoryExtra > 0 }
     var chatsBarHeight: CGFloat { showsChatsBar ? Self.chatsBarReserve : 0 }
     /// `chats` overrides the Chats tab's current mode, for a closed notch whose drop is sized from the live chat.
@@ -212,11 +212,10 @@ final class NotchViewModel {
     }
     func attach(window: NSWindow) { self.window = window; attachCard.host = window; positionWindow() }
     func owns(_ other: NSWindow?) -> Bool { other != nil && other === window }
-    /// The composer moves or goes when the tab or the chats mode changes or the panel closes, and the system's dictation keeps its window where the field was, so dictation ends and the field gives up focus.
-    /// Dictation that Rick's own voice runs is not here: its pill follows the person to wherever they go.
+    /// The composer moves or goes when the tab or the chats mode changes or the panel closes, so its marked text is committed and the field gives up focus.
     private func endTextInput() {
         guard let window, let composer = window.firstResponder as? ComposerNSTextView else { return }
-        composer.endDictation()
+        composer.unmarkText()
         window.makeFirstResponder(nil)
     }
     func refresh(for screen: NSScreen) {

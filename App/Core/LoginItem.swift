@@ -30,7 +30,7 @@ enum LoginItem {
         UserDefaults.standard.set(Bundle.main.bundleURL.path, forKey: registeredPathKey)
     }
 
-    static func perform(_ action: LoginAction) async -> String {
+    @concurrent static func perform(_ action: LoginAction) async -> String {
         switch action {
         case .status: return await describe()
         case .disable:
@@ -52,7 +52,7 @@ enum LoginItem {
         return "Could not \(verb) start at login. Check System Settings > General > Login Items, then try again."
     }
 
-    private static func describe() async -> String {
+    @concurrent private static func describe() async -> String {
         switch service.status {
         case .enabled: return job().isHealthy ? "Start at login is on: \(job().summary)." : "Registered, but \(job().summary)."
         case .requiresApproval: return "Waiting for your approval in System Settings > General > Login Items."
@@ -62,7 +62,7 @@ enum LoginItem {
         }
     }
 
-    private static func job() -> LaunchdJob {
+    static func job(_ label: String = label) -> LaunchdJob {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["print", "gui/\(getuid())/\(label)"]

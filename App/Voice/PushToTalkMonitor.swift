@@ -19,22 +19,27 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
 }
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
-/// The microphone opens on the bare press so the first words are kept, and it is let go, with what it heard thrown away unheard, the moment the press turns out to be a tap or a shortcut.
+/// The microphone opens once the key has stood alone for `listenAheadGrace`, so the first words are kept and a shortcut that starts with this key never opens it. It is let go, with what it heard thrown away unheard, the moment the press turns out to be a tap or a shortcut.
+/// Keys the system swallows never reach the monitors, so before listening the live modifier state must still be this key alone and no key may have gone down since the press.
 /// Any other key or a mouse click during the hold abandons it, so Option+letter shortcuts keep working.
 /// A release before `holdDelay` with no other key is a tap: it never listens, and calls `onTap`.
+/// The composer's mic button starts the same session by a click instead of a hold: it listens at once and runs on until the pill's Stop sends it.
 /// The global monitor needs Accessibility; without it the gesture works only while Rick is frontmost.
 @MainActor
 final class PushToTalkMonitor {
     static let escapeKeyCode: UInt16 = 53
+    /// Long enough for the other modifier of a chord to land after this one; chords pressed slower than this are caught by the checks before listening.
+    static let listenAheadGrace = Duration.milliseconds(70)
     private static let tracked: NSEvent.ModifierFlags = [.shift, .control, .option, .command, .function]
 
     private let voice: VoiceController
     private let holdDelay: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let heldModifiers: () -> NSEvent.ModifierFlags
+    private let keyDownCount: () -> UInt32
     private let pollInterval: Duration
     private(set) var key = PushToTalkKey.option
-    /// The bare press of an idle session, before the hold is decided, so what the reply needs, the speech output and the memory, can warm up meanwhile.
+    /// The key standing alone in an idle session, before the hold is decided, or a click on the mic button, so what the reply needs, the speech output and the memory, can warm up meanwhile.
     var onPress: (() -> Void)?
     /// A clean tap: the key went down and up before the hold was decided, and no other key, click or modifier came between.
     var onTap: (() -> Void)?
@@ -46,9 +51,10 @@ final class PushToTalkMonitor {
 
     init(voice: VoiceController, holdDelay: Duration = .milliseconds(200), pollInterval: Duration = .milliseconds(100),
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }) {
+         heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
+         keyDownCount: @escaping () -> UInt32 = { CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown) }) {
         self.voice = voice; self.holdDelay = holdDelay; self.pollInterval = pollInterval
-        self.sleep = sleep; self.heldModifiers = heldModifiers
+        self.sleep = sleep; self.heldModifiers = heldModifiers; self.keyDownCount = keyDownCount
     }
 
     /// Installs or removes the event monitors to match the setting; changing the key mid-hold abandons the hold.
@@ -77,18 +83,41 @@ final class PushToTalkMonitor {
         return false
     }
 
-    private func press() {
-        guard !holding, voice.phase == .idle || voice.phase == .notice else { return }
-        holding = true
-        voice.listenAhead()
+    private var canStart: Bool { !holding && (voice.phase == .idle || voice.phase == .notice) }
+
+    /// The mic button: the same warm-up and the same session as a hold, with no key to release, so it ends by `voice.finish()` from the pill's Stop.
+    /// There is no hold to decide, so nothing listens ahead of the session.
+    func startByClick() {
+        guard canStart else { return }
         onPress?()
+        voice.begin(source: .click)
+    }
+
+    private func press() {
+        guard canStart else { return }
+        holding = true
+        let keyDowns = keyDownCount()
         holdTask = Task { [weak self, holdDelay, sleep] in
-            try? await sleep(holdDelay)
+            try? await sleep(Self.listenAheadGrace)
             guard let self, !Task.isCancelled, holding else { return }
-            listeningByHold = true
-            voice.begin(source: .hold)
-            watchForMissedRelease()
+            guard standsAlone(since: keyDowns) else { return abandon() }
+            voice.listenAhead()
+            onPress?()
+            try? await sleep(holdDelay - Self.listenAheadGrace)
+            guard !Task.isCancelled, holding else { return }
+            guard standsAlone(since: keyDowns) else { return abandon() }
+            listen()
         }
+    }
+
+    private func standsAlone(since keyDowns: UInt32) -> Bool {
+        heldModifiers().intersection(Self.tracked) == key.flag && keyDownCount() == keyDowns
+    }
+
+    private func listen() {
+        listeningByHold = true
+        voice.begin(source: .hold)
+        watchForMissedRelease()
     }
 
     private func release() {

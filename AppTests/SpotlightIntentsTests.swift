@@ -11,7 +11,7 @@ final class SpotlightIntentsTests: XCTestCase {
     private func sessions() throws -> SessionManager { SessionManager(database: try RickDatabase.inMemory()) }
 
     private func chat(_ sessions: SessionManager, saying text: String) async throws -> String {
-        let id = try await sessions.startConversation(source: "notch")
+        let id = try await sessions.createSideChat(title: "")
         try await sessions.append(role: .user, content: [.text(text)], status: .complete, to: id)
         return id
     }

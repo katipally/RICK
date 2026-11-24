@@ -64,6 +64,10 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
             throw error
         }
         let verdict = DriverRender.fields(of: result)
+        if verdict["error_code"]?.string == "screen_locked", let line = await host.onLocked?() {
+            trace.end(step, .failed, line)
+            return DriverRender.verdict(effect: verdict["effect"]?.string ?? "failed", summary: line, code: "screen_locked")
+        }
         trace.end(step, ["failed", "refused"].contains(verdict["effect"]?.string) ? .failed : .done, verdict["summary"]?.string ?? "")
         return DriverRender.picture(result)
     }

@@ -70,7 +70,7 @@ public enum ProactivePolicy {
     static func cooldown(_ kind: Suggestion.Kind) -> TimeInterval {
         switch kind {
         case .reminder: 600
-        case .promise, .followUp, .sideChat, .routine, .other: 1_800
+        case .promise, .followUp, .sideChat, .routine, .attention, .other: 1_800
         case .memory: 2_700
         case .meeting: 0
         }

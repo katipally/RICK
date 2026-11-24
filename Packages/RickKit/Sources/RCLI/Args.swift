@@ -6,7 +6,7 @@ import RStore
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only", "all", "remind"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "when", "ahead", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "client-id", "client-secret", "session"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "when", "ahead", "query", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "client-id", "client-secret", "session"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -114,10 +114,11 @@ struct Args {
         return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: check, action: remind ? .remind : .prompt)
     }
 
-    /// `--watch FILE`, or `--when calendar-changes [--ahead HOURS]` or `--when task-finished`: the code check that decides whether a routine runs the model.
+    /// `--watch FILE`, or `--when calendar-changes [--ahead HOURS]`, `--when mail-changes|messages-changes [--query WORDS]` or `--when task-finished`: the code check that decides whether a routine runs the model.
     private func check() throws -> RoutineCheck? {
-        guard values["watch"] == nil || values["when"] == nil else { throw Invalid(message: "Give one condition: --watch FILE or --when calendar-changes|task-finished.") }
+        guard values["watch"] == nil || values["when"] == nil else { throw Invalid(message: "Give one condition: --watch FILE or --when calendar-changes|mail-changes|messages-changes|task-finished.") }
         guard values["ahead"] == nil || values["when"] == "calendar-changes" else { throw Invalid(message: "--ahead goes with --when calendar-changes.") }
+        guard values["query"] == nil || ["mail-changes", "messages-changes"].contains(values["when"]) else { throw Invalid(message: "--query goes with --when mail-changes or messages-changes.") }
         if let file = values["watch"] {
             let path = (file as NSString).expandingTildeInPath
             return .fileChanged(path: ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath)
@@ -125,8 +126,10 @@ struct Args {
         switch values["when"] {
         case nil: return nil
         case "calendar-changes": return .calendarChanged(hours: try number("ahead") ?? RoutineCheck.defaultLookAhead)
+        case "mail-changes": return .mailChanged(query: values["query"])
+        case "messages-changes": return .messagesChanged(query: values["query"])
         case "task-finished": return .taskFinished
-        default: throw Invalid(message: "--when takes calendar-changes or task-finished.")
+        default: throw Invalid(message: "--when takes calendar-changes, mail-changes, messages-changes or task-finished.")
         }
     }
 

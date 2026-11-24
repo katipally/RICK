@@ -79,6 +79,7 @@ final class RickCore {
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
+    var telegram: TelegramService?
     /// Rick's voice for a walkthrough step, and its stop. Set once the app has built the speech output; nil until then.
     @ObservationIgnored var speakStep: (@MainActor @Sendable (String) async -> Void)?
     @ObservationIgnored var stopSpeakingStep: (@MainActor @Sendable () -> Void)?
@@ -102,6 +103,8 @@ final class RickCore {
     let probes = CapabilityProbes()
     /// Providers that have a key in the Keychain, for Settings and for every route plan, which asks once per hop: a Keychain read costs 1 to 30 ms. The key itself is never held here.
     private(set) var keyedProviders: Set<CloudProvider> = []
+    @ObservationIgnored private var keyRead: Task<Void, Never>?
+    private(set) var keysPending = false
     /// Counts saves and deletes of keys here, so a read of the Keychain that began before one never overwrites it.
     @ObservationIgnored private var keyChanges = 0
     private(set) var modelStatus = AppleSystemModel.status
@@ -118,15 +121,12 @@ final class RickCore {
     var modelName: String { selectedModel?.name ?? String(localized: "No model selected") }
     var supportsImages: Bool { capabilities?.vision ?? false }
     var contextSize: Int? { capabilities?.window }
-    var sessionGapMinutes: Int { settingsFile.value.sessionGapMinutes }
-    var dayStartHour: Int { settingsFile.value.dayStartHour }
     static let maxReplyTokens = 512
     static let parkedModelIdle = Duration.seconds(10 * 60)
     var customInstructions: String { settingsFile.value.customInstructions }
     var disabledSkills: [String] { settingsFile.value.disabledSkills }
     var mcpServers: [MCPServerConfig] { mcpFile.value }
     var configError: String? { settingsFile.error ?? mcpFile.error ?? settingsFile.warning }
-    var onSessionGapChange: ((_ minutes: Int, _ dayStartHour: Int) -> Void)?
     /// Work that has to finish before the data folder is erased, registered by whatever else writes into it: the engine, the chat.
     @ObservationIgnored private(set) var quiescers: [@MainActor () async -> Void] = []
     func onQuiesce(_ work: @escaping @MainActor () async -> Void) { quiescers.append(work) }
@@ -142,6 +142,8 @@ final class RickCore {
     /// Draft a reply and proofread the selection, in the app the person is using. Set once voice exists, since it speaks through the pill.
     @ObservationIgnored var writing: WritingHelp?
     var onSourcesChange: (() -> Void)?
+    /// Set by the app once attention starts; told of every settings change so the switches take effect at once.
+    @ObservationIgnored var onAttentionChange: (@MainActor () -> Void)?
     /// Set by the app once the meetings store opens; nil when it could not. Settings changes reach the service through `onMeetingsChange`.
     @ObservationIgnored var meetings: MeetingController?
     @ObservationIgnored var onMeetingsChange: (() -> Void)?
@@ -162,7 +164,7 @@ final class RickCore {
     /// Why the selected model cannot take a message now, or nil. Chat depends on this model and on nothing else.
     var modelBlocker: ModelFailure? {
         if selectedModel == .apple { return modelStatus.isAvailable ? nil : .notReady(modelStatus.detail) }
-        return router().blocker()
+        return keysPending ? nil : router().blocker() // the launch Keychain read is still landing; prepareTurn waits for it before judging
     }
     var canChat: Bool { modelBlocker == nil }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
@@ -214,7 +216,6 @@ final class RickCore {
             consent.replace(with: settings.cloudConsent)
             Self.sensitiveMirror.withLock { $0 = settings.sensitiveApps }
             FileSearch.apply(settings)
-            onSessionGapChange?(settings.sessionGapMinutes, settings.dayStartHour)
             let voice = VoiceSettings(settings)
             if voice != voiceSeen { voiceSeen = voice; onVoiceChange?() }
             reachServices(settings)
@@ -232,10 +233,6 @@ final class RickCore {
     }
 
     func load() async throws {
-        do {
-            let imported = try await taskJournal.importLegacy(from: home.data.appendingPathComponent("tasks", isDirectory: true))
-            if imported > 0 { RickLog.notice("Imported \(imported) saved tasks") }
-        } catch { RickLog.error("Could not import saved tasks: \(error.localizedDescription)") }
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
@@ -243,12 +240,12 @@ final class RickCore {
         pruneUnusedAttachments()
         FileSearch.apply(settingsFile.value)
         FoundationChatModel.keepParkedSession(for: Self.parkedModelIdle)
-        keyedProviders = Self.readKeyedProviders()
+        keysPending = true
+        keyRead = Task { await refreshKeyedProviders(); keysPending = false }
         mcpFile.start()
         await mcp.configure(mcpServers)
         Task { _ = await probes.refresh() }
         await refreshSkills()
-        onSessionGapChange?(sessionGapMinutes, dayStartHour)
         refreshModelStatus()
     }
     func refreshModelStatus() {
@@ -387,10 +384,12 @@ final class RickCore {
     }
     /// What the provider serves, for the model picker; its built-in names when the list cannot be read.
     func listedModels(_ provider: CloudProvider, refresh: Bool = false) async -> [ListedModel] {
-        await router().listedModels(provider, refresh: refresh)
+        await keysReady()
+        return await router().listedModels(provider, refresh: refresh)
     }
     /// Reads the selected provider's model list ahead of time, so the first message does not wait on it, then what the selected model can do.
     func prefetchModels(retryingFailures: Bool = false) async {
+        await keysReady()
         let router = router()
         await router.prefetchModels(retryingFailures: retryingFailures)
         let read = await router.capabilities(local: appleContextSize ?? 0, localSeesImages: appleSupportsImages)
@@ -406,7 +405,8 @@ final class RickCore {
     }
     /// What the provider listed, and whether the provider gave it or these are built-in names.
     func listing(_ provider: CloudProvider, refresh: Bool = false) async -> ModelListing {
-        await router().listing(provider, refresh: refresh)
+        await keysReady()
+        return await router().listing(provider, refresh: refresh)
     }
     func hasConsent(_ provider: CloudProvider) -> Bool { settingsFile.value.cloudConsent.contains(provider.rawValue) }
     /// Records the user's agreement, or withdraws it. Nothing goes to a provider while it is withdrawn.
@@ -439,11 +439,16 @@ final class RickCore {
     }
     /// Picks up a key added or removed outside Rick, off the main actor. A turn is about to start whenever `warmForTurn` runs, so the set is as old as the last time the person reached for Rick at most.
     func refreshKeyedProviders() async {
-        let seen = keyChanges
-        let found = await Task.detached(priority: .utility) { Self.readKeyedProviders() }.value
-        guard keyChanges == seen, found != keyedProviders else { return }
+        var seen: Int, found: Set<CloudProvider>
+        repeat {
+            seen = keyChanges
+            found = await Task.detached(priority: .utility) { Self.readKeyedProviders() }.value
+        } while keyChanges != seen
+        guard found != keyedProviders else { return }
         keyedProviders = found
     }
+    /// Returns once the Keychain read `load` started has landed, so a turn never sees a key as missing for want of it.
+    func keysReady() async { await keyRead?.value }
     /// The models an `imageOutput` value can draw with, or its built-in names when the provider's list cannot be read.
     func imageModels(for output: String, refresh: Bool = false) async -> [String] {
         guard let provider = ImageProvider(rawValue: output) else { return [] }
@@ -455,6 +460,7 @@ final class RickCore {
     /// `notices` are quiet lines shown above the reply.
     func routed(_ request: ModelRequest, local: DeferredBackend, choice: ModelArgument? = nil, machinePaced: Bool = false, quickReasoning: Bool = false, notices: [String] = [], adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 },
                 build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
+        await keysReady()
         var router = self.router(choice: choice)
         router.machinePaced = machinePaced
         router.quickReasoning = quickReasoning
@@ -465,7 +471,10 @@ final class RickCore {
     }
 
     /// The selected model as a backend for a side job (spotting, memory suggestions, summaries), or nil when none is selected or it cannot start: the job is off then.
-    func sideBackend() async -> LocalBackend? { await router().sideBackend(local: deferredModel().backend) }
+    func sideBackend() async -> LocalBackend? {
+        await keysReady()
+        return await router().sideBackend(local: deferredModel().backend)
+    }
 
     /// Where the desktop worker, its checker and the screen reader run, and where a side job such as the skill review runs: the selected model and no other.
     /// `backend` refuses with the reason when that model cannot start; `remote` is nil then, so a side job simply does not run.
@@ -500,7 +509,8 @@ final class RickCore {
 
     /// The context window of the selected model before the request exists, so what is sized to the window (memory) follows the model that will answer, not this Mac's.
     func primaryWindow(local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> Int {
-        await router(choice: choice).firstWindow(local: local, localSeesImages: localSeesImages)
+        await keysReady()
+        return await router(choice: choice).firstWindow(local: local, localSeesImages: localSeesImages)
     }
 
     /// One short round on the selected model, to learn before the person's first message whether it answers.
@@ -550,6 +560,7 @@ final class RickCore {
         let next = ServiceSettings(latest)
         let before = servicesSeen
         servicesSeen = next
+        onAttentionChange?()
         if next.sources != before.sources { onSourcesChange?() }
         if next.meetings != before.meetings { onMeetingsChange?() }
     }
@@ -561,6 +572,7 @@ final class RickCore {
     }
     func setProactive(_ change: (inout ProactiveSettings) -> Void) throws {
         try settingsFile.update { change(&$0.proactive) }
+        onAttentionChange?()
         proactive.tick()
     }
     func setAppControl(_ on: Bool) throws { try settingsFile.update { $0.appControl = on } }
@@ -600,14 +612,6 @@ final class RickCore {
         }
     }
 
-    func setSessionGap(_ minutes: Int) async throws {
-        try settingsFile.update { $0.sessionGapMinutes = minutes }
-        onSessionGapChange?(minutes, dayStartHour)
-    }
-    func setDayStartHour(_ hour: Int) async throws {
-        try settingsFile.update { $0.dayStartHour = hour }
-        onSessionGapChange?(sessionGapMinutes, dayStartHour)
-    }
     func setAuditRetentionDays(_ days: Int) async throws {
         try settingsFile.update { $0.auditRetentionDays = min(max(days, 1), 3650) }
         applyRetention(settingsFile.value)
@@ -633,7 +637,7 @@ final class RickCore {
     /// Saved images that nothing refers to any more, such as those of a turn that never saved. A file still named by a message or task stays.
     private func pruneUnusedAttachments() {
         let store = AttachmentStore(directory: home.attachments)
-        Task.detached(priority: .userInitiated) { [database] in
+        Task.detached(priority: .utility) { [database] in
             do { try await store.removeOrphans(from: database) } catch { RickLog.error("Could not remove unused attachments: \(error.localizedDescription)") }
         }
     }

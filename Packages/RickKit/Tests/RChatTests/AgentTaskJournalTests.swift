@@ -37,36 +37,3 @@ import Testing
     let listed = try await reopened.list()
     #expect(listed.count == 3 && listed.contains { $0.report.contains("requested text") })
 }
-
-@Test func legacyImportRejectsTraversalSymlinksAndMismatchedIdentityAndRunsTwiceSafely() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let tasks = root.appendingPathComponent("tasks")
-    let journal = try await openJournal(in: root)
-    do { _ = try await journal.read("../outside"); Issue.record("Unknown IDs must fail") }
-    catch { #expect(error.localizedDescription.contains("exact task checkpoint ID")) }
-    #expect(try await journal.importLegacy(from: tasks) == 0)
-
-    let (running, done, verified) = (UUID().uuidString, UUID().uuidString, UUID().uuidString)
-    try writeLegacyTask(id: running, status: "running", in: tasks)
-    try writeLegacyTask(id: done, status: "needsReview", in: tasks)
-    try writeLegacyTask(id: verified, status: "completed", verified: true, in: tasks)
-    try FileManager.default.createSymbolicLink(at: tasks.appendingPathComponent(UUID().uuidString + ".json"), withDestinationURL: tasks.appendingPathComponent(done + ".json"))
-    let copied = UUID().uuidString
-    try FileManager.default.copyItem(at: tasks.appendingPathComponent(done + ".json"), to: tasks.appendingPathComponent(copied + ".json"))
-    try "{ not json".write(to: tasks.appendingPathComponent(UUID().uuidString + ".json"), atomically: true, encoding: .utf8)
-    try "x".write(to: tasks.appendingPathComponent("notes.json"), atomically: true, encoding: .utf8)
-
-    #expect(try await journal.importLegacy(from: tasks) == 3)
-    #expect(try await journal.importLegacy(from: tasks) == 0)
-    let before = try await journal.list(limit: 50)
-    #expect(before.count == 3)
-    let old = try await journal.read(running)
-    #expect(old.status == .failed && old.outcome == .interrupted && old.goal == "Old goal" && old.attempts == 3)
-    #expect(try await journal.read(done).outcome == .needsReview)
-    let ok = try await journal.read(verified)
-    #expect(ok.status == .completed && ok.verification?.satisfied == true)
-    try await journal.recoverInterrupted()
-    #expect(try await journal.list(limit: 50).map(\.status) == before.map(\.status))
-    #expect(FileManager.default.fileExists(atPath: tasks.appendingPathComponent(running + ".json").path))
-}

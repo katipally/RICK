@@ -68,7 +68,7 @@ enum CallWindow: Equatable {
     }
 }
 
-enum MeetingLinks {
+public enum MeetingLinks {
     /// Host suffixes and the path prefixes that make one a meeting (none listed means any path).
     private static let rules: [(host: String, paths: [String])] = [
         ("meet.google.com", []),
@@ -109,7 +109,7 @@ enum MeetingLinks {
     }
 
     /// Whether the text of an event's location or notes holds a meeting address. O(text).
-    static func hasLink(_ text: String) -> Bool {
+    public static func hasLink(_ text: String) -> Bool {
         guard !text.isEmpty, let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return false }
         return detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).contains { $0.url.map(isMeeting) ?? false }
     }

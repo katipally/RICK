@@ -305,3 +305,17 @@ private final class RecordingDelegate: TaskDelegating, Sendable {
 @Test func aRepeatLengthTooBigToCountIsRefusedNotTrapped() {
     #expect(throws: (any Error).self) { try ScheduleService.recurrence("every 9223372036854775807 days", at: start, zone: .gmt) }
 }
+
+@Test @MainActor func aTaskHoldsThreeFollowUpsAtOnceEachAtLeastTenMinutesAhead() async throws {
+    let time = TestTime(start), stores = Stores()
+    let rig = try await rig(time, stores)
+    let routines = try #require(rig.host.routines), tasks = rig.store
+    let id = TaskID("t_cap")
+    _ = try await tasks.create(TaskRecord(id: id, origin: TaskRecord.backgroundOrigin, goal: "Wait", status: .running), events: [])
+    let service = ScheduleService(waits: try #require(rig.host.waits), routines: routines, tasks: tasks, taskID: id, now: time.clock, zone: { time.zone })
+    #expect(throws: ChatError.self) { try service.plan(ScheduleRequest(kind: .followUp, note: "soon", when: start.addingTimeInterval(300))) }
+    for hours in 1...3 { _ = try await service.add(ScheduleRequest(kind: .followUp, note: "check \(hours)", when: start.addingTimeInterval(Double(hours) * 3_600))) }
+    await #expect(throws: ChatError.self) { try await service.add(ScheduleRequest(kind: .followUp, note: "one more", when: start.addingTimeInterval(5 * 3_600))) }
+    #expect(try await routines.followUpTimes(of: id).count == 3)
+    await rig.stop()
+}

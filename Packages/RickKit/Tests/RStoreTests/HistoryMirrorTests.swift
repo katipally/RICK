@@ -278,8 +278,8 @@ private func chat(_ text: String = "Hello") -> [(MessageRecord.Role, [ContentBlo
     let sessions = SessionManager(database: database, history: mirror)
     let doomed = try await sessions.beginUserTurn(now: origin).segmentID
     try await sessions.append(role: .user, content: [.text("Delete me")], status: .complete, now: origin)
-    let kept = try await sessions.beginUserTurn(now: origin + 7200).segmentID
-    try await sessions.append(role: .user, content: [.text("Keep me")], status: .complete, now: origin + 7200)
+    let kept = try await sessions.createSideChat(title: "", now: origin + 7200)
+    try await sessions.append(role: .user, content: [.text("Keep me")], status: .complete, to: kept, now: origin + 7200)
     await mirror.flush()
     #expect(names(home).count == 2)
 

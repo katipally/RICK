@@ -29,17 +29,17 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 }
 
 @Test func settingsDecodeUsesDefaultsForMissingKeys() throws {
-    let partial = try RickSettings.decode(Data(#"{"session_gap_minutes": 5}"#.utf8))
+    let partial = try RickSettings.decode(Data(#"{"long_job_minutes": 5}"#.utf8))
     var expected = RickSettings()
-    expected.sessionGapMinutes = 5
+    expected.longJobMinutes = 5
     #expect(partial == expected)
     #expect(try RickSettings.decode(Data("{}".utf8)) == RickSettings())
     #expect(throws: DecodingError.self) { try RickSettings.decode(Data("[]".utf8)) }
 }
 
 @Test func aKeyOfTheWrongTypeOrOutOfRangeOnlyAffectsItself() throws {
-    let s = try RickSettings.decode(Data(#"{"session_gap_minutes":"soon","voice_enabled":false,"approval_mode":7,"model":7,"proactive":{"enabled":"no","quiet_hours":true},"fan_out_limit":0,"long_job_minutes":999999}"#.utf8))
-    #expect(s.sessionGapMinutes == 0 && !s.voiceEnabled && s.approvalMode == .askOnce && s.model == nil)
+    let s = try RickSettings.decode(Data(#"{"voice_enabled":false,"approval_mode":7,"model":7,"proactive":{"enabled":"no","quiet_hours":true},"fan_out_limit":0,"long_job_minutes":999999}"#.utf8))
+    #expect(!s.voiceEnabled && s.approvalMode == .askOnce && s.model == nil)
     #expect(s.proactive.enabled && s.proactive.quietHours)
     #expect(s.fanOutLimit == 1 && s.longJobMinutes == 1440)
 }
@@ -86,7 +86,6 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     let text = String(decoding: data, as: UTF8.self)
     #expect(text.contains("\"app_control\" : false") && !text.contains("computer_real_pointer"))
     #expect(try !RickSettings.decode(data).appControl)
-    #expect(try !String(decoding: RickSettings.decode(Data(#"{"computer_real_pointer": true}"#.utf8)).encoded(), as: UTF8.self).contains("computer_real_pointer"))
 }
 
 @Test func voiceSettingsDefaultOnAndRoundTripAsSnakeCase() throws {
@@ -108,15 +107,6 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     chosen.spokenProgress = false
     chosen.speakTaskResults = false
     #expect(try RickSettings.decode(chosen.encoded()) == chosen)
-}
-
-@Test func voiceDictionaryTakesTheWordsAFileKeptUnderDictation() throws {
-    let old = try RickSettings.decode(Data(#"{"dictation": {"enabled": true, "dictionary": ["Kubernetes"]}}"#.utf8))
-    #expect(old.voiceDictionary == ["Kubernetes"])
-    let text = String(decoding: try old.encoded(), as: UTF8.self)
-    #expect(text.contains("\"voice_dictionary\"") && !text.contains("\"dictation\""))
-    let kept = try RickSettings.decode(Data(#"{"voice_dictionary": ["Rick"], "dictation": {"dictionary": ["Old"]}}"#.utf8))
-    #expect(kept.voiceDictionary == ["Rick"])
 }
 
 @Test func presenceTogglesDefaultOnAndRoundTripAsSnakeCase() throws {
@@ -181,17 +171,17 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     try home.prepare()
     let file = settingsFile(home)
     file.start()
-    try file.update { $0.sessionGapMinutes = 15 }
+    try file.update { $0.longJobMinutes = 15 }
     try "{ broken".write(to: home.settings, atomically: true, encoding: .utf8)
     file.reload()
-    #expect(file.value.sessionGapMinutes == 15)
+    #expect(file.value.longJobMinutes == 15)
     #expect(file.error?.contains("settings.json") == true)
-    #expect(throws: (any Error).self) { try file.update { $0.sessionGapMinutes = 60 } }
+    #expect(throws: (any Error).self) { try file.update { $0.longJobMinutes = 60 } }
     #expect(try String(contentsOf: home.settings, encoding: .utf8) == "{ broken")
-    try #"{"session_gap_minutes": 240}"#.write(to: home.settings, atomically: true, encoding: .utf8)
+    try #"{"long_job_minutes": 240}"#.write(to: home.settings, atomically: true, encoding: .utf8)
     file.reload()
     #expect(file.error == nil)
-    #expect(file.value.sessionGapMinutes == 240)
+    #expect(file.value.longJobMinutes == 240)
 }
 
 @MainActor @Test func editorStyleReplacementReloadsLiveState() async throws {
@@ -200,18 +190,18 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     try home.prepare()
     let file = settingsFile(home)
     var seen: [Int] = []
-    file.onChange = { seen.append($0.sessionGapMinutes) }
+    file.onChange = { seen.append($0.longJobMinutes) }
     file.start()
     for minutes in [5, 60] {
         let staged = home.root.appendingPathComponent("staged.json")
-        try Data(#"{"session_gap_minutes": \#(minutes)}"#.utf8).write(to: staged)
+        try Data(#"{"long_job_minutes": \#(minutes)}"#.utf8).write(to: staged)
         _ = try FileManager.default.replaceItemAt(home.settings, withItemAt: staged)
-        for _ in 0..<100 where file.value.sessionGapMinutes != minutes { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(file.value.sessionGapMinutes == minutes)
+        for _ in 0..<100 where file.value.longJobMinutes != minutes { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(file.value.longJobMinutes == minutes)
     }
     try FileManager.default.removeItem(at: home.settings)
-    try Data(#"{"session_gap_minutes": 15}"#.utf8).write(to: home.settings)
-    for _ in 0..<100 where file.value.sessionGapMinutes != 15 { try await Task.sleep(for: .milliseconds(50)) }
+    try Data(#"{"long_job_minutes": 15}"#.utf8).write(to: home.settings)
+    for _ in 0..<100 where file.value.longJobMinutes != 15 { try await Task.sleep(for: .milliseconds(50)) }
     #expect(seen == [5, 60, 15])
 }
 
@@ -222,12 +212,12 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     let file = settingsFile(home)
     file.start()
     var changes = file.changes().makeAsyncIterator()
-    try file.update { $0.sessionGapMinutes = 15 }
+    try file.update { $0.longJobMinutes = 15 }
     #expect(await changes.next() != nil, "a write from the app")
-    try file.update { $0.sessionGapMinutes = 15 }
-    try Data(#"{"session_gap_minutes": 45}"#.utf8).write(to: home.settings)
+    try file.update { $0.longJobMinutes = 15 }
+    try Data(#"{"long_job_minutes": 45}"#.utf8).write(to: home.settings)
     #expect(await changes.next() != nil, "an edit by hand, seen by the file watch, and not the unchanged write before it")
-    #expect(file.value.sessionGapMinutes == 45)
+    #expect(file.value.longJobMinutes == 45)
 }
 
 @Test func logRotatesPastTheLimit() throws {
@@ -292,17 +282,8 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     try FileManager.default.removeItem(at: home.settings)
     file.reload()
     #expect(file.error == nil)
-    try file.update { $0.sessionGapMinutes = 7 }
-    #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 7)
-}
-
-@Test func retiredModelAndVoiceKeysAreDroppedOnRewrite() throws {
-    let custom = try RickSettings.decode(Data(#"{"model": "anthropic:claude-haiku-5-5", "context_tokens": 8192, "model_idle_minutes": 3, "local_reply_tokens": 256, "natural_voice": true, "session_gap_minutes": 5}"#.utf8))
-    let text = String(decoding: try custom.encoded(), as: UTF8.self)
-    for key in ["context_tokens", "model_idle_minutes", "local_reply_tokens", "natural_voice"] { #expect(!text.contains("\"\(key)\"")) }
-    #expect(text.contains("\"model\" : \"anthropic:claude-haiku-5-5\""))
-    #expect(text.contains("\"session_gap_minutes\" : 5"))
-    #expect(try RickSettings.decode(Data(text.utf8)) == custom)
+    try file.update { $0.longJobMinutes = 7 }
+    #expect(try RickSettings.decode(Data(contentsOf: home.settings)).longJobMinutes == 7)
 }
 
 @Test func approvalModeDefaultsToAskOnceAndSurvivesARoundTrip() throws {
@@ -315,33 +296,23 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(Data(text.utf8)) == auto)
 }
 
-@Test func removedComputerUseTogglesInOldSettingsFilesAreIgnored() throws {
-    let old = #"{"computer_use_enabled":true,"visual_computer_use_enabled":true,"session_gap_minutes":15,"always_allow":["files.write"],"never_allow":["computer.real"]}"#
-    let settings = try RickSettings.decode(Data(old.utf8))
-    #expect(settings.sessionGapMinutes == 15)
-    #expect(settings.alwaysAllow == ["files.write"])
-    let rewritten = String(decoding: try settings.encoded(), as: UTF8.self)
-    #expect(!rewritten.contains("computer_use"))
-    #expect(!rewritten.contains("visual") && !rewritten.contains("never_allow"))
-}
-
 @MainActor @Test func unknownTopLevelKeysSurviveEditsFromTheApp() throws {
     let home = tempHome()
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
-    let hand = #"{"session_gap_minutes": 5, "context_tokens": 4096, "my_note": "keep me", "future": {"a": [1, 2.5, null], "b": true}, "customInstructions": "hi", "deep_mode": true, "computer_use_enabled": true}"#
+    let hand = #"{"long_job_minutes": 5, "my_note": "keep me", "future": {"a": [1, 2.5, null], "b": true}, "customInstructions": "hi"}"#
     try hand.write(to: home.settings, atomically: true, encoding: .utf8)
     let file = settingsFile(home)
     file.start()
-    try file.update { $0.sessionGapMinutes = 9 }
+    try file.update { $0.longJobMinutes = 9 }
 
     let written = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])
     #expect(written["my_note"] as? String == "keep me")
     #expect((written["future"] as? [String: Any])?["b"] as? Bool == true)
     #expect(((written["future"] as? [String: Any])?["a"] as? [Any])?.count == 3)
-    #expect(written["session_gap_minutes"] as? Int == 9)
-    // A camelCase spelling is not kept beside its snake_case one, and retired keys are dropped.
-    #expect(written["context_tokens"] == nil && written["customInstructions"] == nil && written["computer_use_enabled"] == nil && written["deep_mode"] == nil)
+    #expect(written["long_job_minutes"] as? Int == 9)
+    // A camelCase spelling is not kept beside its snake_case one.
+    #expect(written["customInstructions"] == nil)
     #expect(written["custom_instructions"] as? String == "hi")
 
     try file.update { $0.voiceEnabled = true }
@@ -349,12 +320,12 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 }
 
 @Test func keysThatDecodeToAKnownSettingAreNeverKeptBesideIt() throws {
-    let hand = #"{"SESSION_GAP_MINUTES": 7, "context_tokens_": true, "Model": "x"}"#
+    let hand = #"{"LONG_JOB_MINUTES": 7, "context_tokens_": true, "Model": "x"}"#
     let settings = try RickSettings.decode(Data(hand.utf8))
-    #expect(settings.sessionGapMinutes == 7)
+    #expect(settings.longJobMinutes == 7)
     let written = try #require(try JSONSerialization.jsonObject(with: settings.encoded()) as? [String: Any])
-    // The first spelling is the same setting as session_gap_minutes; the other two are different keys the app does not read.
-    #expect(written["SESSION_GAP_MINUTES"] == nil && written["session_gap_minutes"] as? Int == 7)
+    // The first spelling is the same setting as long_job_minutes; the other two are different keys the app does not read.
+    #expect(written["LONG_JOB_MINUTES"] == nil && written["long_job_minutes"] as? Int == 7)
     #expect(written["context_tokens_"] as? Bool == true && written["Model"] as? String == "x")
 }
 
@@ -379,24 +350,16 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(changed.encoded()).auditRetentionDays == 180)
 }
 
-@Test func retiredTimelineKeysDecodeAndAreDroppedOnRewrite() throws {
-    let old = Data(#"{"timeline_enabled": true, "timeline_retention_days": 30, "timeline_power_profile": "saver", "meetings_enabled": true, "proactive": {"screen_memory": false}}"#.utf8)
-    let settings = try RickSettings.decode(old)
-    #expect(settings.meetingsEnabled)
-    let keys = Set((try JSONSerialization.jsonObject(with: settings.encoded()) as? [String: Any] ?? [:]).keys)
-    #expect(keys.isDisjoint(with: ["timeline_enabled", "timeline_retention_days", "timeline_power_profile"]))
-}
-
 @MainActor @Test func wrongTypedKeysAreResetAndReportedAsAWarningWithoutDiscardingTheFile() throws {
     let home = tempHome()
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
-    try #"{"session_gap_minutes":"soon","voice_enabled":false,"approval_mode":7,"proactive":{"enabled":"no","quiet_hours":true}}"#.write(to: home.settings, atomically: true, encoding: .utf8)
+    try #"{"voice_enabled":false,"approval_mode":7,"proactive":{"enabled":"no","quiet_hours":true}}"#.write(to: home.settings, atomically: true, encoding: .utf8)
     let file = settingsFile(home)
     file.reload()
     #expect(file.error == nil)
     #expect(!file.value.voiceEnabled && file.value.proactive.quietHours)
-    #expect(file.warning == "Ignored invalid values for: session_gap_minutes, approval_mode, proactive.enabled; using defaults.")
+    #expect(file.warning == "Ignored invalid values for: approval_mode, proactive.enabled; using defaults.")
     try #"{"voice_enabled":false}"#.write(to: home.settings, atomically: true, encoding: .utf8)
     file.reload()
     #expect(file.warning == nil)

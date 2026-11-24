@@ -34,6 +34,9 @@
     "A watched file needs an absolute path." : {
       "comment" : "Routine editor error shown in Settings"
     },
+    "A watched search takes up to %lld characters." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
     "An interval takes 1 minute to 366 days." : {
       "comment" : "Routine schedule error shown in Settings"
     },
@@ -155,6 +158,18 @@
     },
     "when %@ changes" : {
       "comment" : "Quiet check summary after: runs only; the argument is a file path"
+    },
+    "when mail about %@ changes" : {
+      "comment" : "Quiet check summary after: runs only; the argument is a search word"
+    },
+    "when mail changes" : {
+      "comment" : "Quiet check summary after: runs only"
+    },
+    "when messages about %@ change" : {
+      "comment" : "Quiet check summary after: runs only; the argument is a search word"
+    },
+    "when messages change" : {
+      "comment" : "Quiet check summary after: runs only"
     },
     "when one of Rick's tasks finishes" : {
       "comment" : "Quiet check summary after: runs only"

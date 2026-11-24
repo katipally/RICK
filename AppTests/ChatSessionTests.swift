@@ -17,15 +17,15 @@ final class ChatSessionTests: XCTestCase {
         return (ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database)), root)
     }
 
-    func testContinueReplacesVisibleSessionAndNewChatClearsDraftAndRetry() async throws {
+    func testContinueReplacesVisibleSessionAndClearsDraftAndRetry() async throws {
         let (chat, root) = try makeChat()
         defer { try? FileManager.default.removeItem(at: root) }
         let first = try await chat.sessions.beginUserTurn().segmentID
         try await chat.sessions.append(role: .user, content: [.text("First session only")], status: .complete)
         try await chat.sessions.append(role: .assistant, content: [.text("First reply")], status: .complete)
         try await chat.sessions.closeCurrentSegment()
-        let second = try await chat.sessions.beginUserTurn().segmentID
-        try await chat.sessions.append(role: .user, content: [.text("Unrelated second session")], status: .complete)
+        let second = try await chat.sessions.createSideChat(title: "")
+        try await chat.sessions.append(role: .user, content: [.text("Unrelated second session")], status: .complete, to: second)
 
         chat.continueConversation(segmentID: second)
         await chat.finishPendingResponse()
@@ -40,39 +40,22 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertTrue(chat.attachments.isEmpty)
         XCTAssertNil(chat.contextNotice)
         XCTAssertTrue(chat.canRetry)
-
-        chat.input = "Another unsent draft"
-        chat.addAttachment(Attachment(filename: "new.txt", text: "Unsent attachment"))
-        chat.errorText = "Old error"
-        chat.newSession()
-        await chat.finishPendingResponse()
-        XCTAssertTrue(chat.input.isEmpty)
-        XCTAssertTrue(chat.attachments.isEmpty)
-        XCTAssertNil(chat.errorText)
-        XCTAssertNil(chat.activeSegmentID)
-        XCTAssertTrue(chat.messages.isEmpty)
-        XCTAssertFalse(chat.canRetry)
-        XCTAssertEqual(chat.phase, .idle)
-        // Historical chats survive; a new chat only clears the live state.
-        let oldRows = await chat.sessions.messages(inSegment: first)
-        XCTAssertEqual(oldRows.count, 2)
     }
 
-    func testATaskResultFromAPastDayChatLandsInTodaysChatWithAFromLabel() async throws {
+    func testATaskResultStaysInTheSideChatItCameFromAndOtherwiseGoesToTheMainThread() async throws {
         let (chat, root) = try makeChat()
         defer { try? FileManager.default.removeItem(at: root) }
-        let past = try await chat.sessions.beginUserTurn(now: .now - 3 * 86_400).segmentID
+        let main = try await chat.sessions.beginUserTurn().segmentID
+        let side = try await chat.sessions.createSideChat(title: "")
         let step = ToolStep(id: ToolStep.reportPrefix + "t1:done", name: "Task done", argument: "Tidy", status: .done, result: "ok")
-        chat.keepNote(step, for: TaskRecord(origin: TaskRecord.backgroundOrigin, goal: "Tidy", conversation: past))
+        chat.keepNote(step, for: TaskRecord(origin: TaskRecord.backgroundOrigin, goal: "Tidy", conversation: side))
         await chat.lastNote?.value
-        let home = try await chat.sessions.resultHome(origin: past)
-        XCTAssertNotEqual(home.segmentID, past)
-        let kept = await chat.sessions.messages(inSegment: home.segmentID)
-        guard case .tool(let note)? = kept.first?.content.first else { return XCTFail("The note is missing") }
-        let label = try XCTUnwrap(home.fromDay.flatMap(SessionManager.dayLabel))
-        XCTAssertEqual(note.argument, "Tidy (from \(label))")
-        let stayed = await chat.sessions.messages(inSegment: past)
-        XCTAssertTrue(stayed.isEmpty)
+        let stayed = await chat.sessions.messages(inSegment: side)
+        guard case .tool(let note)? = stayed.first?.content.first else { return XCTFail("The note is missing") }
+        XCTAssertEqual(note.argument, "Tidy")
+        let elsewhere = try await chat.sessions.resultHome(origin: nil)
+        XCTAssertEqual(elsewhere.segmentID, main)
+        XCTAssertNil(elsewhere.fromDay)
     }
 
     func testAMessageQueuedWhileNothingRunsIsRefusedAndLeavesNoQueue() throws {
@@ -142,33 +125,6 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(chat.input, "Unsaved draft")
         XCTAssertNotNil(chat.errorText)
         XCTAssertEqual(chat.phase, .idle)
-    }
-
-    func testHistoryFeedCannotPageIntoAnotherConversation() async throws {
-        let (chat, root) = try makeChat()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let first = try await chat.sessions.beginUserTurn().segmentID
-        for index in 0..<35 {
-            try await chat.sessions.append(role: .user, content: [.text("First \(index)")], status: .complete)
-        }
-        try await chat.sessions.closeCurrentSegment()
-        let second = try await chat.sessions.beginUserTurn().segmentID
-        try await chat.sessions.append(role: .user, content: [.text("Second only")], status: .complete)
-        let feed = HistoryFeed(sessions: chat.sessions)
-        await feed.reset(.segment(first))
-        XCTAssertEqual(feed.items.count, 30)
-        XCTAssertTrue(feed.hasOlder)
-        feed.requestOlder(beforeInsert: {})
-        let deadline = ContinuousClock.now + .seconds(3)
-        while feed.hasOlder && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(feed.items.count, 35)
-        XCTAssertTrue(feed.items.allSatisfy { $0.segmentID == first })
-        XCTAssertFalse(feed.hasOlder)
-        await feed.reset(.segment(second))
-        XCTAssertEqual(feed.items.map(\.message.text), ["Second only"])
-        XCTAssertFalse(feed.hasOlder)
     }
 
     func testASendThatFailsBeforeItIsSavedKeepsTheDraftAndShowsAFailureWithoutRetry() async throws {

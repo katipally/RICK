@@ -63,6 +63,20 @@ private let start = try! Date("2026-11-02T07:59:00Z", strategy: .iso8601)
     await rig.stop()
 }
 
+@Test @MainActor func mailAndMessagesChecksTakeAQuery() async throws {
+    let rig = try Rig(time: TestTime(start))
+    _ = await rig.engine.makeScheduler()
+    var (code, _) = await rick(rig, ["routines", "add", "Inbox", "Read it", "--every", "1h", "--when", "mail-changes", "--query", "budget"])
+    #expect(code == 0)
+    (code, _) = await rick(rig, ["routines", "add", "Texts", "Read it", "--every", "1h", "--when", "messages-changes"])
+    #expect(code == 0)
+    let checks = try await rig.host.routines?.list().reduce(into: [String: RoutineCheck?]()) { $0[$1.name] = $1.check }
+    #expect(checks?["Inbox"] == .mailChanged(query: "budget") && checks?["Texts"] == .messagesChanged(query: nil))
+    (code, _) = await rick(rig, ["routines", "add", "Bad", "Read it", "--every", "1h", "--when", "calendar-changes", "--query", "x"])
+    #expect(code == 2)
+    await rig.stop()
+}
+
 @Test @MainActor func badRoutineArgumentsAreUsageErrorsBeforeAnythingIsSent() async throws {
     let rig = try Rig(time: TestTime(start))
     for args in [["routines", "add"], ["routines", "add", "Only a name"], ["routines", "add", "N", "P"], ["routines", "add", "N", "P", "--every", "30m", "--at", "08:00"],

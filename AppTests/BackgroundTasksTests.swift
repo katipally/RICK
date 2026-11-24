@@ -9,6 +9,7 @@ private final class Heard: @unchecked Sendable {
     var notices: [BackgroundNotice] = []
     var steered: [String] = []
     var stopped: [TaskID] = []
+    var chatNotes: [ToolStep] = []
 }
 
 private struct RecordingDelegate: TaskDelegating {
@@ -64,9 +65,6 @@ final class BackgroundTasksTests: XCTestCase {
         XCTAssertEqual(heard.notices.first?.title, "Sort the invoices")
         XCTAssertEqual(tasks.unseenFinished, 1)
         XCTAssertEqual(tasks.lastFinishedTitle, "Sort the invoices")
-        let line = tasks.takeReportLine()
-        XCTAssertTrue(line.contains("bg1") && line.contains("done") && line.contains("Sort the invoices"))
-        XCTAssertEqual(tasks.takeReportLine(), "", "asking marks them reported")
         tasks.markSeen()
         XCTAssertEqual(tasks.unseenFinished, 0)
     }
@@ -90,7 +88,6 @@ final class BackgroundTasksTests: XCTestCase {
         await tasks.apply(envelope("stopped", .taskStatus(status: .cancelled, reason: "cancelled")))
         XCTAssertEqual(heard.notices.map(\.kind), [.finished(ok: false, summary: "Could not open the folder."), .finished(ok: false, summary: "Stopped")])
         XCTAssertEqual(tasks.unseenFinished, 1, "a task the person stopped is not news")
-        XCTAssertTrue(tasks.takeReportLine().contains("failed"))
     }
 
     func testAQuestionBecomesTheActiveQuestionAndAnAnswerGoesToTheTask() async throws {
@@ -158,6 +155,7 @@ final class BackgroundTasksTests: XCTestCase {
     }
 
     func testARoutineRunReportsBackLikeABackgroundTaskAndACommandLineRunDoesNot() async throws {
+        tasks.onChatNote = { [heard] _, step in heard.chatNotes.append(step) }
         try await begin("r1", goal: "Check the build. Then tell me.", origin: Routine.origin)
         try await begin("cli1", goal: "Tidy Downloads", origin: "cli:ttys001")
         XCTAssertEqual(tasks.items.map(\.id), ["r1"])
@@ -166,7 +164,9 @@ final class BackgroundTasksTests: XCTestCase {
         await tasks.apply(envelope("cli1", .turnEnded(status: .completed, outcome: .completed)))
         XCTAssertEqual(heard.notices.map(\.kind), [.finished(ok: true, summary: "Build is green.")])
         XCTAssertEqual(heard.notices.first?.title, "Check the build")
-        XCTAssertTrue(tasks.takeReportLine().contains("r1"))
+        for _ in 0..<200 where heard.chatNotes.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(heard.chatNotes.map(\.result), ["Build is green."])
+        XCTAssertTrue(heard.chatNotes.first?.id.contains("r1") == true)
     }
 
     func testCheckpointsUpdateProgressWithoutTouchingTheStore() async throws {

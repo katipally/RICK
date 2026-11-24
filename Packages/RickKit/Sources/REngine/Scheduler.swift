@@ -178,6 +178,8 @@ actor Scheduler {
         switch check {
         case .fileChanged(let path): return .state(FileFingerprint.of(path))
         case .calendarChanged(let hours): return await host.routineProbe.calendar(hours: hours, now: now)
+        case .mailChanged(let query): return await host.routineProbe.personal(.mail, query: query)
+        case .messagesChanged(let query): return await host.routineProbe.personal(.messages, query: query)
         case .taskFinished:
             do { return .state(try await host.store.lastFinished(excluding: Routine.origin).map { String($0.timeIntervalSince1970) } ?? "none") }
             catch { return .unavailable("Rick's tasks could not be read: \(error.localizedDescription)") }

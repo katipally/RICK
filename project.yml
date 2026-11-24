@@ -35,10 +35,32 @@ targets:
           copyFiles:
             destination: wrapper
             subpath: Contents/Library/LaunchAgents
+      - path: Config/LaunchAgents/com.rick.keeper.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
+      - path: Config/LaunchDaemons/com.rick.lidhelper.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchDaemons
     dependencies:
       - package: RickKit
         products: [RApps, RChat, RComputer, RComputerNative, RCore, REngine, RHome, RMCP, RMeetings, RModels, RSources, RStore, RTools]
       - target: RickCLI
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: RickKeeper
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: RickLidHelper
         embed: true
         codeSign: true
         copy:
@@ -124,6 +146,50 @@ targets:
         PRODUCT_NAME: rick
         PRODUCT_MODULE_NAME: RickCLI
         PRODUCT_BUNDLE_IDENTIFIER: com.rick.cli
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: $(RICK_SIGNING_IDENTITY)
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+        SWIFT_ENABLE_EXPLICIT_MODULES: NO
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+  RickKeeper:
+    type: tool
+    platform: macOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: Keeper
+    dependencies:
+      - package: RickKit
+        products: [REngineWire, RHome, RPower, RTelegram]
+    settings:
+      base:
+        PRODUCT_NAME: rick-keeper
+        PRODUCT_MODULE_NAME: RickKeeper
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.keeper
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: $(RICK_SIGNING_IDENTITY)
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+        SWIFT_ENABLE_EXPLICIT_MODULES: NO
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+  RickLidHelper:
+    type: tool
+    platform: macOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: LidHelper
+    dependencies:
+      - package: RickKit
+        products: [RPower]
+    settings:
+      base:
+        PRODUCT_NAME: rick-lidhelper
+        PRODUCT_MODULE_NAME: RickLidHelper
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.lidhelper
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: $(RICK_SIGNING_IDENTITY)

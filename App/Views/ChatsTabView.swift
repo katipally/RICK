@@ -1,24 +1,7 @@
 import RChat
 import SwiftUI
 
-/// The three parts of the Chats list. Tasks carries a count of what needs the person.
-enum ChatsSection: String, CaseIterable, Identifiable {
-    case main, side, tasks
-    var id: String { rawValue }
-
-    func label(needsYou: Int) -> String {
-        switch self {
-        case .main: String(localized: "Main")
-        case .side: String(localized: "Side")
-        case .tasks: needsYou > 0 ? String(localized: "Tasks (\(needsYou))") : String(localized: "Tasks")
-        }
-    }
-
-    static func items(needsYou: Int) -> [RickTabItem<ChatsSection>] { allCases.map { RickTabItem($0, $0.label(needsYou: needsYou)) } }
-}
-
-/// The Chats tab: the live conversation, or the list of every chat and task. The list is where a visit to another tab ends up,
-/// with the live chat pinned at its top.
+/// The Chats tab: the live conversation, or the switcher between the main chat and the side chats. The list is where a visit to another tab ends up.
 struct ChatsTabView: View {
     let core: RickCore
     let chat: ChatStore
@@ -27,8 +10,7 @@ struct ChatsTabView: View {
     let vm: NotchViewModel
     var scrollToLatestTick = 0
     var onDelete: (String) -> Void
-    var onContinue: (String) -> Void
-    var onNewChat: () -> Void
+    var onSwitch: (String) -> Void
     @State private var report = SettingsReport()
     @Environment(\.rickContentHidden) private var hidden
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -50,7 +32,7 @@ struct ChatsTabView: View {
         }
     }
 
-    /// The bar and the gap under it are what `NotchViewModel.chatsBarHeight` adds to the panel. It stays mounted while folded away so ⌘N keeps working.
+    /// The bar and the gap under it are what `NotchViewModel.chatsBarHeight` adds to the panel.
     private var live: some View {
         let shown = vm.showsChatsBar
         return VStack(spacing: 0) {
@@ -59,9 +41,8 @@ struct ChatsTabView: View {
                     Label("Chats", systemImage: "chevron.left").lineLimit(1)
                 }
                 .buttonStyle(.rick(.secondary, size: .compact))
-                .accessibilityHint("Shows every chat and task")
+                .accessibilityHint("Shows the main chat and the side chats")
                 Spacer(minLength: 0)
-                NewChatButton(busy: chat.phase != .idle, action: onNewChat).disabled(chat.phase != .idle)
             }
             .frame(height: RickSize.iconAction)
             .frame(height: shown ? RickSize.iconAction : 0, alignment: .top)
@@ -86,8 +67,8 @@ struct ChatsTabView: View {
     private var list: some View {
         VStack(spacing: RickSpacing.md) {
             SettingsBanner(report: report)
-            HistoryView(chat: chat, inbox: core.inbox, ui: ui, onDelete: onDelete, onContinue: onContinue, onNewChat: onNewChat,
-                        onShowLive: { vm.select(.chats) })
+            HistoryView(chat: chat, inbox: core.inbox, ui: ui, onDelete: onDelete, onSwitch: onSwitch,
+                        onShowLive: { vm.select(.chats) }, onShowActivity: { vm.routinesRequested = true; vm.select(.routines) })
         }
     }
 }

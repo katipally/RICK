@@ -91,7 +91,8 @@ public actor LiveEventStore: EventStoring {
     private func item(_ e: EKEvent) -> EventItem {
         let id = e.eventIdentifier ?? ""
         return EventItem(id: e.hasRecurrenceRules ? "\(id)@\(Int(e.startDate.timeIntervalSince1970))" : id, title: e.title ?? "", start: e.startDate, end: e.endDate,
-                         allDay: e.isAllDay, location: e.location ?? "", notes: e.notes ?? "", calendar: e.calendar?.title ?? "")
+                         allDay: e.isAllDay, location: e.location ?? "", notes: e.notes ?? "", calendar: e.calendar?.title ?? "", attendees: (e.attendees ?? []).filter { !$0.isCurrentUser }.compactMap { $0.name ?? ($0.url.scheme == "mailto" ? String($0.url.absoluteString.dropFirst("mailto:".count)) : nil) },
+                         busy: e.availability != .free && e.status != .canceled && (e.attendees?.first(where: \.isCurrentUser)?.participantStatus ?? .accepted) != .declined)
     }
 
     /// With `creating`, a reminders list that does not exist yet is made, in the account that holds the default list.

@@ -1,7 +1,7 @@
 import Foundation
 import IOKit.pwr_mgt
 import Testing
-@testable import REngine
+@testable import RPower
 
 /// The assertions this process holds with Rick's reason, as the system reports them.
 private func held() -> Int {
@@ -38,7 +38,7 @@ private func held() -> Int {
 
     @Test func aNonsenseDurationIsRefused() {
         let awake = StayAwake()
-        for seconds in [0, -5, StayAwake.longest + 1] { #expect(throws: EngineError.self) { try awake.on(seconds: seconds) } }
+        for seconds in [0, -5, StayAwake.longest + 1] { #expect(throws: PowerError.self) { try awake.on(seconds: seconds) } }
         #expect(held() == 0)
     }
 }

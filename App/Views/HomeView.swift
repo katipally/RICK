@@ -131,7 +131,6 @@ struct HomeView: View {
 
     @AppStorage(TurnDetail.key) private var showDetails = false
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.historyUI) private var historyUI
     @State private var isDropTargeted = false
     @State private var position = ScrollPosition(edge: .top)
     @State private var readings = Readings()
@@ -336,9 +335,9 @@ struct HomeView: View {
         let hasContent = chat.errorText != nil || blocker != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
-                historyUI?.section = .tasks
-                if let id { chat.core.inbox.opened = id }
-                vm.select(.chats, landing: .list)
+                vm.routinesRequested = true
+                vm.taskFocus = id
+                vm.select(.routines)
             })
             if let notice {
                 Label(notice, systemImage: "info.circle")
@@ -361,7 +360,7 @@ struct HomeView: View {
     }
 }
 
-/// The single error surface: message + dismiss, Copy details, and the buttons its failure asks for (Retry, Open Settings, New chat), above the composer.
+/// The single error surface: message + dismiss, Copy details, and the buttons its failure asks for (Retry, Open Settings), above the composer.
 /// An error that is not a model failure keeps Retry when the newest reply failed. The message shows two lines; a click (or the tooltip) gives the rest.
 private struct ErrorBanner: View {
     let error: String
@@ -409,12 +408,6 @@ private struct ErrorBanner: View {
             let actions = failure?.actions
             if actions?.contains(.openSettings) == true {
                 Button("Open Settings", action: openSettings)
-                    .buttonStyle(.rick(.ghost, size: .bare))
-                    .font(.rickCaption.weight(.semibold))
-                    .foregroundStyle(Color.rickTextPrimary)
-            }
-            if actions?.contains(.newChat) == true {
-                Button("New chat") { chat.newSession() }
                     .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickCaption.weight(.semibold))
                     .foregroundStyle(Color.rickTextPrimary)
@@ -586,6 +579,9 @@ struct MessageRow: View, @preconcurrency Equatable {
                             }
                     }
                 }
+                if message.via == .telegram {
+                    Label("From Telegram", systemImage: "paperplane").symbolRenderingMode(.hierarchical).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         default:
@@ -704,7 +700,11 @@ private struct StatusSpace: View {
 
 /// Decoded thumbnails, so scrolling and streaming never decode an image in `body`.
 @MainActor private enum ThumbnailCache {
-    static let images = NSCache<NSString, NSImage>()
+    static let images: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = Int(min(ProcessInfo.processInfo.physicalMemory / 256, 64 << 20))
+        return cache
+    }()
 
     static func cached(_ key: String) -> NSImage? { images.object(forKey: key as NSString) }
 
@@ -714,7 +714,7 @@ private struct StatusSpace: View {
         let work = Task.detached(priority: .utility) { Task.isCancelled ? nil : decode(source, pixels: pixels, store: store) }
         guard let decoded = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() }) else { return nil }
         let image = NSImage(cgImage: decoded, size: .zero)
-        images.setObject(image, forKey: key as NSString)
+        images.setObject(image, forKey: key as NSString, cost: decoded.bytesPerRow * decoded.height)
         return image
     }
 

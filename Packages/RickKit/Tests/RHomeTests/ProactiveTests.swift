@@ -601,3 +601,24 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     let encoded = String(decoding: try retired.encoded(), as: UTF8.self)
     #expect(!retired.proactive.reminders && !encoded.contains("stuck_helper") && !encoded.contains("brief"))
 }
+
+// MARK: - Attention
+
+@MainActor @Test func attentionSuggestionsFollowTheirSwitchAndTheThirtyMinuteCooldown() {
+    let world = World()
+    let center = world.center()
+    world.settle()
+    #expect(center.submit(suggestion("a1", kind: .attention)).outcome == .pill)
+    world.advance(600)
+    #expect(center.submit(suggestion("a2", kind: .attention)) == .briefOnly(.cooldown))
+    world.advance(1_800)
+    #expect(center.submit(suggestion("a3", kind: .attention)).outcome == .pill)
+    world.settings.attention = false
+    #expect(center.submit(suggestion("a4", kind: .attention)) == .silent(.source))
+}
+
+@Test func attentionIsOnByDefaultAndOldSettingsFilesStillDecode() throws {
+    #expect(ProactiveSettings().attention)
+    let old = try JSONDecoder().decode(ProactiveSettings.self, from: Data(#"{"routines": false}"#.utf8))
+    #expect(old.attention && !old.routines)
+}

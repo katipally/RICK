@@ -28,17 +28,19 @@ struct MailIndexer: Sendable {
         var after: Int64
         if let known = try await database.cursor("mail") { after = known }
         else { after = try await source.read { try Int64.fetchOne($0, sql: "SELECT coalesce(max(ROWID), 0) FROM messages WHERE date_received < ?", arguments: [floor]) ?? 0 } }
+        let threaded = try await source.read { db in try Row.fetchAll(db, sql: "PRAGMA table_info(messages)").contains { ($0["name"] as String?) == "conversation_id" } }
+        let conversation = threaded ? "nullif(m.conversation_id, 0)" : "NULL"
         var stored = 0
         for _ in 0..<Self.batchesPerPass {
             try Task.checkCancellation()
             let scan = try await source.read { [after] db in
                 try SourceScan(Row.fetchCursor(db, sql: """
-                    SELECT m.ROWID AS id, m.date_received AS ts, coalesce(a.address, '') AS sender, coalesce(a.comment, '') AS name, coalesce(s.subject, '') AS subject, coalesce(b.url, '') AS mailbox
+                    SELECT m.ROWID AS id, m.date_received AS ts, coalesce(a.address, '') AS sender, coalesce(a.comment, '') AS name, coalesce(s.subject, '') AS subject, coalesce(b.url, '') AS mailbox, \(conversation) AS conversation
                     FROM messages m LEFT JOIN subjects s ON s.ROWID = m.subject LEFT JOIN addresses a ON a.ROWID = m.sender LEFT JOIN mailboxes b ON b.ROWID = m.mailbox
                     WHERE m.ROWID > ? AND m.deleted = 0 ORDER BY m.ROWID LIMIT ?
                     """, arguments: [after, Self.batch]), "mail envelope") { row in
                     Envelope(id: try row.decode(forColumn: "id"), at: try row.decode(forColumn: "ts"), sender: try row.decode(forColumn: "sender"), name: try row.decode(forColumn: "name"),
-                             subject: try row.decode(forColumn: "subject"), mailbox: try row.decode(forColumn: "mailbox"))
+                             subject: try row.decode(forColumn: "subject"), mailbox: try row.decode(forColumn: "mailbox"), conversation: try row.decode(forColumn: "conversation"))
                 }
             }
             guard let last = scan.lastID else { break }
@@ -51,7 +53,8 @@ struct MailIndexer: Sendable {
             }
             try await database.writer.write { [kept] db in
                 for envelope in kept {
-                    try db.cachedStatement(sql: "INSERT OR IGNORE INTO mail (id, ts, sender, subject, mailbox) VALUES (?, ?, ?, ?, ?)").execute(arguments: [envelope.id, envelope.at, envelope.sender, envelope.subject, envelope.mailbox])
+                    try db.cachedStatement(sql: "INSERT OR IGNORE INTO mail (id, ts, sender, subject, mailbox, conversation_id) VALUES (?, ?, ?, ?, ?, ?)")
+                        .execute(arguments: [envelope.id, envelope.at, envelope.sender, envelope.subject, envelope.mailbox, envelope.conversation])
                 }
                 try SourceDatabase.setCursor(db, "mail", last)
             }
@@ -76,5 +79,6 @@ struct MailIndexer: Sendable {
         var name: String
         var subject: String
         var mailbox: String
+        var conversation: Int64?
     }
 }

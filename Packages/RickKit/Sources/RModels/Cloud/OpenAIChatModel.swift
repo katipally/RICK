@@ -23,7 +23,11 @@ struct OpenAIQuirks: Hashable, Sendable {
     /// Source: openrouter.ai/docs/guides/best-practices/prompt-caching, 2026-11-15.
     var cachesAnthropic = false
 
-    static let openAI = OpenAIQuirks(usesMaxCompletionTokens: true)
+    /// The server enforces `response_format` `json_schema`, so a reply shaped by a schema can be asked of it. Only api.openai.com is known to; another server may ignore it or refuse it.
+    /// Source: developers.openai.com structured-outputs, 2026-11-22.
+    var enforcesSchema = false
+
+    static let openAI = OpenAIQuirks(usesMaxCompletionTokens: true, enforcesSchema: true)
 }
 
 /// What servers refused, per address and model, so the extra 400 is paid once instead of every round.
@@ -50,7 +54,12 @@ struct OpenAIChatModel: LanguageModel {
     var ttl = CacheTTL.fiveMinutes
     /// False for a model known to read text only, so a turn with images is routed elsewhere instead of failing here.
     var vision = true
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(vision ? [.toolCalling, .reasoning, .vision] : [.toolCalling, .reasoning]) }
+    var capabilities: LanguageModelCapabilities {
+        var set: [LanguageModelCapabilities.Capability] = [.toolCalling, .reasoning]
+        if vision { set.append(.vision) }
+        if quirks.enforcesSchema { set.append(.guidedGeneration) }
+        return LanguageModelCapabilities(set)
+    }
     var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, quirks: quirks, learned: learned, clock: TurnClockRef(), effort: effort, ttl: ttl) }
 
     struct Executor: LanguageModelExecutor {
@@ -244,12 +253,34 @@ struct OpenAIChatModel: LanguageModel {
                 if quirks.effortObject { body["reasoning"] = effort == .off ? ["enabled": false] : ["effort": effort.rawValue] }
                 else { body["reasoning_effort"] = effort.chatValue(model: model) }
             }
+            if quirks.enforcesSchema, let schema = request.schema {
+                body["response_format"] = ["type": "json_schema", "json_schema": ["name": "reply", "strict": true, "schema": try strictReply(schema)]]
+            }
             if !request.enabledToolDefinitions.isEmpty {
                 if quirks.usesMaxCompletionTokens, let forced = ModelCatalog.traits(.openai, model).toolsEffort { body["reasoning_effort"] = forced }
                 body["tools"] = try request.enabledToolDefinitions.map { ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": try Wire.schema($0)]] }
                 if quirks.sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = "none" }
             }
             return body
+        }
+
+        /// The reply schema in OpenAI's strict form: no bounds, and every property required; one that was optional also accepts null, so the model is not made to invent a value.
+        static func strictReply(_ schema: GenerationSchema) throws -> Any {
+            func requiring(_ node: Any) -> Any {
+                switch node {
+                case var object as [String: Any]:
+                    object = object.mapValues(requiring)
+                    if let properties = object["properties"] as? [String: Any] {
+                        let mandatory = Set(object["required"] as? [String] ?? [])
+                        object["properties"] = properties.reduce(into: [String: Any]()) { $0[$1.key] = mandatory.contains($1.key) ? $1.value : ["anyOf": [$1.value, ["type": "null"]]] }
+                        object["required"] = properties.keys.sorted()
+                    }
+                    return object
+                case let list as [Any]: return list.map(requiring)
+                default: return node
+                }
+            }
+            return requiring(try Wire.replySchema(schema, limited: true))
         }
 
         /// Puts a breakpoint on the message's last text part, turning plain text into one part for it. False for a message with no text, such as an assistant turn that only calls tools.

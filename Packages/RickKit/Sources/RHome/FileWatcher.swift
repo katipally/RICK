@@ -2,19 +2,28 @@ import Foundation
 
 /// Calls `onChange` after the file at `url` is modified, replaced, or recreated.
 /// Atomic saves swap the inode, so the descriptor is reopened after each delete or rename.
-final class FileWatcher: @unchecked Sendable {
+/// A `fallback` interval adds a slow timer for whatever the kernel never reports, so callers compare what they read.
+public final class FileWatcher: @unchecked Sendable {
     private let url: URL
     private let onChange: @Sendable () -> Void
     private let queue = DispatchQueue(label: "com.rick.file-watcher")
     private var source: (any DispatchSourceFileSystemObject)?
     private var pending: DispatchWorkItem?
+    private var timer: (any DispatchSourceTimer)?
 
-    init(url: URL, onChange: @escaping @Sendable () -> Void) {
+    public init(url: URL, fallback: TimeInterval? = nil, onChange: @escaping @Sendable () -> Void) {
         self.url = url; self.onChange = onChange
+        if let fallback {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + fallback, repeating: fallback, leeway: .seconds(10))
+            timer.setEventHandler { [weak self] in self?.onChange() }
+            timer.resume()
+            self.timer = timer
+        }
         queue.async { self.arm() }
     }
 
-    deinit { source?.cancel() }
+    deinit { timer?.cancel(); source?.cancel() }
 
     private func arm() {
         let descriptor = open(url.path, O_EVTONLY)

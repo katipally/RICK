@@ -88,12 +88,8 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { $0.failed = true; $0.tab = .routines }, .hidden)
     }
 
-    func testAPastChatOffersContinueAndTheLiveChatKeepsItsComposer() {
-        XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true }, .continueChat)
+    func testOnlyTheChatsTabHasAComposer() {
         XCTAssertEqual(resolve { $0.tab = .chats }, .composer)
-        XCTAssertEqual(resolve { $0.tab = .settings; $0.viewingPastChat = true }, .hidden)
-        XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true; $0.scrolledUp = true }, .continueChat, "Latest is for the live chat")
-        XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true; $0.responding = true }, .thinking, "a run in flight still shows its status")
         for tab in [NotchViewModel.Tab.routines, .connections, .settings] { XCTAssertEqual(resolve { $0.tab = tab }, .hidden, "\(tab)") }
     }
 
@@ -146,7 +142,7 @@ final class PillStateTests: XCTestCase {
 
     func testOnlyDictationIsVoice() {
         let voice: [PillState] = [.listening(stop: true), .listening(stop: false), .preparing, .notice]
-        let other: [PillState] = [.hidden, .composer, .thinking, .working, .replying, .latest(stop: true), .approval, .failure, .continueChat, .done, .reply("Hi"), .replyReady]
+        let other: [PillState] = [.hidden, .composer, .thinking, .working, .replying, .latest(stop: true), .approval, .failure, .done, .reply("Hi"), .replyReady]
         XCTAssertTrue(voice.allSatisfy(\.isVoice))
         XCTAssertFalse(other.contains(where: \.isVoice))
     }
@@ -155,7 +151,7 @@ final class PillStateTests: XCTestCase {
 
     func testAClosedNotchFloatsWhatTheUserWatchesOrAnswersAndNothingElse() {
         let floats: [PillState] = [.listening(stop: true), .preparing, .notice, .thinking, .working, .replying, .approval, .failure, .done, .paused, .reply("Hi"), .replyReady]
-        let stays: [PillState] = [.hidden, .composer, .latest(stop: true), .continueChat]
+        let stays: [PillState] = [.hidden, .composer, .latest(stop: true)]
         XCTAssertTrue(floats.allSatisfy(\.floatsWhenClosed))
         XCTAssertFalse(stays.contains(where: \.floatsWhenClosed))
     }
@@ -485,9 +481,7 @@ final class PillStateTests: XCTestCase {
 
     func testEveryOneLineStateFitsTheSharedHeightWithItsMark() throws {
         let chat = try makeChat()
-        for state in [PillState.continueChat, .latest(stop: true)] {
-            XCTAssertLessThanOrEqual(fitted(state, chat).height, PillFit.lineHeight, "\(state)")
-        }
+        XCTAssertLessThanOrEqual(fitted(.latest(stop: true), chat).height, PillFit.lineHeight)
         for state in [PillState.thinking, .replying, .failure, .done, .speaking, .replyReady, .reply("Opened Safari."), .listening(stop: true)] {
             XCTAssertEqual(fitted(state, chat).height, PillFit.lineHeight, accuracy: 0.5, "Rick's mark fits the shared height: \(state)")
         }
@@ -536,7 +530,7 @@ final class PillStateTests: XCTestCase {
         let named: [(PillState, String)] = [(.listening(stop: true), "Listening"), (.listening(stop: false), "Listening"), (.preparing, "Getting ready…"), (.notice, "Notice"),
                                             (.thinking, "Thinking"), (.working, "Working"), (.replying, "Replying"), (.speaking, "Speaking"), (.failure, "Couldn’t finish"), (.done, "Done")]
         for (state, name) in named { XCTAssertEqual(state.spoken(), name, "\(state)") }
-        for state in [PillState.hidden, .composer, .approval, .latest(stop: true), .latest(stop: false), .continueChat] {
+        for state in [PillState.hidden, .composer, .approval, .latest(stop: true), .latest(stop: false)] {
             XCTAssertNil(state.spoken(), "\(state)")
         }
     }

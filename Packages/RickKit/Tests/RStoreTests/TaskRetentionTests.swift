@@ -16,14 +16,6 @@ private func retention(keep: Int, age: TimeInterval = 90 * 24 * 3600, tombstones
     return policy
 }
 
-private extension Array {
-    func asyncCount(_ test: (Element) async throws -> Bool) async rethrows -> Int {
-        var total = 0
-        for element in self where try await test(element) { total += 1 }
-        return total
-    }
-}
-
 private func count(_ db: RickDatabase, _ table: String) throws -> Int {
     try db.writer.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM \(table)")! }
 }
@@ -100,12 +92,9 @@ func unfinishedTasksAreNeverPrunedHoweverOld(status: TaskStatus) async throws {
 @Test func tombstonesAreBoundedAndTheOldestAreForgotten() async throws {
     let db = try RickDatabase.inMemory()
     let store = TaskStore(database: db, retention: retention(keep: 0, tombstones: 5))
-    var ids: [TaskID] = []
-    for _ in 0..<12 { ids.append(try await finished(store, at: .now.addingTimeInterval(-100)).id) }
+    for _ in 0..<12 { _ = try await finished(store, at: .now.addingTimeInterval(-100)) }
     #expect(try await store.enforceRetention() == 12)
     #expect(try count(db, "task_tombstones") == 5)
-    let remembered = try await ids.asyncCount { try await store.knows($0) }
-    #expect(remembered == 5)
 }
 
 @Test func twoThousandFinishedTasksPruneToTheCapInOneTransaction() async throws {

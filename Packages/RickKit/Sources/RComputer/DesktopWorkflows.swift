@@ -7,7 +7,7 @@ public enum DesktopWorkflows {
     Computer use method. Find the app with list_apps or launch_app and its window with list_windows, read it narrowly with get_window_state (query, max_elements), and act on an element_token from that read: tokens die on any UI change. Act through run_steps with observe so each act returns what changed. \
     Handle a reported dialog first; never click a system permission prompt, stop and ask. Only a confirmed effect is proven; after unverifiable or suspected_noop, read the window before anything else and never resend. A refusal carries a hint: follow it silently. \
     Pixels only for a canvas the tree does not show. Never repeat a send, submit, purchase or delete. Never replace text the user did not ask to change; new means File > New (Cmd-N), never a restored or foreign window. \
-    Call read_skill using-the-computer before your first act. Verify at checkpoints with verify_state: unknown is not success. Report what is done, what is unverified and what is left.
+    Call read_skill using-the-computer before your first act. Verify at checkpoints with verify_state: unknown is not success. Report the result first; name what is unverified or left only if there is any.
     """
 
     public static let usingTheComputer = RickSkill(name: "using-the-computer", description: "Use when driving a Mac app or window: find, read, act in batches, verify.", instructions: """

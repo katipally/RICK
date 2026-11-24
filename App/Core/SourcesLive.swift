@@ -52,7 +52,40 @@ enum SourcesLive {
         core.onQuiesce { await service.shutdown() }
         core.sources = service
         service.start()
+        startAttention(core: core, service: service, meetings: meetings, settings: settings)
         return service
+    }
+}
+
+extension SourcesLive {
+    /// Mail, Messages and Calendar attention, and the promises found in sent texts. Opening the chat and the composer goes through `RickRuntime`, which waits for the app to finish starting.
+    @MainActor
+    fileprivate static func startAttention(core: RickCore, service: SourcesService, meetings: MeetingStore?, settings: OSAllocatedUnfairLock<RickSettings>) {
+        let events = core.toolSystem.events, routines = core.routineStore
+        let promises = PromiseWatcher(center: core.proactive, routines: routines, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises && core.settingsFile.value.sources.isOn(.messages) },
+                                      openRoutines: { Task { try? await RickRuntime.shared.ready().manager.openRoutines() } })
+        var environment = AttentionEnvironment()
+        environment.events = { from, to in
+            guard SystemAccess.calendar.status == .allowed else { return nil }
+            return ((try? await events.events(from: from, to: to)) ?? []).map {
+                AttentionEvent(id: $0.id, title: $0.title, start: $0.start, end: $0.end, allDay: $0.allDay, attendees: $0.attendees ?? [],
+                               hasLink: MeetingLinks.hasLink($0.location) || MeetingLinks.hasLink($0.notes), busy: $0.busy ?? true, notes: $0.notes)
+            }
+        }
+        environment.modelLeavesMac = { await SideModel.backend().map { $0.provider != nil } }
+        environment.judge = { await AttentionJudge.judge($0) }
+        environment.draft = { request in
+            guard let services = try? await RickRuntime.shared.ready() else { return }
+            services.manager.openChat()
+            services.chat.startConversation(asking: request)
+        }
+        environment.show = { await DeepLink.open.show() }
+        environment.reminders = { ((try? await routines.soonest(limit: 500)) ?? []).filter { $0.action == .remind }.map(\.name) }
+        environment.texts = { await promises.considerTexts($0) }
+        let engine = AttentionEngine(center: core.proactive, store: service.attention, personal: service, meetings: core.toolSystem.meetings, settings: { [unowned core] in core.settingsFile.value }, environment: environment)
+        engine.start()
+        core.onAttentionChange = { [weak engine] in engine?.settingsChanged() }
+        core.onQuiesce { engine.stop(); promises.stop() }
     }
 }
 
@@ -61,6 +94,7 @@ enum SourcesLive {
 final class HabitSuggester {
     static let firstLook: Duration = .seconds(180)
     static let every: Duration = .seconds(6 * 3_600)
+    static let awayRecheck: Duration = .seconds(900)
     static let makeAction = "make"
     private static let idPrefix = "habit:"
 
@@ -76,11 +110,12 @@ final class HabitSuggester {
 
     func start() {
         guard task == nil else { return }
-        task = Task { [weak self] in
+        task = Task(priority: .utility) { [weak self] in
             try? await Task.sleep(for: Self.firstLook)
             while !Task.isCancelled {
-                await self?.consider()
-                try? await Task.sleep(for: Self.every)
+                let away = ScreenAway.isAway
+                if !away { await self?.consider() }
+                try? await Task.sleep(for: away ? Self.awayRecheck : Self.every)
             }
         }
     }

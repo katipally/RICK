@@ -1,53 +1,6 @@
 import RChat
+import RStore
 import SwiftUI
-
-/// The Tasks inbox: what needs you, what Rick is doing, and what it finished.
-struct DelegateInboxView: View {
-    let inbox: DelegateInbox
-    var query = ""
-    let canResumeInChat: Bool
-    let onResumeInChat: (TaskRecord) -> Void
-    @State private var showAllDone = false
-    @Environment(\.settingsReport) private var report
-
-    private static let doneShown = 8
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.lg) {
-            if !query.isEmpty, DelegateInbox.Section.allCases.allSatisfy({ rows($0).isEmpty }) {
-                RickEmptyState(symbol: "magnifyingglass", title: "No matches")
-            } else if inbox.records.isEmpty {
-                RickEmptyState(symbol: "tray", title: "Nothing delegated yet", message: "Ask Rick to start a task and carry on. It shows up here, and only interrupts you for a decision or when it is done.")
-            }
-            section(.needsYou, title: "Needs you")
-            section(.running, title: "Running")
-            section(.done, title: "Done")
-        }
-    }
-
-    private func rows(_ kind: DelegateInbox.Section) -> [TaskRecord] {
-        let all = inbox.rows(kind)
-        let words = query.split(separator: " ")
-        return words.isEmpty ? all : all.filter { record in words.allSatisfy { record.goal.localizedCaseInsensitiveContains($0) } }
-    }
-
-    @ViewBuilder private func section(_ kind: DelegateInbox.Section, title: LocalizedStringKey) -> some View {
-        let all = rows(kind)
-        let shown = kind == .done && !showAllDone ? Array(all.prefix(Self.doneShown)) : all
-        if !all.isEmpty {
-            VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                RickSectionHeader(title: title)
-                ForEach(shown) { record in
-                    InboxRow(inbox: inbox, record: record, canResumeInChat: canResumeInChat, onResumeInChat: onResumeInChat)
-                }
-                if kind == .done, all.count > Self.doneShown {
-                    Button(showAllDone ? "Show fewer" : "Show \(all.count - Self.doneShown) more") { showAllDone.toggle() }
-                        .buttonStyle(.rick(.ghost, size: .compact))
-                }
-            }
-        }
-    }
-}
 
 /// One delegated task: its goal, what it is doing now, its steps, and what the person can do about it.
 struct InboxRow: View {
@@ -55,6 +8,10 @@ struct InboxRow: View {
     let record: TaskRecord
     let canResumeInChat: Bool
     let onResumeInChat: (TaskRecord) -> Void
+    /// The routine whose run this task is, named on the row.
+    var routineName: String?
+    /// Opens the chat the task came from; nil leaves the action out.
+    var onOpenChat: ((String) -> Void)?
     @Environment(\.settingsReport) private var report
 
     var body: some View {
@@ -63,8 +20,13 @@ struct InboxRow: View {
             HStack(alignment: .top, spacing: RickSpacing.sm) {
                 InboxIcon(inbox: inbox, record: record).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
-                    Text(record.goal).font(.rickRow).lineLimit(2)
+                    Text(record.title ?? record.goal).font(.rickRow).lineLimit(2)
+                    if record.origin == Routine.origin {
+                        Group { if let routineName { Text("Routine: \(routineName)") } else { Text("Routine") } }
+                            .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1)
+                    }
                     Text(InboxText.statusLine(record, inbox: inbox)).font(.rickCaption).foregroundStyle(statusColor).lineLimit(2)
+                    if let doneWhen = record.doneWhen { Text("Done when \(doneWhen)").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -97,6 +59,7 @@ struct InboxRow: View {
                 .disabled(record.origin != TaskRecord.backgroundOrigin && !canResumeInChat)
                 .help(record.origin != TaskRecord.backgroundOrigin && !canResumeInChat ? InboxText.resumeBlocked : "")
         }
+        if let chat = record.conversation, let onOpenChat { Button("Open chat") { onOpenChat(chat) }.accessibilityHint("Shows the chat this task came from") }
         Button("Open") { inbox.opened = record.id }.accessibilityHint("Shows the plan, timeline and result")
     }
 
@@ -291,9 +254,10 @@ struct Elapsed: View {
     let record: TaskRecord
     let live: Bool
     @Environment(\.rickContentHidden) private var hidden
+    private let activity = RickActivity.shared
 
     var body: some View {
-        if live, !hidden {
+        if live, !hidden, !activity.dormant {
             TimelineView(.periodic(from: .now, by: 1)) { context in Text(Self.format(context.date.timeIntervalSince(record.createdAt))) }
         } else if live {
             Text(Self.format(Date.now.timeIntervalSince(record.createdAt)))
@@ -368,6 +332,11 @@ enum InboxText {
         if record.status.isWorking || record.status == .queued {
             if let tool = record.pendingTool { return String(localized: "Using \(toolTitle(tool)). \(firstLine(record.progress))") }
             return firstLine(record.progress)
+        }
+        if record.status == .waiting, record.waitingOn != nil || inbox.checks[record.id] != nil {
+            let who = record.waitingOn.map { String(localized: "Waiting on \($0)") } ?? String(localized: "Waiting")
+            guard let check = inbox.checks[record.id] else { return who }
+            return who + " · " + String(localized: "next check \(check.formatted(date: .abbreviated, time: .shortened))")
         }
         return label(record)
     }

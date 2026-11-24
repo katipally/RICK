@@ -3,11 +3,11 @@ import Observation
 import RChat
 import RStore
 
-/// What the Tasks inbox shows and does. It follows the task store and the approver, sorts delegated work into what needs the person, what runs and what ended, and carries the person's
+/// What the Tasks inbox shows and does. It follows the task store and the approver, sorts delegated work into what needs the person, what runs, what waits and what ended, and carries the person's
 /// answers back: approvals to the approver, answers and stops to the engine, a hold or hand-back to `TaskControl`.
 @MainActor @Observable
 final class DelegateInbox {
-    enum Section: CaseIterable { case needsYou, running, done }
+    enum Section: CaseIterable { case needsYou, running, waiting, done }
 
     struct PlanItem: Identifiable, Equatable {
         enum State { case pending, active, done }
@@ -30,6 +30,8 @@ final class DelegateInbox {
     private(set) var digests: [TaskID: Digest] = [:]
     private(set) var approvals: [PendingApproval] = []
     private(set) var holds: [TaskID: TaskControl.Hold] = [:]
+    /// When each waiting task next looks again, for those with a follow-up or a wait.
+    private(set) var checks: [TaskID: Date] = [:]
     /// Running tasks that have looked at an app window, so Take over means something.
     private(set) var controllable: Set<TaskID> = []
     /// The task whose detail is open.
@@ -56,7 +58,8 @@ final class DelegateInbox {
     func section(of record: TaskRecord) -> Section {
         if !approvals(for: record.id).isEmpty || question(of: record) != nil || holds[record.id]?.reason == .hand { return .needsYou }
         switch record.status {
-        case .queued, .running, .waiting, .needsApproval, .paused: return .running
+        case .queued, .running, .needsApproval, .paused: return .running
+        case .waiting: return .waiting
         case .needsInput, .completed, .failed, .cancelled: return .done
         }
     }
@@ -93,6 +96,10 @@ final class DelegateInbox {
         let crews = recent.filter { $0.origin == TaskRecord.crewOrigin }.map(\.id), known = Set(recent.map(\.id))
         let latest = recent + (crews.isEmpty ? [] : ((try? await store.workers(ofAny: crews)) ?? []).filter { !known.contains($0.id) })
         if records != latest { records = latest }
+        let parked = latest.filter { $0.status == .waiting }.map(\.id)
+        var due: [TaskID: Date] = [:]
+        if !parked.isEmpty, let found = try? await core?.waitStore.nextChecks(of: parked) { due = found }
+        if checks != due { checks = due }
         syncControl()
         syncApprovals()
         for record in latest where digests[record.id]?.cursor ?? 0 < record.lastSeq {

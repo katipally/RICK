@@ -36,13 +36,17 @@ public struct Keychain: Sendable {
         return (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
     }
 
-    /// Replaces any earlier value. The item is readable only while the Mac is unlocked and never syncs to iCloud.
-    public func save(_ value: String, for account: String) throws {
+    /// Replaces any earlier value. By default the item is readable only while the Mac is unlocked and never syncs to iCloud.
+    /// `accessible` such as `kSecAttrAccessibleAfterFirstUnlock` lets a background process read it while the screen is locked, and it applies to an existing item too.
+    public func save(_ value: String, for account: String, accessible: CFString? = nil) throws {
         if let memory { return memory.lock.withLock { memory.values[account] = value } }
-        let update = SecItemUpdate(query(account) as CFDictionary, [kSecValueData: Data(value.utf8)] as CFDictionary)
+        var changes: [CFString: Any] = [kSecValueData: Data(value.utf8)]
+        if let accessible { changes[kSecAttrAccessible] = accessible }
+        let update = SecItemUpdate(query(account) as CFDictionary, changes as CFDictionary)
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw Failure(status: update) }
-        let added = SecItemAdd(query(account).merging([kSecValueData: Data(value.utf8), kSecAttrAccessible: kSecAttrAccessibleWhenUnlocked]) { $1 } as CFDictionary, nil)
+        changes[kSecAttrAccessible] = accessible ?? kSecAttrAccessibleWhenUnlocked
+        let added = SecItemAdd(query(account).merging(changes) { $1 } as CFDictionary, nil)
         guard added == errSecSuccess else { throw Failure(status: added) }
     }
 

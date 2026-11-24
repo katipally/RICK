@@ -40,10 +40,10 @@ struct MemoryUse: Equatable {
 }
 
 enum MemoryProvenance {
-    /// The ids of the facts a memory block lists, in block order. The block is a header and one "- fact" line each, so a fact matches by its text.
+    /// The ids of the facts a memory block lists, in block order. The block is a header and one "- fact" line each, so a fact matches by its line (its text and dates).
     /// A fact that was edited or forgotten since the block was read matches nothing. O(block lines + facts).
     static func ids(in block: String, facts: [MemoryFact]) -> [String] {
-        let byText = Dictionary(facts.map { ($0.text, $0.id) }, uniquingKeysWith: { first, _ in first })
+        let byText = Dictionary(facts.map { ($0.labeled, $0.id) }, uniquingKeysWith: { first, _ in first })
         return block.split(separator: "\n").compactMap { line in line.hasPrefix("- ") ? byText[String(line.dropFirst(2))] : nil }
     }
 }

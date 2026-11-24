@@ -164,8 +164,6 @@ public enum SettingsSchema {
     static let inputLimit = 64 * 1024
 
     public static let all: [SettingSpec] = [
-        SettingSpec("session_gap_minutes", .int(0...10_080), "Idle minutes before a new chat starts; 0 keeps one chat per day."),
-        SettingSpec("day_start_hour", .int(0...12), "Hour a day's chat begins, so late nights stay in one chat."),
         SettingSpec("custom_instructions", .text(maxLength: textLimit), "Standing instructions added to every chat.", gate: .confirm),
         SettingSpec("disabled_skills", .list(maxCount: 200), "Skills switched off.", gate: .tool("connections")),
         SettingSpec("always_allow", .list(maxCount: 500), "Actions never asked about again.", gate: .locked),
@@ -187,6 +185,9 @@ public enum SettingsSchema {
         SettingSpec("reasoning_effort", .map, "Thinking level per provider.", gate: .tool("models")),
         SettingSpec("image_output", .choice(["off", "openai", "google", "openrouter", "apple"]), "Where pictures are made; the prompt goes to that provider.", gate: .confirm),
         SettingSpec("image_output_models", .map, "Image model per image provider."),
+        SettingSpec("telegram_enabled", .bool, "Rick takes messages from the owner's Telegram bot.", gate: .locked),
+        SettingSpec("stay_reachable", .bool, "Rick Keeper keeps this Mac awake so Telegram keeps answering.", gate: .locked),
+        SettingSpec("lid_awake", .bool, "The awake hold also survives a closed lid on battery.", gate: .locked),
         SettingSpec("scripts_may_answer_approvals", .bool, "Programs may answer approval cards.", gate: .locked),
         SettingSpec("app_control", .bool, "Rick may operate apps for you.", gate: .locked),
         SettingSpec("cancel_window", .bool, "Rick waits a few seconds, with a Cancel, before an allowed outward action.", gate: .confirm),
@@ -213,6 +214,7 @@ public enum SettingsSchema {
         SettingSpec("proactive.follow_ups", .bool, "Offer follow-ups."),
         SettingSpec("proactive.side_chats", .bool, "Offer side chats."),
         SettingSpec("proactive.routines", .bool, "Offer routines."),
+        SettingSpec("proactive.attention", .bool, "Nudge about replies you owe and meetings to prepare for, from Mail, Messages and Calendar."),
         SettingSpec("proactive.quiet_hours", .bool, "Stay quiet between the quiet start and end."),
         SettingSpec("proactive.quiet_start_minute", .int(0...1_439), "Quiet hours start, minutes after midnight."),
         SettingSpec("proactive.quiet_end_minute", .int(0...1_439), "Quiet hours end, minutes after midnight."),

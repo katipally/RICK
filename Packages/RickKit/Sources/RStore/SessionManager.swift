@@ -3,115 +3,67 @@ import GRDB
 import RChat
 import RHome
 
-/// Stores conversations and splits a session after the configured idle gap.
+/// Stores conversations: one main thread that never splits on its own, and the side chats branched from it.
 public actor SessionManager {
     private let database: RickDatabase
     /// Where images are kept as files. Without a store they stay inline in the message.
     public nonisolated let attachments: AttachmentStore?
     /// Told after every committed change so the readable copy of the chat follows.
     private let history: HistoryMirror?
-    /// Idle gap after which the next message starts a new conversation.
-    /// Any send resets the clock; user-configurable in Settings.
-    private var idleGap: TimeInterval
-    /// One main conversation per calendar day instead of splitting on idleness.
-    private var splitsByDay = false
-    /// The hour a day starts, so a night owl's after-midnight messages stay in the same day.
-    private var dayStartHour = 4
 
     private var sessionID: String?
     private var segmentID: String?
-    private var lastActivity: Date = .distantPast
-    /// The live conversation never splits on its own: a side chat.
-    private var liveHeld = false
-    /// The day a past day's chat was reopened on. It stays live until that day ends, then the next turn goes to the new day's chat.
-    private var reopenedOn: String?
-    /// The live conversation's day, for a main chat.
-    private var liveDay: String?
-    /// The next message opens a fresh conversation, since the person asked for a new chat. By day that is a side chat branched from today's day chat, or the day chat itself when today has none.
-    private var startFresh = false
     private var observers: [@Sendable (String) -> Void] = []
 
-    public init(database: RickDatabase, attachments: AttachmentStore? = nil, history: HistoryMirror? = nil, idleGap: TimeInterval = 30 * 60) {
+    public init(database: RickDatabase, attachments: AttachmentStore? = nil, history: HistoryMirror? = nil) {
         self.database = database
         self.attachments = attachments
         self.history = history
-        self.idleGap = idleGap
     }
-
-    /// Zero or less means one conversation per day; anything else is the idle gap, at least a minute.
-    public func setIdleGap(_ seconds: TimeInterval) {
-        splitsByDay = seconds <= 0
-        idleGap = max(60, seconds)
-    }
-
-    public func setDayStart(hour: Int) { dayStartHour = min(max(hour, 0), 12) }
 
     /// Follows the system time zone without building a calendar on every call.
     private static let calendar = Calendar.autoupdatingCurrent
 
     private func dayKey(_ date: Date) -> String {
-        let calendar = Self.calendar
-        let shifted = calendar.date(byAdding: .hour, value: -dayStartHour, to: date) ?? date
-        let parts = calendar.dateComponents([.year, .month, .day], from: shifted)
+        let parts = Self.calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-    }
-
-    private func shouldSplit(at now: Date) -> Bool {
-        if liveHeld { return false }
-        if let reopenedOn { return reopenedOn != dayKey(now) }
-        return splitsByDay ? liveDay != dayKey(now) : now.timeIntervalSince(lastActivity) > idleGap
     }
 
     public struct TurnContext: Sendable {
         public let segmentID: String
-        /// True when this turn opened a fresh segment (the previous conversation
-        /// closed), the caller should reset its in-memory transcript.
+        /// True when this turn opened a fresh segment, the caller should reset its in-memory transcript.
         public let startedNewSegment: Bool
     }
 
-    /// Returns the segment a new user turn belongs to, splitting if we've been idle. A segment this opens records `source` as the surface that opened it.
+    /// Returns the segment a new user turn belongs to: the live one, else the main thread, which is made when there is none. A segment this opens records `source` as the surface that opened it.
     public func beginUserTurn(source: String = "notch", now: Date = .now) async throws -> TurnContext {
-        if let segmentID, !shouldSplit(at: now) {
-            lastActivity = now
-            return TurnContext(segmentID: segmentID, startedNewSegment: false)
+        if let segmentID { return TurnContext(segmentID: segmentID, startedNewSegment: false) }
+        if let thread = try await reopenMainThread() {
+            segmentID = thread
+            return TurnContext(segmentID: thread, startedNewSegment: false)
         }
-        if let segmentID {
-            try await closeSegment(segmentID, reason: .idle, at: lastActivity)
-        }
-        let today = dayKey(now)
-        let fresh = startFresh
-        startFresh = false
-        liveHeld = false
-        reopenedOn = nil
-        liveDay = today
-        lastActivity = now
-        if splitsByDay, fresh, let parent = try await newestDayChat(today) {
-            let side = try await createSideChat(title: "", parent: parent.id, source: source, now: now)
-            (segmentID, sessionID, liveHeld) = (side, nil, true)
-            return TurnContext(segmentID: side, startedNewSegment: true)
-        }
-        if splitsByDay, !fresh, let reopened = try await reopenDayChat(today) {
-            segmentID = reopened
-            return TurnContext(segmentID: reopened, startedNewSegment: false)
-        }
-        let newSegment = try await openSegment(source: source, day: today, now: now)
-        segmentID = newSegment
-        return TurnContext(segmentID: newSegment, startedNewSegment: true)
+        let created = try await openSegment(source: source, day: dayKey(now), now: now)
+        segmentID = created
+        return TurnContext(segmentID: created, startedNewSegment: true)
     }
 
-    /// A day's chat is its newest main conversation; older ones the same day are duplicates that read folds under it. O(log S) on `segment_day`.
-    private static let newestDayChatSQL = "SELECT id, session_id FROM segment WHERE day = ? AND side = 0 ORDER BY started_at DESC LIMIT 1"
+    /// The main thread is the newest main chat a person had. O(log S) on `segment_day`.
+    private static let mainThreadSQL = "SELECT id, session_id FROM segment WHERE day IS NOT NULL AND side = 0 AND \(manual) ORDER BY day DESC, started_at DESC LIMIT 1"
 
-    private func newestDayChat(_ day: String) async throws -> (id: String, session: String)? {
-        try await database.reader.read { db in
-            try Row.fetchOne(db, sql: Self.newestDayChatSQL, arguments: [day]).map { (try $0.decode(forColumn: "id"), try $0.decode(forColumn: "session_id")) }
+    /// What the chat switcher, its search, Spotlight and Shortcuts cover: the main thread and the side chats.
+    private static let inSwitcher = "(side = 1 OR id = (SELECT id FROM (\(mainThreadSQL))))"
+
+    /// The main thread's summary, by the same definition the purge, results and the switcher use. Nil when there is none.
+    public func mainChat() async -> SegmentSummary? {
+        try? await database.reader.read { db in
+            try Row.fetchOne(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE id = (SELECT id FROM (\(Self.mainThreadSQL)))").map(Self.summary)
         }
     }
 
-    /// Today's newest main conversation, made live again when the app restarted or the day's chat was closed. Nil when there is none.
-    private func reopenDayChat(_ day: String) async throws -> String? {
+    /// The main thread, made live again when the app restarted or it was closed. Nil when there is none.
+    private func reopenMainThread() async throws -> String? {
         let found = try await database.writer.mappedWrite { db -> (id: String, session: String)? in
-            guard let row = try Row.fetchOne(db, sql: Self.newestDayChatSQL, arguments: [day]) else { return nil }
+            guard let row = try Row.fetchOne(db, sql: Self.mainThreadSQL) else { return nil }
             try db.execute(sql: "UPDATE segment SET ended_at = NULL, close_reason = NULL WHERE id = ?", arguments: [row["id"] as String])
             return (try row.decode(forColumn: "id"), try row.decode(forColumn: "session_id"))
         }
@@ -119,7 +71,7 @@ public actor SessionManager {
         return found?.id
     }
 
-    /// A conversation of its own, such as one the command line keeps, in a session of its own. The live conversation and its idle clock are left alone,
+    /// A conversation of its own, such as one the command line keeps, in a session of its own. The live conversation is left alone,
     /// so a message goes to it by `append(to:)`.
     public func startConversation(source: String, now: Date = .now) async throws -> String {
         let session = Session(createdAt: now), segment = Segment(sessionId: session.id, startedAt: now, source: source)
@@ -148,20 +100,11 @@ public actor SessionManager {
         for id in touched { await changed(id) }
     }
 
-    /// Reopens a past conversation as the live segment ("continue from
-    /// History"): the current segment closes, the old one becomes active again,
-    /// and future sends append to it.
+    /// Reopens a past conversation as the live segment ("continue from History"): the current segment closes, the old one becomes active again,
+    /// and future sends append to it. A missing chat leaves the existing live conversation untouched.
     public func resumeSegment(_ id: String, now: Date = .now) async throws {
-        _ = try await resumeConversation(id, now: now)
-    }
-
-    /// Validate, close the current conversation, reopen the destination and read
-    /// its active messages in one transaction. A missing chat or read failure
-    /// leaves the existing live conversation untouched.
-    public func resumeConversation(_ id: String, now: Date = .now) async throws -> [StoredMessage] {
         let previousID = segmentID
-        let (today, byDay) = (dayKey(now), splitsByDay)
-        let (stored, side, past, day) = try await database.writer.mappedWrite { db -> ([StoredMessage], Bool, Bool, String?) in
+        try await database.writer.mappedWrite { db in
             guard var segment = try Segment.fetchOne(db, key: id) else {
                 throw ChatError.invalidRequest("This conversation no longer exists.")
             }
@@ -173,27 +116,22 @@ public actor SessionManager {
             segment.endedAt = nil
             segment.closeReason = nil
             try segment.update(db)
-            let records = try MessageRecord.readable(MessageRecord.filter(Column("segment_id") == id)
-                .filter(Column("active") == true)
-                .order(Column("seq")), in: db)
-            return (try Self.stored(records, in: db), segment.side, byDay && !segment.side && segment.day != today, segment.day)
         }
         segmentID = id
-        liveHeld = side
-        reopenedOn = past ? today : nil
-        liveDay = day
-        lastActivity = now
-        return stored
+    }
+
+    /// `resumeSegment`, then the newest `limit` active messages, for a surface that shows the conversation.
+    public func resumeConversation(_ id: String, limit: Int = 100, now: Date = .now) async throws -> [StoredMessage] {
+        try await resumeSegment(id, now: now)
+        return await recentMessages(inSegment: id, limit: limit)
     }
 
     /// Best-effort close of the live segment on app termination.
-    /// `startsFresh` is false when the person asked for nothing new, so the next message goes back to today's day chat instead of branching a side chat.
-    public func closeCurrentSegment(startsFresh: Bool = true, now: Date = .now) async throws {
+    public func closeCurrentSegment(now: Date = .now) async throws {
         if let segmentID {
             try await closeSegment(segmentID, reason: .shutdown, at: now)
             self.segmentID = nil
         }
-        if startsFresh { startFresh = true }
     }
 
     /// User-facing rename in the History tab. An empty title restores the
@@ -229,11 +167,53 @@ public actor SessionManager {
             return deleted
         }
         if deletedSession == sessionID { sessionID = nil }
-        if segmentID == id {
-            segmentID = nil
-            lastActivity = .distantPast
-        }
+        if segmentID == id { segmentID = nil }
         await changed(id)
+    }
+
+    private static let purgedMarker = "past_day_chats_purged"
+    private static let openTaskStatuses = "'queued', 'running', 'waiting', 'needsApproval', 'needsInput', 'paused'"
+
+    /// Runs once: removes the main chats from before the single main thread, with their messages, search rows, memory and channel rows, attachment files and folds.
+    /// Side chats branched from a removed chat are first re-parented to the main thread. Kept: the main thread, every side chat, and any chat an open task reports to. Tasks are never deleted; a task of a removed chat loses only its `conversation` link.
+    /// The readable copies in `~/.rick/history` are removed by the launch `HistoryMirror.reconcile()`, which drops files of chats that no longer exist.
+    /// One transaction, O(T + M) for the T chats and M messages removed. Returns how many chats were removed.
+    @discardableResult
+    public func purgePastDayChats() async throws -> Int {
+        try await database.writer.mappedWrite { [attachments] db -> Int in
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM maintenance WHERE name = ?)", arguments: [Self.purgedMarker]) == true { return 0 }
+            guard let main = try String.fetchOne(db, sql: "SELECT id FROM (\(Self.mainThreadSQL))") else {
+                RickLog.notice("Past day chats were kept: there is no main thread yet")
+                return 0
+            }
+            let targets = try Row.fetchAll(db, sql: """
+                SELECT id, side FROM segment WHERE side = 0 AND day IS NOT NULL AND id <> ?
+                AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.conversation = segment.id AND tasks.status IN (\(Self.openTaskStatuses)))
+                """, arguments: [main])
+            // Safety guard: the main thread and side chats must never be removed, whatever the selection above says.
+            if targets.contains(where: { ($0["side"] as Bool) || ($0["id"] as String) == main }) {
+                RickLog.error("Past day chats were kept: the selection included the main thread or a side chat")
+                return 0
+            }
+            let ids = targets.map { $0["id"] as String }
+            var files: Set<String> = []
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let chunk = Array(ids[start..<min(start + 500, ids.count)])
+                let (marks, arguments) = (databaseQuestionMarks(count: chunk.count), StatementArguments(chunk))
+                // A side chat keeps working under the main thread once the chat it branched from is gone.
+                try db.execute(sql: "UPDATE segment SET parent_id = ? WHERE parent_id IN (\(marks))", arguments: StatementArguments([main]) + arguments)
+                files.formUnion(try String.fetchAll(db, sql: "SELECT DISTINCT file FROM attachment_ref WHERE message_id IN (SELECT id FROM message WHERE segment_id IN (\(marks)))", arguments: arguments))
+                try db.execute(sql: "DELETE FROM message WHERE segment_id IN (\(marks))", arguments: arguments)
+                try db.execute(sql: "UPDATE tasks SET conversation = NULL WHERE conversation IN (\(marks))", arguments: arguments)
+                try db.execute(sql: "DELETE FROM segment WHERE id IN (\(marks))", arguments: arguments)
+            }
+            try db.execute(sql: "DELETE FROM session WHERE NOT EXISTS (SELECT 1 FROM segment WHERE segment.session_id = session.id)")
+            let unused = try files.filter { try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM attachment_ref WHERE file = ?)", arguments: [$0])! }
+            if let attachments, !unused.isEmpty { db.afterNextTransaction { _ in attachments.remove(Array(unused)) } }
+            try db.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.purgedMarker])
+            RickLog.notice("Removed \(ids.count) past day chats, kept the main thread and the side chats; \(unused.count) attachment files released")
+            return ids.count
+        }
     }
 
     private func openSegment(source: String, day: String, now: Date) async throws -> String {
@@ -286,7 +266,6 @@ public actor SessionManager {
                 sql: "UPDATE segment SET message_count = message_count + 1, last_activity_at = ?, preview = CASE WHEN preview = '' AND ? = 'user' THEN ? ELSE preview END WHERE id = ?",
                 arguments: [now, role.rawValue, previewText(json), segmentID])
         }
-        if segmentID == self.segmentID { lastActivity = now }
         await changed(segmentID)
         return id
     }
@@ -305,19 +284,19 @@ public actor SessionManager {
     /// `model` and `provider` correct what a reply records once it is known what answered it.
     public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil, model: String? = nil, provider: String? = nil) async throws {
         let owner = try await database.writer.mappedWrite { [attachments] db -> String? in
-            guard var record = try MessageRecord.fetchOne(db, key: messageID) else { return nil }
-            record.status = status.rawValue
+            guard let owner = try String.fetchOne(db, sql: "SELECT segment_id FROM message WHERE id = ?", arguments: [messageID]) else { return nil }
             let stored = try content?.map { block -> ContentBlock in
                 guard case .replay = block else { return block }
                 return try attachments?.stored(block) ?? block
             }
-            if let stored { record.contentJson = encodeContentStatic(stored) }
-            if let model { record.model = model }
-            if let provider { record.provider = provider }
-            try record.update(db)
+            var changes = ["status = ?"], arguments: [(any DatabaseValueConvertible)?] = [status.rawValue]
+            if let stored { changes.append("content_json = ?"); arguments.append(encodeContentStatic(stored)) }
+            if let model { changes.append("model = ?"); arguments.append(model) }
+            if let provider { changes.append("provider = ?"); arguments.append(provider) }
+            try db.execute(sql: "UPDATE message SET \(changes.joined(separator: ", ")) WHERE id = ?", arguments: StatementArguments(arguments + [messageID]))
             // A reply's own pictures count as references too, so deleting its conversation removes their files.
             for file in Self.files(in: stored ?? []) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
-            return record.segmentId
+            return owner
         }
         if let owner { await changed(owner, partial: status == .streaming) }
     }
@@ -353,21 +332,99 @@ public actor SessionManager {
         }
     }
 
-    /// The memory block the conversation's first turn read, which later turns keep in its prompt so the cached prefix holds. Nil for a conversation that has none stored.
-    public func memoryBlock(for segment: String) async -> String? {
-        try? await database.reader.read { db in try String.fetchOne(db, sql: "SELECT memory FROM segment WHERE id = ?", arguments: [segment]) }
-    }
-
-    public func setMemoryBlock(_ block: String, for segment: String) async throws {
-        try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE segment SET memory = ? WHERE id = ?", arguments: [block, segment]) }
+    /// Marks a user message as sent from `channel`, which History shows beside it.
+    public func record(via channel: String, for messageID: String) async throws {
+        try await database.writer.shieldedWrite { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO message_via (message_id, channel) VALUES (?, ?)", arguments: [messageID, channel])
+        }
     }
 
     /// Blanks this fact's text in the memory note of every reply that used it, since the person forgot it. The notes still say a memory was used. O(replies that used it).
-    /// A stored memory block cannot be edited per fact, so every one is dropped and a conversation reads its memory again.
     public func scrubMemory(factID: String) async throws {
         try await database.writer.mappedWrite { db in
-            try db.execute(sql: "UPDATE segment SET memory = NULL WHERE memory IS NOT NULL")
             try db.execute(sql: "UPDATE message_memory SET text = '' WHERE fact_id = ? AND text != ''", arguments: [factID])
+        }
+    }
+
+    private struct SavedFold: Codable {
+        var fold: FoldSnapshot
+        /// The newest message the summary covers: the conversation read back from the store starts after it.
+        var boundary: Int
+    }
+
+    private static func savedFold(_ db: Database, _ segment: String) throws -> SavedFold? {
+        try String.fetchOne(db, sql: "SELECT fold_json FROM segment WHERE id = ?", arguments: [segment]).flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(SavedFold.self, from: $0) }
+    }
+
+    /// The fold a conversation was saved with, and the seq of the newest message it covers. Nil when it has none.
+    public func fold(for segment: String) async -> (fold: FoldSnapshot, boundary: Int)? {
+        (try? await database.reader.read { db in try Self.savedFold(db, segment) }).map { ($0.fold, $0.boundary) }
+    }
+
+    /// Keeps `fold` with the conversation. Its boundary is the message before the first user turn it does not cover, found from the previous boundary by counting the user turns added since, O(log N + added).
+    /// A fold older than the saved one, or one whose turns the conversation has no message for, is left out.
+    public func setFold(_ fold: FoldSnapshot, for segment: String) async throws {
+        try await database.writer.mappedWrite { db in
+            let previous = try Self.savedFold(db, segment)
+            let (covered, edge) = (previous?.fold.turns ?? 0, previous?.boundary ?? -1)
+            guard fold.turns >= covered else { return }
+            var boundary = edge
+            if fold.turns > covered {
+                guard let next = try Int.fetchOne(db, sql: "SELECT seq FROM message WHERE segment_id = ? AND seq > ? AND role = 'user' AND kind = 'chat' AND active = 1 ORDER BY seq LIMIT 1 OFFSET ?", arguments: [segment, edge, fold.turns - covered]) else { return }
+                boundary = next - 1
+            }
+            let json = String(decoding: try JSONEncoder().encode(SavedFold(fold: fold, boundary: boundary)), as: UTF8.self)
+            try db.execute(sql: "UPDATE segment SET fold_json = ? WHERE id = ?", arguments: [json, segment])
+        }
+    }
+
+    /// How the conversation stood when the turn now starting began, for the lines that tell the model what the person withdrew and how long they were away.
+    public struct ThreadState: Sendable, Equatable {
+        public enum Ending: Sendable, Equatable { case answered, stopped, failed(String) }
+        /// How the newest reply before this turn ended.
+        public let ending: Ending
+        /// The person's words that reply answered, clipped.
+        public let request: String
+        /// Seconds since the person's last message before this turn's, or nil when there is none.
+        public let idle: TimeInterval?
+
+        static let requestCharacters = 200
+        /// An absence worth telling the model about.
+        public static let awayAfter: TimeInterval = 30 * 60
+
+        /// The lines a turn adds to its context, or "" when there is nothing to say. Values are fixed when the turn is prepared, so a replay of the message repeats them.
+        public var note: String {
+            var lines: [String] = []
+            let cause: String? = switch ending {
+            case .answered: nil
+            case .stopped: "stopped by the user"
+            case .failed(let message): "failed: " + String(message.prefix(Self.requestCharacters))
+            }
+            if let cause { lines.append("Previous request (\(cause)): \"\(request)\". Withdrawn.") }
+            if let idle, idle >= Self.awayAfter {
+                let hours = Int(idle / 3_600), days = hours / 24
+                lines.append("Last exchange with the user was " + (days >= 2 ? "\(days) days" : hours >= 1 ? "\(hours) hour" + (hours == 1 ? "" : "s") : "\(Int(idle / 60)) minutes") + " ago.")
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    /// The state of `segment` before the turn that is starting: the reply it ended with and the request that reply answered, from the newest few messages. O(log N).
+    public func threadState(segment id: String, now: Date = .now) async -> ThreadState? {
+        try? await database.reader.read { db -> ThreadState? in
+            let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND \(Self.displayable) AND status != 'streaming'", arguments: [id]).order(Column("seq").desc).limit(12), in: db)
+            // The message this turn answers is the newest one, and the reply row it started is not stored finished yet.
+            var earlier = records.map(Self.stored)[...]
+            if earlier.first?.role == .user { earlier = earlier.dropFirst() }
+            guard let reply = earlier.firstIndex(where: { $0.role == .assistant }) else { return nil }
+            let asked = earlier[reply...].first { $0.role == .user }
+            let ending: ThreadState.Ending = switch earlier[reply].reply.end {
+            case .stopped, .interrupted: .stopped
+            case .failed(let message), .unavailable(let message): .failed(message)
+            default: .answered
+            }
+            let request = asked?.transcriptMessage?.plainText ?? ""
+            return ThreadState(ending: ending, request: String(request.prefix(ThreadState.requestCharacters)), idle: earlier.first { $0.role == .user }.map { now.timeIntervalSince($0.createdAt) })
         }
     }
 
@@ -501,11 +558,13 @@ public actor SessionManager {
     /// Newest conversation first. Keyset pagination on the `segment_activity` index and only the summary columns:
     /// a page costs O(log S + L) for S segments and page size L, however many messages exist.
     /// Conversations the command line or an eval made are left out unless `includeAutomation`; they cost a skipped row each, not a lookup.
-    public func segments(after cursor: SegmentCursor? = nil, limit: Int = 40, includeAutomation: Bool = false) async throws -> SegmentPage {
+    /// `switcherOnly` keeps only the main thread and the side chats.
+    public func segments(after cursor: SegmentCursor? = nil, limit: Int = 40, includeAutomation: Bool = false, switcherOnly: Bool = false) async throws -> SegmentPage {
         try await database.reader.read { db in
             var sql = "SELECT \(Self.summaryColumns) FROM segment"
             var arguments = StatementArguments()
             var filters = includeAutomation ? [] : [Self.manual]
+            if switcherOnly { filters.append(Self.inSwitcher) }
             if let cursor {
                 filters.append("(last_activity_at, id) < (?, ?)")
                 arguments += [cursor.lastActivityAt, cursor.id]
@@ -521,45 +580,6 @@ public actor SessionManager {
         }
     }
 
-    /// One day of main chats: the day chat (the day's newest) with the older same-day ones folded under it, so a duplicate never shows as a second chat.
-    public struct DayChat: Sendable, Identifiable {
-        public let day: String
-        public let chat: SegmentSummary
-        public let folded: [SegmentSummary]
-        /// Messages across the chat and everything folded under it.
-        public let messageCount: Int
-        public var id: String { day }
-    }
-
-    public struct DayChatPage: Sendable {
-        public let items: [DayChat]
-        /// Pass as `before` for the next page of older days.
-        public let next: String?
-    }
-
-    /// Day chats, newest day first, strictly before `day` when given. One query: `segment_day` yields the page's `limit` + 1 distinct days in order,
-    /// then their rows. O(log S + K) for the K main chats on those days, whatever else is stored.
-    public func dayChats(before day: String? = nil, limit: Int = 30, includeAutomation: Bool = false) async throws -> DayChatPage {
-        try await database.reader.read { db in
-            let filter = "day IS NOT NULL AND side = 0" + (includeAutomation ? "" : " AND " + Self.manual)
-            let sql = """
-                SELECT \(Self.summaryColumns) FROM segment WHERE \(filter) AND day IN
-                (SELECT DISTINCT day FROM segment WHERE \(filter) AND (? IS NULL OR day < ?) ORDER BY day DESC LIMIT ?)
-                ORDER BY day DESC, started_at DESC, id DESC
-                """
-            var groups: [(day: String, chats: [SegmentSummary])] = []
-            for chat in Self.summaries(try Row.fetchAll(db, sql: sql, arguments: [day, day, limit + 1])) {
-                guard let chatDay = chat.day else { continue }
-                if groups.last?.day == chatDay { groups[groups.count - 1].chats.append(chat) } else { groups.append((chatDay, [chat])) }
-            }
-            let page = groups.prefix(limit).map { DayChat(day: $0.day, chat: $0.chats[0], folded: Array($0.chats.dropFirst()), messageCount: $0.chats.reduce(0) { $0 + $1.messageCount }) }
-            return DayChatPage(items: page, next: groups.count > limit ? page.last?.day : nil)
-        }
-    }
-
-    /// The day key for `now`, with the day-start hour applied.
-    public func today(now: Date = .now) -> String { dayKey(now) }
-
     /// "Nov 17" for a `yyyy-MM-dd` day key, in the person's locale; nil when the key is not one.
     public static func dayLabel(_ day: String) -> String? {
         let parts = day.split(separator: "-").compactMap { Int($0) }
@@ -567,34 +587,28 @@ public actor SessionManager {
         return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
-    /// Today's day chat, made when today has none. Check and insert share one transaction, so two callers never make two. O(log S).
-    public func todayChat(now: Date = .now) async throws -> String {
-        let today = dayKey(now)
-        return try await database.writer.mappedWrite { db in
-            if let found = try String.fetchOne(db, sql: "SELECT id FROM segment WHERE day = ? AND side = 0 ORDER BY started_at DESC LIMIT 1", arguments: [today]) { return found }
-            let session = Session(createdAt: now), segment = Segment(sessionId: session.id, startedAt: now, day: today)
-            try session.insert(db)
-            try segment.insert(db)
-            return segment.id
-        }
-    }
-
-    /// Where a background result goes. `fromDay` is set when it left a past day's chat, for a "from Nov 14" label on the note.
+    /// Where a background result goes. `fromDay` is set when it left an older main chat, for a "from Nov 14" label on the note.
     public struct ResultHome: Sendable, Equatable {
         public let segmentID: String
         public let fromDay: String?
         public init(segmentID: String, fromDay: String?) { self.segmentID = segmentID; self.fromDay = fromDay }
     }
 
-    /// A result stays in the side chat or today's day chat it came from; from a past day's chat, or from none, it goes to today's day chat. O(log S).
+    /// A result stays in the side chat it came from; from any other chat, or from none, it goes to the main thread, which is made when there is none. Check and insert share one transaction, so two callers never make two. O(log S).
     public func resultHome(origin: String?, now: Date = .now) async throws -> ResultHome {
-        let today = dayKey(now)
-        var found: (side: Bool, day: String?)?
-        if let origin {
-            found = try await database.reader.read { db in try Row.fetchOne(db, sql: "SELECT side, day FROM segment WHERE id = ?", arguments: [origin]).map { (try $0.decode(forColumn: "side"), try $0.decode(forColumn: "day")) } }
+        let day = dayKey(now)
+        return try await database.writer.mappedWrite { db in
+            var found: (side: Bool, day: String?)?
+            if let origin {
+                found = try Row.fetchOne(db, sql: "SELECT side, day FROM segment WHERE id = ?", arguments: [origin]).map { (try $0.decode(forColumn: "side"), try $0.decode(forColumn: "day")) }
+            }
+            if let origin, let found, found.side { return ResultHome(segmentID: origin, fromDay: nil) }
+            if let thread = try String.fetchOne(db, sql: Self.mainThreadSQL) { return ResultHome(segmentID: thread, fromDay: origin == thread ? nil : found?.day) }
+            let session = Session(createdAt: now), segment = Segment(sessionId: session.id, startedAt: now, day: day)
+            try session.insert(db)
+            try segment.insert(db)
+            return ResultHome(segmentID: segment.id, fromDay: found?.day)
         }
-        if let origin, let found, found.side || found.day == today { return ResultHome(segmentID: origin, fromDay: nil) }
-        return ResultHome(segmentID: try await todayChat(now: now), fromDay: found?.day)
     }
 
     public struct SearchHit: Sendable, Identifiable {
@@ -619,14 +633,15 @@ public actor SessionManager {
     /// O(M + K log K) to materialize and order the K conversations holding the M matching messages, plus L lookups
     /// that each stop at the first match inside one conversation.
     /// `from` and `to` keep conversations whose span (start to last activity) overlaps them, `excluding` leaves one out, and `offset` skips that many before the page; skipped ones cost no lookups.
-    public func search(_ text: String, after cursor: SegmentCursor? = nil, limit: Int = 40, from: Date? = nil, to: Date? = nil, excluding: String? = nil, offset: Int = 0) async throws -> SearchPage {
+    /// `foldedIn` limits one conversation to its messages up to `through`, such as the part of the live thread a fold has already shortened.
+    public func search(_ text: String, after cursor: SegmentCursor? = nil, limit: Int = 40, from: Date? = nil, to: Date? = nil, excluding: String? = nil, offset: Int = 0, foldedIn: (segment: String, through: Int)? = nil) async throws -> SearchPage {
         guard let pattern = FTS5Pattern(matchingAllPrefixesIn: String(text.prefix(256))) else { return SearchPage(hits: [], next: nil) }
         return try await database.reader.read { db in
             var sql = """
                 SELECT \(Self.summaryColumns) FROM segment WHERE id IN (
                     SELECT m.segment_id FROM message_fts
                     JOIN message_key k ON k.id = message_fts.rowid JOIN message m ON m.id = k.message_id
-                    WHERE message_fts MATCH ?) AND \(Self.manual)
+                    WHERE message_fts MATCH ?) AND \(Self.manual) AND \(Self.inSwitcher)
                 """
             var arguments: StatementArguments = [pattern]
             if let cursor {
@@ -645,6 +660,13 @@ public actor SessionManager {
                 sql += " AND id <> ?"
                 arguments += [excluding]
             }
+            if let foldedIn {
+                sql += """
+                     AND (id <> ? OR EXISTS (SELECT 1 FROM message_fts JOIN message_key k ON k.id = message_fts.rowid JOIN message m ON m.id = k.message_id
+                    WHERE message_fts MATCH ? AND m.segment_id = segment.id AND m.seq <= ?))
+                    """
+                arguments += [foldedIn.segment, pattern, foldedIn.through]
+            }
             sql += " ORDER BY last_activity_at DESC, id DESC LIMIT ? OFFSET ?"
             arguments += [limit + 1, max(offset, 0)]
             let rows = try Row.fetchAll(db, sql: sql, arguments: arguments)
@@ -653,8 +675,8 @@ public actor SessionManager {
                 guard let best = try Row.fetchOne(db, sql: """
                     SELECT m.id, m.seq, snippet(message_fts, 0, ?, ?, '…', 16) AS snippet FROM message m
                     CROSS JOIN message_key k ON k.message_id = m.id CROSS JOIN message_fts ON message_fts.rowid = k.id
-                    WHERE m.segment_id = ? AND message_fts MATCH ? ORDER BY m.seq LIMIT 1
-                    """, arguments: [Self.highlightStart, Self.highlightEnd, item.id, pattern]) else { return nil }
+                    WHERE m.segment_id = ? AND message_fts MATCH ? AND m.seq <= ? ORDER BY m.seq LIMIT 1
+                    """, arguments: [Self.highlightStart, Self.highlightEnd, item.id, pattern, item.id == foldedIn?.segment ? foldedIn?.through ?? Int.max : Int.max]) else { return nil }
                 return SearchHit(summary: item, messageID: try best.decode(forColumn: "id"), messageSeq: try best.decode(forColumn: "seq"), snippet: try best.decode(forColumn: "snippet"))
             }
             return SearchPage(hits: hits, next: rows.count > limit ? items.last.map { SegmentCursor(lastActivityAt: $0.lastActivityAt, id: $0.id) } : nil)
@@ -700,6 +722,8 @@ public actor SessionManager {
         public let context: String?
         /// The facts this reply drew on, in the order they were recorded.
         public var memory: [MemoryUsed] = []
+        /// The channel a user message arrived on when it was not the notch, such as `telegram`.
+        public var via: String?
 
         public var reply: Reply {
             let failure = content.compactMap { if case .failure(let message) = $0 { message } else { nil } }.first
@@ -718,13 +742,27 @@ public actor SessionManager {
         }
     }
 
-    public func messages(inSegment id: String) async -> [StoredMessage] {
+    /// The active messages above `seq`, oldest first. O(log N + K) for the K returned.
+    public func messages(inSegment id: String, after seq: Int = -1) async -> [StoredMessage] {
+        (try? await database.reader.read { db -> [StoredMessage] in
+            let records = try MessageRecord.readable(MessageRecord
+                .filter(Column("segment_id") == id)
+                .filter(Column("seq") > seq)
+                .filter(Column("active") == true)
+                .order(Column("seq")), in: db)
+            return try Self.stored(records, in: db)
+        }) ?? []
+    }
+
+    /// The newest `limit` active messages, oldest first. O(log N + limit).
+    public func recentMessages(inSegment id: String, limit: Int) async -> [StoredMessage] {
         (try? await database.reader.read { db -> [StoredMessage] in
             let records = try MessageRecord.readable(MessageRecord
                 .filter(Column("segment_id") == id)
                 .filter(Column("active") == true)
-                .order(Column("seq")), in: db)
-            return try Self.stored(records, in: db)
+                .order(Column("seq").desc)
+                .limit(limit), in: db)
+            return try Self.stored(Array(records.reversed()), in: db)
         }) ?? []
     }
 
@@ -754,122 +792,21 @@ public actor SessionManager {
         }
     }
 
-    public struct HistoryRow: Sendable, Identifiable {
-        public let message: StoredMessage
-        public let segmentID: String
-        public let segmentStartedAt: Date
-        /// The segment's oldest message, which a date divider sits above.
-        public let startsSegment: Bool
-        public var id: String { message.id }
-    }
-
-    /// Where the next page of older messages starts: messages of this segment with a lower `seq`, then older segments.
-    public struct HistoryCursor: Sendable, Hashable {
-        public let segmentLastActivityAt: Date
-        public let segmentID: String
-        /// 0 once the segment is used up.
-        public let beforeSeq: Int
-    }
-
-    public struct HistoryPage: Sendable {
-        /// Oldest first, ready to prepend.
-        public let rows: [HistoryRow]
-        public let next: HistoryCursor?
-    }
-
     /// What a transcript row shows: the chat turns, not summaries or system notes.
     private static let displayable = "active = 1 AND kind = 'chat' AND role IN ('user', 'assistant')"
 
-    private typealias SegmentHeader = (id: String, startedAt: Date, lastActivityAt: Date)
-
-    private static func header(_ db: Database, _ id: String) throws -> SegmentHeader? {
-        try Row.fetchOne(db, sql: "SELECT id, started_at, last_activity_at FROM segment WHERE id = ?", arguments: [id])
-            .map { (try $0.decode(forColumn: "id"), try $0.decode(forColumn: "started_at"), try $0.decode(forColumn: "last_activity_at")) }
-    }
-
-    /// Up to `want` messages below `seq`, oldest first, and whether the segment has nothing older.
-    private static func older(_ db: Database, _ segment: SegmentHeader, below seq: Int, want: Int) throws -> (rows: [HistoryRow], isFirst: Bool) {
-        let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND seq < ? AND \(displayable)", arguments: [segment.id, seq])
-            .order(Column("seq").desc).limit(want + 1), in: db)
-        let isFirst = records.count <= want
-        let messages = try stored(Array(records.prefix(want).reversed()), in: db)
-        let rows = messages.enumerated().map { index, message in
-            HistoryRow(message: message, segmentID: segment.id, segmentStartedAt: segment.startedAt, startsSegment: isFirst && index == 0)
-        }
-        return (rows, isFirst)
-    }
-
-    private static func cursor(_ segment: SegmentHeader, rows: [HistoryRow], isFirst: Bool) -> HistoryCursor {
-        HistoryCursor(segmentLastActivityAt: segment.lastActivityAt, segmentID: segment.id, beforeSeq: isFirst ? 0 : rows.first?.message.seq ?? 0)
-    }
-
-    /// Older messages across every segment except `current`, newest segment first, for the Home transcript.
-    /// A page walks segments by the `segment_activity` index and each segment by its `(segment_id, seq)` key, so it costs
-    /// O(L + K log S) for L messages and K segments touched, independent of how much history lies below.
-    public func earlierMessages(excluding current: String?, before cursor: HistoryCursor? = nil, limit: Int = 30) async throws -> HistoryPage {
-        try await database.reader.read { db in
-            var pages: [[HistoryRow]] = []
-            var count = 0
-            var resume = cursor
-            var after = cursor.map { ($0.segmentLastActivityAt, $0.segmentID) }
-            var next: HistoryCursor?
-            while count < limit {
-                var target: (segment: SegmentHeader, bound: Int)?
-                if let resumed = resume, resumed.beforeSeq > 0, let segment = try Self.header(db, resumed.segmentID) { target = (segment, resumed.beforeSeq) }
-                resume = nil
-                if target == nil {
-                    var sql = "SELECT id, started_at, last_activity_at FROM segment WHERE id IS NOT ?"
-                    var arguments: StatementArguments = [current]
-                    if let after {
-                        sql += " AND (last_activity_at, id) < (?, ?)"
-                        arguments += [after.0, after.1]
-                    }
-                    guard let row = try Row.fetchOne(db, sql: sql + " ORDER BY last_activity_at DESC, id DESC LIMIT 1", arguments: arguments) else {
-                        next = nil
-                        break
-                    }
-                    do { target = ((try row.decode(forColumn: "id"), try row.decode(forColumn: "started_at"), try row.decode(forColumn: "last_activity_at")), Int.max) } catch {
-                        RickLog.error("Skipped unreadable conversation \(row["id"] as String? ?? "?") in history: \(error.localizedDescription)")
-                        guard let lastActivity = try? row.decode(forColumn: "last_activity_at") as Date, let id = try? row.decode(forColumn: "id") as String else { next = nil; break }
-                        after = (lastActivity, id)
-                        continue
-                    }
-                }
-                guard let (segment, bound) = target else { break }
-                after = (segment.lastActivityAt, segment.id)
-                let page = try Self.older(db, segment, below: bound, want: limit - count)
-                pages.append(page.rows)
-                count += page.rows.count
-                next = Self.cursor(segment, rows: page.rows, isFirst: page.isFirst)
-            }
-            return HistoryPage(rows: pages.reversed().flatMap { $0 }, next: next)
-        }
-    }
-
-    /// One conversation's messages below `seq` (the newest page when nil), oldest first.
-    public func page(inSegment id: String, before seq: Int? = nil, limit: Int = 30) async throws -> HistoryPage {
-        try await database.reader.read { db in
-            guard let segment = try Self.header(db, id) else { return HistoryPage(rows: [], next: nil) }
-            let page = try Self.older(db, segment, below: seq ?? Int.max, want: limit)
-            return HistoryPage(rows: page.rows, next: page.isFirst ? nil : Self.cursor(segment, rows: page.rows, isFirst: false))
-        }
-    }
-
-    /// One conversation's messages above `seq`, oldest first, and whether more follow.
-    public func page(inSegment id: String, after seq: Int, limit: Int = 30) async throws -> (rows: [HistoryRow], hasMore: Bool) {
-        try await database.reader.read { db in
-            guard let segment = try Self.header(db, id) else { return ([], false) }
-            let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND seq > ? AND \(Self.displayable)", arguments: [id, seq])
-                .order(Column("seq")).limit(limit + 1), in: db)
-            let rows = try Self.stored(Array(records.prefix(limit)), in: db).map { HistoryRow(message: $0, segmentID: id, segmentStartedAt: segment.startedAt, startsSegment: false) }
-            return (rows, records.count > limit)
-        }
-    }
-
-    /// Chunked below SQLite's variable limit. O(replies + facts they used).
+    /// Chunked below SQLite's variable limit. O(messages + facts the replies used).
     private static func stored(_ records: [MessageRecord], in db: Database) throws -> [StoredMessage] {
         let replies = records.filter { $0.role == MessageRecord.Role.assistant.rawValue }.map(\.id)
         var used: [String: [MemoryUsed]] = [:]
+        var via: [String: String] = [:]
+        let users = records.filter { $0.role == MessageRecord.Role.user.rawValue }.map(\.id)
+        for start in stride(from: 0, to: users.count, by: 500) {
+            let ids = users[start..<min(start + 500, users.count)]
+            for row in try Row.fetchAll(db, sql: "SELECT message_id, channel FROM message_via WHERE message_id IN (\(databaseQuestionMarks(count: ids.count)))", arguments: StatementArguments(ids)) {
+                via[row["message_id"]] = row["channel"]
+            }
+        }
         for start in stride(from: 0, to: replies.count, by: 500) {
             let ids = replies[start..<min(start + 500, replies.count)]
             let rows = try Row.fetchAll(db, sql: "SELECT message_id, fact_id, text, recalled FROM message_memory WHERE message_id IN (\(databaseQuestionMarks(count: ids.count))) ORDER BY rowid", arguments: StatementArguments(ids))
@@ -878,7 +815,7 @@ public actor SessionManager {
                 catch { RickLog.error("Skipped unreadable memory use: \(error.localizedDescription)") }
             }
         }
-        return records.map { var message = stored($0); message.memory = used[$0.id] ?? []; return message }
+        return records.map { var message = stored($0); message.memory = used[$0.id] ?? []; message.via = via[$0.id]; return message }
     }
 
     private static func stored(_ r: MessageRecord) -> StoredMessage {
@@ -981,16 +918,18 @@ func plainText(_ json: String) -> String {
 }
 
 extension SessionManager: ChatSearching {
-    public func search(_ query: String, from: Date?, to: Date?, excluding: String?, limit: Int, offset: Int) async throws -> ChatSearchPage {
-        let page = try await search(query, limit: limit, from: from, to: to, excluding: excluding, offset: offset)
+    public func search(_ query: String, from: Date?, to: Date?, viewing: String?, limit: Int, offset: Int) async throws -> ChatSearchPage {
+        var folded: (segment: String, through: Int)?
+        if let viewing { folded = (viewing, await fold(for: viewing)?.boundary ?? -1) }
+        let page = try await search(query, limit: limit, from: from, to: to, offset: offset, foldedIn: folded)
         return ChatSearchPage(hits: page.hits.map { ChatHit(id: "\($0.summary.id):\($0.messageSeq)", title: $0.summary.title ?? $0.summary.preview, started: $0.summary.startedAt, messages: $0.summary.messageCount, snippet: $0.snippet) },
                               more: page.next != nil)
     }
 
-    public func excerpt(of id: String, excluding: String?, radius: Int) async throws -> ChatExcerpt? {
+    public func excerpt(of id: String, radius: Int) async throws -> ChatExcerpt? {
         guard let cut = id.lastIndex(of: ":"), let seq = Int(id[id.index(after: cut)...]) else { return nil }
         let segment = String(id[..<cut])
-        guard segment != excluding, let found = try await excerpt(inSegment: segment, around: seq, radius: radius) else { return nil }
+        guard let found = try await excerpt(inSegment: segment, around: seq, radius: radius) else { return nil }
         return ChatExcerpt(title: found.summary.title ?? found.summary.preview, started: found.summary.startedAt,
                            lines: found.messages.map { ChatExcerpt.Line(fromUser: $0.role == .user, text: $0.reply.text, isMatch: $0.seq == seq) }.filter { !$0.text.isEmpty })
     }

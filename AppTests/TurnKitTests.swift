@@ -186,7 +186,7 @@ final class TurnKitTests: XCTestCase {
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func context(_ history: [NeutralMessage], fold: String? = nil) async -> String {
             let words = "tell me about my cat"
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: history + [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, memory: "", foldSummary: fold).request.turnContext
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: history + [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, foldSummary: fold).request.turnContext
         }
         let first = await context([])
         XCTAssertTrue(first.contains("Pixel") && first.contains("com.apple.mail"))
@@ -208,7 +208,7 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let words = "send an email to Sam about lunch"
         func kit(front: String, words: String = words, window: Int = 200_000, skill: RickSkill? = nil) async -> TurnKit {
-            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, window: window, messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, skill: skill, memory: "", front: front)
+            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, window: window, messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, skill: skill, front: front)
         }
         let plain = await kit(front: "", words: "hi"), mail = await kit(front: "Mail")
         XCTAssertFalse(plain.request.turnContext.contains("Notes on this Mac"), "nothing in a greeting calls for one")
@@ -315,11 +315,11 @@ final class TurnKitTests: XCTestCase {
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 4f69a1ce697a"),
-        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find bb71d7df4917"),
-        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find b51e78ee763f"),
-        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 4f69a1ce697a"),
-        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 83f895d9746f")
+        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 74c0c2c3d7e4"),
+        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 300c66ffa08a"),
+        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 003e53f11c8f"),
+        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 74c0c2c3d7e4"),
+        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 0fe8441ebcaf")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.
@@ -379,15 +379,18 @@ final class TurnKitTests: XCTestCase {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         await core.refreshSkills()
-        let memory = "\nWhat I remember: the user's boat is Marigold."
-        func system(_ words: String, window: Int) async -> String {
+        _ = try await core.toolSystem.memory?.remember("The user prefers tea.", source: "remember tea", kind: .preference)
+        func built(_ words: String, window: Int) async -> TurnKit {
             let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "", userWords: words, taskID: nil, memory: memory).request.system
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "", userWords: words, taskID: nil)
         }
+        func system(_ words: String, window: Int) async -> String { await built(words, window: window).request.system }
         let names = core.enabledSkills.map(\.name)
         XCTAssertFalse(names.isEmpty)
         let index = RickSkill.index(of: core.enabledSkills, contextTokens: 16_384, describing: true)
-        let first = await system("hey", window: 16_384), second = await system("rewrite this paragraph, then move report.pdf to Archive", window: 16_384)
+        let firstKit = await built("hey", window: 16_384)
+        let (first, second, memory) = (firstKit.request.system, await system("rewrite this paragraph, then move report.pdf to Archive", window: 16_384), firstKit.memory)
+        XCTAssertFalse(memory.isEmpty)
         let range = try XCTUnwrap(first.range(of: index))
         XCTAssertEqual(first[..<range.upperBound], second[..<range.upperBound], "everything up to and including the index is the same bytes for different words")
         XCTAssertTrue(first.hasSuffix(memory) && second.hasSuffix(memory), "memory stays last")

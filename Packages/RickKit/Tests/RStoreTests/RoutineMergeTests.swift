@@ -21,7 +21,7 @@ private func legacyFolder(reminders: String = legacyReminders, _ seed: (Database
     let folder = TestScratch.url("rick-merge-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let queue = try DatabaseQueue(path: folder.appendingPathComponent(RickHome.databaseName).path)
-    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue, upTo: "crew_task_role")
+    try RickDatabase.migrator().migrate(queue, upTo: "crew_task_role")
     try queue.write { db in
         try db.execute(sql: reminders)
         try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('v21_reminders'), ('reminders_drop_frame_id')")

@@ -82,3 +82,8 @@ private func candidate(_ what: String = "Send the deck to Sam", quote: String = 
         #expect(FollowUpReply.parse("x\nDraft: " + String(repeating: "a", count: 5_000))?.draft.count == FollowUpReply.draftLimit)
     }
 }
+
+@Test func aCandidateFromAnAnotherSourceCanBeATextAndIsKeptLikeAnyOther() {
+    let text = PromiseCandidate(what: "Send the deck", quote: "I'll send the deck tomorrow", due: Date(timeIntervalSince1970: 1_800_086_400), source: .messages, confidence: 0.7)
+    #expect(Promises.isOfferable(text, now: Date(timeIntervalSince1970: 1_800_000_000)))
+}

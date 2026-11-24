@@ -154,7 +154,10 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
                 }
                 lock.withLock { lease = capture }
                 // stop() may have run while setup was still awaiting; it could not release a lease that did not exist yet.
-                if lock.withLock({ stopped }) { teardownCapture() }
+                // A discard that ran then cooled an engine this lease had not yet restarted, so the cooling is asked again.
+                let (stopped, coolDown) = lock.withLock { (stopped, discarded && !wasWarm) }
+                if stopped { teardownCapture() }
+                if coolDown { await audio.coolDown() }
             }
             microphone = opening
             return opening

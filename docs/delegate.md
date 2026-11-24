@@ -35,13 +35,32 @@ Hand Rick a task and carry on. Rick works in the background and interrupts only 
 
 ```
  Needs you   pending approvals (Approve / Deny / Allow this domain), questions (options + free answer)
- Running     queued, running, waiting, needsApproval, paused  (status line, plan bar, elapsed, Take over, Stop)
+ Running     queued, running, needsApproval, paused           (status line, plan bar, elapsed, Take over, Stop)
+ Waiting     parked on a wait or a follow-up                  (who it waits on, next check time)
  Done        completed, failed, cancelled, needs review        (Resume with fresh observation)
 ```
 
 - Status line order: hold, approval, question, tool in use plus progress, then how it ended.
 - Approve stays off for half a second on a high-stakes card, as on every other surface. Inline cards never offer "Always allow" except for a Sentinel domain.
 - Resume: a background task goes to the engine (`TaskDelegating.resume`, the `resume` op); a worker checkpoint goes through the chat as before.
+
+## Open loops
+
+Rick keeps its own list of work that is not finished, so a thread that spans days does not drop things. A turn carries it as a block headed "In flight" (marked as data, not instructions).
+
+```
+ In flight #hash:
+ 3f2a9c1d [waiting: Sam; next check Tue 9:00 AM] Reply from Sam | done when Sam confirms the date
+ 8b01d7e4 [working] Export the report | now building the PDF
+ c4410aa2 [done, verified] Book the table: confirmed by email
+```
+
+- **What is on it.** Up to 40 open items, then the ones that ended in the last 3 days (up to 8). Order: needs you, a check that is due, waiting, then working. Lines shrink to a title and state to fit, then become "+N more, use task list". The block is at most 3,000 characters and scales down with a small model window.
+- **`task` ops.** `track` puts the current task on the list with a name, a done-when and an optional "waiting on". Tracking again with the same `key` updates that item instead of adding one. `update` changes what is going on now or who it waits on. `finish` closes it as `done` or `cancelled`.
+- **Evidence.** `finish` as done is refused without `evidence`, what Rick saw that shows it is true. Without evidence, Rick cancels the item or keeps it open. A done item with evidence reads "verified"; otherwise "unverified". Finishing also ends its waits and follow-ups.
+- **Next check.** A follow-up or a `wait_until` sets when Rick looks again, and that time shows as "next check" on the list and in the inbox. The `track` result tells Rick to set one.
+- **Waiting section.** The Tasks inbox lists tasks parked on a wait in **Waiting**, with "Waiting on ..." and the next check time. A parked task continues by itself when its wait ends.
+- **Cap.** At most 50 open tracked items. Tracking a 51st fails with "The in-flight list already holds 50 open items. Finish or cancel one first."
 
 ## Notifications
 
@@ -104,11 +123,11 @@ An approval card can keep its answer for more than one request. Each option is n
 | Coder | Hands the work to Claude Code or Codex. A folder is required, and one approval card covers it. |
 
 - The crew shows as one root in the Inbox with "N helpers working".
-- The Side jobs model judges each report against its brief. Research and Mail are retried once; a report still flagged asks **Use it anyway** or **Leave it out**.
+- The selected model judges each report against its brief. Research and Mail are retried once; a report still flagged asks **Use it anyway** or **Leave it out**.
 - One merge produces the result, posted to the chat that started the crew.
 - A crew stops at 60 minutes.
 - **Working at once** in Settings is one fan-out limit (default 4) shared by tasks, helpers and routine runs.
-- Research and Mail each have a model row in Settings; both follow the Side jobs model by default.
+- Helpers use the selected model; the coder helper uses its own agent's model.
 - A "this task" grant on the crew covers its helpers.
 - Crews do not survive a restart.
 

@@ -12,6 +12,7 @@ final class MemoryPaneModel {
     /// Rows past this many are reached by the filter, so a huge folder never builds a huge list.
     static let rowLimit = 100
     private(set) var facts: [MemoryFact] = []
+    private(set) var archived: [MemoryFact] = []
     private(set) var loaded = false
     private(set) var undoable: (entry: String, text: String)?
     var error: String?
@@ -22,7 +23,13 @@ final class MemoryPaneModel {
     func load() async {
         await store?.refresh()
         facts = await store?.facts() ?? []
+        archived = await store?.archived() ?? []
         loaded = true
+    }
+
+    func restore(_ fact: MemoryFact) async {
+        do { try await store?.restore(id: fact.id); error = nil } catch { self.error = error.localizedDescription }
+        await load()
     }
 
     func forget(_ fact: MemoryFact) async {
@@ -94,6 +101,11 @@ struct MemorySettingsView: View {
                     Text("\(rows.hidden.formatted()) more. Type in the filter to narrow the list.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 }
             }
+            if !model.archived.isEmpty {
+                DisclosureGroup("Archived (\(model.archived.count.formatted()))") {
+                    LazyVStack(alignment: .leading, spacing: RickSpacing.sm) { ForEach(model.archived.prefix(MemoryPaneModel.rowLimit)) { archivedRow($0) } }.padding(.top, RickSpacing.sm)
+                }.font(.rickCaption)
+            }
             if let undoable = model.undoable {
                 HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
                     Text("Forgot “\(undoable.text)”").font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(3)
@@ -127,10 +139,23 @@ struct MemorySettingsView: View {
                 if !fact.source.isEmpty {
                     Text("You said: “\(fact.source)”").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Text(fact.created.formatted(date: .abbreviated, time: .shortened)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                Text([fact.kindLine, fact.created.formatted(date: .abbreviated, time: .shortened)].compactMap { $0 }.joined(separator: ". ")).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
             Spacer(minLength: 0)
             Button("Forget") { Task { await model.forget(fact) } }.accessibilityLabel("Forget \(fact.text)")
+        }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
+    }
+
+    private func archivedRow(_ fact: MemoryFact) -> some View {
+        HStack(alignment: .top, spacing: RickSpacing.md) {
+            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                Text(fact.text).font(.rickRow).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if let archive = fact.archive {
+                    Text("\(archive.reason.label), \(archive.date.formatted(date: .abbreviated, time: .omitted))").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                }
+            }
+            Spacer(minLength: 0)
+            Button("Restore") { Task { await model.restore(fact) } }.accessibilityLabel("Restore \(fact.text)")
         }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
     }
 }

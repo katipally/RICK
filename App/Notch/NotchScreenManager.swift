@@ -43,6 +43,7 @@ final class NotchScreenManager {
     private var core: RickCore?
     private var chat: ChatStore?
     private var voice: VoiceController?
+    private var pushToTalk: PushToTalkMonitor?
     private var autoOpen = NotchAutoOpen()
     /// Where the speech output connects: set `isSpeaking` when speech starts or ends, and `speechLevel` to read its smoothed loudness (0...1). Every display's notch follows.
     var isSpeaking = false { didSet { for panel in panels.values { panel.vm.isSpeaking = isSpeaking } } }
@@ -75,10 +76,11 @@ final class NotchScreenManager {
         "com.apple.universalaccessauthwarn",  // "control this computer" accessibility prompt
     ]
 
-    func start(core: RickCore, chat: ChatStore, voice: VoiceController) {
+    func start(core: RickCore, chat: ChatStore, voice: VoiceController, pushToTalk: PushToTalkMonitor) {
         self.core = core
         self.chat = chat
         self.voice = voice
+        self.pushToTalk = pushToTalk
         chat.onOpenRequest = { [weak self] run in self?.requestOpen(run: run) }
         rebuild()
         releaseKeyboardWhenWorking()
@@ -266,15 +268,15 @@ final class NotchScreenManager {
 
     var isNotchOpen: Bool { panels.values.contains { $0.vm.state == .open } }
 
-    /// A notch is open on Chats, which shows approvals, questions, the task strip and every task.
-    var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && $0.vm.selectedTab == .chats } }
+    /// A notch is open on Chats, which shows approvals, questions and the task strip, or on Routines, which holds Activity.
+    var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && ($0.vm.selectedTab == .chats || $0.vm.selectedTab == .routines) } }
 
     /// No notch is open or floating a pill (none exists, or every one is a compact handle), so an offer needs a notification to be seen.
     var needsBanner: Bool { !isNotchOpen && panels.values.allSatisfy { $0.vm.isCompactResting } }
 
     func openTask(_ id: String) {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .chats, landing: .list)
+        vm.open(on: .routines)
         if !vm.isOnboarding { vm.taskFocus = id }
     }
 
@@ -382,7 +384,7 @@ final class NotchScreenManager {
         )
         window.onEscape = { [weak vm] in vm?.escape() }
         window.yieldsKeyboard = { [weak self] in self?.core?.computerUse.app != nil }
-        let root = NotchView(vm: vm, core: core, chat: chat, voice: voice)
+        let root = NotchView(vm: vm, core: core, chat: chat, voice: voice, pushToTalk: pushToTalk)
         let hosting = NotchHostingView(rootView: root)
         // The view model owns the window frame; SwiftUI min/max sizes would clamp setFrame to the previous render.
         hosting.sizingOptions = []

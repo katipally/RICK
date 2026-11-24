@@ -192,10 +192,8 @@ actor FakeTaskStore: TaskStoring {
     func create(_ record: TaskRecord, events: [RickEvent]) -> TaskRecord { record }
     func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) -> TaskRecord? { nil }
     func task(_ id: TaskID) -> TaskRecord? { records[id] }
-    func knows(_ id: TaskID) -> Bool { records[id] != nil }
     func recent(limit: Int, excluding origin: String?) -> [TaskRecord] { [] }
     func recoverInterrupted() {}
-    func importRecords(_ records: [TaskRecord]) -> Int { 0 }
 }
 
 @Test func theModelsManualNamesEveryKindOfPart() {

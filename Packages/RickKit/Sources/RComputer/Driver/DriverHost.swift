@@ -19,10 +19,20 @@ public actor DriverHost {
     private static let callTimeout = Duration.seconds(120)
     private let backend: OSAllocatedUnfairLock<(any DriverBackend)?>
     private var current: (any DriverBackend)? { backend.withLock { $0 } }
+    private let lockedHandler: OSAllocatedUnfairLock<(@Sendable () async -> String?)?>
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    public init(backend: (any DriverBackend)? = nil) { self.backend = OSAllocatedUnfairLock(initialState: backend) }
+    /// Asked when a call fails because the screen is locked. A returned line replaces the driver's own text in what the model sees; nil keeps it.
+    public nonisolated var onLocked: (@Sendable () async -> String?)? {
+        get { lockedHandler.withLock { $0 } }
+        set { lockedHandler.withLock { $0 = newValue } }
+    }
+
+    public init(backend: (any DriverBackend)? = nil, onLocked: (@Sendable () async -> String?)? = nil) {
+        self.backend = OSAllocatedUnfairLock(initialState: backend)
+        lockedHandler = OSAllocatedUnfairLock(initialState: onLocked)
+    }
 
     public static func install(backend: any DriverBackend) { shared.backend.withLock { $0 = backend } }
 

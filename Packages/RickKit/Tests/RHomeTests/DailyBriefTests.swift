@@ -271,15 +271,7 @@ private extension Brief {
 }
 
 @Test func actionIDsRoundTrip() {
-    let all: [BriefAction] = [.openReminders, .openMemory, .remindTomorrow, .openChat("a:b"), .openTask("t-1"), .done(reminder: "rm_ab12")]
+    let all: [BriefAction] = [.openReminders, .openMemory, .openChat("a:b"), .openTask("t-1"), .done(reminder: "rm_ab12")]
     for action in all { #expect(BriefAction(id: action.id) == action, "\(action.id)") }
     for bad in ["", "frame:x", "chat:", "nope", "reminders:1", "done:"] { #expect(BriefAction(id: bad) == nil, "\(bad)") }
-}
-
-@Test func tomorrowMorningIsNineOClockInTheCallersZone() {
-    var tokyo = Calendar(identifier: .gregorian)
-    tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-    let late = date(10, 23, 30, in: tokyo)
-    #expect(BriefBuilder.tomorrowMorning(after: late, calendar: tokyo) == date(11, 9, in: tokyo))
-    #expect(BriefBuilder.tomorrowMorning(after: date(10, 0), calendar: utc) == date(11, 9))
 }
