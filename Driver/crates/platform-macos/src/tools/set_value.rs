@@ -1192,7 +1192,7 @@ fn dismiss_popup_menu(popup: AXUIElementRef, pid: i32) {
 fn is_chromium_popup_owner(pid: i32) -> bool {
     let bundle_id = crate::apps::bundle_id_for_pid(pid).unwrap_or_default();
     super::type_text::is_chromium_identity(&bundle_id)
-        || crate::browser::electron_js::ElectronJs::is_electron(pid)
+        || crate::electron_js::ElectronJs::is_electron(pid)
 }
 
 /// Whether pressing `element` would open a Chromium or Electron `<select>`

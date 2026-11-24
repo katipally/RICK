@@ -1143,7 +1143,7 @@ impl ClickTool {
                     // nor reflected in the AX tree, so "no change" proves nothing.
                     let electron = suspicion.is_some()
                         && changes.new_windows.is_empty()
-                        && crate::browser::electron_js::ElectronJs::is_electron(pid);
+                        && crate::electron_js::ElectronJs::is_electron(pid);
                     let mut structured = ax_click_structured(
                         path,
                         selection_verified,
@@ -1963,7 +1963,7 @@ fn press_needs_key_window(action: &str, front_pid: Option<i32>, pid: i32, native
 /// background pixel click does), then let AppKit settle.
 fn prime_key_window_for_background_press(pid: i32, window_id: u32, action: &str) {
     let native = !super::type_text::is_browser_pid(pid)
-        && !crate::browser::electron_js::ElectronJs::is_electron(pid);
+        && !crate::electron_js::ElectronJs::is_electron(pid);
     if press_needs_key_window(action, apps::frontmost_pid(), pid, native)
         && crate::input::skylight::activate_without_raise_with(pid, window_id, false)
     {

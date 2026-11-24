@@ -46,9 +46,9 @@ fn every_covered_code_has_a_short_non_empty_hint() {
                 too_long.push(format!("{code}: {}", hint.hint));
             }
         }
-        // The browser refusal shape carries the same code one level down.
+        // A non-error refusal carries the same code one level down.
         let nested = hint_for(
-            "browser_click",
+            "click",
             &with_window,
             false,
             json!({"status": "refused", "refusal": {"code": code, "message": "m"}}),
@@ -84,7 +84,6 @@ fn every_hint_variant_stays_within_the_length_limit() {
             json!({"code": "background_unavailable", "window": {"pid": 1, "window_id": 2}}),
         ),
         ("invoke_menu", json!({"code": "background_unavailable"})),
-        ("browser_prepare", json!({"code": "background_unavailable"})),
         ("scroll", json!({"code": "background_unavailable"})),
         (
             "scroll",
@@ -105,31 +104,11 @@ fn every_hint_variant_stays_within_the_length_limit() {
         ),
         (
             "click",
-            json!({"code": "background_unavailable", "escalation": {"recommended": "page"}}),
-        ),
-        (
-            "click",
             json!({"code": "background_unavailable", "escalation": {"recommended": "px"}}),
         ),
         (
             "click",
             json!({"code": "background_unavailable", "escalation": {"recommended": "foreground"}}),
-        ),
-        (
-            "browser_prepare",
-            json!({"code": "browser_consent_required"}),
-        ),
-        (
-            "get_browser_state",
-            json!({"code": "browser_consent_required"}),
-        ),
-        (
-            "browser_prepare",
-            json!({"code": "browser_consent_required", "detail": {"reason": "browser_consent_unanswered"}}),
-        ),
-        (
-            "browser_click",
-            json!({"code": "browser_input_trust_unavailable"}),
         ),
         (
             "type_text",
@@ -157,17 +136,6 @@ fn the_table_covers_every_code_agents_hit_most() {
     let covered: Vec<&str> = covered_codes().collect();
     for code in [
         "background_unavailable",
-        "browser_consent_required",
-        "browser_requires_setup",
-        "browser_ref_stale",
-        "browser_binding_stale",
-        "browser_tab_required",
-        "browser_tab_not_found",
-        "browser_input_trust_unavailable",
-        "browser_input_incomplete",
-        "browser_action_unavailable",
-        "browser_wrong_target_refused",
-        "browser_route_unavailable",
         "stale_element_token",
         "element_not_visible",
         "element_bounds_unavailable",
@@ -252,7 +220,6 @@ fn a_next_call_never_asks_for_the_foreground() {
         ),
         ("click", json!({"code": "background_unavailable"})),
         ("invoke_menu", json!({"code": "background_unavailable"})),
-        ("browser_prepare", json!({"code": "background_unavailable"})),
         ("scroll", json!({"code": "background_unavailable"})),
         (
             "scroll",
@@ -495,167 +462,6 @@ fn an_incomplete_type_text_names_how_much_landed() {
 }
 
 #[test]
-fn an_unattached_browser_names_the_attach_call() {
-    let seed = seed(json!({"pid": 659, "window_id": 12, "session": "web"}));
-    let hint = hint_for(
-        "get_browser_state",
-        &seed,
-        false,
-        json!({"status": "refused", "refusal": {"code": "browser_consent_required", "message": "m"}}),
-    );
-    assert!(hint.hint.starts_with("Attach to this browser window first"));
-    assert_eq!(
-        call_value(&hint),
-        json!({
-            "tool": "browser_prepare",
-            "arguments": {
-                "pid": 659,
-                "window_id": 12,
-                "session": "web",
-                "strategy": {"kind": "existing_profile"},
-            },
-        })
-    );
-}
-
-#[test]
-fn the_producers_own_attach_call_wins_over_the_rebuilt_one() {
-    let hint = hint_for(
-        "get_browser_state",
-        &Seed::default(),
-        false,
-        json!({"status": "refused", "refusal": {
-            "code": "browser_consent_required",
-            "message": "m",
-            "detail": {"next_call": {"tool": "browser_prepare", "arguments": {"pid": 1, "window_id": 7}}},
-        }}),
-    );
-    assert_eq!(
-        call_value(&hint),
-        json!({"tool": "browser_prepare", "arguments": {"pid": 1, "window_id": 7}})
-    );
-}
-
-#[test]
-fn an_unprepared_electron_app_keeps_the_launch_call_it_was_given() {
-    let launch = json!({"tool": "browser_prepare", "arguments": {
-        "pid": 659, "session": "web", "allow_launch": true,
-        "profile": {"mode": "isolated_new"},
-    }});
-    let hint = hint_for(
-        "get_browser_state",
-        &seed(json!({"pid": 659, "window_id": 12, "session": "web"})),
-        false,
-        json!({"status": "refused", "refusal": {
-            "code": "browser_requires_setup",
-            "message": "m",
-            "detail": {"next_call": launch.clone()},
-        }}),
-    );
-    assert!(hint.hint.contains("browser_prepare call in next_call"));
-    assert_eq!(call_value(&hint), launch);
-}
-
-#[test]
-fn a_refused_browser_prepare_leads_to_the_accessibility_tree() {
-    let hint = hint_for(
-        "browser_prepare",
-        &window_seed(),
-        false,
-        json!({"status": "refused", "refusal": {"code": "browser_consent_required", "message": "m"}}),
-    );
-    assert!(hint.hint.contains("needs authorization"));
-    assert_eq!(call_value(&hint)["tool"], "get_window_state");
-
-    let background = hint_for(
-        "browser_prepare",
-        &window_seed(),
-        true,
-        json!({"code": "background_unavailable", "status": "refused", "refusal": {"code": "background_unavailable", "message": "m"}}),
-    );
-    assert!(background.hint.starts_with("Not blocked:"));
-    assert_eq!(call_value(&background)["tool"], "get_window_state");
-}
-
-#[test]
-fn browser_refusals_point_at_a_fresh_read_of_the_bound_tab() {
-    let seed = seed(json!({"target_id": "t1", "tab_id": "tab9", "ref": "e4", "session": "web"}));
-    for code in ["browser_ref_stale", "browser_action_unavailable"] {
-        let hint = hint_for(
-            "browser_click",
-            &seed,
-            false,
-            json!({"status": "refused", "refusal": {"code": code, "message": "m"}}),
-        );
-        assert_eq!(
-            call_value(&hint),
-            json!({
-                "tool": "get_browser_state",
-                "arguments": {"target_id": "t1", "tab_id": "tab9", "session": "web"},
-            }),
-            "{code}"
-        );
-    }
-}
-
-#[test]
-fn rebinding_a_browser_needs_the_native_window() {
-    let with_window = hint_for(
-        "browser_click",
-        &seed(json!({"pid": 5, "window_id": 6, "target_id": "t", "tab_id": "x"})),
-        false,
-        json!({"status": "refused", "refusal": {"code": "browser_binding_stale", "message": "m"}}),
-    );
-    assert_eq!(
-        call_value(&with_window),
-        json!({"tool": "get_browser_state", "arguments": {"pid": 5, "window_id": 6}})
-    );
-    let without = hint_for(
-        "browser_click",
-        &seed(json!({"target_id": "t", "tab_id": "x"})),
-        false,
-        json!({"status": "refused", "refusal": {"code": "browser_binding_stale", "message": "m"}}),
-    );
-    assert!(without.next_call.is_none());
-}
-
-#[test]
-fn trusted_input_refusals_name_the_alternative_route_the_producer_gave() {
-    let hint = hint_for(
-        "browser_click",
-        &Seed::default(),
-        false,
-        json!({"status": "refused", "refusal": {
-            "code": "browser_input_trust_unavailable",
-            "message": "m",
-            "detail": {"alternative_route": "dom_event"},
-        }}),
-    );
-    assert!(hint.hint.contains("input_route:\"dom_event\""));
-    assert!(hint
-        .hint
-        .contains("only if the user allows the window to come forward"));
-}
-
-#[test]
-fn incomplete_browser_typing_reports_the_counts() {
-    let hint = hint_for(
-        "browser_type",
-        &seed(json!({"target_id": "t", "tab_id": "x"})),
-        false,
-        json!({"status": "refused", "refusal": {
-            "code": "browser_input_incomplete",
-            "message": "m",
-            "detail": {"requested_chars": 40, "delivered_chars": 12},
-        }}),
-    );
-    assert_eq!(
-        hint.hint,
-        "Typing stopped after 12 of 40 characters. Read the field with get_browser_state, then type only what is missing."
-    );
-}
-
-#[test]
 fn unverifiable_actions_read_what_changed() {
     let seed = window_seed();
     let read_changes = json!({
@@ -700,31 +506,6 @@ fn unverifiable_actions_read_what_changed() {
     assert!(drag.hint.contains("start the press inside the item"));
     let noop = hint_for("click", &seed, false, json!({"effect": "suspected_noop"}));
     assert!(noop.hint.starts_with("The click probably did nothing."));
-}
-
-#[test]
-fn unverifiable_browser_actions_read_the_page() {
-    let seed = seed(json!({"target_id": "t1", "tab_id": "tab9"}));
-    for tool in ["browser_click", "browser_pointer", "browser_type"] {
-        let hint = hint_for(tool, &seed, false, json!({"effect": "unverifiable"}));
-        assert_eq!(
-            call_value(&hint),
-            json!({
-                "tool": "get_browser_state",
-                "arguments": {"target_id": "t1", "tab_id": "tab9"},
-            }),
-            "{tool}"
-        );
-    }
-    let typed = hint_for(
-        "browser_type",
-        &seed,
-        false,
-        json!({"effect": "unverifiable"}),
-    );
-    assert!(typed
-        .hint
-        .starts_with("The text was typed but not read back."));
 }
 
 #[test]
@@ -805,14 +586,14 @@ fn annotate_never_overwrites_a_producers_hint_or_next_call() {
     let mut result = error_with(json!({
         "code": "background_unavailable",
         "hint": "producer hint",
-        "next_call": {"tool": "get_browser_state", "arguments": {"pid": 1, "window_id": 2}},
+        "next_call": {"tool": "list_windows", "arguments": {"pid": 1}},
     }));
     annotate("click", &window_seed(), &mut result);
     let out = result.structured_content.expect("structured");
     assert_eq!(out["hint"], "producer hint");
     assert_eq!(
         out["next_call"],
-        json!({"tool": "get_browser_state", "arguments": {"pid": 1, "window_id": 2}})
+        json!({"tool": "list_windows", "arguments": {"pid": 1}})
     );
 
     // A producer hint without a next_call still gains the call.
@@ -821,26 +602,6 @@ fn annotate_never_overwrites_a_producers_hint_or_next_call() {
     let out = partial.structured_content.expect("structured");
     assert_eq!(out["hint"], "mine");
     assert_eq!(out["next_call"]["tool"], "get_window_state");
-}
-
-#[test]
-fn annotate_covers_browser_refusals_that_are_not_errors() {
-    let mut result = ToolResult::text("refused (browser_ref_stale): m").with_structured(json!({
-        "status": "refused",
-        "refusal": {"code": "browser_ref_stale", "message": "m"},
-    }));
-    annotate(
-        "browser_click",
-        &seed(json!({"target_id": "t", "tab_id": "x"})),
-        &mut result,
-    );
-    let out = result.structured_content.expect("structured");
-    assert_eq!(out["refusal"]["code"], "browser_ref_stale");
-    assert_eq!(out["next_call"]["tool"], "get_browser_state");
-    assert!(
-        result.is_error.is_none(),
-        "a refusal stays a non-error result"
-    );
 }
 
 #[test]
@@ -1034,36 +795,4 @@ fn a_confirmed_result_keeps_its_text_unchanged() {
     let mut ok = ToolResult::text("Posted click").with_structured(json!({"effect": "confirmed"}));
     annotate("click", &window_seed(), &mut ok);
     assert!(matches!(&ok.content[0], Content::Text { text, .. } if text == "Posted click"));
-}
-
-#[test]
-fn an_unanswered_browser_prompt_asks_the_user_to_allow_and_retries_the_attach() {
-    let hint = hint_for(
-        "browser_prepare",
-        &window_seed(),
-        true,
-        json!({"status": "refused", "refusal": {
-            "code": "browser_consent_required",
-            "detail": {"reason": "browser_consent_unanswered"},
-        }}),
-    );
-    assert!(
-        hint.hint.contains("Allow remote debugging?"),
-        "{}",
-        hint.hint
-    );
-    assert!(!hint.hint.contains("Retrying will not"), "{}", hint.hint);
-    let call = call_value(&hint);
-    assert_eq!(call["tool"], "browser_prepare");
-    assert_eq!(call["arguments"]["strategy"]["kind"], "existing_profile");
-    assert!(call["arguments"].get("delivery_mode").is_none());
-
-    // Missing authorization keeps its own advice.
-    let hint = hint_for(
-        "browser_prepare",
-        &window_seed(),
-        true,
-        json!({"status": "refused", "refusal": {"code": "browser_consent_required"}}),
-    );
-    assert!(hint.hint.contains("Retrying will not"), "{}", hint.hint);
 }

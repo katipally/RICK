@@ -15,8 +15,7 @@
 //! - `require_*` — bails with a `ToolResult::error` if the field is
 //!   missing or the wrong type. Narrowing casts (i64 → i32, u64 → u32)
 //!   go through `try_from` and surface an actionable range error
-//!   instead of silently truncating — the same CodeRabbit fix landed
-//!   on PR #1666's page tool now applies uniformly.
+//!   instead of silently truncating.
 //! - `opt_*` — returns `Option<T>` / `Result<Option<T>>` for callers
 //!   that already have a sensible default. Range-checked variants
 //!   return `Result<Option<T>>` because "the user passed a value but
@@ -278,7 +277,7 @@ mod reserved_args_tests {
             "pid": 42,
             "_session_id": "forged",
             "_observation_only": true,
-            "_cua_browser_prepare_mcp_host_approved": true,
+            "_cua_reserved_flag": true,
             "profile": {"mode": "isolated_new", "_future_public_field": "retained"}
         });
         sanitize_reserved_args(&mut args);

@@ -318,7 +318,7 @@ impl Tool for HotkeyTool {
             ) {
                 let menu_item = tokio::task::spawn_blocking(move || {
                     let native = !super::type_text::is_browser_pid(pid)
-                        && !crate::browser::electron_js::ElectronJs::is_electron(pid);
+                        && !crate::electron_js::ElectronJs::is_electron(pid);
                     let in_front = apps::frontmost_pid() == Some(pid);
                     if native && !in_front {
                         super::menu_equivalent::find(pid, &combo)
@@ -384,7 +384,7 @@ impl Tool for HotkeyTool {
                         "hotkey: the browser's focused field is its own address/search bar, \
                          not a page field, so the paste was not sent. Focus the page field \
                          first (type_text with x,y, or a snapshot element_token), or use \
-                         browser_type for page text.",
+                         Rick's `browse` tool for page text.",
                     )
                     .with_structured(serde_json::json!({
                         "code": "paste_target_is_browser_chrome",

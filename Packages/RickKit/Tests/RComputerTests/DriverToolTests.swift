@@ -7,10 +7,7 @@ import RMCP
 import os
 
 private let excluded: Set<String> = [
-    "kill_app", "install_extension", "parse_visual_regions", "install_ffmpeg", "replay_trajectory", "get_accessibility_tree",
-    "check_for_update", "set_config", "start_recording", "stop_recording", "run_script", "get_recording_state",
-    "browser_prepare", "browser_navigate", "browser_motion_policy", "browser_click", "browser_type", "browser_select", "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer",
-    "page", "get_browser_state", "get_guide", "get_config", "health_report", "check_permissions", "clipboard_read", "clipboard_write",
+    "kill_app", "get_accessibility_tree", "set_config", "get_config", "health_report", "check_permissions", "clipboard_read", "clipboard_write",
 ]
 
 /// The snapshot keeps these, which the host calls itself, so the model is never offered them.

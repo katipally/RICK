@@ -96,30 +96,20 @@ pub(crate) fn refusal_for(
     });
     if under.is_chromium_browser() {
         let message = format!(
-            "{lead} {app} is a web browser: act on the page with the browser tools, which leave \
-             the user's pointer alone. Call get_browser_state with pid {pid} and window_id {wid}, \
-             then browser_pointer (hover, drag, scroll, double or right click), browser_click or \
-             browser_type with its target_id and tab_id. If get_browser_state refuses, make the \
-             browser_prepare call in its detail.next_call. If browser_prepare refuses too, this \
-             page cannot be driven in the background right now: say so rather than taking the \
-             user's pointer.",
+            "{lead} {app} is a web browser: Rick's `browse` tool handles web page content and \
+             leaves the user's pointer alone. If it cannot reach this page, say so rather than \
+             taking the user's pointer.",
             app = under.app_name,
-            pid = under.pid,
-            wid = under.window_id,
         );
         return Some(
             ToolResult::error(message).with_structured(json!({
                 "code": "background_unavailable",
                 "event_kind": event_kind,
                 "window": window,
-                "suggestion": "Use the browser tools: get_browser_state, then browser_pointer, browser_click or browser_type.",
+                "suggestion": "Use Rick's `browse` tool for web page content.",
                 "escalation": {
-                    "recommended": "page",
-                    "reason": "the point is on a background web browser page; the browser tools act on it without the user's pointer",
-                },
-                "next_call": {
-                    "tool": "get_browser_state",
-                    "arguments": { "pid": under.pid, "window_id": under.window_id },
+                    "recommended": "browse",
+                    "reason": "the point is on a background web browser page; Rick's `browse` tool acts on it without the user's pointer",
                 },
             })),
         );
@@ -213,16 +203,12 @@ mod tests {
         assert_eq!(refusal.is_error, Some(true));
         let message = text(&refusal);
         assert!(message.contains("Nothing was sent"));
-        assert!(message.contains("get_browser_state with pid 8601 and window_id 659"));
-        assert!(message.contains("browser_pointer (hover"));
-        assert!(message.contains("detail.next_call"));
+        assert!(message.contains("`browse` tool"));
         assert!(!message.contains("delivery_mode:\"foreground\""));
         let structured = refusal.structured_content.unwrap();
         assert_eq!(structured["code"], "background_unavailable");
         assert_eq!(structured["event_kind"], "pointer_move");
-        assert_eq!(structured["escalation"]["recommended"], "page");
-        assert_eq!(structured["next_call"]["tool"], "get_browser_state");
-        assert_eq!(structured["next_call"]["arguments"]["window_id"], 659);
+        assert_eq!(structured["escalation"]["recommended"], "browse");
     }
 
     #[test]

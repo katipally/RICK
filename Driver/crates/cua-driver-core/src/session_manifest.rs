@@ -42,16 +42,11 @@ pub struct SessionManifest {
     allow: HashSet<String>,
     deny: HashSet<String>,
     ask: HashSet<String>,
-    existing_profiles: HashSet<(i64, u64)>,
-    existing_profile_kind: bool,
-    browser_origins: HashSet<String>,
     applications: Vec<ApplicationGrant>,
     desktop_applications: HashSet<i64>,
     desktop_windows: HashSet<(i64, u64)>,
     desktop_display: bool,
-    readable_paths: HashSet<String>,
     writable_paths: HashSet<String>,
-    readable_roots: Vec<PathGrant>,
     writable_roots: Vec<PathGrant>,
     terminable_pids: HashSet<i64>,
     configuration_changes: Vec<(String, serde_json::Value)>,
@@ -120,40 +115,9 @@ impl SessionManifest {
 
     /// Enforce resource fields for adapters that have completed migration.
     /// An allow-list entry for a tool never implies access to an undeclared
-    /// browser process, native window, or origin.
+    /// native window.
     pub fn authorize_call(&self, tool: &str, args: &serde_json::Value) -> Result<(), String> {
         match tool {
-            "browser_prepare"
-                if args
-                    .pointer("/strategy/kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("existing_profile") =>
-            {
-                let pid = args
-                    .get("pid")
-                    .and_then(serde_json::Value::as_i64)
-                    .ok_or_else(|| "bounded existing-profile access requires pid".to_owned())?;
-                let window_id = args
-                    .get("window_id")
-                    .and_then(serde_json::Value::as_u64)
-                    .ok_or_else(|| {
-                        "bounded existing-profile access requires window_id".to_owned()
-                    })?;
-                if !self.existing_profile_kind
-                    && !self.existing_profiles.contains(&(pid, window_id))
-                {
-                    return Err(format!(
-                        "browser pid {pid} window {window_id} is outside the capability manifest"
-                    ));
-                }
-            }
-            "browser_navigate" => {
-                let url = args
-                    .get("url")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| "bounded browser navigation requires url".to_owned())?;
-                self.authorize_browser_url(url)?;
-            }
             "launch_app" => self.authorize_launch(args)?,
             _ => {}
         }
@@ -228,16 +192,6 @@ impl SessionManifest {
         })
     }
 
-    /// Validate a live top-level document after redirects and before input.
-    pub fn authorize_browser_url(&self, raw: &str) -> Result<(), String> {
-        let origin = canonical_origin(raw)?;
-        if self.browser_origins.contains(&origin) {
-            Ok(())
-        } else {
-            Err("the live browser origin is outside the capability manifest".to_owned())
-        }
-    }
-
     /// Match the implementation-attested resource of an active adapter
     /// against the immutable capability manifest. A tool allow-list entry alone
     /// never widens the resources approved at launch.
@@ -279,9 +233,6 @@ impl SessionManifest {
                 "display" => self.desktop_display.then_some(()).ok_or_else(|| {
                     "desktop display observation is outside the capability manifest".to_owned()
                 }),
-                "browser_target" | "authenticated_browser_tab" => {
-                    self.authorize_resource_origin(resource)
-                }
                 _ => refused(),
             },
             "desktop_input" => match kind {
@@ -293,9 +244,6 @@ impl SessionManifest {
                 _ => refused(),
             },
             "file_transfer_and_output" => self.authorize_file_resource(kind, resource),
-            "browser_bound_input" | "browser_consequential_action" => {
-                self.authorize_resource_origin(resource)
-            }
             "process_control" => {
                 let pid = resource
                     .pointer("/fingerprint/pid")
@@ -366,7 +314,6 @@ impl SessionManifest {
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| "window resource did not attest a window_id".to_owned())?;
         if self.desktop_windows.contains(&(pid, window_id))
-            || self.existing_profiles.contains(&(pid, window_id))
             || self.resource_matches_application(resource, true)
         {
             Ok(())
@@ -383,10 +330,6 @@ impl SessionManifest {
             .and_then(serde_json::Value::as_i64)
             .ok_or_else(|| "application resource did not attest a pid".to_owned())?;
         if self.desktop_applications.contains(&pid)
-            || self
-                .existing_profiles
-                .iter()
-                .any(|(profile_pid, _)| *profile_pid == pid)
             || self.resource_matches_application(resource, false)
         {
             Ok(())
@@ -429,52 +372,12 @@ impl SessionManifest {
         })
     }
 
-    fn authorize_resource_origin(&self, resource: &serde_json::Value) -> Result<(), String> {
-        let origin = resource
-            .get("live_origin")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "browser resource did not attest a live origin".to_owned())?;
-        if self.browser_origins.contains(origin) {
-            Ok(())
-        } else {
-            Err("the live browser origin is outside the capability manifest".to_owned())
-        }
-    }
-
     fn authorize_file_resource(
         &self,
         kind: &str,
         resource: &serde_json::Value,
     ) -> Result<(), String> {
-        let all_allowed =
-            |values: &serde_json::Value, allowed: &HashSet<String>, roots: &[PathGrant]| {
-                values.as_array().is_some_and(|values| {
-                    !values.is_empty()
-                        && values.iter().all(|value| {
-                            value
-                                .as_str()
-                                .is_some_and(|path| path_allowed(path, allowed, roots))
-                        })
-                })
-            };
         match kind {
-            "browser_upload" => {
-                if all_allowed(
-                    &resource["canonical_paths"],
-                    &self.readable_paths,
-                    &self.readable_roots,
-                ) {
-                    Ok(())
-                } else {
-                    Err("one or more upload paths are outside the capability manifest".to_owned())
-                }
-            }
-            "browser_download" => self.authorize_exact_path(
-                resource,
-                "canonical_destination_root",
-                &self.writable_paths,
-                &self.writable_roots,
-            ),
             "screenshot_output" => self.authorize_exact_path(
                 resource,
                 "canonical_output_path",
@@ -600,8 +503,6 @@ struct RawResources {
     #[serde(default)]
     apps: Vec<RawApplicationResource>,
     #[serde(default)]
-    browser: RawBrowserResources,
-    #[serde(default)]
     desktop: RawDesktopResources,
     #[serde(default)]
     files: RawFileResources,
@@ -611,25 +512,6 @@ struct RawResources {
     driver_configuration: RawDriverConfigurationResources,
     #[serde(default)]
     computer_history: RawComputerHistoryResources,
-}
-
-#[cfg(feature = "yaml")]
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawBrowserResources {
-    #[serde(default)]
-    existing_profiles: Vec<RawExistingProfile>,
-    #[serde(default)]
-    profiles: Vec<RawBrowserProfile>,
-    #[serde(default)]
-    origins: Vec<String>,
-}
-
-#[cfg(feature = "yaml")]
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawBrowserProfile {
-    kind: String,
 }
 
 #[cfg(feature = "yaml")]
@@ -646,14 +528,6 @@ struct RawApplicationResource {
     windows: Option<String>,
     #[serde(default)]
     terminate: Option<String>,
-}
-
-#[cfg(feature = "yaml")]
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawExistingProfile {
-    pid: i64,
-    window_id: u64,
 }
 
 #[cfg(feature = "yaml")]
@@ -822,18 +696,12 @@ pub fn load_manifest(path: &Path) -> Result<SessionManifest, String> {
         } = raw;
         let RawResources {
             apps: raw_applications,
-            browser,
             desktop,
             files,
             processes,
             driver_configuration,
             computer_history,
         } = resources;
-        let RawBrowserResources {
-            existing_profiles: raw_existing_profiles,
-            profiles: raw_browser_profiles,
-            origins: raw_browser_origins,
-        } = browser;
         let RawDesktopResources {
             applications: raw_desktop_applications,
             windows: raw_desktop_windows,
@@ -920,50 +788,6 @@ pub fn load_manifest(path: &Path) -> Result<SessionManifest, String> {
                 ));
             }
         }
-        let mut existing_profiles = HashSet::new();
-        for profile in raw_existing_profiles {
-            if profile.pid <= 0 || profile.window_id == 0 {
-                return Err(
-                    "browser existing_profiles entries require positive pid and window_id"
-                        .to_owned(),
-                );
-            }
-            if !existing_profiles.insert((profile.pid, profile.window_id)) {
-                return Err(format!(
-                    "browser existing_profiles repeats pid {} window {}",
-                    profile.pid, profile.window_id
-                ));
-            }
-        }
-        if version == 1 && !raw_browser_profiles.is_empty() {
-            return Err(
-                "browser profiles require capability manifest version 2 or later".to_owned(),
-            );
-        }
-        let mut existing_profile_kind = false;
-        for profile in raw_browser_profiles {
-            match profile.kind.trim() {
-                "isolated" | "isolated_new" => {}
-                "existing_profile" => existing_profile_kind = true,
-                other => {
-                    return Err(format!(
-                        "unsupported browser profile kind '{other}'; expected isolated or existing_profile"
-                    ))
-                }
-            }
-        }
-        let mut browser_origins = HashSet::new();
-        for raw_origin in raw_browser_origins {
-            let origin = canonical_origin(&raw_origin)?;
-            if origin != raw_origin.trim().trim_end_matches('/') {
-                return Err(format!(
-                    "browser origin '{raw_origin}' must be an exact canonical origin without a path"
-                ));
-            }
-            if !browser_origins.insert(origin.clone()) {
-                return Err(format!("browser origins repeats '{origin}'"));
-            }
-        }
         let desktop_applications =
             validate_positive_pids("desktop applications", raw_desktop_applications)?;
         if version == 1 && !raw_applications.is_empty() {
@@ -985,8 +809,7 @@ pub fn load_manifest(path: &Path) -> Result<SessionManifest, String> {
                 ));
             }
         }
-        let (readable_paths, readable_roots) =
-            validate_manifest_path_resources("files.read", raw_readable_paths, version)?;
+        validate_manifest_path_resources("files.read", raw_readable_paths, version)?;
         let (writable_paths, writable_roots) =
             validate_manifest_path_resources("files.write", raw_writable_paths, version)?;
         let terminable_pids = validate_positive_pids("processes.terminate", raw_terminable_pids)?;
@@ -1027,39 +850,6 @@ pub fn load_manifest(path: &Path) -> Result<SessionManifest, String> {
                 return Err(format!("computer_history operations repeats '{operation}'"));
             }
         }
-        if !browser_origins.is_empty() {
-            const ORIGIN_BYPASS_TOOLS: &[&str] = &[
-                "page",
-                "click",
-                "double_click",
-                "right_click",
-                "drag",
-                "scroll",
-                "type_text",
-                "press_key",
-                "hotkey",
-                "set_value",
-                "run_steps",
-                "run_script",
-                "mouse_button_down",
-                "mouse_button_up",
-                "mouse_drag",
-                "parallel_mouse_drag",
-                "get_accessibility_tree",
-                "get_window_state",
-                "verify_state",
-                "get_desktop_state",
-            ];
-            if let Some(tool) = ORIGIN_BYPASS_TOOLS
-                .iter()
-                .find(|tool| allow.contains(**tool))
-            {
-                return Err(format!(
-                    "origin-scoped capability manifests cannot allow '{tool}' because it bypasses the typed browser origin adapter"
-                ));
-            }
-        }
-
         let mut digest = Sha256::new();
         let digest_domain = if version == 3 {
             "cua-driver-capability-manifest"
@@ -1076,16 +866,11 @@ pub fn load_manifest(path: &Path) -> Result<SessionManifest, String> {
             allow,
             deny,
             ask,
-            existing_profiles,
-            existing_profile_kind,
-            browser_origins,
             applications,
             desktop_applications,
             desktop_windows,
             desktop_display,
-            readable_paths,
             writable_paths,
-            readable_roots,
             writable_roots,
             terminable_pids,
             configuration_changes,
@@ -1457,29 +1242,6 @@ fn canonical_manifest_path(path: &Path) -> Result<String, String> {
     Ok(canonical.to_string_lossy().into_owned())
 }
 
-fn canonical_origin(raw: &str) -> Result<String, String> {
-    let value = raw.trim();
-    if value == "about:blank" {
-        return Ok(value.to_owned());
-    }
-    let parsed =
-        url::Url::parse(value).map_err(|_| format!("invalid browser URL or origin '{raw}'"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!(
-            "browser URL or origin '{raw}' must use http or https"
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| format!("browser URL or origin '{raw}' has no host"))?;
-    let mut origin = format!("{}://{}", parsed.scheme(), host);
-    if let Some(port) = parsed.port() {
-        origin.push(':');
-        origin.push_str(&port.to_string());
-    }
-    Ok(origin)
-}
-
 #[cfg(any(feature = "yaml", test))]
 fn parse_duration(raw: &str) -> Result<Duration, String> {
     let value = raw.trim();
@@ -1535,17 +1297,17 @@ expires_after: 8h
 idle_timeout: 30m
 resources: {}
 allow:
-  tools: [start_session, get_browser_state]
+  tools: [start_session, get_config]
 deny:
-  tools: [page]
+  tools: [kill_app]
 ask:
-  tools: [browser_download]
+  tools: [set_config]
 "#,
         )
         .unwrap();
         assert_eq!(loaded.decision("start_session"), ManifestDecision::Allow);
-        assert_eq!(loaded.decision("page"), ManifestDecision::Deny);
-        assert_eq!(loaded.decision("browser_download"), ManifestDecision::Deny);
+        assert_eq!(loaded.decision("kill_app"), ManifestDecision::Deny);
+        assert_eq!(loaded.decision("set_config"), ManifestDecision::Deny);
         assert_eq!(loaded.decision("click"), ManifestDecision::Undeclared);
     }
 
@@ -1553,7 +1315,7 @@ ask:
     #[test]
     fn version_three_removes_mode_and_ask_and_allows_optional_lifetimes() {
         let loaded =
-            manifest("version: 3\nallow:\n  tools: [get_config]\ndeny:\n  tools: [page]\n")
+            manifest("version: 3\nallow:\n  tools: [get_config]\ndeny:\n  tools: [kill_app]\n")
                 .unwrap();
         assert_eq!(loaded.version(), 3);
         assert_eq!(loaded.expires_unix_ms(), None);
@@ -1574,7 +1336,7 @@ ask:
                 .contains("must not declare mode")
         );
         assert!(
-            manifest("version: 3\nallow:\n  tools: [get_config]\nask:\n  tools: [page]\n")
+            manifest("version: 3\nallow:\n  tools: [get_config]\nask:\n  tools: [kill_app]\n")
                 .unwrap_err()
                 .contains("does not support ask.tools")
         );
@@ -1694,7 +1456,7 @@ resources:
 
     #[cfg(feature = "yaml")]
     #[test]
-    fn version_two_supports_prelaunch_identities_profile_kinds_and_directory_roots() {
+    fn version_two_supports_prelaunch_identities_and_directory_roots() {
         let root = tempfile::tempdir().unwrap();
         let input = root.path().join("input");
         let output = root.path().join("output");
@@ -1715,10 +1477,6 @@ resources:
       launch: true
       windows: all
       terminate: driver_launched
-  browser:
-    profiles:
-      - kind: isolated
-      - kind: existing_profile
   files:
     read:
       - dir: {input:?}
@@ -1728,10 +1486,8 @@ resources:
         recursive: false
 allow:
   tools:
-    - browser_prepare
     - get_window_state
     - kill_app
-    - browser_set_input_files
     - get_desktop_state
 "#,
             executable = executable.to_string_lossy(),
@@ -1741,16 +1497,6 @@ allow:
         .unwrap();
 
         assert_eq!(loaded.version(), 2);
-        loaded
-            .authorize_call(
-                "browser_prepare",
-                &serde_json::json!({
-                    "pid": 42,
-                    "window_id": 7,
-                    "strategy": {"kind": "existing_profile"}
-                }),
-            )
-            .unwrap();
         loaded
             .authorize_protected_resource(
                 "private_observation",
@@ -1798,15 +1544,6 @@ allow:
             .authorize_protected_resource(
                 "file_transfer_and_output",
                 &serde_json::json!({
-                    "kind": "browser_upload",
-                    "canonical_paths": [input.join("nested").join("fixture.txt")]
-                }),
-            )
-            .unwrap();
-        loaded
-            .authorize_protected_resource(
-                "file_transfer_and_output",
-                &serde_json::json!({
                     "kind": "screenshot_output",
                     "canonical_output_path": output.join("capture.png")
                 }),
@@ -1821,98 +1558,6 @@ allow:
                 }),
             )
             .is_err());
-    }
-
-    #[cfg(feature = "yaml")]
-    #[test]
-    fn browser_resources_bind_existing_profile_and_origins() {
-        let manifest = manifest(
-            r#"
-version: 1
-mode: bounded
-expires_after: 8h
-idle_timeout: 30m
-resources:
-  browser:
-    existing_profiles:
-      - pid: 42
-        window_id: 7
-    origins:
-      - https://app.example.com
-allow:
-  tools: [browser_prepare, browser_navigate]
-"#,
-        )
-        .unwrap();
-
-        manifest
-            .authorize_call(
-                "browser_prepare",
-                &serde_json::json!({
-                    "pid": 42,
-                    "window_id": 7,
-                    "strategy": {"kind": "existing_profile"}
-                }),
-            )
-            .unwrap();
-        assert!(manifest
-            .authorize_call(
-                "browser_prepare",
-                &serde_json::json!({
-                    "pid": 42,
-                    "window_id": 8,
-                    "strategy": {"kind": "existing_profile"}
-                }),
-            )
-            .is_err());
-        manifest
-            .authorize_browser_url("https://app.example.com/work?q=1")
-            .unwrap();
-        manifest
-            .authorize_protected_resource(
-                "private_observation",
-                &serde_json::json!({"kind": "window", "pid": 42, "window_id": 7}),
-            )
-            .unwrap();
-        manifest
-            .authorize_protected_resource(
-                "desktop_input",
-                &serde_json::json!({"kind": "application_input", "pid": 42}),
-            )
-            .unwrap();
-        assert!(manifest
-            .authorize_browser_url("https://evil.example/redirect")
-            .is_err());
-    }
-
-    #[cfg(feature = "yaml")]
-    #[test]
-    fn about_blank_uses_one_manifest_and_protected_resource_spelling() {
-        let manifest = manifest(
-            r#"
-version: 1
-mode: bounded
-expires_after: 8h
-idle_timeout: 30m
-resources:
-  browser:
-    origins: [about:blank]
-allow:
-  tools: [browser_click]
-"#,
-        )
-        .unwrap();
-
-        manifest.authorize_browser_url("about:blank").unwrap();
-        manifest
-            .authorize_protected_resource(
-                "browser_bound_input",
-                &serde_json::json!({
-                    "kind": "authenticated_browser_tab",
-                    "live_origin": "about:blank"
-                }),
-            )
-            .unwrap();
     }
 
     #[cfg(all(feature = "yaml", unix))]
@@ -1949,7 +1594,6 @@ allow:
         let outside = root.path().join("other.png");
         let input_yaml = serde_json::to_string(&input.to_string_lossy()).unwrap();
         let output_yaml = serde_json::to_string(&output.to_string_lossy()).unwrap();
-        let canonical_input = canonical_manifest_path(&input).unwrap();
         let canonical_outside = canonical_manifest_path(&outside).unwrap();
         let loaded = manifest(&format!(
             r#"
@@ -1958,8 +1602,6 @@ mode: bounded
 expires_after: 8h
 idle_timeout: 30m
 resources:
-  browser:
-    origins: [https://app.example.com]
   desktop:
     applications: [42]
     windows:
@@ -1977,8 +1619,7 @@ resources:
         value: 1200
 allow:
   tools:
-    - browser_click
-    - browser_set_input_files
+    - get_desktop_state
     - kill_app
     - set_config
 "#,
@@ -2005,34 +1646,6 @@ allow:
             )
             .is_err());
 
-        loaded
-            .authorize_protected_resource(
-                "browser_bound_input",
-                &serde_json::json!({
-                    "kind": "authenticated_browser_tab",
-                    "live_origin": "https://app.example.com"
-                }),
-            )
-            .unwrap();
-        assert!(loaded
-            .authorize_protected_resource(
-                "browser_bound_input",
-                &serde_json::json!({
-                    "kind": "authenticated_browser_tab",
-                    "live_origin": "https://other.example.com"
-                }),
-            )
-            .is_err());
-
-        loaded
-            .authorize_protected_resource(
-                "file_transfer_and_output",
-                &serde_json::json!({
-                    "kind": "browser_upload",
-                    "canonical_paths": [canonical_input]
-                }),
-            )
-            .unwrap();
         assert!(loaded
             .authorize_protected_resource(
                 "file_transfer_and_output",
@@ -2147,7 +1760,7 @@ allow:
 
     #[cfg(feature = "yaml")]
     #[test]
-    fn idle_timeout_is_terminal_and_origin_bypass_tools_are_rejected() {
+    fn idle_timeout_is_terminal() {
         let loaded = manifest(
             r#"
 version: 1
@@ -2175,28 +1788,6 @@ allow:
         assert!(loaded.commit_authorized_dispatch().is_err());
         assert!(loaded.is_idle_expired());
         assert!(loaded.commit_authorized_dispatch().is_err());
-
-        for bypass_tool in ["page", "verify_state"] {
-            let policy = format!(
-                r#"
-version: 1
-mode: bounded
-expires_after: 1h
-idle_timeout: 10m
-resources:
-  browser:
-    origins: [https://app.example.com]
-allow:
-  tools: [browser_navigate, {bypass_tool}]
-"#
-            );
-            assert!(
-                manifest(&policy)
-                    .unwrap_err()
-                    .contains("bypasses the typed browser origin adapter"),
-                "{bypass_tool} must not bypass origin-scoped browser policy"
-            );
-        }
     }
 
     #[cfg(feature = "yaml")]

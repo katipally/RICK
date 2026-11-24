@@ -194,7 +194,7 @@ impl Tool for ScrollTool {
         // Electron/Chromium drop background wheel events and keystrokes; a
         // background scroll there goes through accessibility instead (below).
         let electron_background =
-            !delivery_mode.is_foreground() && crate::browser::ElectronJs::is_electron(pid);
+            !delivery_mode.is_foreground() && crate::electron_js::ElectronJs::is_electron(pid);
         let direction = match args.require_str("direction") {
             Ok(v) => v,
             Err(e) => return e,

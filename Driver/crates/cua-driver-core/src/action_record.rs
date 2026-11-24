@@ -99,9 +99,6 @@ pub enum ActionTransport {
     LinuxHyprlandIsolatedInput,
     LinuxHyprlandForegroundInput,
     LinuxX11ConfigureWindow,
-    BrowserCdpInputMouse,
-    BrowserCdpInputKey,
-    BrowserCdpRuntimeFunction,
 }
 
 impl ActionTransport {
@@ -139,9 +136,6 @@ impl ActionTransport {
         Self::LinuxHyprlandIsolatedInput,
         Self::LinuxHyprlandForegroundInput,
         Self::LinuxX11ConfigureWindow,
-        Self::BrowserCdpInputMouse,
-        Self::BrowserCdpInputKey,
-        Self::BrowserCdpRuntimeFunction,
     ];
 
     pub const fn route(self) -> ActionRoute {
@@ -179,8 +173,6 @@ impl ActionTransport {
             Self::WindowsSetWindowPos | Self::LinuxX11ConfigureWindow | Self::MacosAppleEvent => {
                 ActionRoute::SystemApi
             }
-            Self::BrowserCdpRuntimeFunction => ActionRoute::Dom,
-            Self::BrowserCdpInputMouse | Self::BrowserCdpInputKey => ActionRoute::TrustedInput,
         }
     }
 }
@@ -206,7 +198,6 @@ pub struct ActionEvidence {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EvidenceKind {
     AccessibilityReadback,
-    BrowserReadback,
     ValueReadback,
     WindowChange,
     NativeApiResult,
@@ -387,7 +378,6 @@ impl ActionExecutionRecord {
                         detail: (!evidence.detail.is_empty()).then(|| evidence.detail.clone()),
                         kind: match evidence.kind {
                             ProjectedEvidenceKind::AccessibilityReadback
-                            | ProjectedEvidenceKind::BrowserReadback
                             | ProjectedEvidenceKind::ValueReadback => {
                                 cua_driver_contract::ActionEvidenceKind::ValueReadback
                             }
@@ -482,7 +472,7 @@ impl ActionExecutionRecord {
         if !is_action_tool(tool_name) {
             return None;
         }
-        let requested_delivery = requested_delivery(tool_name, args);
+        let requested_delivery = requested_delivery(args);
         let raw_path = structured
             .get("path")
             .or_else(|| structured.get("route"))
@@ -490,28 +480,18 @@ impl ActionExecutionRecord {
         let transport = transport_from_legacy(tool_name, args, raw_path)?;
         let effect = legacy_effect(structured);
         let actual_delivery =
-            actual_delivery_from_legacy(tool_name, args, structured, raw_path, transport, effect);
+            actual_delivery_from_legacy(args, structured, raw_path, transport, effect);
 
         let mut record = Self::new(effect, transport, requested_delivery);
         record.actual_delivery = actual_delivery;
         record.delivered_count = structured
             .get("delivered_chars")
-            .or_else(|| structured.pointer("/refusal/detail/delivered_chars"))
             .and_then(serde_json::Value::as_u64)
             .and_then(|count| u32::try_from(count).ok());
 
         if legacy_has_publishable_readback(tool_name, structured) {
             record.evidence.push(ActionEvidence {
-                kind: if matches!(
-                    transport,
-                    ActionTransport::BrowserCdpInputMouse
-                        | ActionTransport::BrowserCdpInputKey
-                        | ActionTransport::BrowserCdpRuntimeFunction
-                ) {
-                    EvidenceKind::BrowserReadback
-                } else {
-                    EvidenceKind::AccessibilityReadback
-                },
+                kind: EvidenceKind::AccessibilityReadback,
                 detail: structured
                     .get("verify")
                     .and_then(serde_json::Value::as_str)
@@ -539,11 +519,6 @@ impl ActionExecutionRecord {
                         .map(str::to_owned),
                 });
             }
-        } else if let Some(code) = structured
-            .pointer("/refusal/code")
-            .and_then(serde_json::Value::as_str)
-        {
-            record.escalation = browser_refusal_escalation(code);
         }
         // Producers may declare explicit evidence items (`{kind, detail}`);
         // only the kinds the public contract publishes can carry a
@@ -555,7 +530,6 @@ impl ActionExecutionRecord {
             for item in items {
                 let kind = match item.get("kind").and_then(serde_json::Value::as_str) {
                     Some("accessibility_readback") => EvidenceKind::AccessibilityReadback,
-                    Some("browser_readback") => EvidenceKind::BrowserReadback,
                     Some("value_readback") => EvidenceKind::ValueReadback,
                     Some("window_change") => EvidenceKind::WindowChange,
                     Some("native_api_result") => EvidenceKind::NativeApiResult,
@@ -631,7 +605,7 @@ pub fn is_action_tool(tool_name: &str) -> bool {
     cua_driver_contract::is_action_result_tool(tool_name)
 }
 
-fn requested_delivery(tool_name: &str, args: &serde_json::Value) -> RequestedDelivery {
+fn requested_delivery(args: &serde_json::Value) -> RequestedDelivery {
     match args
         .get("delivery_mode")
         .and_then(serde_json::Value::as_str)
@@ -639,13 +613,6 @@ fn requested_delivery(tool_name: &str, args: &serde_json::Value) -> RequestedDel
         Some("foreground") => RequestedDelivery::Foreground,
         Some("background") => RequestedDelivery::Background,
         _ if args.get("scope").and_then(serde_json::Value::as_str) == Some("desktop") => {
-            RequestedDelivery::NotApplicable
-        }
-        _ if matches!(
-            tool_name,
-            "browser_click" | "browser_pointer" | "browser_type"
-        ) =>
-        {
             RequestedDelivery::NotApplicable
         }
         _ => RequestedDelivery::Background,
@@ -675,19 +642,7 @@ fn legacy_refusal(structured: &serde_json::Value) -> Option<ActionRefusal> {
 
 fn legacy_effect(structured: &serde_json::Value) -> ActionEffect {
     if structured.get("status").and_then(serde_json::Value::as_str) == Some("refused") {
-        let is_partial = structured
-            .pointer("/refusal/code")
-            .and_then(serde_json::Value::as_str)
-            == Some("browser_input_incomplete")
-            && structured
-                .pointer("/refusal/detail/delivered_chars")
-                .and_then(serde_json::Value::as_u64)
-                .is_some_and(|count| count > 0);
-        return if is_partial {
-            ActionEffect::Partial
-        } else {
-            ActionEffect::Refused
-        };
+        return ActionEffect::Refused;
     }
     match structured.get("effect").and_then(serde_json::Value::as_str) {
         Some("confirmed") => ActionEffect::Confirmed,
@@ -696,31 +651,6 @@ fn legacy_effect(structured: &serde_json::Value) -> ActionEffect {
         Some("refused") => ActionEffect::Refused,
         _ => ActionEffect::Unverifiable,
     }
-}
-
-fn browser_refusal_escalation(code: &str) -> Option<ActionEscalation> {
-    let kind = match code {
-        "browser_consent_required" | "browser_consent_revoked" | "browser_origin_outside_scope" => {
-            EscalationKind::RequestPermission
-        }
-        "browser_requires_setup"
-        | "browser_route_unavailable"
-        | "browser_endpoint_owner_mismatch"
-        | "browser_reconnect_exhausted" => EscalationKind::PrepareSession,
-        "browser_binding_ambiguous"
-        | "browser_binding_stale"
-        | "browser_wrong_target_refused"
-        | "browser_tab_required"
-        | "browser_tab_not_found"
-        | "browser_ref_stale"
-        | "browser_input_trust_unavailable"
-        | "browser_action_unavailable" => EscalationKind::RefreshPageState,
-        // A delivered prefix is already represented by `effect: partial` and
-        // `delivery.delivered_count`; verification decides whether to stop.
-        "browser_input_incomplete" => return None,
-        _ => return None,
-    };
-    Some(ActionEscalation { kind, detail: None })
 }
 
 /// Legacy `verified` was not a sufficient proof by itself: some action
@@ -817,8 +747,6 @@ fn transport_from_legacy(
                 ActionTransport::MacosCgEventPid
             }
         }
-        "dom_event" => ActionTransport::BrowserCdpRuntimeFunction,
-        "trusted" => ActionTransport::BrowserCdpInputMouse,
         "key_events" | "key_events_fg" => {
             let foreground = path.ends_with("_fg")
                 || args
@@ -870,14 +798,6 @@ fn transport_from_legacy(
                 ActionTransport::LinuxXTest
             }
         }
-        "" if matches!(tool_name, "browser_click" | "browser_pointer") => {
-            if args.get("input_route").and_then(serde_json::Value::as_str) == Some("dom_event") {
-                ActionTransport::BrowserCdpRuntimeFunction
-            } else {
-                ActionTransport::BrowserCdpInputMouse
-            }
-        }
-        "" if tool_name == "browser_type" => ActionTransport::BrowserCdpInputKey,
         "" if tool_name == "move_cursor"
             && args.get("scope").and_then(serde_json::Value::as_str) != Some("desktop") =>
         {
@@ -965,7 +885,6 @@ fn transport_from_legacy(
 }
 
 fn actual_delivery_from_legacy(
-    tool_name: &str,
     args: &serde_json::Value,
     structured: &serde_json::Value,
     raw_path: Option<&str>,
@@ -974,18 +893,6 @@ fn actual_delivery_from_legacy(
 ) -> Option<ActualDelivery> {
     if effect == ActionEffect::Refused {
         return None;
-    }
-    if matches!(
-        tool_name,
-        "browser_click" | "browser_pointer" | "browser_type"
-    ) {
-        return match structured
-            .get("delivery_mode")
-            .and_then(serde_json::Value::as_str)
-        {
-            Some("foreground") => Some(ActualDelivery::Foreground),
-            _ => Some(ActualDelivery::Background),
-        };
     }
     if transport == ActionTransport::AgentCursorOverlay
         || args.get("scope").and_then(serde_json::Value::as_str) == Some("desktop")
@@ -1036,7 +943,6 @@ fn projected_evidence(evidence: &[ActionEvidence]) -> Option<Vec<ActionEvidenceP
         .filter_map(|evidence| {
             let kind = match evidence.kind {
                 EvidenceKind::AccessibilityReadback => ProjectedEvidenceKind::AccessibilityReadback,
-                EvidenceKind::BrowserReadback => ProjectedEvidenceKind::BrowserReadback,
                 EvidenceKind::ValueReadback => ProjectedEvidenceKind::ValueReadback,
                 EvidenceKind::WindowChange => ProjectedEvidenceKind::WindowChange,
                 EvidenceKind::NativeApiResult
@@ -1094,7 +1000,6 @@ fn actual_delivery_name(delivery: ActualDelivery) -> &'static str {
 fn evidence_kind_name(kind: EvidenceKind) -> &'static str {
     match kind {
         EvidenceKind::AccessibilityReadback => "accessibility_readback",
-        EvidenceKind::BrowserReadback => "browser_readback",
         EvidenceKind::ValueReadback => "value_readback",
         EvidenceKind::WindowChange => "window_change",
         EvidenceKind::NativeApiResult => "native_api_result",
@@ -1153,9 +1058,6 @@ fn transport_name(transport: ActionTransport) -> &'static str {
         ActionTransport::LinuxHyprlandIsolatedInput => "linux_hyprland_isolated_input",
         ActionTransport::LinuxHyprlandForegroundInput => "linux_hyprland_foreground_input",
         ActionTransport::LinuxX11ConfigureWindow => "linux_x11_configure_window",
-        ActionTransport::BrowserCdpInputMouse => "browser_cdp_input_mouse",
-        ActionTransport::BrowserCdpInputKey => "browser_cdp_input_key",
-        ActionTransport::BrowserCdpRuntimeFunction => "browser_cdp_runtime_function",
     }
 }
 
@@ -1252,7 +1154,6 @@ pub struct ActionEvidenceProjection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectedEvidenceKind {
     AccessibilityReadback,
-    BrowserReadback,
     ValueReadback,
     WindowChange,
 }
@@ -1301,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn every_transport_maps_to_one_of_the_six_stable_routes() {
+    fn every_transport_maps_to_a_stable_route() {
         let mut routes = Vec::new();
         for transport in ActionTransport::ALL {
             let record = ActionExecutionRecord::builder(
@@ -1320,8 +1221,6 @@ mod tests {
         assert!(routes.contains(&ActionRoute::SyntheticEvents));
         assert!(routes.contains(&ActionRoute::GlobalInput));
         assert!(routes.contains(&ActionRoute::SystemApi));
-        assert!(routes.contains(&ActionRoute::Dom));
-        assert!(routes.contains(&ActionRoute::TrustedInput));
     }
 
     #[test]
@@ -1399,7 +1298,7 @@ mod tests {
     fn refused_cannot_claim_delivery_or_evidence() {
         let delivery = ActionExecutionRecord::builder(
             ActionEffect::Refused,
-            ActionTransport::BrowserCdpInputMouse,
+            ActionTransport::WindowsSendInput,
             RequestedDelivery::NotApplicable,
         )
         .actual_delivery(ActualDelivery::Unknown)
@@ -1411,7 +1310,7 @@ mod tests {
 
         let evidence = ActionExecutionRecord::builder(
             ActionEffect::Refused,
-            ActionTransport::BrowserCdpInputMouse,
+            ActionTransport::WindowsSendInput,
             RequestedDelivery::NotApplicable,
         )
         .evidence(evidence())
@@ -1824,123 +1723,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_pointer_routes_share_the_closed_action_contract() {
-        for (input_route, expected_route) in [
-            ("trusted", cua_driver_contract::ActionRoute::TrustedInput),
-            ("dom_event", cua_driver_contract::ActionRoute::Dom),
-        ] {
-            let args = serde_json::json!({
-                "session": "browser-test",
-                "target_id": "secret-target",
-                "tab_id": "secret-tab",
-                "action": "drag",
-                "ref": "secret-ref",
-                "destination_ref": "secret-destination",
-                "input_route": input_route,
-                "delivery_mode": "foreground",
-            });
-            let structured = serde_json::json!({
-                "status": "ok",
-                "route": input_route,
-                "target_id": "secret-target",
-                "tab_id": "secret-tab",
-                "ref": "secret-ref",
-                "destination_ref": "secret-destination",
-                "x": 10,
-                "y": 20,
-            });
-            let record = ActionExecutionRecord::from_legacy("browser_pointer", &args, &structured)
-                .expect("browser pointer action should normalize");
-            let public = record
-                .public_result()
-                .expect("browser pointer action should publish");
-            assert_eq!(
-                public.effect,
-                cua_driver_contract::ActionEffect::Unverifiable
-            );
-            assert_eq!(public.route, expected_route);
-            assert_eq!(
-                public.delivery.as_ref().map(|delivery| delivery.mode),
-                Some(cua_driver_contract::ActionDeliveryMode::Background)
-            );
-            let rendered = serde_json::to_string(&public).expect("serialize ActionResult");
-            for forbidden in [
-                "secret-target",
-                "secret-tab",
-                "secret-ref",
-                "secret-destination",
-                "\"x\"",
-                "\"y\"",
-            ] {
-                assert!(
-                    !rendered.contains(forbidden),
-                    "browser ActionResult leaked {forbidden}: {rendered}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn browser_refusals_and_partial_delivery_survive_projection() {
-        let refused = ActionExecutionRecord::from_legacy(
-            "browser_click",
-            &serde_json::json!({"input_route": "trusted"}),
-            &serde_json::json!({
-                "status": "refused",
-                "refusal": {
-                    "code": "browser_ref_stale",
-                    "message": "refresh browser state"
-                }
-            }),
-        )
-        .expect("browser refusal should normalize");
-        let refused = refused.public_result().expect("refusal should project");
-        assert_eq!(refused.effect, cua_driver_contract::ActionEffect::Refused);
-        assert!(refused.delivery.is_none());
-        assert_eq!(
-            refused.error,
-            Some(cua_driver_contract::ActionError {
-                code: "browser_ref_stale".into(),
-                hint: Some("refresh browser state".into()),
-            })
-        );
-        assert_eq!(
-            refused.escalation,
-            Some(cua_driver_contract::ActionEscalation {
-                target: cua_driver_contract::ActionEscalationTarget::Page,
-                reason: cua_driver_contract::ActionEscalationReason::RouteUnavailable,
-            })
-        );
-
-        let partial = ActionExecutionRecord::from_legacy(
-            "browser_type",
-            &serde_json::json!({}),
-            &serde_json::json!({
-                "status": "refused",
-                "refusal": {
-                    "code": "browser_input_incomplete",
-                    "message": "typing stopped",
-                    "detail": {
-                        "requested_chars": 4,
-                        "delivered_chars": 2
-                    }
-                }
-            }),
-        )
-        .expect("partial browser input should normalize");
-        let partial = partial.public_result().expect("partial should project");
-        assert_eq!(partial.effect, cua_driver_contract::ActionEffect::Partial);
-        assert_eq!(
-            partial
-                .delivery
-                .as_ref()
-                .and_then(|delivery| delivery.delivered_count),
-            Some(2)
-        );
-        assert!(partial.escalation.is_none());
-    }
-
-    #[test]
     fn successful_foreground_pixel_branch_reports_actual_global_delivery() {
         let record = ActionExecutionRecord::from_legacy(
             "click",
@@ -2031,10 +1813,10 @@ mod tests {
     fn legacy_partial_requires_an_explicit_delivered_count() {
         assert!(
             ActionExecutionRecord::from_legacy(
-                "browser_type",
+                "type_text",
                 &serde_json::json!({}),
                 &serde_json::json!({
-                    "route": "trusted",
+                    "path": "key_events",
                     "effect": "partial",
                     "chars": 3,
                     "requested_chars": 3,
@@ -2045,10 +1827,10 @@ mod tests {
         );
 
         let record = ActionExecutionRecord::from_legacy(
-            "browser_type",
+            "type_text",
             &serde_json::json!({}),
             &serde_json::json!({
-                "route": "trusted",
+                "path": "key_events",
                 "effect": "partial",
                 "requested_chars": 3,
                 "delivered_chars": 2,
@@ -2090,8 +1872,6 @@ mod tests {
             "cgevent",
             "cgevent_fg",
             "appkit_activated",
-            "dom_event",
-            "trusted",
             "key_events",
             "key_events_fg",
             "pixel",
@@ -2146,9 +1926,6 @@ mod tests {
             "press_key",
             "hotkey",
             "set_value",
-            "browser_click",
-            "browser_pointer",
-            "browser_type",
         ];
 
         for tool in tools {

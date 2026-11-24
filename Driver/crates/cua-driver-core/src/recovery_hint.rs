@@ -15,10 +15,6 @@
 //!   user's consent is never a `next_call`; the `hint` names it with its
 //!   condition ("only if the user allows the window to come forward").
 //!
-//! The browser tools already carry `detail.next_call` on a not-attached
-//! refusal. That stays as it is, and the same call is repeated at the top
-//! level so agents read one place.
-//!
 //! Everything lives in one table ([`RULES`]) plus the unverifiable-action
 //! rules ([`effect_hint`]). [`annotate`] runs once, at the dispatch seam in
 //! `ToolRegistry`, so every platform, every tool and every nested
@@ -75,8 +71,6 @@ pub struct Seed {
     pid: Option<i64>,
     window_id: Option<i64>,
     session: Option<String>,
-    target_id: Option<String>,
-    tab_id: Option<String>,
     desktop_target: bool,
 }
 
@@ -99,8 +93,6 @@ impl Seed {
             window_id: number(args, "window_id")
                 .or_else(|| window_target.and_then(|t| number(t, "window_id"))),
             session: text(args, "session"),
-            target_id: text(args, "target_id"),
-            tab_id: text(args, "tab_id"),
             desktop_target: target
                 .is_some_and(|t| t.get("kind").and_then(Value::as_str) == Some("desktop"))
                 || args.get("scope").and_then(Value::as_str) == Some("desktop"),
@@ -139,13 +131,6 @@ impl<'a> Ctx<'a> {
 
     fn reason(&self) -> Option<&str> {
         self.structured.get("reason").and_then(Value::as_str)
-    }
-
-    /// `detail` of a browser refusal, when there is one.
-    fn refusal_detail(&self) -> Option<&Value> {
-        self.structured
-            .get("refusal")
-            .and_then(|refusal| refusal.get("detail"))
     }
 
     /// The route the refusing producer itself recommends.
@@ -201,54 +186,6 @@ impl<'a> Ctx<'a> {
         arguments.insert("pid".into(), json!(self.pid?));
         Some(NextCall {
             tool: "list_windows",
-            arguments,
-        })
-    }
-
-    /// `get_browser_state`: the snapshot of a bound tab, else a fresh bind.
-    fn read_page(&self) -> Option<NextCall> {
-        let mut arguments = Map::new();
-        if let (Some(target_id), Some(tab_id)) = (&self.seed.target_id, &self.seed.tab_id) {
-            arguments.insert("target_id".into(), json!(target_id));
-            arguments.insert("tab_id".into(), json!(tab_id));
-        } else {
-            return self.bind_page();
-        }
-        if let Some(session) = &self.seed.session {
-            arguments.insert("session".into(), json!(session));
-        }
-        Some(NextCall {
-            tool: "get_browser_state",
-            arguments,
-        })
-    }
-
-    /// `get_browser_state` in bind mode, which needs the native window.
-    fn bind_page(&self) -> Option<NextCall> {
-        Some(NextCall {
-            tool: "get_browser_state",
-            arguments: self.window_args()?,
-        })
-    }
-
-    /// The `browser_prepare` call that attaches the user's own browser. It
-    /// refuses with nothing changed when it cannot attach.
-    /// The `browser_prepare` call a browser refusal names in
-    /// `detail.next_call`, kept with its exact arguments.
-    fn named_prepare_call(&self) -> Option<NextCall> {
-        let call = self.refusal_detail()?.get("next_call")?;
-        let arguments = call.get("arguments")?.as_object()?.clone();
-        (call.get("tool")?.as_str()? == "browser_prepare").then_some(NextCall {
-            tool: "browser_prepare",
-            arguments,
-        })
-    }
-
-    fn attach_browser(&self) -> Option<NextCall> {
-        let mut arguments = self.window_args()?;
-        arguments.insert("strategy".into(), json!({ "kind": "existing_profile" }));
-        Some(NextCall {
-            tool: "browser_prepare",
             arguments,
         })
     }
@@ -608,7 +545,7 @@ static RULES: &[Rule] = &[
         build: |_| {
             RecoveryHint::new(
                 "The focused field is the browser's own address bar, not the page. Focus the page field \
-                 first (click it by element_token), or use browser_type for page text.",
+                 first (click it by element_token).",
             )
         },
     },
@@ -759,149 +696,6 @@ static RULES: &[Rule] = &[
             .call(c.read_changes())
         },
     },
-    // Browser tools.
-    Rule {
-        codes: &["browser_consent_required"],
-        build: browser_consent_required,
-    },
-    Rule {
-        codes: &["browser_requires_setup"],
-        build: |c| {
-            match c.named_prepare_call() {
-            Some(named) => RecoveryHint::new(
-                "No browser endpoint is attached to this window yet. Make the browser_prepare call in \
-                 next_call; it attaches, or refuses with nothing changed and says why. Do not switch \
-                 to desktop pointer tools.",
-            )
-            .call(Some(named)),
-            None => RecoveryHint::new(
-                "No browser endpoint is attached to this window yet. Call browser_prepare with this pid \
-                 and window_id; it attaches, or refuses with nothing changed and says why. Do not switch \
-                 to desktop pointer tools.",
-            )
-            .call(c.attach_browser()),
-        }
-        },
-    },
-    Rule {
-        codes: &["browser_ref_stale"],
-        build: |c| {
-            RecoveryHint::new(
-                "That page ref no longer matches the live page. Read the page again with get_browser_state \
-                 for fresh refs, then act on a new one.",
-            )
-            .call(c.read_page())
-        },
-    },
-    Rule {
-        codes: &["browser_binding_stale"],
-        build: |c| {
-            RecoveryHint::new(
-                "The browser window or process changed since you bound it. Bind again with \
-                 get_browser_state (pid and window_id from list_windows) and use the new target_id and tab_id.",
-            )
-            .call(c.bind_page())
-        },
-    },
-    Rule {
-        codes: &["browser_binding_ambiguous"],
-        build: |_| {
-            RecoveryHint::new(
-                "Several browser pages match this window, so none was chosen. Bind again with \
-                 get_browser_state once the page you mean is the only match, or tell the user.",
-            )
-        },
-    },
-    Rule {
-        codes: &["browser_tab_required", "browser_tab_not_found"],
-        build: |c| {
-            RecoveryHint::new(
-                "This call needs a current tab_id. Bind the window with get_browser_state (pid and \
-                 window_id); it returns target_id and tab_id.",
-            )
-            .call(c.bind_page())
-        },
-    },
-    Rule {
-        codes: &["browser_wrong_target_refused"],
-        build: |c| {
-            RecoveryHint::new(
-                "The driver could not prove this page belongs to that window, so it did nothing. Bind \
-                 again with get_browser_state, using the browser's main window and pid, not a helper.",
-            )
-            .call(c.bind_page())
-        },
-    },
-    Rule {
-        codes: &["browser_route_unavailable"],
-        build: |c| {
-            RecoveryHint::new(
-                "This window has no browser-tool route. Act on it through the accessibility tree instead: \
-                 get_window_state, then click or set_value by element_token.",
-            )
-            .call(c.read_window())
-        },
-    },
-    Rule {
-        codes: &["browser_input_trust_unavailable"],
-        build: browser_input_trust_unavailable,
-    },
-    Rule {
-        codes: &["browser_input_incomplete"],
-        build: |c| {
-            let counts = c.refusal_detail().and_then(|detail| {
-                Some(format!(
-                    "Typing stopped after {} of {} characters. ",
-                    detail.get("delivered_chars")?.as_u64()?,
-                    detail.get("requested_chars")?.as_u64()?
-                ))
-            });
-            RecoveryHint::new(format!(
-                "{}Read the field with get_browser_state, then type only what is missing.",
-                counts.unwrap_or_default()
-            ))
-            .call(c.read_page())
-        },
-    },
-    Rule {
-        codes: &["browser_action_unavailable"],
-        build: |c| {
-            RecoveryHint::new(
-                "That ref does not support this action. Read the page again with get_browser_state and \
-                 pick a ref that lists it, or use another browser tool such as browser_pointer.",
-            )
-            .call(c.read_page())
-        },
-    },
-    Rule {
-        codes: &["browser_reconnect_exhausted"],
-        build: |c| {
-            RecoveryHint::new(
-                "The browser connection dropped and did not come back. Bind again with get_browser_state; \
-                 if it refuses, run browser_prepare from its next_call.",
-            )
-            .call(c.bind_page())
-        },
-    },
-    Rule {
-        codes: &["browser_endpoint_owner_mismatch"],
-        build: |c| {
-            RecoveryHint::new(
-                "The DevTools endpoint found is not provably this browser's, so it was refused. Act \
-                 through get_window_state and the accessibility tree instead.",
-            )
-            .call(c.read_window())
-        },
-    },
-    Rule {
-        codes: &["browser_consent_revoked", "browser_origin_outside_scope"],
-        build: |_| {
-            RecoveryHint::new(
-                "Browser access was turned off or the page left the approved sites. Do not work around \
-                 it. Tell the user, and continue without browser tools or ask them to allow it.",
-            )
-        },
-    },
 ];
 
 /// Every refusal code that has a hint.
@@ -965,78 +759,20 @@ fn background_unavailable(c: &Ctx) -> RecoveryHint {
              {FOREGROUND_CONDITION}."
         ))
         .call(c.read_window()),
-        ("browser_prepare", _) => RecoveryHint::new(format!(
-            "Not blocked: read the page through the window's accessibility tree with get_window_state and \
-             act by element_token. Use foreground delivery {FOREGROUND_CONDITION}."
-        ))
-        .call(c.read_window()),
         ("scroll", _) => RecoveryHint::new(format!(
             "This window drops background wheel events. Find the item with a get_window_state query and \
              act on it by element_token, with no scroll. {foreground}"
         ))
         .call(c.read_window()),
-        _ if c.recommended() == Some("page") => RecoveryHint::new(
-            "This is a web page: use the browser tools, which leave the user's pointer alone. Read it \
-             with get_browser_state, then browser_click, browser_type or browser_pointer.",
-        )
-        .call(c.bind_page()),
         _ if c.recommended() == Some("px") => RecoveryHint::new(
             "Use the pixel form instead: x,y from a fresh screenshot of this window (get_window_state).",
         )
         .call(c.look_at_window()),
         _ => RecoveryHint::new(format!(
-            "No background route for this action. Try an element action, invoke_menu, a shortcut or the \
-             browser tools first. {foreground} Otherwise report the step as blocked."
+            "No background route for this action. Try an element action, invoke_menu, or a shortcut \
+             first. {foreground} Otherwise report the step as blocked."
         ))
         .call(c.read_window()),
-    }
-}
-
-fn browser_consent_required(c: &Ctx) -> RecoveryHint {
-    let reason = c
-        .refusal_detail()
-        .and_then(|detail| detail.get("reason"))
-        .and_then(Value::as_str);
-    if c.tool == "browser_prepare" && reason == Some("browser_consent_unanswered") {
-        return RecoveryHint::new(
-            "Nobody answered the browser's \"Allow remote debugging?\" prompt in time, so the driver \
-             closed it. Ask the user to click Allow, then retry browser_prepare once. Meanwhile read \
-             the page with get_window_state.",
-        )
-        .call(c.attach_browser());
-    }
-    if c.tool == "browser_prepare" {
-        return RecoveryHint::new(
-            "Attaching to this browser needs authorization from the user or the host. Retrying will not \
-             change that. Read the page through get_window_state and the accessibility tree instead, or \
-             ask the user to authorize it.",
-        )
-        .call(c.read_window());
-    }
-    let named = c.named_prepare_call();
-    RecoveryHint::new(
-        "Attach to this browser window first: make the browser_prepare call in next_call. It attaches, \
-         or refuses with nothing changed and says why. Do not switch to desktop pointer tools; they move \
-         the user's pointer.",
-    )
-    .call(named.or_else(|| c.attach_browser()))
-}
-
-fn browser_input_trust_unavailable(c: &Ctx) -> RecoveryHint {
-    let alternative = c
-        .refusal_detail()
-        .and_then(|detail| detail.get("alternative_route"))
-        .and_then(Value::as_str);
-    match alternative {
-        Some(route) => RecoveryHint::new(format!(
-            "Trusted input is not available in the background here. For a ref, retry with \
-             input_route:\"{route}\" (a synthetic click). Foreground delivery {FOREGROUND_CONDITION}."
-        )),
-        None => RecoveryHint::new(format!(
-            "Trusted browser input is not available right now. Read the page again with get_browser_state \
-             and retry once, or act through the accessibility tree. Foreground delivery {FOREGROUND_CONDITION}."
-        ))
-        .call(c.read_page()),
     }
 }
 
@@ -1059,11 +795,6 @@ const ACTION_TOOLS: &[&str] = &[
     "set_value",
     "set_window_frame",
     "invoke_menu",
-    "browser_click",
-    "browser_pointer",
-    "browser_type",
-    "browser_select",
-    "browser_set_input_files",
 ];
 
 /// The hint for an action that ran but was not confirmed. `effect` is
@@ -1074,23 +805,6 @@ fn effect_hint(c: &Ctx, effect: &str) -> Option<RecoveryHint> {
         return None;
     }
     let noop = effect == "suspected_noop";
-    let browser = c.tool.starts_with("browser_");
-    if browser {
-        let text = match (c.tool, noop) {
-            ("browser_type", false) => {
-                "The text was typed but not read back. Read the field with get_browser_state before typing again."
-            }
-            (_, true) => {
-                "The page probably did not react. Read it again with get_browser_state and pick a fresh \
-                 ref before retrying."
-            }
-            _ => {
-                "The action was sent but nothing confirmed it. Read the page again with get_browser_state \
-                 and check the change before repeating."
-            }
-        };
-        return Some(RecoveryHint::new(text).call(c.read_page()));
-    }
     let text = match (c.tool, noop) {
         ("click" | "double_click" | "right_click", false) => {
             "The click was sent but nothing confirmed it. Read what changed before clicking again; a \
@@ -1132,7 +846,7 @@ fn effect_hint(c: &Ctx, effect: &str) -> Option<RecoveryHint> {
 }
 
 /// The refusal code in a structured payload: the top-level `code`, the
-/// browser refusal's `refusal.code`, or a refused action's `error.code`.
+/// `refusal.code`, or a refused action's `error.code`.
 fn code_of(structured: &Map<String, Value>) -> Option<&str> {
     structured
         .get("code")

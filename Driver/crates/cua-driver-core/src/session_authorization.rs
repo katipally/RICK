@@ -195,7 +195,7 @@ impl EffectiveAuthorizationContext {
     ///
     /// This value is never serialized or accepted from caller input. Core
     /// dispatch uses it to keep session state, replay registries, element
-    /// handles, browser bindings, and teardown scoped to their owning runtime.
+    /// handles, and teardown scoped to their owning runtime.
     #[doc(hidden)]
     pub fn runtime_scope_key(&self) -> String {
         self.daemon_generation.0.simple().to_string()

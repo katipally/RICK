@@ -6,8 +6,8 @@ public protocol ScreenCall: Tool {}
 
 /// The driver tools Rick exposes, by what they do. Names are the driver's own, except `replay_demo`, which Rick owns; the snapshot in RComputer holds the driver's schemas.
 /// Left out on purpose, because the host owns sessions and the cursor: start_session, end_session, list_sessions, get_session, get_agent_cursor_state, set_agent_cursor_enabled, set_agent_cursor_motion, set_agent_cursor_theme.
-/// Also left out: kill_app, install_extension, install_ffmpeg, parse_visual_regions, replay_trajectory, run_script, set_config, start_recording, stop_recording, get_recording_state and get_accessibility_tree (deprecated).
-/// Left out because Rick has its own: every browser_* tool, page and get_browser_state (the browse tool and the extension are the one browser path), get_guide (the skills are the guidance), and clipboard_read and clipboard_write (the clipboard tool).
+/// Also left out: kill_app, set_config and get_accessibility_tree (deprecated).
+/// Left out because Rick has its own: clipboard_read and clipboard_write (the clipboard tool).
 /// Left out because only Rick's diagnostics need them, through the host: check_permissions, health_report and get_config.
 public enum DriverToolNames {
     public static let observation: Set<String> = [

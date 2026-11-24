@@ -209,29 +209,22 @@ fn action_phrase(name: &str, args: &Value, element: Option<&str>) -> Option<Stri
         named.or(bundle).and_then(trim_label)
     };
     Some(match name {
-        "click"
-        | "double_click"
-        | "right_click"
-        | "browser_click"
-        | "browser_double_click"
-        | "browser_right_click" => with_target("clicking"),
-        "type_text" | "set_value" | "browser_type" | "browser_fill" => match target() {
+        "click" | "double_click" | "right_click" => with_target("clicking"),
+        "type_text" | "set_value" => match target() {
             Some(label) => format!("typing in {label}"),
             None => "typing".to_owned(),
         },
-        "press_key" | "hotkey" | "browser_press_key" | "browser_hotkey" => {
-            match key_chord(&pressed_keys(args)) {
-                Some(chord) => format!("pressing {chord}"),
-                None => "pressing keys".to_owned(),
-            }
-        }
-        "scroll" | "browser_scroll" => with_target("scrolling"),
-        "drag" | "browser_drag" => with_target("dragging"),
+        "press_key" | "hotkey" => match key_chord(&pressed_keys(args)) {
+            Some(chord) => format!("pressing {chord}"),
+            None => "pressing keys".to_owned(),
+        },
+        "scroll" => with_target("scrolling"),
+        "drag" => with_target("dragging"),
         "launch_app" => match app() {
             Some(app) => format!("opening {app}"),
             None => "opening an app".to_owned(),
         },
-        "activate_app" | "bring_to_front" | "browser_activate" => "switching apps".to_owned(),
+        "activate_app" | "bring_to_front" => "switching apps".to_owned(),
         "kill_app" => "closing an app".to_owned(),
         "invoke_menu" => match args
             .get("path")
@@ -248,23 +241,14 @@ fn action_phrase(name: &str, args: &Value, element: Option<&str>) -> Option<Stri
             None => "choosing a menu item".to_owned(),
         },
         "set_window_frame" => "moving window".to_owned(),
-        "get_desktop_state"
-        | "screenshot"
-        | "browser_screenshot"
-        | "get_screen_size"
-        | "get_cursor_position" => "reading screen".to_owned(),
-        "get_window_state"
-        | "zoom"
-        | "get_accessibility_tree"
-        | "get_ax_tree"
-        | "browser_get_state"
-        | "browser_snapshot"
-        | "browser_tabs"
-        | "browser_get_tabs" => "reading window".to_owned(),
+        "get_desktop_state" | "screenshot" | "get_screen_size" | "get_cursor_position" => {
+            "reading screen".to_owned()
+        }
+        "get_window_state" | "zoom" | "get_accessibility_tree" | "get_ax_tree" => {
+            "reading window".to_owned()
+        }
         "list_apps" | "list_windows" => "looking around".to_owned(),
         "move_cursor" => "moving the pointer".to_owned(),
-        "browser_navigate" | "browser_go_back" | "browser_go_forward" | "browser_reload"
-        | "browser_new_tab" | "browser_close_tab" | "browser_select_tab" => "browsing".to_owned(),
         "upload_file" | "download_file" | "copy_file" | "move_file" => "moving files".to_owned(),
         _ => return None,
     })
@@ -329,7 +313,7 @@ fn key_chord(keys: &[String]) -> Option<String> {
 
 /// Tools whose whole job is to bring an app or window to the foreground.
 fn brings_app_to_front(name: &str) -> bool {
-    matches!(name, "bring_to_front" | "activate_app" | "browser_activate")
+    matches!(name, "bring_to_front" | "activate_app")
 }
 
 /// The keys a key tool presses together: `hotkey`'s `keys` (an array, or a
@@ -706,7 +690,6 @@ mod tests {
             ("set_window_frame", json!({}), "Rick · moving window"),
             ("list_apps", json!({}), "Rick · looking around"),
             ("move_cursor", json!({}), "Rick · moving the pointer"),
-            ("browser_navigate", json!({}), "Rick · browsing"),
             ("start_session", json!({}), "Rick"),
             ("run_steps", json!({}), "Rick"),
         ];
