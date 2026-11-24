@@ -336,23 +336,6 @@ mod tests {
     }
 
     #[test]
-    fn publication_retains_exact_png_and_content_digest() {
-        let service = Arc::new(CaptureService::default());
-        let bindings = MacCaptureBindings::new(service.clone());
-        let args = args("digest-session");
-        let png = png(2, 2);
-        let capture_id = bindings
-            .publish_desktop(&args, png.clone(), (2, 2), (2, 2))
-            .unwrap();
-        let binding = service.binding_from_args(&args).unwrap();
-        let capture = service
-            .read_capture(capture_id.parse().unwrap(), &binding)
-            .unwrap();
-        assert_eq!(&*capture.png_bytes(), png.as_slice());
-        assert_eq!(capture.digest().hex().len(), 64);
-    }
-
-    #[test]
     fn mismatch_and_invalid_coordinate_refuse_without_consuming_or_dispatching() {
         let service = Arc::new(CaptureService::default());
         let bindings = MacCaptureBindings::new(service);
@@ -452,7 +435,7 @@ mod tests {
             (2.5, 3.0)
         );
         assert!(service
-            .read_capture(
+            .retire_capture(
                 service.parse_capture_id(&capture_id).unwrap(),
                 &service.binding_from_args(&args).unwrap()
             )

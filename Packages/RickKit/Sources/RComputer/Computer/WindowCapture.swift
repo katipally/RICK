@@ -35,9 +35,6 @@ extension SCStreamConfiguration {
 }
 
 enum WindowCapture {
-    /// Most pixels a capture may hold, so a decode of an encoded image cannot be asked for more memory than a capture is allowed.
-    static let maxCapturePixels = 16_000_000
-
     /// An error ScreenCaptureKit raised, as the line the model is told: a raw one names a permission or an internal code. Cancellation and Rick's own refusals pass through.
     static func softened(_ error: any Error) -> any Error {
         switch error {

@@ -107,12 +107,12 @@ public final class ShowTell {
     /// Asks the zoom for a better spot when a cue was drawn on the model's say-so alone. One question per cue and `zoomLimit` per reply.
     /// It runs beside the cues that follow. A better spot replaces the first mark and the cursor moves there; no answer keeps the first mark as it was.
     private func refine(_ placed: (outcome: Outcome, ink: String?), of cue: ReplyCue, sentence: String?) {
-        guard case .drawn(let frame, grounded: false) = placed.outcome, zoomsLeft > 0 else { return }
+        guard case .drawn(let frame, grounded: false) = placed.outcome, let ink = placed.ink, zoomsLeft > 0 else { return }
         zoomsLeft -= 1
         let (wiped, request) = (wipes, ZoomRequest(note: cue.note, sentence: sentence, guess: frame.origin))
         let task = Task { [weak self] in
-            guard let found = await self?.zoom(request), !Task.isCancelled, let self, wipes == wiped, placed.ink.map(onBoard) ?? true else { return }
-            draw([BoardItem(id: placed.ink ?? Self.nextInkID(), kind: cue.mark.map { Self.kind(of: $0) } ?? .arrow, anchor: .point(found), text: cue.note)])
+            guard let found = await self?.zoom(request), !Task.isCancelled, let self, wipes == wiped, onBoard(ink) else { return }
+            draw([BoardItem(id: ink, kind: cue.mark.map { Self.kind(of: $0) } ?? .arrow, anchor: .point(found), text: cue.note)])
             if cue.action == .point { glide(found) }
         }
         zooming.append(task)

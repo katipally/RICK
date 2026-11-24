@@ -572,27 +572,6 @@ impl fmt::Debug for StoredCapture {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct CaptureView(StoredCapture);
-
-impl CaptureView {
-    pub fn png_bytes(&self) -> Arc<[u8]> {
-        self.0.png_bytes.clone()
-    }
-
-    pub fn digest(&self) -> ContentDigest {
-        self.0.digest
-    }
-
-    pub fn target(&self) -> &CaptureTarget {
-        &self.0.target
-    }
-
-    pub fn encoded_dimensions(&self) -> EncodedScreenshotDimensions {
-        self.0.encoded_dimensions
-    }
-}
-
 struct RegistryInner {
     captures: HashMap<CaptureId, StoredCapture>,
     insertion_order: VecDeque<CaptureId>,
@@ -703,18 +682,6 @@ impl CaptureRegistry {
         inner.insertion_order.push_back(id);
         inner.captures.insert(id, capture);
         Ok(id)
-    }
-
-    /// Read immutable screenshot material without making it action-capable.
-    fn read_capture(
-        &self,
-        id: CaptureId,
-        binding: &CaptureBinding,
-    ) -> Result<CaptureView, CaptureLookupError> {
-        let now = self.clock.now();
-        let mut inner = self.lock_inner();
-        self.resolve_locked(&mut inner, id, binding, now)
-            .map(|capture| CaptureView(capture.clone()))
     }
 
     fn admit_action(
@@ -1007,14 +974,6 @@ impl CaptureService {
         value.parse()
     }
 
-    pub fn read_capture(
-        &self,
-        id: CaptureId,
-        binding: &CaptureBinding,
-    ) -> Result<CaptureView, CaptureLookupError> {
-        self.registry.read_capture(id, binding)
-    }
-
     pub fn admit_action(
         &self,
         request: CaptureActionRequest,
@@ -1203,6 +1162,16 @@ mod tests {
         }
     }
 
+    fn live(
+        registry: &CaptureRegistry,
+        id: CaptureId,
+        binding: &CaptureBinding,
+    ) -> Result<(), CaptureLookupError> {
+        let now = registry.clock.now();
+        let mut inner = registry.lock_inner();
+        registry.resolve_locked(&mut inner, id, binding, now).map(|_| ())
+    }
+
     fn unknown_id() -> CaptureId {
         CaptureId {
             namespace: [0; 16],
@@ -1219,19 +1188,9 @@ mod tests {
             window_id: 9,
         };
         let bytes = png(2, 2, 42);
-        let expected_digest = Sha256::digest(&bytes);
         let first = service
             .publish(publication(bytes.clone(), target.clone(), "session-a", 1))
             .unwrap();
-        let capture = service.read_capture(first, &owner).unwrap();
-        assert_eq!(capture.png_bytes().as_ref(), bytes.as_slice());
-        assert_eq!(capture.digest().as_bytes(), expected_digest.as_slice());
-        assert_eq!(capture.target(), &target);
-        assert_eq!(
-            capture.encoded_dimensions(),
-            EncodedScreenshotDimensions::new(2, 2).unwrap()
-        );
-
         service.retire_capture(first, &owner).unwrap();
         let second = service
             .publish(publication(bytes, target, "session-a", 1))
@@ -1327,13 +1286,6 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(
-            service
-                .read_capture(id, &owner)
-                .unwrap()
-                .encoded_dimensions(),
-            EncodedScreenshotDimensions::new(2, 2).unwrap()
-        );
         let mut request = action_request(id, owner, target, (4, 6));
         request.screenshot_x = 1.0;
         request.screenshot_y = 1.0;
@@ -1387,33 +1339,6 @@ mod tests {
             service.publish(capture),
             Err(CaptureStoreError::InvalidTransformExtent)
         );
-    }
-
-    #[test]
-    fn capture_read_refusals_are_specific() {
-        let service = CaptureService::new(config(4, 10_000)).unwrap();
-        let owner = service.binding("session-a", 1).unwrap();
-        let id = service
-            .publish(publication(
-                png(2, 2, 1),
-                CaptureTarget::PrimaryDesktop,
-                "session-a",
-                1,
-            ))
-            .unwrap();
-        assert_eq!(
-            service
-                .read_capture(unknown_id(), &owner)
-                .unwrap_err(),
-            CaptureLookupError::Unknown
-        );
-        assert_eq!(
-            service
-                .read_capture(id, &service.binding("session-a", 2).unwrap())
-                .unwrap_err(),
-            CaptureLookupError::GenerationMismatch
-        );
-        assert!(service.read_capture(id, &owner).is_ok());
     }
 
     #[test]
@@ -1550,7 +1475,7 @@ mod tests {
         clock.advance(Duration::from_secs(10));
         for _ in 0..2 {
             assert_eq!(
-                service.read_capture(read, &stranger).unwrap_err(),
+                live(&service.registry, read, &stranger).unwrap_err(),
                 CaptureLookupError::Expired
             );
         }
@@ -1580,7 +1505,7 @@ mod tests {
 
         // Live capture: every refusal below leaves it readable by its owner.
         let id = publish();
-        let still_live = || assert!(service.read_capture(id, &owner).is_ok());
+        let still_live = || assert!(live(&service.registry, id, &owner).is_ok());
 
         // Generation beats target.
         assert_eq!(
@@ -1660,7 +1585,7 @@ mod tests {
         let refusal = at(1.5, 0.5).unwrap_err();
         assert_eq!(refusal, CaptureActionError::InvalidMappedPoint);
         assert_eq!(refusal.wire_code(), "capture_coordinate_invalid");
-        assert!(service.read_capture(id, &owner).is_ok());
+        assert!(live(&service.registry, id, &owner).is_ok());
 
         // An out-of-bounds point that would also overflow reports the point.
         assert_eq!(
@@ -1689,7 +1614,7 @@ mod tests {
             service.admit_action(request).unwrap_err(),
             CaptureActionError::InvalidScreenshotPoint
         );
-        assert!(service.read_capture(id, &owner).is_ok());
+        assert!(live(&service.registry, id, &owner).is_ok());
 
         let mut request = action_request(id, owner.clone(), target.clone(), (2, 2));
         request.screenshot_y = 2.0;
@@ -1697,7 +1622,7 @@ mod tests {
             service.admit_action(request).unwrap_err(),
             CaptureActionError::InvalidScreenshotPoint
         );
-        assert!(service.read_capture(id, &owner).is_ok());
+        assert!(live(&service.registry, id, &owner).is_ok());
 
         let mut request = action_request(id, owner, target, (2, 2));
         request.screenshot_x = 2.0 - f64::EPSILON;
@@ -1717,7 +1642,7 @@ mod tests {
                 1,
             ))
             .unwrap();
-        let bytes = service.read_capture(id, &owner).unwrap().png_bytes();
+        let bytes = service.registry.lock_inner().captures[&id].png_bytes.clone();
         let weak_bytes = Arc::downgrade(&bytes);
         let byte_len = bytes.len();
         drop(bytes);
@@ -1731,7 +1656,7 @@ mod tests {
         );
         assert!(weak_bytes.upgrade().is_none());
         assert_eq!(
-            service.read_capture(id, &owner).unwrap_err(),
+            live(&service.registry, id, &owner).unwrap_err(),
             CaptureLookupError::Expired
         );
         assert_eq!(service.retire_runtime(), 0, "pruning left nothing behind");
@@ -1759,15 +1684,15 @@ mod tests {
             };
             let (first, second, third) = (store(), store(), store());
             assert_eq!(
-                service.read_capture(first, &owner).unwrap_err(),
+                live(&service.registry, first, &owner).unwrap_err(),
                 CaptureLookupError::Unknown,
                 "{name} limit evicts the oldest"
             );
             assert!(
-                service.read_capture(second, &owner).is_ok(),
+                live(&service.registry, second, &owner).is_ok(),
                 "{name}"
             );
-            assert!(service.read_capture(third, &owner).is_ok(), "{name}");
+            assert!(live(&service.registry, third, &owner).is_ok(), "{name}");
             assert_eq!(service.retire_runtime(), 2, "{name}");
         }
     }
@@ -1795,7 +1720,7 @@ mod tests {
         let first_id = store(1, &first);
         let second_id = store(2, &second);
         let other_id = store(3, &other_runtime);
-        let reads = |id, owner: &CaptureBinding| registry.read_capture(id, owner).is_ok();
+        let reads = |id, owner: &CaptureBinding| live(&registry, id, owner).is_ok();
 
         assert_eq!(registry.retire_session(&first), 1);
         assert!(!reads(first_id, &first));
@@ -1822,14 +1747,15 @@ mod tests {
             .unwrap();
         assert_eq!(service.retire_runtime(), 1);
         assert_eq!(
-            service
-                .read_capture(own, &service.binding("same-label", 1).unwrap())
+            live(
+                &service.registry,
+                own,
+                &service.binding("same-label", 1).unwrap()
+            )
                 .unwrap_err(),
             CaptureLookupError::Unknown
         );
-        assert!(service
-            .registry
-            .read_capture(foreign_id, &foreign)
+        assert!(live(&service.registry, foreign_id, &foreign)
             .is_ok());
     }
 
@@ -1913,7 +1839,7 @@ mod tests {
                 .unwrap_err(),
             CaptureActionError::InvalidScreenshotPoint
         );
-        assert!(service.read_capture(id, &binding).is_ok());
+        assert!(live(&service.registry, id, &binding).is_ok());
     }
 
     #[test]
