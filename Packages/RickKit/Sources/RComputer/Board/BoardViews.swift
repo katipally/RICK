@@ -35,6 +35,14 @@ private extension BoardColor {
     }
 }
 
+/// How ink draws on: strokes run out over `duration`, then the arrow head and the text fade in over `fade`.
+enum BoardDrawOn {
+    static let duration = 0.35, fade = 0.2
+
+    /// 1 when a phase has been reached, and always 1 with Reduce Motion, so ink shows fully drawn from its first frame.
+    static func progress(reached: Bool, reduceMotion: Bool) -> Double { reached || reduceMotion ? 1 : 0 }
+}
+
 /// One piece of ink in global points; the canvas shifts the whole stack to its display. Strokes carry a thin dark outline and text a soft
 /// dark halo, so ink reads on any background.
 private struct BoardInkView: View {
@@ -43,7 +51,11 @@ private struct BoardInkView: View {
     let fontSize: CGFloat
     let area: CGRect
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var textSize = CGSize.zero
+    /// Per piece of ink, not per position, so ink that moves to follow its element keeps what it has drawn.
+    @State private var stroked = false
+    @State private var settled = false
 
     /// Half the head's width as a share of its length, and the head's length in stroke widths.
     private static let headSpread: CGFloat = 0.55, headWidths: CGFloat = 4
@@ -51,12 +63,15 @@ private struct BoardInkView: View {
 
     var body: some View {
         let color = shape.color.ink
+        let stroke = BoardDrawOn.progress(reached: stroked, reduceMotion: reduceMotion)
+        let fade = BoardDrawOn.progress(reached: settled, reduceMotion: reduceMotion)
         ZStack(alignment: .topLeading) {
             if let path {
                 let ink = BoardInkPath(path: path)
-                ink.stroke(.black.opacity(0.5), style: StrokeStyle(lineWidth: width + max(2, width * 0.6), lineCap: .round, lineJoin: .round))
-                ink.stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
-                if case .arrow = shape.form { ink.fill(color) }
+                let drawn = ink.trim(from: 0, to: stroke)
+                drawn.stroke(.black.opacity(0.5), style: StrokeStyle(lineWidth: width + max(2, width * 0.6), lineCap: .round, lineJoin: .round))
+                drawn.stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+                if case .arrow = shape.form { ink.fill(color).opacity(fade) }
             }
             if let text = shape.text {
                 let origin = BoardGeometry.textOrigin(of: textSize, for: shape.form, in: area)
@@ -69,9 +84,13 @@ private struct BoardInkView: View {
                         .multilineTextAlignment(.center)
                 }
                 .onGeometryChange(for: CGSize.self, of: \.size) { textSize = $0 }
-                .opacity(textSize == .zero ? 0 : 1)
+                .opacity(textSize == .zero ? 0 : fade)
                 .position(x: origin.x + textSize.width / 2, y: origin.y + textSize.height / 2)
             }
+        }
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: BoardDrawOn.duration)) { stroked = true }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: BoardDrawOn.fade).delay(BoardDrawOn.duration)) { settled = true }
         }
     }
 

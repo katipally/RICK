@@ -33,7 +33,7 @@ import Testing
         let outcome = await tell.perform(ReplyCue(action: .point, target: .control(2), note: "here", at: 0))
         #expect(outcome == .drawn(frame: export, grounded: true))
         #expect(log.glides == [CGPoint(x: export.midX, y: export.midY)])
-        #expect(log.drawn.count == 1 && log.drawn[0].kind == .box && log.drawn[0].anchor == .rect(export) && log.drawn[0].text == "here")
+        #expect(log.drawn.count == 1 && log.drawn[0].kind == .box && log.drawn[0].anchor.followed?.frame == export && log.drawn[0].text == "here")
         #expect(log.drawn[0].id.hasPrefix(ShowTell.inkPrefix))
     }
 
@@ -46,6 +46,23 @@ import Testing
         element.info.frame = nil
         #expect(await tell.perform(ReplyCue(action: .point, target: .control(1), at: 0)) == .drawn(frame: export, grounded: true))
         #expect(log.drawn.count == 2)
+        #expect(log.drawn[0].anchor.followed?.frame == now)
+        #expect(log.drawn[1].anchor == .rect(export), "A control the app cannot be asked about is not followed")
+    }
+
+    @Test func aControlCueFollowsItsElementAndOtherTargetsDoNot() async {
+        let element = fakeButton("Export", export)
+        let (tell, log) = rig(found: ["Save": CGRect(x: 1_500, y: 40, width: 60, height: 20)], root: FakeAXNode(kAXWindowRole, frame: region, [element]))
+        await tell.perform(ReplyCue(action: .point, target: .control(1), at: 0))
+        await tell.perform(ReplyCue(action: .point, target: .text("Save"), at: 0))
+        await tell.perform(ReplyCue(action: .point, target: .pixel(x: 280, y: 130, display: nil), at: 0))
+        await tell.perform(ReplyCue(action: .point, target: .pixel(x: 1_200, y: 1_000, display: nil), at: 0))
+        #expect(log.drawn.map { $0.anchor.followed != nil } == [true, false, false, false])
+        let moved = CGRect(x: 420, y: 310, width: 80, height: 30)
+        element.info.frame = moved
+        #expect(await log.drawn[0].anchor.followed?.locate() == moved)
+        element.info.frame = nil
+        #expect(await log.drawn[0].anchor.followed?.locate() == nil)
     }
 
     @Test func aMissingControlOrNoArmedPictureIsReportedAndNothingIsDrawn() async {

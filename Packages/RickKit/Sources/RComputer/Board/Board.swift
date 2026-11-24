@@ -75,9 +75,79 @@ public final class BoardInk {
     public fileprivate(set) var count = 0
 }
 
+/// The elements the board's ink follows, and when each last moved and was last seen. A value type with the clock passed in, so the rules need no screen.
+struct FollowTracker {
+    static let limit = 8
+    static let fast = Duration.milliseconds(100), slow = Duration.milliseconds(250)
+    /// How long nothing moves before polling backs off to `slow`, and how long an element may go unread before it and its ink are dropped.
+    static let settle = Duration.seconds(2), grace = Duration.seconds(1)
+    /// Smaller moves, in points, are ignored so a jittery read does not redraw the board.
+    static let moveThreshold: CGFloat = 1
+
+    struct Entry: Sendable {
+        let id: String
+        let follow: ElementFollow
+        var frame: CGRect
+        var lastMoved: ContinuousClock.Instant
+        var lastSeen: ContinuousClock.Instant
+    }
+
+    /// What one read of an element found. `token` is the follow it was asked of, so an answer for ink that was since replaced is ignored.
+    struct Sighting: Sendable {
+        let id: String
+        let token: UUID
+        let rect: CGRect?
+    }
+
+    /// Oldest first, at most `limit`, so every scan is constant.
+    private(set) var entries: [Entry] = []
+
+    var isEmpty: Bool { entries.isEmpty }
+
+    /// The ink `id` follows `follow` from now on. A ninth follower drops the oldest, whose ink stays where it is.
+    mutating func add(_ follow: ElementFollow, for id: String, at now: ContinuousClock.Instant) {
+        entries.removeAll { $0.id == id }
+        entries.append(Entry(id: id, follow: follow, frame: follow.frame, lastMoved: now, lastSeen: now))
+        if entries.count > Self.limit { entries.removeFirst() }
+    }
+
+    mutating func remove(_ ids: Set<String>) { entries.removeAll { ids.contains($0.id) } }
+    mutating func removeAll() { entries = [] }
+
+    /// How long to wait before the next read: `slow` once every element has been still for `settle`, else `fast`. O(limit).
+    func interval(at now: ContinuousClock.Instant) -> Duration {
+        entries.allSatisfy { now - $0.lastMoved >= Self.settle } ? Self.slow : Self.fast
+    }
+
+    /// Takes the reads of one tick. Returns the elements that moved more than `moveThreshold` and the ids that went unread for `grace`, which are no longer followed. O(limit x sightings), both at most `limit`.
+    mutating func apply(_ sightings: [Sighting], at now: ContinuousClock.Instant) -> (moved: [(id: String, frame: CGRect)], gone: [String]) {
+        var moved: [(id: String, frame: CGRect)] = []
+        var gone: Set<String> = []
+        for sighting in sightings {
+            guard let index = entries.firstIndex(where: { $0.id == sighting.id && $0.follow.id == sighting.token }) else { continue }
+            if let rect = sighting.rect.flatMap({ BoardGeometry.isFinite($0) ? $0.standardized : nil }) {
+                entries[index].lastSeen = now
+                let was = entries[index].frame
+                if [rect.minX - was.minX, rect.minY - was.minY, rect.width - was.width, rect.height - was.height].contains(where: { abs($0) > Self.moveThreshold }) {
+                    entries[index].frame = rect
+                    entries[index].lastMoved = now
+                    moved.append((sighting.id, rect))
+                }
+            } else if now - entries[index].lastSeen >= Self.grace {
+                gone.insert(sighting.id)
+            }
+        }
+        remove(gone)
+        return (moved, Array(gone))
+    }
+}
+
 /// Floating annotations over the screen: ink (arrows, boxes, circles, lines, freehand strokes and labels) drawn straight on the display, and
 /// cards for text panels and images. The person keeps working in the apps underneath; only a card's buttons and each display's Clear pill
 /// take clicks. Items stay until the person closes them, clears the ink, or `clear` removes them.
+///
+/// Ink drawn on an `.element` anchor follows that element while it lives: the board reads it every 100 ms (250 ms once nothing has moved for 2 s)
+/// and moves the ink with it, and drops the ink when the element stays unreadable for 1 s. At most 8 follow at once.
 ///
 /// All coordinates are global Quartz points (origin at the top-left of the primary display, y down), the space the accessibility
 /// API reports. An item whose display has been unplugged moves to the primary display.
@@ -145,13 +215,15 @@ public final class Board {
     private var inkDisplays: [String: [CGDirectDisplayID]] = [:]
     private var screenWatcher: NSObjectProtocol?
     private var generation = 0
+    private var following = FollowTracker()
+    private var pollTask: Task<Void, Never>?
 
     /// Most items the board holds, and most one draw takes, so a runaway call cannot open an unbounded number of windows.
     private static let drawLimit = 64
 
-    private init() {}
+    init() {}
 
-    /// What is on the board now, oldest first. Anchors that were `.focusedElement` or `.cursor` show the rect they resolved to.
+    /// What is on the board now, oldest first. Anchors that were `.focusedElement`, `.cursor` or `.element` show the rect they resolved to.
     public var items: [BoardItem] { order.compactMap { store[$0] } }
 
     /// The ids from `ids` that are on screen now: still on the board, and either ink whose display layer is up or a card that has been revealed.
@@ -184,7 +256,8 @@ public final class Board {
     }
 
     /// Adds items, or replaces the ones that share an id. Returns the ids in order, with ids assigned to items that had none.
-    /// `.focusedElement` and `.cursor` anchors, and a panel's `.focusedElement` target, are read once here, not on later redraws.
+    /// `.focusedElement` and `.cursor` anchors, and a panel's `.focusedElement` target, are read once here, not on later redraws. An `.element` anchor is followed;
+    /// an `.element` in `to` is placed once. Drawing an id again ends what it followed.
     @discardableResult
     public func draw(_ incoming: [BoardItem]) -> [String] {
         var captured: BoardFocus??
@@ -197,8 +270,11 @@ public final class Board {
         for var item in incoming.prefix(Self.drawLimit) {
             item.generation = generation
             if item.id.isEmpty { item.id = "board-" + UUID().uuidString.prefix(8).lowercased() }
-            item.anchor = resolve(item.anchor, for: item.kind, currentFocus: currentFocus)
+            let wanted = item.anchor
+            item.anchor = resolve(wanted, for: item.kind, currentFocus: currentFocus)
             item.to = item.to.map { resolve($0, for: item.kind, currentFocus: currentFocus) }
+            following.remove([item.id])
+            if case .element(let follow) = wanted, BoardGeometry.isFinite(follow.frame) { following.add(follow, for: item.id, at: ContinuousClock.now) }
             focus[item.id] = nil
             if item.kind == .panel, item.target == .focusedElement {
                 if let held = currentFocus() { focus[item.id] = held } else { item.target = BoardTarget.none }
@@ -210,6 +286,7 @@ public final class Board {
             let drawn = Set(ids)
             let evicted = Set(order.lazy.filter { !drawn.contains($0) }.prefix(order.count - Self.drawLimit))
             for id in evicted { store[id] = nil; focus[id] = nil }
+            following.remove(evicted)
             order.removeAll { evicted.contains($0) }
         }
         refresh()
@@ -221,9 +298,11 @@ public final class Board {
         if let ids {
             let gone = Set(ids)
             for id in gone { store[id] = nil; focus[id] = nil }
+            following.remove(gone)
             order.removeAll { gone.contains($0) }
         } else {
             store = [:]; focus = [:]; order = []
+            following.removeAll()
         }
         refresh()
     }
@@ -237,6 +316,41 @@ public final class Board {
         guard count != ink.count else { return }
         ink.count = count
         if count == 0 { AgentPointer.shared.end() }
+    }
+
+    // MARK: Followers
+
+    var isFollowing: Bool { pollTask != nil }
+
+    /// Runs exactly while an element is followed, and every route that removes ink goes through `refresh`, which ends it.
+    private func syncPolling() {
+        guard !following.isEmpty else { pollTask?.cancel(); pollTask = nil; return }
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let interval = self?.following.interval(at: ContinuousClock.now) else { return }
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let probes = self?.following.entries.map({ ($0.id, $0.follow) }) else { return }
+                let sightings = await Self.read(probes)
+                guard !Task.isCancelled else { return }
+                self?.apply(sightings)
+            }
+        }
+    }
+
+    /// One tick: every follower's `locate` at once, off the main actor, so a slow app delays the tick by its own bound and not by the sum. O(followers), at most 8.
+    nonisolated private static func read(_ probes: [(String, ElementFollow)]) async -> [FollowTracker.Sighting] {
+        await withTaskGroup(of: FollowTracker.Sighting.self) { group in
+            for (id, follow) in probes { group.addTask { FollowTracker.Sighting(id: id, token: follow.id, rect: await follow.locate()) } }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+    }
+
+    /// Reads that arrive after their ink was cleared or redrawn find no matching follower, so nothing is brought back.
+    private func apply(_ sightings: [FollowTracker.Sighting]) {
+        let (moved, gone) = following.apply(sightings, at: ContinuousClock.now)
+        for (id, frame) in moved { store[id]?.anchor = .rect(frame) }
+        if !gone.isEmpty { clear(gone) } else if !moved.isEmpty { refresh() }
     }
 
     // MARK: Anchors
@@ -258,6 +372,8 @@ public final class Board {
             return square(at: CGPoint(x: frame.midX, y: frame.midY), side: BoardGeometry.shapeSide(on: frame.size))
         case .point(let point) where shaped:
             return square(at: point, side: BoardGeometry.shapeSide(on: displayFrame(holding: point).size))
+        case .element(let follow):
+            return BoardGeometry.isFinite(follow.frame) ? .rect(follow.frame) : resolve(.cursor, for: kind, currentFocus: currentFocus)
         case .rect, .point:
             return anchor
         }
@@ -329,6 +445,7 @@ public final class Board {
 
     private func refresh() {
         countInk()
+        syncPolling()
         guard !order.isEmpty else { teardown(); return }
         let (list, height) = displays()
         guard !list.isEmpty else { return }

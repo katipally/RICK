@@ -12,6 +12,21 @@ public enum BoardAnchor: Sendable, Equatable {
     case cursor
     /// The middle of the display that holds the mouse, read when the item is drawn.
     case screen
+    /// An element that may move: the item sits on `frame` when drawn, then the board asks `locate` for the element's rect and follows it.
+    case element(ElementFollow)
+}
+
+/// A way to find one UI element again. Equal when the id is the same, so a closure never has to be compared.
+public struct ElementFollow: Sendable, Equatable {
+    public let id = UUID()
+    /// Where the element was when this was made, in global Quartz points.
+    public let frame: CGRect
+    /// The element's rect now, or nil when it cannot be read. It runs off the main actor and must be bounded, since the board asks every 100 ms.
+    public let locate: @Sendable () async -> CGRect?
+
+    public init(frame: CGRect, locate: @escaping @Sendable () async -> CGRect?) { self.frame = frame; self.locate = locate }
+
+    public static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 }
 
 /// Where a text panel's Insert button writes.
@@ -102,6 +117,7 @@ enum BoardGeometry {
         switch anchor {
         case .rect(let rect): isFinite(rect) ? rect.standardized : .zero
         case .point(let point): point.x.isFinite && point.y.isFinite ? CGRect(origin: point, size: .zero) : .zero
+        case .element(let follow): isFinite(follow.frame) ? follow.frame.standardized : .zero
         case .focusedElement, .cursor, .screen: .zero
         }
     }

@@ -85,14 +85,14 @@ public final class ShowTell {
     private func place(_ cue: ReplyCue) async -> (outcome: Outcome, ink: String?) {
         guard cue.action != .clear else { wipes += 1; erase(); return (.cleared, nil) }
         guard let target = cue.target else { return (.unresolved(nil, guess: nil), nil) }
-        let spot: (frame: CGRect, grounded: Bool)
+        let spot: (frame: CGRect, grounded: Bool, follow: ElementFollow?)
         switch await resolve(target) {
         case .success(let found): spot = found
         case .failure(let miss): return (.unresolved(target, guess: miss.guess), nil)
         }
         let bare = spot.frame.isEmpty
         let id = Self.nextInkID()
-        draw([BoardItem(id: id, kind: cue.mark.map { Self.kind(of: $0) } ?? (bare ? .arrow : .box), anchor: bare ? .point(spot.frame.origin) : .rect(spot.frame), text: cue.note)])
+        draw([BoardItem(id: id, kind: cue.mark.map { Self.kind(of: $0) } ?? (bare ? .arrow : .box), anchor: bare ? .point(spot.frame.origin) : spot.follow.map(BoardAnchor.element) ?? .rect(spot.frame), text: cue.note)])
         if cue.action == .point { glide(CGPoint(x: spot.frame.midX, y: spot.frame.midY)) }
         return (.drawn(frame: spot.frame, grounded: spot.grounded), id)
     }
@@ -124,26 +124,29 @@ public final class ShowTell {
 
     private struct Miss: Error { var guess: CGPoint? }
 
-    private func resolve(_ target: ReplyCue.Target) async -> Result<(frame: CGRect, grounded: Bool), Miss> {
+    private func resolve(_ target: ReplyCue.Target) async -> Result<(frame: CGRect, grounded: Bool, follow: ElementFollow?), Miss> {
         switch target {
         case .control(let id):
             guard let control = controls?.control(id) else { return .failure(Miss()) }
-            return .success((await liveFrame(of: control), true))
+            let live = await liveFrame(of: control)
+            return .success((live.frame, true, live.follow))
         case .text(let label):
             guard let found = await find(label), !found.isEmpty else { return .failure(Miss()) }
-            return .success((found, true))
+            return .success((found, true, nil))
         case .pixel(let x, let y, let display):
             guard let point = screenPoint(x: x, y: y, display: display) else { return .failure(Miss()) }
             let screen = displays().first { $0.contains(point) } ?? frame?.region ?? .zero
             let radius = max(Self.minimumSnap, min(screen.width, screen.height) * Self.snapShare)
-            guard let control = controls?.nearest(toPoint: point, radius: radius) else { return .success((CGRect(origin: point, size: .zero), false)) }
-            return .success((await liveFrame(of: control), true))
+            guard let control = controls?.nearest(toPoint: point, radius: radius) else { return .success((CGRect(origin: point, size: .zero), false, nil)) }
+            return .success((await liveFrame(of: control).frame, true, nil))
         }
     }
 
-    /// Where the control is now, else where the picture showed it.
-    private func liveFrame(of control: ControlsMap.Control) async -> CGRect {
-        await control.liveFrame().flatMap { $0.isEmpty ? nil : $0 } ?? control.frame
+    /// Where the control is now, else where the picture showed it. The follow is made only when the control answered just now: one the app cannot be asked about would be dropped a second later.
+    private func liveFrame(of control: ControlsMap.Control) async -> (frame: CGRect, follow: ElementFollow?) {
+        let read: @Sendable () async -> CGRect? = { await control.liveFrame().flatMap { $0.isEmpty ? nil : $0 } }
+        guard let live = await read() else { return (control.frame, nil) }
+        return (live, ElementFollow(frame: live, locate: read))
     }
 
     /// The global point a pixel target names, or nil when it lies outside its picture or display. With a display it is a screen point on that display (from 1, primary first);
