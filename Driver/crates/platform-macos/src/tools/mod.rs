@@ -1371,14 +1371,10 @@ pub fn register_all(
             }
         });
     }
-    // Share the element cache with the recording-hook layer so it can
-    // resolve element_index → window-local screenshot coords for click.png.
     cua_driver_core::snapshot_store::register_runtime_store(&state.snapshots);
-    crate::recording_hooks::install();
 
     // Drop a disconnecting session's config overrides + owned cursor on
-    // `session_end`. The daemon fans the session id out to this hook;
-    // recording ownership is handled separately on the core RecordingSession.
+    // `session_end`. The daemon fans the session id out to this hook.
     {
         let session_config = state.session_config.clone();
         let snapshots = state.snapshots.clone();
@@ -1541,8 +1537,7 @@ pub fn register_all(
         registry.protected_resource_ownership(),
     );
     cua_driver_core::browser::register_browser_tools(&browser_engine, registry);
-    // Recording / replay + session-lifecycle tools are platform-independent.
-    registry.register_recording_tools();
+    // Session-lifecycle tools are platform-independent.
     registry.register_session_tools();
 }
 
@@ -1839,10 +1834,6 @@ mod cursor_overlay_facility_tests {
     }
 }
 
-// RecordingSession lives in cua-driver-core, but its `start()` pulls in the
-// macOS cursor sampler (CoreGraphics), so the start-guard test runs here in
-// platform-macos where build.rs links the frameworks — the core crate's test
-// binary has no CoreGraphics linkage.
 #[cfg(test)]
 mod pixel_focus_readback_tests {
     use super::point_within_rect;
@@ -1877,55 +1868,6 @@ mod pixel_focus_readback_tests {
     fn a_degenerate_rect_never_confirms() {
         assert!(!point_within_rect([5.0, 5.0, 0.0, 0.0], 5.0, 5.0));
         assert!(!point_within_rect([5.0, 5.0, -3.0, 10.0], 5.0, 6.0));
-    }
-}
-
-#[cfg(test)]
-mod recording_start_guard_tests {
-    use cua_driver_core::recording::{RecordingSession, StopBy};
-    use cua_driver_core::session::fire_session_end;
-
-    #[test]
-    fn start_refuses_for_ended_session_owner() {
-        // THE FIX (recording side): an in-flight start_recording owned by a
-        // session that already ended would leak an ffmpeg/SCStream process owned
-        // by a dead session that is never reaped. start() must refuse.
-        let rec = RecordingSession::new();
-        let sid = "wb-recording-ended-W4X5Y6";
-        fire_session_end(sid);
-        assert!(cua_driver_core::session::is_session_ended(sid));
-
-        let dir = std::env::temp_dir().join("wb-rec-ended");
-        let err = rec.start(dir.to_str().unwrap(), false, Some(sid));
-        assert!(err.is_err(), "start for an ended session owner must error");
-        assert!(
-            !rec.current_state().enabled,
-            "no recording may start for a dead session"
-        );
-    }
-
-    #[test]
-    fn start_succeeds_for_live_session_owner() {
-        let rec = RecordingSession::new();
-        let sid = "wb-recording-live-Z7A8B9";
-        assert!(!cua_driver_core::session::is_session_ended(sid));
-        let dir = std::env::temp_dir().join("wb-rec-live");
-        // record_video=false avoids spawning ffmpeg in the test.
-        let ok = rec.start(dir.to_str().unwrap(), false, Some(sid));
-        assert!(ok.is_ok(), "start for a live session owner must succeed");
-        assert!(rec.current_state().enabled);
-        let _ = rec.stop(StopBy::Owner(sid));
-    }
-
-    #[test]
-    fn start_succeeds_for_anonymous_owner() {
-        // owner = None (CLI one-shot / legacy shim) is never gated.
-        let rec = RecordingSession::new();
-        let dir = std::env::temp_dir().join("wb-rec-anon");
-        let ok = rec.start(dir.to_str().unwrap(), false, None);
-        assert!(ok.is_ok(), "anonymous start must never be gated");
-        assert!(rec.current_state().enabled);
-        let _ = rec.stop(StopBy::Anyone);
     }
 }
 

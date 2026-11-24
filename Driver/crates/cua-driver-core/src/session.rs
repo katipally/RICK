@@ -8,18 +8,13 @@
 //! proxy-minted `session_id` (carried in the daemon request envelope) lets the
 //! daemon OWN and CLEAN UP per-session state.
 //!
-//! Recording ownership lives on the core `RecordingSession` directly. But some
-//! session-scoped state is platform-specific (e.g. macOS per-session config
+//! Some session-scoped state is platform-specific (e.g. macOS per-session config
 //! overrides in `platform-macos::tools::SessionConfigRegistry`) and the daemon
 //! cannot reach into a platform crate's private `ToolState`. This module
 //! bridges that gap with a small process-global list
 //! of cleanup callbacks: each platform registers a `Fn(&str)` once at startup,
 //! and the daemon's `session_end` arm fans the disconnecting `session_id` out
 //! to all of them.
-//!
-//! This mirrors the existing screenshot/AX-snapshot callback pattern in
-//! `recording.rs` — a registry-free, platform-pluggable hook set with no
-//! reverse coupling from core into the platform crates.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{
@@ -217,10 +212,6 @@ static SESSION_OBSERVER: OnceLock<Arc<dyn SessionObserver>> = OnceLock::new();
 type CursorOutcomeReader = Arc<dyn Fn(&str) -> CursorOutcomeObservation + Send + Sync>;
 static CURSOR_OUTCOME_READERS: OnceLock<Mutex<HashMap<u64, CursorOutcomeReader>>> = OnceLock::new();
 static NEXT_CURSOR_OUTCOME_READER_ID: AtomicU64 = AtomicU64::new(1);
-type RecordingStateReader = Arc<dyn Fn(&str) -> bool + Send + Sync>;
-static RECORDING_STATE_READERS: OnceLock<Mutex<HashMap<u64, RecordingStateReader>>> =
-    OnceLock::new();
-static NEXT_RECORDING_STATE_READER_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn set_session_observer(observer: Arc<dyn SessionObserver>) -> bool {
     SESSION_OBSERVER.set(observer).is_ok()
@@ -262,30 +253,6 @@ impl Drop for CursorOutcomeReaderRegistration {
     }
 }
 
-pub fn register_scoped_recording_state_reader(
-    reader: RecordingStateReader,
-) -> RecordingStateReaderRegistration {
-    let id = NEXT_RECORDING_STATE_READER_ID.fetch_add(1, Ordering::Relaxed);
-    RECORDING_STATE_READERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap()
-        .insert(id, reader);
-    RecordingStateReaderRegistration { id }
-}
-
-pub struct RecordingStateReaderRegistration {
-    id: u64,
-}
-
-impl Drop for RecordingStateReaderRegistration {
-    fn drop(&mut self) {
-        if let Some(readers) = RECORDING_STATE_READERS.get() {
-            readers.lock().unwrap().remove(&self.id);
-        }
-    }
-}
-
 pub fn cursor_visible(session_id: &str) -> bool {
     CURSOR_OUTCOME_READERS
         .get()
@@ -294,19 +261,6 @@ pub fn cursor_visible(session_id: &str) -> bool {
                 let outcome = reader(session_id);
                 outcome.visible
             })
-        })
-        .unwrap_or(false)
-}
-
-pub fn recording_active(session_id: &str) -> bool {
-    RECORDING_STATE_READERS
-        .get()
-        .map(|readers| {
-            readers
-                .lock()
-                .unwrap()
-                .values()
-                .any(|reader| reader(session_id))
         })
         .unwrap_or(false)
 }
@@ -507,7 +461,7 @@ fn begin_session_dispatch_inner(
     // later call, and so does a label whose owner transport has closed, for
     // any other transport, unless the label was ended with `end_session`. Its
     // cleanup must have finished first, so snapshots, element tokens, grants,
-    // and recordings from the ended episode stay retired.
+    // and cursor state from the ended episode stay retired.
     let recreate = recreates_on_next_call(session_id, owner_transport);
     if recreate && !retry_session_cleanup(session_id).complete {
         return Err(DispatchRefusal::CleanupIncomplete);
@@ -1058,7 +1012,7 @@ fn capture_modality_for(tool_name: &str, args: &serde_json::Value) -> Option<Cap
 /// control-connection EOF teardown (the reaper) against any stray legacy
 /// `session_end` method that a mixed-version (new proxy / old proxy) rollout
 /// might still send — `fire_session_end` is the single fan-out point and must
-/// be idempotent because the overlay Remove + recording stop must run exactly
+/// be idempotent because the overlay Remove must run exactly
 /// once. Growth is bounded (one short string per ended session over the
 /// daemon's lifetime); eviction is a deliberate non-blocking follow-up.
 ///
@@ -1395,11 +1349,6 @@ pub fn release_process_state_for_shutdown() {
         readers.clear();
         readers.shrink_to_fit();
     }
-    if let Some(readers) = RECORDING_STATE_READERS.get() {
-        let mut readers = readers.lock().unwrap();
-        readers.clear();
-        readers.shrink_to_fit();
-    }
     if let Some(registered) = SESSION_END_HOOKS.get() {
         let mut registered = registered.lock().unwrap();
         registered.clear();
@@ -1451,8 +1400,8 @@ pub fn release_process_state_for_shutdown() {
 /// on control-connection EOF (the reaper) and by the legacy `session_end` method
 /// arm. Idempotent: the FIRST fire for a given `session_id` runs every hook; any
 /// later fire for the same id is a no-op. This dedupes the EOF path against a
-/// stray legacy `session_end` (mixed-version rollout) so cursor-remove +
-/// recording-stop run exactly once. Returns `true` only for that first fire;
+/// stray legacy `session_end` (mixed-version rollout) so cursor-remove
+/// runs exactly once. Returns `true` only for that first fire;
 /// later calls return `false`. The first fire still returns `true` when no
 /// hooks are registered.
 pub fn fire_session_end(session_id: &str) -> bool {
@@ -1935,7 +1884,7 @@ pub fn session_idle_duration(session_id: &str) -> Option<Duration> {
 
 /// End a session explicitly (the `end_session` tool / `session end` CLI verb):
 /// drop its lifecycle record and fan `fire_session_end` out to every cleanup hook
-/// (overlay remove, recording stop, config-override clear). Idempotent via
+/// (overlay remove, config-override clear). Idempotent via
 /// `fire_session_end`'s dedupe. No-op for the anonymous fallback. A label
 /// ended this way stays refused for ordinary calls until a `start_session`,
 /// also after its owner transport closes.
@@ -2044,7 +1993,7 @@ impl IdleCheck {
 /// ended. This is the idle-TTL sweep the daemon runs periodically: a
 /// caller-declared session is no longer tied to a connection's lifetime, so a
 /// run that finishes (or crashes) without calling `end_session` is reclaimed
-/// here instead of leaking its cursor / recording. Sessions touched within the
+/// here instead of leaking its cursor. Sessions touched within the
 /// TTL are left untouched.
 pub fn evict_idle(ttl: Duration) -> Vec<String> {
     evict_idle_matching(ttl, |_| true)

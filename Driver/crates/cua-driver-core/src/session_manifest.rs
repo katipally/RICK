@@ -282,7 +282,6 @@ impl SessionManifest {
                 "browser_target" | "authenticated_browser_tab" => {
                     self.authorize_resource_origin(resource)
                 }
-                "session_trajectory_recording" => Ok(()),
                 _ => refused(),
             },
             "desktop_input" => match kind {
@@ -470,12 +469,6 @@ impl SessionManifest {
                     Err("one or more upload paths are outside the capability manifest".to_owned())
                 }
             }
-            "trajectory_replay" => self.authorize_exact_path(
-                resource,
-                "canonical_source_directory",
-                &self.readable_paths,
-                &self.readable_roots,
-            ),
             "browser_download" => self.authorize_exact_path(
                 resource,
                 "canonical_destination_root",
@@ -488,16 +481,6 @@ impl SessionManifest {
                 &self.writable_paths,
                 &self.writable_roots,
             ),
-            "recording_output" | "recording_finalize" => self.authorize_exact_path(
-                resource,
-                "canonical_output_directory",
-                &self.writable_paths,
-                &self.writable_roots,
-            ),
-            // The exact dependency and confirmation bit are fixed by the
-            // typed install_ffmpeg route; the manifest's tool allow is the
-            // reviewed bounded decision.
-            "dependency_install" => Ok(()),
             _ => Err(format!(
                 "file resource kind '{kind}' is outside the capability manifest"
             )),

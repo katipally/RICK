@@ -6,12 +6,12 @@
 //! The tool owns no input logic. Every step is dispatched through the same
 //! [`ToolRegistry`] entry point a direct call uses, inside the batch's own
 //! authorization scope. Policy, permission mode, capability manifest,
-//! session capture scope, protected-resource consent, desktop coordination
-//! and recording therefore run once per step exactly as for a single call,
+//! session capture scope, protected-resource consent, and desktop coordination
+//! therefore run once per step exactly as for a single call,
 //! and a batch cannot reach any tool or argument that a single call could
 //! not. The batch itself is only a thin ordered loop plus up-front validation.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -19,7 +19,6 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     protocol::{Content, ToolResult},
-    recording_tools::ReplayRegistrySlot,
     tool::{Tool, ToolDef, ToolRegistry},
 };
 
@@ -143,6 +142,10 @@ const OBSERVE_TOOL: &str = "get_window_state";
 const BATCH_WINDOW_KEYS: &[&str] = &["pid", "window_id", "app", "window"];
 /// How long a stale element target may take to be found again by its label.
 const REFIND_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+/// Weak handle to the registry a composite tool re-enters. Filled by
+/// [`ToolRegistry::init_self_weak`] once the registry is behind an `Arc`.
+pub type ReplayRegistrySlot = Arc<Mutex<Weak<ToolRegistry>>>;
 
 pub struct RunStepsTool {
     registry: ReplayRegistrySlot,

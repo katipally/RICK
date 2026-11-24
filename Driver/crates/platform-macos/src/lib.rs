@@ -58,8 +58,6 @@ pub mod pointer_shape;
 /// AX role -> cursor shape table for the presence hit-test (pure, every host).
 pub mod pointer_shape_map;
 #[cfg(target_os = "macos")]
-pub mod recording_hooks;
-#[cfg(target_os = "macos")]
 pub mod security_prompt;
 #[cfg(target_os = "macos")]
 pub mod session;
@@ -69,8 +67,6 @@ mod step_latency_bench;
 pub mod terminal;
 #[cfg(target_os = "macos")]
 pub mod tools;
-#[cfg(target_os = "macos")]
-pub mod video_sckit;
 #[cfg(target_os = "macos")]
 pub mod window_change_detector;
 #[cfg(target_os = "macos")]

@@ -210,7 +210,7 @@ pub unsafe extern "C" fn rick_computer_release(op: *mut CuaDriverOperation) {
     }));
 }
 
-/// Stop taking calls, drain admitted ones and finalize recordings. The
+/// Stop taking calls and drain admitted ones. The
 /// callback fires once with `null` as the result.
 #[no_mangle]
 pub unsafe extern "C" fn rick_computer_stop(

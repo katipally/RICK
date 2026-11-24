@@ -60,10 +60,8 @@ objc2-app-kit = { version = "0.2", features = [
 # QuartzCore for CALayer
 objc2-quartz-core = { version = "0.2", features = ["CALayer"] }
 
-# Native ScreenCaptureKit bindings — used by `video_sckit` to replace the
-# ffmpeg subprocess on macOS. `macos_15_0` enables the `SCRecordingOutput`
-# convenience that finalises an mp4 in-process, removing the per-binary
-# Screen Recording TCC prompt that subprocess capture would otherwise trip.
+# Native ScreenCaptureKit bindings for window and display capture.
+# `macos_15_0` gates the macOS 15 content-filter APIs capture.rs calls.
 screencapturekit = { version = "8.0.1", features = ["macos_15_0"] }
 security-framework = { version = "3.7.0", default-features = false, features = ["OSX_10_15"] }
 zeroize = { workspace = true }

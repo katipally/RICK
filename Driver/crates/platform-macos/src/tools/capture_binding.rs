@@ -346,7 +346,7 @@ mod tests {
             .unwrap();
         let binding = service.binding_from_args(&args).unwrap();
         let capture = service
-            .read_for_perception(capture_id.parse().unwrap(), &binding)
+            .read_capture(capture_id.parse().unwrap(), &binding)
             .unwrap();
         assert_eq!(&*capture.png_bytes(), png.as_slice());
         assert_eq!(capture.digest().hex().len(), 64);
@@ -452,7 +452,7 @@ mod tests {
             (2.5, 3.0)
         );
         assert!(service
-            .read_for_perception(
+            .read_capture(
                 service.parse_capture_id(&capture_id).unwrap(),
                 &service.binding_from_args(&args).unwrap()
             )

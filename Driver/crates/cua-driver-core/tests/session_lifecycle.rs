@@ -5,11 +5,10 @@
 //! via `cargo test -p cua-driver-core`).
 //!
 //! A session is a caller-declared identity that OWNS disposable per-run state:
-//! the agent cursor, per-session config overrides, and any recording it started.
+//! the agent cursor and per-session config overrides.
 //! Those concrete registries live OUTSIDE this core crate:
 //! - the agent cursor → `platform-macos::CursorRegistry` + the overlay,
-//! - per-session config overrides → `platform-macos::SessionConfigRegistry`,
-//! - the owned recording → stopped by `serve.rs`'s recording hook.
+//! - per-session config overrides → `platform-macos::SessionConfigRegistry`.
 //!
 //! None of them is reachable from a core-only test. They are ALL wired to
 //! disposal through ONE mechanism: each registers a `register_session_end_hook`,
@@ -18,14 +17,14 @@
 //!
 //! This test therefore asserts disposal at the deepest deterministic layer
 //! available in core: it registers its own stand-in hooks — one per real
-//! production hook (cursor-remove, config-clear, recording-stop) — and proves
+//! production hook (cursor-remove, config-clear) — and proves
 //! that EVERY one of them runs, exactly once, on BOTH `end_session` and
 //! `evict_idle`. If the fan-out for either path regressed (e.g. the sweep stopped
 //! disposing like `end_session`), these hooks would not fire and the test fails.
 //!
 //! What is only checkable at the daemon level (NOT asserted here): the actual
 //! post-state of `platform-macos::CursorRegistry` / overlay / `SessionConfigRegistry`
-//! and the daemon's `RecordingSession` — that requires a `serve`-layer/platform
+//! — that requires a `serve`-layer/platform
 //! integration test. Here we assert the hooks those registries hang off of fire on
 //! both paths, which is the cross-platform half of the contract.
 
@@ -74,29 +73,26 @@ fn unique_id(tag: &str) -> String {
     format!("test-lifecycle-{tag}-{}-{n}", std::process::id())
 }
 
-/// The three disposal side-effects a session owns, each modelling one real
+/// The two disposal side-effects a session owns, each modelling one real
 /// production `register_session_end_hook` registration:
 /// - `cursor_removed`   → `platform-macos`: `CursorRegistry::remove` + overlay.
 /// - `config_cleared`   → `platform-macos`: `SessionConfigRegistry::clear`.
-/// - `recording_stopped`→ `serve.rs`: `RecordingSession::stop(StopBy::Owner(sid))`.
 ///
 /// Each counts fires for ONE specific session id (hooks are process-global, so we
-/// filter). A correctly-disposed session shows all three == 1.
+/// filter). A correctly-disposed session shows both == 1.
 struct Disposal {
     cursor_removed: Arc<AtomicUsize>,
     config_cleared: Arc<AtomicUsize>,
-    recording_stopped: Arc<AtomicUsize>,
 }
 
 impl Disposal {
-    /// Register the three independent cleanup hooks for `sid`, mirroring how the
+    /// Register the two independent cleanup hooks for `sid`, mirroring how the
     /// macOS platform crate and the serve layer each register their own.
     fn wire(sid: &str) -> Self {
         let cursor_removed = Arc::new(AtomicUsize::new(0));
         let config_cleared = Arc::new(AtomicUsize::new(0));
-        let recording_stopped = Arc::new(AtomicUsize::new(0));
 
-        for counter in [&cursor_removed, &config_cleared, &recording_stopped] {
+        for counter in [&cursor_removed, &config_cleared] {
             let counter = counter.clone();
             let want = sid.to_owned();
             register_session_end_hook(move |got| {
@@ -109,36 +105,34 @@ impl Disposal {
         Disposal {
             cursor_removed,
             config_cleared,
-            recording_stopped,
         }
     }
 
-    fn counts(&self) -> (usize, usize, usize) {
+    fn counts(&self) -> (usize, usize) {
         (
             self.cursor_removed.load(Ordering::Relaxed),
             self.config_cleared.load(Ordering::Relaxed),
-            self.recording_stopped.load(Ordering::Relaxed),
         )
     }
 
     /// Assert the session was fully disposed: every cleanup hook fired exactly
-    /// once (cursor removed, config cleared, recording stopped).
+    /// once (cursor removed, config cleared).
     fn assert_fully_disposed_once(&self, ctx: &str) {
         assert_eq!(
             self.counts(),
-            (1, 1, 1),
-            "{ctx}: every disposal hook (cursor-remove, config-clear, recording-stop) \
+            (1, 1),
+            "{ctx}: every disposal hook (cursor-remove, config-clear) \
              must fire exactly once",
         );
     }
 
     fn assert_not_disposed(&self, ctx: &str) {
-        assert_eq!(self.counts(), (0, 0, 0), "{ctx}: nothing disposed yet");
+        assert_eq!(self.counts(), (0, 0), "{ctx}: nothing disposed yet");
     }
 }
 
 /// Full lifecycle: start → activity (alive under long TTL) → explicit end
-/// disposes (all three hooks) → a recycled id starts fresh (no leaked/poisoned
+/// disposes (both hooks) → a recycled id starts fresh (no leaked/poisoned
 /// remnant).
 #[test]
 fn end_session_disposes_then_id_reuse_starts_fresh() {
@@ -173,8 +167,8 @@ fn end_session_disposes_then_id_reuse_starts_fresh() {
     assert!(!is_session_ended(&sid), "still live after a long-TTL sweep");
     disposal.assert_not_disposed("after long-TTL no-op sweep");
 
-    // 3. end_session disposes: all three cleanup hooks fire (cursor removed,
-    //    config cleared, recording stopped).
+    // 3. end_session disposes: both cleanup hooks fire (cursor removed,
+    //    config cleared).
     end_session(&sid);
     assert!(is_session_ended(&sid), "ended session is tombstoned");
     disposal.assert_fully_disposed_once("end_session");

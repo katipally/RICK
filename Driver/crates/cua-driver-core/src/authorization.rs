@@ -234,7 +234,6 @@ const PRIVATE_OBSERVATION_OPERATIONS: &[&str] = &[
     "get_desktop_state",
     "get_accessibility_tree",
     "get_window_state",
-    "parse_visual_regions",
     "verify_state",
     "list_apps",
     "list_windows",
@@ -243,7 +242,6 @@ const PRIVATE_OBSERVATION_OPERATIONS: &[&str] = &[
     "browser_dialog[action=inspect]",
     "page[action=get_text|query_dom]",
     "zoom",
-    "start_recording",
 ];
 const PRIVATE_OBSERVATION_SCOPE_KEYS: &[&str] = &[
     "daemon_generation",
@@ -279,7 +277,6 @@ const DESKTOP_INPUT_OPERATIONS: &[&str] = &[
     "mouse_button_up",
     "mouse_drag",
     "parallel_mouse_drag",
-    "replay_trajectory",
     "type_text",
     "type_text_chars",
     "press_key",
@@ -306,10 +303,6 @@ const FILE_TRANSFER_OPERATIONS: &[&str] = &[
     "browser_download",
     "get_desktop_state[with_file_output]",
     "get_window_state[with_file_output]",
-    "start_recording",
-    "stop_recording",
-    "replay_trajectory",
-    "install_ffmpeg",
     "install_extension",
 ];
 const FILE_TRANSFER_SCOPE_KEYS: &[&str] = &[
@@ -746,8 +739,7 @@ pub fn adapter_ids_with_state_for_mode(
 /// Return every resource adapter that composes the exact call.
 ///
 /// A call may intentionally require more than one adapter: screenshot output
-/// is both private observation and a file write; trajectory recording is both
-/// observation and file output; arbitrary page script is both consequential
+/// is both private observation and a file write; arbitrary page script is both consequential
 /// and explicitly unbounded. Admission must satisfy the conjunction rather
 /// than picking the highest-risk adapter and dropping the other boundary.
 pub fn enforcement_adapters_for_call(
@@ -785,7 +777,6 @@ pub fn enforcement_adapters_for_call(
             | "debug_window_info"
             | "get_browser_state"
             | "zoom"
-            | "start_recording"
     ) || (tool == "page"
         && matches!(
             args.get("action").and_then(Value::as_str),
@@ -820,16 +811,12 @@ pub fn enforcement_adapters_for_call(
             .is_some_and(|path| !path.is_empty());
     if matches!(
         tool,
-        "browser_set_input_files"
-            | "browser_download"
-            | "start_recording"
-            | "stop_recording"
-            | "replay_trajectory"
+        "browser_set_input_files" | "browser_download"
     ) || writes_screenshot
         || (tool == "clipboard_write"
             && (args.get("image_path").and_then(Value::as_str).is_some()
                 || args.get("file_path").and_then(Value::as_str).is_some()))
-        || (matches!(tool, "install_ffmpeg" | "install_extension")
+        || (tool == "install_extension"
             && args.get("confirm").and_then(Value::as_bool) == Some(true))
     {
         add("file_transfer_and_output");
@@ -913,7 +900,6 @@ pub fn advertised_risk_for(tool: &str) -> RiskAssessment {
         | "get_session"
         | "list_sessions"
         | "get_agent_cursor_state"
-        | "get_recording_state"
         | "health_report"
         | "probe" => RiskClass::R0,
 
@@ -959,7 +945,6 @@ pub fn advertised_risk_for(tool: &str) -> RiskAssessment {
         | "get_accessibility_tree"
         | "verify_state"
         | "set_config"
-        | "start_recording"
         | "get_browser_state"
         | "browser_prepare"
         | "browser_navigate"
@@ -969,8 +954,7 @@ pub fn advertised_risk_for(tool: &str) -> RiskAssessment {
         | "browser_select"
         | "browser_pointer"
         | "history_status"
-        | "history_query"
-        | "parse_visual_regions" => RiskClass::R2,
+        | "history_query" => RiskClass::R2,
 
         // External/file side effects or generic compound action surfaces.
         // A Space's own child-Space tools (cua-spacesd, spawn channel): the host answers them for
@@ -983,9 +967,6 @@ pub fn advertised_risk_for(tool: &str) -> RiskAssessment {
         "get_desktop_state"
         | "get_window_state"
         | "kill_app"
-        | "stop_recording"
-        | "replay_trajectory"
-        | "install_ffmpeg"
         | "install_extension"
         | "page"
         | "browser_dialog"
@@ -1101,11 +1082,7 @@ pub fn classify_tool_call(tool: &str, args: &Value) -> RiskAssessment {
             enforcement: RiskEnforcement::MetadataOnly,
             operation_sensitive: args.get("prompt").and_then(Value::as_bool).unwrap_or(false),
         },
-        "browser_set_input_files"
-        | "browser_download"
-        | "start_recording"
-        | "stop_recording"
-        | "replay_trajectory" => RiskAssessment {
+        "browser_set_input_files" | "browser_download" => RiskAssessment {
             class: RiskClass::R3,
             enforcement: RiskEnforcement::Active,
             operation_sensitive: true,
@@ -1121,7 +1098,7 @@ pub fn classify_tool_call(tool: &str, args: &Value) -> RiskAssessment {
             enforcement: RiskEnforcement::Active,
             operation_sensitive: true,
         },
-        "install_ffmpeg" | "install_extension" => {
+        "install_extension" => {
             let confirmed = args.get("confirm").and_then(Value::as_bool) == Some(true);
             RiskAssessment {
                 class: if confirmed {
@@ -1137,7 +1114,7 @@ pub fn classify_tool_call(tool: &str, args: &Value) -> RiskAssessment {
                 operation_sensitive: confirmed,
             }
         }
-        tool if DESKTOP_INPUT_OPERATIONS.contains(&tool) && tool != "replay_trajectory" => {
+        tool if DESKTOP_INPUT_OPERATIONS.contains(&tool) => {
             let mut risk = advertised_risk_for(tool);
             risk.enforcement = RiskEnforcement::Active;
             risk
@@ -2031,28 +2008,12 @@ mod tests {
             vec!["browser_consequential_action"]
         );
         assert_eq!(
-            ids("start_recording", serde_json::json!({})),
-            vec!["private_observation", "file_transfer_and_output"]
-        );
-        assert_eq!(
             ids("type_text_chars", serde_json::json!({})),
             vec!["desktop_input", "os_security_prompt"]
         );
         assert_eq!(
             ids("set_window_frame", serde_json::json!({})),
             vec!["desktop_input"]
-        );
-        assert_eq!(
-            ids("replay_trajectory", serde_json::json!({})),
-            vec!["desktop_input", "file_transfer_and_output"]
-        );
-        assert_eq!(
-            ids("install_ffmpeg", serde_json::json!({})),
-            Vec::<&str>::new()
-        );
-        assert_eq!(
-            ids("install_ffmpeg", serde_json::json!({"confirm": true})),
-            vec!["file_transfer_and_output"]
         );
         assert_eq!(
             ids("install_extension", serde_json::json!({})),
