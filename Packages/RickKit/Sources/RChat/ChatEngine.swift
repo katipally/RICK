@@ -53,13 +53,25 @@ public struct ChatEngine: Sendable {
                 continuation.yield(.turnStarted(attempt: 1))
                 var completed = false, limit: TurnLimit?
                 var names: [String: String] = [:]
+                var tags = ReplyTags(), raw = "", shown = ""
+                /// Every surface reads the text with its tags taken out; a cue follows the snapshot that holds its sentence. The model's own text stays in the recorded transcript.
+                func accept(_ snapshot: String, final: Bool) {
+                    raw = snapshot
+                    let (text, cues) = tags.accept(snapshot: snapshot, final: final)
+                    if !final || text != shown {
+                        shown = text
+                        received.withLock { $0.text = text }
+                        coalescer.submit(text)
+                    }
+                    for cue in cues { coalescer.flush { continuation.yield(.cue(cue: cue)) } }
+                    if final { coalescer.flush() }
+                }
                 do {
                     for try await event in model.stream(request) {
                         try Task.checkCancellation()
                         switch event {
                         case .textSnapshot(let snapshot):
-                            received.withLock { $0.text = snapshot }
-                            coalescer.submit(snapshot)
+                            accept(snapshot, final: false)
                         case .thinkingSnapshot(let snapshot):
                             received.withLock { $0.thinking = snapshot }
                             thinking.submit(snapshot)
@@ -107,7 +119,7 @@ public struct ChatEngine: Sendable {
                         case .stop(let reason):
                             completed = true
                             thinking.flush()
-                            coalescer.flush()
+                            accept(raw, final: true)
                             if reason == .maxTokens { continuation.yield(.cutOff) }
                             let outcome = limit == nil ? TaskOutcome.completed : .limitReached
                             continuation.yield(.turnEnded(status: outcome.status, outcome: outcome))
@@ -116,13 +128,13 @@ public struct ChatEngine: Sendable {
                     try Task.checkCancellation()
                     if !completed {
                         thinking.flush()
-                        coalescer.flush()
+                        accept(raw, final: true)
                         continuation.yield(.failed(message: "The local model stopped before finishing its reply. Try again."))
                     }
                 } catch is CancellationError {
                 } catch {
                     thinking.flush()
-                    coalescer.flush()
+                    accept(raw, final: true)
                     continuation.yield(.failed(message: error.localizedDescription))
                 }
                 continuation.finish()

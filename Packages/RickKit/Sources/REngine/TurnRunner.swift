@@ -55,6 +55,8 @@ public struct TurnJob: Sendable {
     public var glance: ImageSource?
     /// The front-app line read together with `glance`, so the two describe the same moment. A turn without it reads the front app when it is prepared.
     public var front: String?
+    /// The numbered controls of the window in `glance`, one per line, as `ControlsMap.prompt` writes them. Read with the picture, so the two describe the same moment.
+    public var glanceControls: String?
     /// The medium the message arrived on. A phone turn is a `.notch` turn in every other respect.
     public var channel = TurnChannel.notch
 
