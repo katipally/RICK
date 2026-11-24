@@ -984,7 +984,6 @@ pub fn default_capabilities_for(tool_name: &str) -> Vec<String> {
             "screen.capture",
             "screen.capture.window",
         ],
-        "parse_visual_regions" => &["screen.perception.visual_regions"],
 
         // ── apps / windows ───────────────────────────────────────────
         "launch_app" => &["app.launch"],
@@ -1619,32 +1618,6 @@ impl ToolRegistry {
         self.register(Box::new(crate::script_tool::RunScriptTool::new(
             self.replay_registry.clone(),
         )));
-    }
-
-    pub fn register_perception_tool(
-        &mut self,
-        client: impl Into<crate::perception_client::PerceptionClientHandle>,
-    ) {
-        let captures = self.capture_service();
-        let resolve_binding = Arc::new(move |args: &Value| {
-            captures.binding_from_args(args).map_err(|error| {
-                crate::perception_client::error(
-                    cua_driver_contract::VisualParseErrorCode::CaptureGenerationMismatch,
-                    "capture session binding is unavailable",
-                    false,
-                    Some(error.to_string()),
-                )
-            })
-        });
-        self.register_perception_tool_with_binding_resolver(client, resolve_binding);
-    }
-
-    pub fn register_perception_tool_with_binding_resolver(
-        &mut self,
-        client: impl Into<crate::perception_client::PerceptionClientHandle>,
-        resolve_binding: crate::perception_tools::CaptureBindingResolver,
-    ) {
-        crate::perception_tools::register_perception_tool(self, client, resolve_binding);
     }
 
     /// Wire up the batch and script tools' weak self-reference.
@@ -2517,7 +2490,7 @@ impl ToolRegistry {
         if has_adapter(crate::security_prompt::ADAPTER_ID) {
             crate::security_prompt::PromptInput::for_mode(context.mode()).stamp(&mut args);
         }
-        // Diagnostics and perception reads do not hold the display awake.
+        // Diagnostics and read-only calls do not hold the display awake.
         if !tool.def().read_only && resolved_name != "check_permissions" {
             crate::tool_activity::note_tool_activity();
         }
@@ -7053,7 +7026,6 @@ mod capability_tests {
         "browser_pointer",
         "history_status",
         "history_query",
-        "parse_visual_regions",
     ];
 
     /// All capability tokens in the canonical vocabulary. Any token
@@ -7084,7 +7056,6 @@ mod capability_tests {
         "screen.capture.registry.read",
         "screen.dimensions",
         "screen.cursor.position",
-        "screen.perception.visual_regions",
         // accessibility
         "accessibility.tree",
         "accessibility.tree.structured",
@@ -7123,7 +7094,6 @@ mod capability_tests {
         "agent_cursor.set_theme",
         "agent_cursor.state",
         "extension.install",
-        "visual.regions.parse",
         // page
         "page.action",
         // browser-tool v1
