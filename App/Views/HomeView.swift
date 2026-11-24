@@ -1,6 +1,7 @@
 import AppKit
 import os
 import RChat
+import RComputer
 import RStore
 import SwiftUI
 
@@ -332,7 +333,8 @@ struct HomeView: View {
         let background = chat.core.backgroundTasks
         // With no model that can answer, the composer is off and this banner says why and where to fix it.
         let blocker = chat.errorText == nil ? chat.core.modelBlocker : nil
-        let hasContent = chat.errorText != nil || blocker != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
+        let drawn = Board.shared.ink.count > 0
+        let hasContent = chat.errorText != nil || blocker != nil || notice != nil || drawn || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
                 vm.routinesRequested = true
@@ -344,6 +346,14 @@ struct HomeView: View {
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if drawn {
+                Button { Board.shared.clearInk() } label: { Label("Clear drawings", systemImage: "pencil.slash") }
+                    .buttonStyle(.rick(.ghost, size: .bare))
+                    .font(.rickCaption.weight(.semibold))
+                    .foregroundStyle(Color.rickTextSecondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityHint("Removes the marks Rick drew on your screen")
+            }
             if chat.phase == .responding { SteerRow(chat: chat, vm: vm) }
             MemorySuggestionChips(suggester: chat.suggester)
             if let error = chat.errorText ?? blocker?.message {
@@ -353,6 +363,7 @@ struct HomeView: View {
         }
         .padding(.top, hasContent ? RickSpacing.sm : 0)
         .rickAnimation(RickMotion.content, value: chat.errorText)
+        .rickAnimation(RickMotion.content, value: drawn)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             readings.accessories = height
             reportBodySize()

@@ -10,7 +10,8 @@ struct SlashCommand: Equatable {
     static let routine = SlashCommand(name: "routine", detail: String(localized: "Remind you or have Rick do something on a schedule", comment: "What the /routine command does, in the list that `/` opens"))
     static let reply = SlashCommand(name: "reply", detail: String(localized: "Draft a reply in the field you are using", comment: "What the /reply command does, in the list that `/` opens"))
     static let proofread = SlashCommand(name: "proofread", detail: String(localized: "Fix spelling and grammar in the selected text", comment: "What the /proofread command does, in the list that `/` opens"))
-    static let all = [routine, reply, proofread]
+    static let explain = SlashCommand(name: "explain", detail: String(localized: "Walk across your screen and point at each part", comment: "What the /explain command does, in the list that `/` opens"))
+    static let all = [routine, reply, proofread, explain]
 
     /// The rows the shared picker draws for `query`: the matched letters of each name, best first.
     static func rows(for query: String) -> [MentionRow] {

@@ -32,8 +32,10 @@ final class SlashCommandTests: XCTestCase {
     }
 
     func testTheListMatchesCommandsWithTheSharedPickerRowsAndANameThatMatchesNothingShowsNone() throws {
-        XCTAssertEqual(Set(SlashCommand.rows(for: "").map(\.item.title)), ["/routine", "/reply", "/proofread"])
+        XCTAssertEqual(Set(SlashCommand.rows(for: "").map(\.item.title)), ["/routine", "/reply", "/proofread", "/explain"])
         XCTAssertEqual(SlashCommand.rows(for: "rep").map(\.item.title), ["/reply"])
+        XCTAssertEqual(SlashCommand.rows(for: "expl").map(\.item.title), ["/explain"])
+        XCTAssertEqual(SlashCommand.command(for: try XCTUnwrap(SlashCommand.rows(for: "expl").first)), .explain)
         XCTAssertEqual(SlashCommand.command(for: try XCTUnwrap(SlashCommand.rows(for: "proof").first)), .proofread)
         let row = try XCTUnwrap(SlashCommand.rows(for: "rou").first)
         XCTAssertEqual(row.item.group, .commands)

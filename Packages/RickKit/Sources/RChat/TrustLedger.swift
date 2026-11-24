@@ -116,8 +116,9 @@ final class TrustLedger: Sendable {
             let to = (args["to"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !to.isEmpty { guard let key = Self.handle(to) else { return Self.unreadable(to) }; items.append((key, to)) }
         case "browse":
-            guard ["type", "fill"].contains(action) else { return nil }
-            items = ([args["text"]] + (args["fields"] as? [[String: Any]] ?? []).map { $0["text"] }).compactMap { $0 as? String }.flatMap { Self.typed($0, bare: true) }
+            if action == "upload" { paths = (args["path"] as? String).map { [$0] } ?? [] }
+            else if ["type", "fill"].contains(action) { items = ([args["text"]] + (args["fields"] as? [[String: Any]] ?? []).map { $0["text"] }).compactMap { $0 as? String }.flatMap { Self.typed($0, bare: true) } }
+            else { return nil }
         case _ where DriverToolNames.all.contains(tool):
             var run = state.withLock { $0.typed }
             defer { let staged = run; state.withLock { $0.staged = staged } }

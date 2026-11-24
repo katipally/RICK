@@ -57,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private var engine: AppEngine?
     private var handoff: ChatHandoff?
     private var meetingService: MeetingService?
+    /// Places the pointing and ink cues of a reply: the one owner of the agent cursor's and the board's tell ink.
+    private let showTell = ShowTell()
     /// True once the engine, Keychain, probes, voice and file index have been started. XCTest hosts this app and must never start them.
     private(set) static var startedServices = false
     /// Work nothing waits for starts here, after the notch is up.
@@ -92,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         demoItem = menu.addItem(withTitle: String(localized: "Show Rick How…"), action: #selector(showRickHow), keyEquivalent: "")
         menu.addItem(withTitle: String(localized: "Draft a Reply"), action: #selector(draftReply), keyEquivalent: "")
         menu.addItem(withTitle: String(localized: "Proofread Selection"), action: #selector(proofreadSelection), keyEquivalent: "")
+        menu.addItem(withTitle: String(localized: "Explain My Screen"), action: #selector(explainScreen), keyEquivalent: "")
         menu.addItem(.separator())
         let stop = menu.addItem(withTitle: String(localized: "Stop Everything"), action: #selector(stopEverythingNow), keyEquivalent: "\u{1B}")
         stop.keyEquivalentModifierMask = .command
@@ -99,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         freeMode.isHidden = true; freeModeItem = freeMode
         menu.addItem(withTitle: String(localized: "Quit Rick"), action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items { entry.target = self }
-        if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 6) }
+        if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 7) }
         menu.delegate = self
         status.menu = menu; item = status
         stopHotKey = GlobalHotKey(keyCode: kVK_Escape, modifiers: cmdKey) { [weak self] in self?.stopEverythingNow() }
@@ -162,6 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.voiceApprovals = approvals
                 chat.onVoiceRun = { replies.sentByVoice(during: $0) }
                 chat.onReplyEvent = { replies.feed(run: $0, event: $1) }
+                chat.onGlance = { [showTell] in showTell.arm($0, controls: $1) }
+                replies.onCue = { [showTell, weak replies] in showTell.receive($0, sentence: replies?.sentence(endingAt: $0.at)) }
                 chat.replyPace = { replies.voice }
                 let interrupt = { if chat.phase == .responding || chat.isRevealing, approvals.status == .idle { chat.interrupt() } else { replies.cutOff() } }
                 let voice = VoiceController(makeEngine: { SpeechAnalyzerEngine(audio: audio, vocabulary: core.voiceDictionary) }, dictionary: { core.voiceDictionary }, send: { text in
@@ -389,6 +394,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     @objc fileprivate func showRickHow() { if let core { DemoSession.shared.toggle(core: core) } }
     @objc fileprivate func draftReply() { core?.writing?.reply() }
     @objc fileprivate func proofreadSelection() { core?.writing?.proofread() }
+    @objc fileprivate func explainScreen() {
+        guard chat?.explainScreen() == true else { return }
+        manager?.openChat()
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         freeModeItem?.isHidden = core?.approver.sessionPass != .granted
@@ -442,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await meeting?.stopRecording() }
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await mcp.closeAll() }
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await tools.closeBrowsers() }
+        showTell.stop()
         Board.shared.clear()
         voice?.show(String(localized: "Stopped everything"))
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await engineStop.value }

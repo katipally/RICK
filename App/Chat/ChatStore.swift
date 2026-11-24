@@ -119,6 +119,8 @@ final class ChatStore {
     private var lastSource = TurnSource.notch
     /// The medium of the newest turn. A phone turn never touches the composer and never opens the notch.
     private var lastChannel = TurnChannel.notch
+    /// Told, as each turn's picture is settled, what the turn's pointing cues refer to: the picture and its controls, or nil for a turn that has none.
+    @ObservationIgnored var onGlance: ((GlanceFrame?, ControlsMap?) -> Void)?
     /// Hands a finished phone turn's reply to whoever carries it to the phone.
     @ObservationIgnored var onRemoteReply: ((RemoteReply) -> Void)?
     /// The newest turn was spoken, so an approval it raises may be read aloud.
@@ -373,6 +375,18 @@ final class ChatStore {
         start(content: ComposerSegment.blocks(from: draft))
     }
 
+    static let explainRequest = String(localized: "Explain my screen", comment: "The message the /explain command and the menu item send")
+
+    /// Asks Rick to walk across the screen and point at each part, from `/explain` or the menu. False, with a notice, when a reply is still running; false when no model is ready.
+    @discardableResult
+    func explainScreen() -> Bool {
+        guard core.canChat else { return false }
+        guard phase == .idle else { contextNotice = String(localized: "Rick is replying. Try again when it is done."); return false }
+        onUserSend?()
+        start(content: [.text(Self.explainRequest)], explain: true)
+        return true
+    }
+
     /// Sends a card's button press as the user's next message. False when a reply is still running or no model is ready, so the press can be tried again.
     func sendWidgetPress(_ text: String) -> Bool {
         guard phase == .idle, core.canChat else { return false }
@@ -462,7 +476,7 @@ final class ChatStore {
     }
 
     /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
-    private func start(content: [ContentBlock], source: TurnSource = .notch, channel: TurnChannel = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil) {
+    private func start(content: [ContentBlock], source: TurnSource = .notch, channel: TurnChannel = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil, explain: Bool = false) {
         guard phase == .idle else { return }
         let source = retry ? lastSource : source
         let channel = retry ? lastChannel : channel
@@ -495,7 +509,12 @@ final class ChatStore {
         }
         let run = runID
         let replyBefore = latestAssistant?.id
-        let shot = source == .voice && !retry ? glance : nil
+        let screenWords = TurnIntent.Words(content.typedWords)
+        let explains = explain || TurnIntent.explainsScreen(screenWords)
+        let needsScreen = explains || TurnIntent.mayNeedScreen(screenWords)
+        var shot = source == .voice && !retry ? glance : nil
+        // A typed message has no earlier moment to read, so its picture is taken as it is sent: of the app that was in front of Rick, which the open notch does not change.
+        if source == .notch, channel == .notch, !retry, needsScreen { beginGlance(); shot = glance }
         glance = nil
         task = Task { [weak self] in
             guard let self else { return }
@@ -527,9 +546,11 @@ final class ChatStore {
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID)
                 job.channel = channel
-                let glance = await Self.settled(shot, needed: TurnIntent.mayNeedScreen(.init(words)))
+                let glance = await Self.settled(shot, needed: needsScreen)
                 (job.glance, job.front) = (glance?.image, glance?.front)
                 job.glanceControls = glance?.controls.map(\.prompt).flatMap { $0.isEmpty ? nil : $0 }
+                job.explain = explains
+                onGlance?(glance?.frame, glance?.controls)
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
@@ -629,6 +650,8 @@ final class ChatStore {
 
     /// What the Notch shows of one event of the model's turn, and what it tells the voice.
     private func handle(_ event: RickEvent, run: Int) {
+        // A reply for the phone is read there, so its cues never move anything on this Mac.
+        if case .cue = event, lastChannel != .notch { return }
         onReplyEvent?(run, event)
         track(event)
         if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }

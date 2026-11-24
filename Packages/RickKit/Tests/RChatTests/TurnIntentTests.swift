@@ -88,6 +88,13 @@ func namingARunningAppIsDesktopWork(_ words: String) {
     for plain in ["hi", "hey Rick", "what time is it", "remind me to call mum at 5"] { #expect(!TurnIntent.mayNeedScreen(.init(plain)), "\(plain)") }
     for shown in ["what is this", "summarize what's here", "click the button", "what's on my screen"] { #expect(TurnIntent.mayNeedScreen(.init(shown)), "\(shown)") }
     #expect(TurnIntent.mayNeedScreen(.init("hi"), desktop: true))
+    for shown in ["what's that error", "why did those buttons move", "who wrote that message"] { #expect(TurnIntent.mayNeedScreen(.init(shown)), "\(shown)") }
+    for plain in ["what's 15% of 80", "I think that is fine", "tell me about that"] { #expect(!TurnIntent.mayNeedScreen(.init(plain)), "\(plain)") }
+}
+
+@Test func aTourOfTheScreenIsAskedForInSeveralWays() {
+    for asked in ["Explain my screen", "can you explain this window", "What am I looking at?", "what's on my screen right now", "Walk me through this screen please", "what’s on my screen"] { #expect(TurnIntent.explainsScreen(.init(asked)), "\(asked)") }
+    for plain in ["what is this", "explain recursion", "what's on my calendar", "open the screen settings", "hi"] { #expect(!TurnIntent.explainsScreen(.init(plain)), "\(plain)") }
 }
 
 @Test func namingARunningAppMayNeedTheScreenButOnlyWhileItRuns() {

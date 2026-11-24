@@ -48,6 +48,22 @@ private func settle(until done: @Sendable () -> Bool) async {
         #expect(backend.calls.count <= 2)
     }
 
+    @Test func endingTheSessionAfterAMoveEndsItsDriverSessionOnceAndNeverBeforeOne() async {
+        let backend = RecordingBackend()
+        let pointer = AgentPointer(host: DriverHost(backend: backend))
+        pointer.end()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(backend.calls.isEmpty, "a cursor that never moved has no session")
+        pointer.glide(to: CGPoint(x: 5, y: 5))
+        await settle { !backend.calls.isEmpty }
+        pointer.end()
+        pointer.end()
+        await settle { backend.calls.count >= 2 }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(backend.calls.map(\.name) == ["move_cursor", "end_session"])
+        #expect(backend.calls[1].arguments == .object(["session": .string("rick-pointer")]))
+    }
+
     @Test func aGlideWaitsForNothingWhileATaskCallIsRunning() async {
         let backend = RecordingBackend(hold: true)
         let host = DriverHost(backend: backend)

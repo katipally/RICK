@@ -17,7 +17,9 @@ public enum LiveWindow {
 
     /// Looks through the driver, display only, so the window's own pixels come back whatever covers it and no snapshot or action capture a task holds is replaced. A password manager,
     /// a sign-in screen or a privacy pane is refused before the driver is asked. Needs Screen Recording. Throws a short, readable reason otherwise, or when the window has closed.
-    public static func shot(of target: TaskControl.Target, maxEdge: Int = defaultMaxEdge, host: DriverHost = .shared) async throws -> Shot {
+    /// Nil while the driver is busy with a model's call: the view keeps its last still instead of queuing a look behind the call.
+    public static func shot(of target: TaskControl.Target, maxEdge: Int = defaultMaxEdge, host: DriverHost = .shared) async throws -> Shot? {
+        guard await !host.isBusy else { return nil }
         guard CGPreflightScreenCaptureAccess() else { throw SoftFailure(ComputerPermissions.screenRecordingMessage) }
         let app = NSRunningApplication(processIdentifier: target.pid)
         guard let window = WindowCatalog.window(id: target.windowID) else { throw SoftFailure("The window has closed.") }

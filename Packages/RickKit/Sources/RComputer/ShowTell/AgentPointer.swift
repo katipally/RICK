@@ -14,6 +14,8 @@ public final class AgentPointer {
     private let host: DriverHost
     private var latest: CGPoint?
     private var flying = false
+    /// The cursor has moved since its session began, so the driver holds a session to end.
+    private var moved = false
 
     init(host: DriverHost = .shared) { self.host = host }
 
@@ -27,11 +29,23 @@ public final class AgentPointer {
         Task { await fly() }
     }
 
+    /// Ends the pointer's driver session so its cursor overlay hides and nothing lingers, and drops a glide that still waits. Does nothing when the cursor never moved.
+    public func end() {
+        latest = nil
+        guard moved else { return }
+        moved = false
+        Task {
+            do { _ = try await host.call(name: "end_session", arguments: .object(["session": .string(Self.session)])) }
+            catch { RickLog.error("The agent cursor session could not end: \(error.localizedDescription)") }
+        }
+    }
+
     private func fly() async {
         defer { flying = false }
         while let point = latest {
             latest = nil
             guard !(await host.isBusy) else { return }
+            moved = true
             do {
                 let result = try await host.call(name: "move_cursor", arguments: .object(["x": .number(point.x), "y": .number(point.y), "session": .string(Self.session)]))
                 if result["isError"] == .bool(true) { RickLog.error("The agent cursor could not move: \(result["content"]?.array?.first?["text"]?.string ?? "no reason given")") }

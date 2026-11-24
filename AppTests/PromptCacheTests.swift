@@ -99,9 +99,34 @@ final class PromptCacheTests: XCTestCase {
                 XCTAssertEqual(pictured, reads, "\(source) \(words): picture")
                 XCTAssertEqual(prepared.context.contains("Front app now"), reads, "\(source) \(words): front line")
                 XCTAssertEqual(prepared.request.turnContext.contains(RickCore.glanceNote), reads, "\(source) \(words): picture note")
+                XCTAssertEqual(prepared.request.turnContext.contains(TurnContext.showTellNote), reads, "\(source) \(words): pointing note")
+                XCTAssertFalse(prepared.request.system.contains(TurnContext.showTellNote), "the cached system text never carries it")
                 XCTAssertEqual(prepared.request.turnContext.contains(RickCore.dictatedNote), source == .voice, "\(source) \(words): dictation note")
                 XCTAssertFalse(prepared.request.system.contains(RickCore.dictatedNote), "the system text never carries it")
             }
+        }
+    }
+
+    /// A spoken turn reads the screen on the same rule as a typed one: "what's that error" gets the picture and the controls list, "what's 15% of 80" neither, and a tour of the screen always.
+    func testASpokenTurnReadsTheScreenOnTheSameRuleAsATypedOne() async throws {
+        let (core, root) = try TurnKitTests.makeCore()
+        defer { try? FileManager.default.removeItem(at: root); AnthropicStub.reset() }
+        defer { try? core.disconnect(.anthropic) }
+        URLProtocol.registerClass(AnthropicStub.self)
+        defer { URLProtocol.unregisterClass(AnthropicStub.self) }
+        try core.connect(.anthropic, key: "sk-ant-test-\(UUID().uuidString)")
+        try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
+        try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
+        for (words, explain, reads) in [("what's that error", false, true), ("what's 15% of 80", false, false), ("hi", true, true)] {
+            var job = TurnJob(taskID: nil, source: .voice, prompt: words, userWords: words)
+            job.explain = explain
+            job.front = "Front app now: Xcode."
+            job.glanceControls = "1 | \"Build\" | button | 40,20"
+            job.glance = ImageSource(mediaType: "image/png", base64Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+            let context = try await core.prepareTurn(job).request.turnContext
+            XCTAssertEqual(context.contains(TurnContext.controlsHeader), reads, "\(words): controls")
+            XCTAssertEqual(context.contains(TurnContext.explainNote), explain, "\(words): explain note")
+            XCTAssertEqual(context.contains(RickCore.glanceNote), reads, "\(words): picture note")
         }
     }
 

@@ -118,8 +118,19 @@ public enum TurnIntent: Sendable, Equatable {
 
     /// Whether a message plausibly needs a look at the screen: desktop work, a following turn of it, or words that point at something shown. "hi" and "what time is it" do not. `apps` are the running apps, so "bold the title in Notion" counts. O(message + history).
     public static func mayNeedScreen(_ words: Words, history: [NeutralMessage] = [], desktop: Bool = false, apps: AppNames = []) -> Bool {
-        classify(words, history: history, desktop: desktop, apps: apps) == .desktop || words.tokens.contains(where: pointing.contains)
+        classify(words, history: history, desktop: desktop, apps: apps) == .desktop || words.tokens.contains(where: pointing.contains) || namesShownThing(words.tokens)
     }
+
+    /// "what's that error", "those buttons": a distant pointing word right before something a screen holds. Spoken questions point this way as often as with "this".
+    private static func namesShownThing(_ tokens: [String]) -> Bool {
+        zip(tokens, tokens.dropFirst()).contains { ["that", "those"].contains($0) && (screenNouns.contains($1) || screenNouns.contains(String($1.dropLast()))) }
+    }
+
+    private static let explainPhrases = ["explain my screen", "explain the screen", "explain this screen", "explain my window", "explain this window", "explain this page", "what am i looking at", "what's on my screen", "what is on my screen",
+                                          "what's on the screen", "what is on the screen", "what's on this screen", "walk me through this screen", "walk me through my screen", "walk me through this window", "walk me through this page"].wholeWords
+
+    /// Whether the message asks for a tour of the screen, so the reply goes through it part by part. O(phrases x length of the message).
+    public static func explainsScreen(_ words: Words) -> Bool { words.says(explainPhrases) }
 
     /// The tools that change Rick itself.
     public static let selfControlTools: Set<String> = ["settings", "models", "connections", "meetings", "memory_edit"]
