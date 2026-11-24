@@ -117,6 +117,8 @@ final class ChatStore {
     /// A capture slower than this is left behind, so the turn never waits on the screen.
     private static let glanceWait = Duration.milliseconds(1500)
     private var lastSource = TurnSource.notch
+    /// Whether the newest turn was an explain, so a retry explains too whatever words the locale sent it in.
+    private var lastExplain = false
     /// The medium of the newest turn. A phone turn never touches the composer and never opens the notch.
     private var lastChannel = TurnChannel.notch
     /// Told, as each turn's picture is settled, what the turn's pointing cues refer to: the picture and its controls, or nil for a turn that has none.
@@ -376,6 +378,7 @@ final class ChatStore {
     }
 
     static let explainRequest = String(localized: "Explain my screen", comment: "The message the /explain command and the menu item send")
+    private static let explainNeedsScreen = String(localized: "Screen context is off, so Rick cannot see your screen to explain it. Turn on \"Tell Rick what I am looking at\" in Settings.")
 
     /// Asks Rick to walk across the screen and point at each part, from `/explain` or the menu. False, with a notice, when a reply is still running; false when no model is ready.
     @discardableResult
@@ -510,7 +513,8 @@ final class ChatStore {
         let run = runID
         let replyBefore = latestAssistant?.id
         let screenWords = TurnIntent.Words(content.typedWords)
-        let explains = explain || TurnIntent.explainsScreen(screenWords)
+        let explains = explain || (retry && lastExplain) || TurnIntent.explainsScreen(screenWords)
+        if explains, channel == .notch, !core.settingsFile.value.frontContext { contextNotice = Self.explainNeedsScreen }
         let needsScreen = explains || TurnIntent.mayNeedScreen(screenWords)
         var shot = source == .voice && !retry ? glance : nil
         // A typed message has no earlier moment to read, so its picture is taken as it is sent: of the app that was in front of Rick, which the open notch does not change.
@@ -539,6 +543,7 @@ final class ChatStore {
                 lastPrompt = content
                 lastSkillName = skillName
                 lastSource = source
+                lastExplain = explains
                 lastResumeCheckpointID = resumeID
                 let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords

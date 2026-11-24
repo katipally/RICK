@@ -149,6 +149,18 @@ import Testing
         #expect(again.drawn.count == 1, "a [clear] after the guess also wins")
     }
 
+    @Test func armingForANewReplyDropsTheLastRepliesZoomAndLeavesItsInkAlone() async {
+        let log = Log()
+        let gate = AsyncStream<Void>.makeStream()
+        let tell = rig(zoom: { _ in for await _ in gate.stream { break }; return CGPoint(x: 5, y: 5) }, log: log)
+        tell.receive(bare)
+        await settle { !log.asked.isEmpty }
+        tell.arm(GlanceFrame(jpeg: Data(), region: CGRect(x: 100, y: 50, width: 800, height: 600), pixelSize: CGSize(width: 1_600, height: 1_200), pid: 1), controls: nil)
+        gate.continuation.yield()
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(log.drawn.count == 1 && log.erased == 0, "the old guess stays and the late zoom draws nothing")
+    }
+
     @Test func cuesAreMadeInTheOrderTheyCameEvenWhenOneIsSlowToFind() async {
         let log = Log()
         let tell = ShowTell(find: { label in if label == "Slow" { try? await Task.sleep(for: .milliseconds(60)) }; return CGRect(x: label == "Slow" ? 1 : 2, y: 0, width: 10, height: 10) },

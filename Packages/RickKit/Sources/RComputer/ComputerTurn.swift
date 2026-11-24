@@ -27,7 +27,7 @@ public final class ComputerTurn {
 
     private func driverTools(named names: Set<String>) -> [DriverTool] {
         let hooks = gate.hooks
-        do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after, refine: hooks.refine, trace: trace, describe: hooks.describe) }
+        do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after, refine: hooks.refine, trace: trace, describe: hooks.describe, locate: hooks.locate) }
         catch {
             RickLog.fault("The computer driver's tools could not be built: \(error.localizedDescription)")
             return []

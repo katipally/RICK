@@ -60,9 +60,19 @@ final class DriverTurnGate {
     }
 
     /// The gate, the closing hook, the result refiner and the call's wording, in the shapes `DriverToolCatalog.tools` takes.
-    var hooks: (gate: DriverGate, after: DriverAfter, refine: DriverRefine, describe: DriverDescribe) {
+    var hooks: (gate: DriverGate, after: DriverAfter, refine: DriverRefine, describe: DriverDescribe, locate: DriverLocate) {
         ({ [self] tool, arguments in try await before(tool, arguments) }, { [self] tool, arguments, result in await after(tool, arguments, result) },
-         { [self] tool, arguments, result in await refine(tool, arguments, result) }, { [self] tool, arguments in await describe(tool, arguments) })
+         { [self] tool, arguments, result in await refine(tool, arguments, result) }, { [self] tool, arguments in await describe(tool, arguments) },
+         { [self] arguments in await located(arguments) })
+    }
+
+    /// The pid and window the snapshot of the call's element token was read of.
+    func located(_ arguments: JSONValue) -> [String: JSONValue] {
+        guard let snapshot = arguments["element_token"]?.string.map({ String($0.prefix { $0 != ":" }) }) else { return [:] }
+        var known: [String: JSONValue] = [:]
+        known["pid"] = owners[snapshot].map { .number(Double($0)) }
+        known["window_id"] = windows[snapshot].map { .number(Double($0)) }
+        return known
     }
 
     /// What the call is shown as while it runs: its first call's app and control, as far as this turn has read them, and how many more a `run_steps` batch makes.

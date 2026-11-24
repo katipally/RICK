@@ -50,11 +50,15 @@ public final class ShowTell {
     }
 
     /// Remembers the picture the model is looking at, and the controls read with it, for the cues that refer to them, and starts the new reply's zoom allowance.
-    /// Nil when the turn has no picture: a label can still be found on screen, but nothing is read from a picture.
+    /// Nil when the turn has no picture: a label can still be found on screen, but nothing is read from a picture. The last reply's cues still waiting and zooms in flight are dropped, so none lands
+    /// on the new picture; what is already drawn stays.
     public func arm(_ frame: GlanceFrame?, controls: ControlsMap?) {
         (self.frame, self.controls) = (frame, controls)
-        zoomsLeft = Self.zoomLimit
+        queue?.cancel(); queue = nil
+        zooming.forEach { $0.cancel() }
         zooming.removeAll()
+        wipes += 1
+        zoomsLeft = Self.zoomLimit
     }
 
     /// Takes a cue of the reply being written. Cues are placed one after another in the order they came, however long one takes to find, and a mark that matched no control may be refined by a zoom.

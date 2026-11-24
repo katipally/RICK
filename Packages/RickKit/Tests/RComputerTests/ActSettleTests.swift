@@ -361,7 +361,7 @@ struct DriverReraiseTests {
         let host = DriverHost(backend: backend)
         guard let rig else { return try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host).first) }
         let hooks = rig.gate.hooks
-        return try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, gate: hooks.gate, after: hooks.after, refine: hooks.refine).first)
+        return try #require(try DriverToolCatalog.bundled.tools(named: ["click"], session: "s", host: host, gate: hooks.gate, after: hooks.after, refine: hooks.refine, locate: hooks.locate).first)
     }
 
     private func run(_ tool: DriverTool, _ arguments: String) async throws -> JSONValue { try await tool.run(try json(arguments)) }
@@ -397,8 +397,8 @@ struct DriverReraiseTests {
         #expect(backend.names == ["click", "bring_to_front", "click"] && lines(result).last == "Rick raised the window and retried.")
     }
 
-    @Test func aForegroundCallOrOneWithoutAWindowOrAnotherRefusalIsNotRetried() async throws {
-        for arguments in [#"{"pid":1,"window_id":3,"x":4,"y":5,"delivery_mode":"foreground"}"#, #"{"pid":1,"x":4,"y":5}"#, #"{"window_id":3,"x":4,"y":5}"#] {
+    @Test func aForegroundCallOrOneWithoutAnAppOrAnotherRefusalIsNotRetried() async throws {
+        for arguments in [#"{"pid":1,"window_id":3,"x":4,"y":5,"delivery_mode":"foreground"}"#, #"{"window_id":3,"x":4,"y":5}"#, #"{"element_token":"s1:0"}"#] {
             let backend = Scripted(["click": [occluded, worked]])
             let result = try await run(try click(backend), arguments)
             #expect(backend.names == ["click"] && result == occludedResult, Comment(rawValue: arguments))
@@ -406,6 +406,20 @@ struct DriverReraiseTests {
         let other = Scripted(["click": [#"{"isError":true,"structuredContent":{"code":"element_not_found"}}"#, worked]])
         _ = try await run(try click(other), #"{"pid":1,"window_id":3,"x":4,"y":5}"#)
         #expect(other.names == ["click"])
+    }
+
+    @Test func aCallWithOnlyAnElementTokenIsRaisedByTheAppAndWindowItsSnapshotWasReadOf() async throws {
+        let rig = try Rig()
+        await rig.gate.after("get_window_state", .object([:]), try json(windowRead(rows: 1, window: 7, pid: 1)))
+        let backend = Scripted(["click": [occluded, worked]])
+        let result = try await run(try click(backend, rig: rig), #"{"element_token":"s1:0","delivery_mode":"background"}"#)
+        #expect(backend.names == ["click", "bring_to_front", "click"])
+        #expect(backend.asked[1].arguments["pid"]?.int == 1 && backend.asked[1].arguments["window_id"]?.int == 7)
+        #expect(backend.asked[2].arguments["delivery_mode"]?.string == "background" && lines(result).last == "Rick raised the window and retried.")
+
+        let appOnly = Scripted(["click": [occluded, worked]])
+        _ = try await run(try click(appOnly), #"{"pid":1,"x":4,"y":5}"#)
+        #expect(appOnly.names == ["click", "bring_to_front", "click"] && appOnly.asked[1].arguments["window_id"] == nil, "the window is optional to bring_to_front")
     }
 
     @Test func theRaiseAndTheRetryGoThroughTheSameGateAsTheModelsCalls() async throws {

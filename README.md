@@ -296,7 +296,7 @@ swiftc App/Notch/NotchVisibilityPolicy.swift scripts/check-notch-visibility.swif
 /tmp/rick-visibility-check
 ```
 
-Automated checks cover chat/database behavior, local tool calling, a fake accessibility tree (find, ranking and paging, ref re-resolution, menu paths, per-app approval memory, destructive-action and secure-field rules, action verification), screenshot coordinate transforms, Set-of-Marks mapping, vision path selection, the completion check, key-chord validation, stale/expired observations, denial, step limits, and partial input/capture failures without replay. Default tests use fake drivers and require neither model assets nor desktop permissions. Real inference and screenshot perception/planning checks are opt-in:
+Automated checks cover chat/database behavior, local tool calling, a fake accessibility tree (find, ranking and paging, ref re-resolution, menu paths, per-app approval memory, destructive-action and secure-field rules, action verification), screenshot coordinate transforms, Set-of-Marks mapping, vision path selection, the completion check, stale/expired observations, denial, step limits, and partial input/capture failures without replay. Default tests use fake drivers and require neither model assets nor desktop permissions. Real inference and screenshot perception/planning checks are opt-in:
 
 ```sh
 RICK_RUN_LOCAL_MODEL_TESTS=1 swift test --package-path Packages/RickKit --no-parallel

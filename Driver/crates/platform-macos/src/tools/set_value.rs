@@ -319,7 +319,7 @@ impl Tool for SetValueTool {
                     structured["escalation"] = serde_json::json!({
                         "recommended": "px",
                         "reason": "AXValue read-back is not trusted for web content. Verify \
-                                   through the renderer; use browser page tools for a tab or \
+                                   through the renderer; use Rick's `browse` tool for a tab or \
                                    manipulate the control through its pixel action."
                     });
                 }
@@ -663,7 +663,7 @@ fn apply_surface_trust(outcome: &mut SetValueOutcome, ax_echo_surface: bool) {
         outcome.changed = None;
         outcome.detail.push_str(
             " AXValue read-back is not trusted for web content; verify the \
-             renderer via screenshot or use the browser page tools.",
+             renderer via screenshot or use Rick's `browse` tool.",
         );
     }
 }

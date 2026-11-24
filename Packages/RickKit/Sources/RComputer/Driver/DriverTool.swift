@@ -19,6 +19,9 @@ public typealias DriverAfter = @Sendable (_ tool: String, _ arguments: JSONValue
 /// Runs on the result of a call that passed its gate and worked, with the arguments the gate let through, and returns the result the model reads. It may add what Rick learned of the call; it never changes the verdict.
 public typealias DriverRefine = @Sendable (_ tool: String, _ arguments: JSONValue, _ result: JSONValue) async -> JSONValue
 
+/// The pid and window_id the host knows an element token's snapshot to be of, for a call that left them implicit. Empty when the call has no token it has read.
+public typealias DriverLocate = @Sendable (_ arguments: JSONValue) async -> [String: JSONValue]
+
 /// The line a call is shown as while it runs, such as "Clicking New page in Notion". It reads the host's knowledge of the call's app and control, and changes nothing.
 public typealias DriverDescribe = @Sendable (_ tool: String, _ arguments: JSONValue) async -> String
 
@@ -39,8 +42,9 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
     private let refine: DriverRefine
     private let trace: ToolTrace
     private let describe: DriverDescribe
+    private let locate: DriverLocate
 
-    init(entry: DriverToolCatalog.Entry, session: String, host: DriverHost, gate: @escaping DriverGate, after: @escaping DriverAfter, refine: @escaping DriverRefine = { _, _, result in result }, trace: ToolTrace, describe: @escaping DriverDescribe) throws {
+    init(entry: DriverToolCatalog.Entry, session: String, host: DriverHost, gate: @escaping DriverGate, after: @escaping DriverAfter, refine: @escaping DriverRefine = { _, _, result in result }, trace: ToolTrace, describe: @escaping DriverDescribe, locate: @escaping DriverLocate = { _ in [:] }) throws {
         var visible = entry.schema.object ?? [:]
         var properties = visible["properties"]?.object ?? [:]
         takesSession = properties.removeValue(forKey: "session") != nil
@@ -50,7 +54,7 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         parameters = try MCPSchema.generationSchema(name: entry.name, schema: schema)
         schemaVariant = schema.hashValue
         name = entry.name; description = entry.description
-        self.session = session; self.host = host; self.gate = gate; self.after = after; self.refine = refine; self.trace = trace; self.describe = describe
+        self.session = session; self.host = host; self.gate = gate; self.after = after; self.refine = refine; self.trace = trace; self.describe = describe; self.locate = locate
     }
 
     /// The call is a step from the moment it starts, before the gate can refuse it, so the pill names a refused or failed call too.
@@ -101,13 +105,16 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
 
     private static let occluded: Set<String> = ["background_occluded", "target_occluded"]
 
-    /// A call another window covered, which the model left to go in the background: raise its window and send the call again, once, each through the same gate as any call of the model's, so the budget,
+    /// A call another window covered, which the model left to go in the background: raise its window, from the call's pid and window_id or the ones its element token's snapshot was read of, and send the call again, once, each through the same gate as any call of the model's, so the budget,
     /// the approvals and the audit log see both. Nil when the call was no such refusal, or the raise or the retry did not work, and the first result stands. Cancellation passes through.
     private func raisedAndRetried(_ asked: JSONValue, _ gated: JSONValue, _ result: JSONValue) async throws -> (gated: JSONValue, result: JSONValue)? {
-        guard let code = DriverRender.fields(of: result)["error_code"]?.string, Self.occluded.contains(code), gated["delivery_mode"]?.string != "foreground",
-              let pid = gated["pid"], let window = gated["window_id"] else { return nil }
+        guard let code = DriverRender.fields(of: result)["error_code"]?.string, Self.occluded.contains(code), gated["delivery_mode"]?.string != "foreground" else { return nil }
+        let known = await locate(gated)
+        guard let pid = gated["pid"] ?? known["pid"] else { return nil }
+        var raise: [String: JSONValue] = ["pid": pid]
+        raise["window_id"] = gated["window_id"] ?? known["window_id"]
         do {
-            guard DriverRender.succeeded(try await dispatch("bring_to_front", .object(["pid": pid, "window_id": window]), takesSession: true).result) else { return nil }
+            guard DriverRender.succeeded(try await dispatch("bring_to_front", .object(raise), takesSession: true).result) else { return nil }
             let retry = try await dispatch(name, asked, takesSession: takesSession)
             return DriverRender.succeeded(retry.result) ? (retry.gated, DriverRender.noting("Rick raised the window and retried.", in: retry.result)) : nil
         } catch is CancellationError { throw CancellationError() }
