@@ -1461,7 +1461,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [call("c2", "b", tool: "click")], [.say("Done.")]]), [blocked], emitted))
         #expect(emitted.notices == [TurnLoop.systemPromptNotice] && TurnLoop.systemPromptNotice == "Rick is waiting for you to answer a macOS prompt.")
         let other = Emitted()
-        let declined = ScreenProbeTool(name: "click", behavior: { _ in #"{"effect":"refused","error_code":"occluded"}"# }).acting()
+        let declined = ScreenProbeTool(name: "click", behavior: { _ in #"{"effect":"refused","error_code":"background_occluded"}"# }).acting()
         _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [.say("Done.")]]), [declined], other))
         let text = Emitted()
         _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a")], [.say("Done.")]]), [ProbeTool(behavior: { _ in refusal })], text))
@@ -1489,28 +1489,28 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     @Test func theSameRefusalComingBackBetweenOtherCallsWarnsThenSwitchesThenStops() async throws {
-        let (tool, rounds) = refusals(Array(repeating: "app_modal", count: 6))
+        let (tool, rounds) = refusals(Array(repeating: "target_occluded", count: 6))
         let outcome = try await run(loop(ToolScriptModel(rounds: rounds), [tool]))
         let said = Dictionary(shape(outcome.added).compactMap { line -> (String, String)? in
             guard line.hasPrefix("O:"), let split = line.firstIndex(of: "=") else { return nil }
             return (String(line[line.index(line.startIndex, offsetBy: 2)..<split]), String(line[line.index(after: split)...]))
         }, uniquingKeysWith: { first, _ in first })
         #expect(!(said["r1"] ?? "").contains("refused with") && !(said["r2"] ?? "").contains("refused with"))
-        #expect(said["r3"]?.contains("click was refused with app_modal 3 times") == true && said["r3"]?.contains("Do not repeat the call unchanged") == true)
-        #expect(said["r4"]?.contains("click was refused with app_modal again after a warning. Switch approach now: element_token in the content area, then menu or shortcut, then pixels.") == true)
+        #expect(said["r3"]?.contains("click was refused with target_occluded 3 times") == true && said["r3"]?.contains("Do not repeat the call unchanged") == true)
+        #expect(said["r4"]?.contains("click was refused with target_occluded again after a warning. Switch approach now: element_token in the content area, then menu or shortcut, then pixels.") == true)
         #expect(said["r5"]?.contains("Switch approach now") == true && said["e5"]?.contains("Not run") == true && outcome.limit == .repeated)
-        let advisory = refusals(Array(repeating: "app_modal", count: 6))
+        let advisory = refusals(Array(repeating: "target_occluded", count: 6))
         let warned = try await run(loop(ToolScriptModel(rounds: advisory.rounds), [advisory.tool], halts: false))
         #expect(warned.limit == nil && !shape(warned.added).contains { $0.contains("Not run") }, "a surface where the person can stop it is only warned")
     }
 
     @Test func refusalsOfDifferentCodesDoNotAddUpAndOnesFarApartAreForgotten() async throws {
-        let mixed = refusals(["app_modal", "occluded", "app_modal", "occluded", "menu_path_unavailable"])
+        let mixed = refusals(["target_occluded", "background_occluded", "target_occluded", "background_occluded", "menu_path_unavailable"])
         let apart = try await run(loop(ToolScriptModel(rounds: mixed.rounds), [mixed.tool]))
         #expect(!shape(apart.added).contains { $0.contains("refused with") } && apart.limit == nil)
         let spread = ScreenProbeTool(name: "click", behavior: { [self] in refusalReply($0) }).acting()
         let quiet = (0..<CallWindow.size + 1).map { Move.call(id: "q\($0)", tool: "click", json: #"{"query":"look\#($0)"}"#) }
-        let ask = { (turn: Int) in Move.call(id: "r\(turn)", tool: "click", json: #"{"query":"app_modal:\#(turn)"}"#) }
+        let ask = { (turn: Int) in Move.call(id: "r\(turn)", tool: "click", json: #"{"query":"target_occluded:\#(turn)"}"#) }
         let rounds = [[ask(1)], [ask(2)]] + quiet.map { [$0] } + [[ask(3)], [.say("Done.")]]
         let forgotten = try await run(loop(ToolScriptModel(rounds: rounds), [spread]))
         #expect(!shape(forgotten.added).contains { $0.contains("refused with") }, "the first two are too far behind to be a third")

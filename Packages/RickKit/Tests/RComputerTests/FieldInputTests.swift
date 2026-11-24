@@ -135,6 +135,23 @@ private final class EventHost: RealPointerHost, @unchecked Sendable {
     func isFrontmost(pid: pid_t) async -> Bool { lock.withLock { $0.front } }
 }
 
+@Suite struct ShortcutPressTests {
+    @Test func aChordGoesOutWithItsModifiersHeldAndReleasedAfterIt() async throws {
+        let host = EventHost()
+        let chord = try #require(ComputerKeys.command("a", layout: nil))
+        try await FieldInput.press(chord, into: 1, host: host)
+        #expect(host.events == [.init(code: 55, down: true), .init(code: 0, down: true), .init(code: 0, down: false), .init(code: 55, down: false)])
+    }
+
+    @Test func aChordIsNotPostedWhenTheAppIsNotInFront() async throws {
+        let host = EventHost()
+        host.loseFront()
+        let chord = try #require(ComputerKeys.command("a", layout: nil))
+        await #expect(throws: FieldInput.Refused.self) { try await FieldInput.press(chord, into: 1, host: host) }
+        #expect(host.events.isEmpty)
+    }
+}
+
 @Suite struct TypingRunTests {
     private let text = String(repeating: "type it ", count: 6)
 

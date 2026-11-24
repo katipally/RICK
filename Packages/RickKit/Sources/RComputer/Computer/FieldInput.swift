@@ -101,24 +101,30 @@ public enum FieldInput {
 
     private static let systemHost = SystemRealPointerHost()
 
-    /// Command-V. Throws only before the chord is posted. Returns false when the pasteboard could not be borrowed, so the caller can type instead.
+    /// Command-V. Throws only before the chord is posted. Returns false when the pasteboard could not be borrowed or the V key is unknown, so the caller can type instead.
     public static func paste(_ text: String, into pid: pid_t) async throws -> Bool {
         try await paste(text, into: pid, host: systemHost, pasteboard: .system)
     }
 
     static func paste(_ text: String, into pid: pid_t, host: any RealPointerHost, pasteboard: BorrowedPaste) async throws -> Bool {
-        let layout = await SystemKeyboardLayouts().keymap(ascii: true)
-        let chord = try ComputerKeys.chord(keys: ["cmd", "v"], layout: layout)
-        return try await pasteboard.run(text) {
-            try await requireFront(pid, host)
-            for modifier in chord.modifiers { post(modifier.code, down: true, flags: chord.flags, host: host) }
-            defer {
-                post(chord.code, down: false, flags: chord.flags, host: host)
-                for modifier in chord.modifiers.reversed() { post(modifier.code, down: false, flags: [], host: host) }
-            }
-            post(chord.code, down: true, flags: chord.flags, host: host)
-            try? await Task.sleep(for: .milliseconds(30))
+        guard let chord = ComputerKeys.command("v", layout: await SystemKeyboardLayouts().keymap()) else { return false }
+        return try await pasteboard.run(text) { try await press(chord, into: pid, host: host) }
+    }
+
+    /// Presses `chord` once, modifiers held around it. Throws `Refused` before posting anything if `pid` is not in front.
+    static func press(_ chord: ComputerKeyChord, into pid: pid_t) async throws {
+        try await press(chord, into: pid, host: systemHost)
+    }
+
+    static func press(_ chord: ComputerKeyChord, into pid: pid_t, host: any RealPointerHost) async throws {
+        try await requireFront(pid, host)
+        for modifier in chord.modifiers { post(modifier.code, down: true, flags: chord.flags, host: host) }
+        defer {
+            post(chord.code, down: false, flags: chord.flags, host: host)
+            for modifier in chord.modifiers.reversed() { post(modifier.code, down: false, flags: [], host: host) }
         }
+        post(chord.code, down: true, flags: chord.flags, host: host)
+        try? await Task.sleep(for: .milliseconds(30))
     }
 
     /// Types `text` as Unicode payloads at a fast human rhythm. Line breaks become spaces: typing never presses Return.
@@ -130,7 +136,7 @@ public enum FieldInput {
     static func type(_ text: String, into pid: pid_t, host: any RealPointerHost, seed: UInt64) async throws -> Typed {
         let flat = text.map { $0.isNewline ? " " : String($0) }.joined()
         guard flat.count <= maxTypedCharacters else { throw Refused(reason: "Too long to type") }
-        let keys = flat.map { TypedKey.resolve($0, keymap: nil) }
+        let keys = flat.map { TypedKey.resolve($0) }
         return await play(HumanTyping.plan(keys, seed: seed, base: typingBase), characters: keys.count, into: pid, host: host)
     }
 

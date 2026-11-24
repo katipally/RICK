@@ -40,30 +40,28 @@ struct KeyboardKeymap: Sendable {
 
 /// The layouts the machine has, read on the main actor because Text Services is not thread safe.
 protocol KeyboardLayoutProvider: Sendable {
-    /// The layout being typed on, or with `ascii` the Latin one Command shortcuts follow when it is not Latin. Nil when the system gives none.
-    func keymap(ascii: Bool) async -> KeyboardKeymap?
+    /// The Latin layout Command shortcuts follow. Nil when the system gives none.
+    func keymap() async -> KeyboardKeymap?
 }
 
 struct SystemKeyboardLayouts: KeyboardLayoutProvider {
-    func keymap(ascii: Bool) async -> KeyboardKeymap? { await MainActor.run { LayoutCache.keymap(ascii: ascii) } }
+    func keymap() async -> KeyboardKeymap? { await MainActor.run { LayoutCache.keymap() } }
 }
 
 /// Keymaps by input source id, so a layout is read once and a switch of layout reads the new one.
 @MainActor private enum LayoutCache {
     private static var maps: [String: KeyboardKeymap] = [:]
 
-    static func keymap(ascii: Bool) -> KeyboardKeymap? {
-        for source in [ascii ? nil : TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()].compactMap({ $0 }) {
-            guard let idPointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
-                  let dataPointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
-            let id = Unmanaged<CFString>.fromOpaque(idPointer).takeUnretainedValue() as String
-            if let known = maps[id] { return known }
-            // The layout data belongs to the input source, so the source must outlive the reads.
-            let built = withExtendedLifetime(source) { build(Unmanaged<CFData>.fromOpaque(dataPointer).takeUnretainedValue()) }
-            maps[id] = built
-            return built
-        }
-        return nil
+    static func keymap() -> KeyboardKeymap? {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let idPointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
+              let dataPointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let id = Unmanaged<CFString>.fromOpaque(idPointer).takeUnretainedValue() as String
+        if let known = maps[id] { return known }
+        // The layout data belongs to the input source, so the source must outlive the reads.
+        let built = withExtendedLifetime(source) { build(Unmanaged<CFData>.fromOpaque(dataPointer).takeUnretainedValue()) }
+        maps[id] = built
+        return built
     }
 
     private static func build(_ data: CFData) -> KeyboardKeymap {

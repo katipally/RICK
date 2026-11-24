@@ -37,12 +37,11 @@ import Testing
     #expect(high.width > capped.width && high.width <= 2_576, "a high-resolution model keeps more detail: \(high)")
 }
 
-@Test func aCaptureThatAlsoHoldsTheWindowShadowIsNotTakenForItsFrame() {
-    let frame = CGRect(x: 0, y: 0, width: 1_000, height: 700)
-    #expect(WindowCapture.holdsFrame(width: 2_000, height: 1_400, frame: frame) && WindowCapture.holdsFrame(width: 1_000, height: 700, frame: frame))
-    #expect(WindowCapture.holdsFrame(width: 2_000, height: 1_401, frame: frame), "a pixel of rounding")
-    #expect(!WindowCapture.holdsFrame(width: 2_120, height: 1_520, frame: frame), "30 pt of shadow on every side of a 2x capture")
-    #expect(!WindowCapture.holdsFrame(width: 100, height: 100, frame: .zero))
+@Test func fitShrinksTheLongSideToTheEdgeKeepingTheAspectAndNeverUpscales() {
+    #expect(WindowCapture.fit(CGSize(width: 2_000, height: 1_000), maxEdge: 500) == CGSize(width: 500, height: 250))
+    #expect(WindowCapture.fit(CGSize(width: 400, height: 300), maxEdge: 500) == CGSize(width: 400, height: 300))
+    #expect(WindowCapture.fit(CGSize(width: 2_000, height: 1_000), maxEdge: 0) == CGSize(width: 2_000, height: 1_000), "0 is native resolution")
+    #expect(WindowCapture.fit(CGSize(width: 10_000, height: 1), maxEdge: 100) == CGSize(width: 100, height: 1), "never below one pixel")
 }
 
 @Test func everyClaudeIdInTheModelCatalogGetsTheHighResolutionTierAndAnotherProviderTheGeneralOne() {
