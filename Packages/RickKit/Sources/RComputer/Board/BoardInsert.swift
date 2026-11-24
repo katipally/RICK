@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import Carbon.HIToolbox
 import RHome
 
 /// The field that was focused when a panel was drawn, held so Insert still reaches it after the focus has moved on.
@@ -151,80 +150,19 @@ enum BoardInsert {
         _ = try? await bounded(1) { focus.element.write(kAXFocusedAttribute, flag: true) }
         try? await Task.sleep(for: .milliseconds(60))
         guard (try? await bounded(1) { focus.stillFocused() }) == true else { return false }
-        if mode == .replaceAll, !press("a") { return false }
-        if mode == .insert, (try? await bounded(1) { (selectedRange(of: focus.element.element)?.length ?? 0) > 0 }) == true {
-            _ = press("right", command: false)
-            try? await Task.sleep(for: .milliseconds(30))
-        }
-
-        let board = NSPasteboard.general
-        let saved = (board.pasteboardItems ?? []).map { item in
-            Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
-        }
-        board.clearContents()
-        board.setString(text, forType: .string)
-        // Clipboard managers skip transient entries, so the person's history does not collect the draft.
-        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        let stamp = board.changeCount
-        let sent = press("v")
-        // The target reads the pasteboard after the key event returns, so restoring at once would paste the old contents.
-        try? await Task.sleep(for: .milliseconds(500))
-        if board.changeCount == stamp {
-            board.clearContents()
-            board.writeObjects(saved.map { types in
-                let item = NSPasteboardItem()
-                for (type, data) in types { item.setData(data, forType: type) }
-                return item
-            })
-        }
-        return sent
-    }
-
-    @MainActor private static func press(_ key: String, command: Bool = true) -> Bool {
-        guard let code = LayoutKeys.code(for: key) ?? ComputerKeys.code(for: key), let source = CGEventSource(stateID: .combinedSessionState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
-        for event in [down, up] {
-            event.flags = command ? .maskCommand : []
-            event.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
-            event.post(tap: .cgSessionEventTap)
-        }
-        return true
-    }
-}
-
-/// Key codes for the characters of the keyboard layout in use, so Cmd+A and Cmd+V land on the right keys on Dvorak, AZERTY and the like.
-/// The ASCII-capable layout is the one Cmd shortcuts follow when the current layout is not Latin. Read from the main actor only.
-@MainActor private enum LayoutKeys {
-    private static var cached: (layout: String, codes: [String: CGKeyCode])?
-
-    static func code(for key: String) -> CGKeyCode? {
-        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let idPointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
-              let dataPointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let id = Unmanaged<CFString>.fromOpaque(idPointer).takeUnretainedValue() as String
-        if cached?.layout != id {
-            // The layout data belongs to the input source, which nothing else here keeps alive.
-            withExtendedLifetime(source) {
-                cached = (id, codes(in: Unmanaged<CFData>.fromOpaque(dataPointer).takeUnretainedValue()))
+        // The pasteboard is borrowed through the one shared path, which marks it concealed and transient, caps what it will hold, and queues behind
+        // dictation. Keys go out on the HID tap with a front check before each, so a switch of app mid-way sends nothing to the wrong place.
+        let layout = await SystemKeyboardLayouts().keymap()
+        do {
+            if mode == .replaceAll {
+                guard let all = ComputerKeys.command("a", layout: layout) else { return false }
+                try await FieldInput.press(all, into: focus.pid)
+            } else if (try? await bounded(1) { (selectedRange(of: focus.element.element)?.length ?? 0) > 0 }) == true {
+                try await FieldInput.press(ComputerKeyChord(code: ComputerKeys.rightArrow, flags: [], modifiers: []), into: focus.pid)
             }
+            return try await FieldInput.paste(text, into: focus.pid)
+        } catch {
+            return false
         }
-        return cached?.codes[key]
-    }
-
-    /// O(128): the first key code that types each character, with no modifiers held.
-    private static func codes(in data: CFData) -> [String: CGKeyCode] {
-        let layout = UnsafeRawPointer(CFDataGetBytePtr(data)).assumingMemoryBound(to: UCKeyboardLayout.self)
-        var codes: [String: CGKeyCode] = [:]
-        for code in 0..<CGKeyCode(128) {
-            var dead: UInt32 = 0
-            var length = 0
-            var characters = [UniChar](repeating: 0, count: 4)
-            guard UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask),
-                                 &dead, characters.count, &length, &characters) == noErr, length == 1 else { continue }
-            let character = String(utf16CodeUnits: characters, count: length)
-            if codes[character] == nil { codes[character] = code }
-        }
-        return codes
     }
 }

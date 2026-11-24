@@ -7,21 +7,14 @@ struct TypedKey: Equatable, Sendable {
     var code: CGKeyCode
     var shift = false
     var option = false
-    /// The text to deliver as a Unicode payload, for a character the layout has no key for and for a burst, which sends text rather than keys.
+    /// The text to deliver as a Unicode payload, so the character lands whatever the keyboard layout.
     var text: String?
 
     var isLetter: Bool { text == nil && character.isLetter }
 
-    /// Whether a burst may carry it with its neighbours in one payload. A digit or symbol goes alone on its own key: Calculator reads the first character of an event only, which turned 64.5*18/100= into 61.
-    var chunks: Bool { text != nil && (character.isLetter || character == " ") }
-
-    /// Return and Tab are real keys, Return with its character as press_key sends it; a character with a stroke is typed on it; anything else is a payload on key code 0.
-    /// `keymap` nil means every printable character is a payload.
-    static func resolve(_ character: Character, keymap: KeyboardKeymap?) -> TypedKey {
+    /// Return and Tab are real keys, Return with its character as press_key sends it; anything else is a payload on key code 0.
+    static func resolve(_ character: Character) -> TypedKey {
         if let code = ComputerKeys.controlKey(for: character) { return TypedKey(character: character, code: code, text: ComputerKeys.enterCharacters[code]) }
-        if let stroke = keymap?.stroke(for: character) {
-            return TypedKey(character: character, code: stroke.code, shift: stroke.shift, option: stroke.option)
-        }
         return TypedKey(character: character, code: 0, text: String(character))
     }
 }
@@ -37,8 +30,6 @@ struct KeyEvent: Equatable, Sendable {
     var isModifier: Bool
     /// The character it belongs to, so a player that stops partway knows how many were typed.
     var index: Int
-    /// How many characters a text event carries from `index`.
-    var span = 1
 }
 
 /// The keys of a typing run that are down right now, so a run that stops for any reason lets every one go.
@@ -66,20 +57,12 @@ enum HumanTyping {
     static let baseInterval = 0.08
     /// Shrinks the key-to-key gap so that, with the pauses and the key-up floor added back, prose averages `baseInterval`. Measured over a long sample.
     private static let pace = 0.76
-    /// Slips are modelled and switched off (0.02 turns them on): a neighbouring key, noticed at once, backspaced and retyped.
-    static let typoRate = 0.0
-    static let backspace: CGKeyCode = 51
     private static let bigrams: Set<String> = ["th", "he", "in", "er", "an", "re", "on", "at", "en", "nd", "ti", "es", "or", "te", "of", "ed", "is", "it", "al", "ar",
                                                "st", "to", "nt", "ng", "se", "ha", "as", "ou", "io", "le"]
-    /// Keys in a row sit side by side whatever the layout prints on them, so a slip lands on the neighbour in this physical row.
-    private static let rows: [[CGKeyCode]] = [[12, 13, 14, 15, 17, 16, 32, 34, 31, 35], [0, 1, 2, 3, 5, 4, 38, 40, 37], [6, 7, 8, 9, 11, 45, 46]]
     private static let pausing: Set<Character> = [".", ",", "!", "?", ";", ":"]
 
-    /// Seconds one key of `count` takes at the base rate, with the headroom a text with many symbols and pauses needs. For budgets, not for timing.
-    static func estimate(characters count: Int, base: TimeInterval = baseInterval) -> TimeInterval { Double(count) * base * 1.25 }
-
     /// O(keys log keys) for the sort, O(keys) otherwise.
-    static func plan(_ keys: [TypedKey], seed: UInt64, base: TimeInterval = baseInterval, typoRate: Double = HumanTyping.typoRate) -> [KeyEvent] {
+    static func plan(_ keys: [TypedKey], seed: UInt64, base: TimeInterval = baseInterval) -> [KeyEvent] {
         var rng = SeededRandom(seed: seed)
         let scale = base / baseInterval
         var raw: [KeyEvent] = []
@@ -134,14 +117,6 @@ enum HumanTyping {
                 held = needed
             }
 
-            if typoRate > 0, key.isLetter, rng.chance(typoRate), let wrong = neighbour(of: key.code, &rng) {
-                let slipHold = hold(&rng)
-                tap(wrong, text: nil, at: down, hold: slipHold, index: index)
-                let fix = down + slipHold + rng.lognormal(0.26, 0.08)
-                let fixHold = rng.lognormal(0.06, 0.012)
-                tap(backspace, text: nil, at: fix, hold: fixHold, index: index)
-                down = fix + fixHold + rng.lognormal(0.11, 0.025)
-            }
             let keyHold = hold(&rng)
             tap(key.code, text: key.text, at: down, hold: keyHold, index: index)
             (prevDown, prevUp, prevHold) = (down, max(prevUp, down + keyHold), keyHold)
@@ -167,11 +142,5 @@ enum HumanTyping {
 
     private static func bigram(_ previous: Character, _ next: Character) -> Double {
         bigrams.contains(String([previous, next]).lowercased()) ? 0.7 : 1
-    }
-
-    private static func neighbour(of code: CGKeyCode, _ rng: inout SeededRandom) -> CGKeyCode? {
-        guard let row = rows.first(where: { $0.contains(code) }), let at = row.firstIndex(of: code) else { return nil }
-        let sides = [at - 1, at + 1].filter { row.indices.contains($0) }
-        return sides.isEmpty ? nil : row[sides[Int(rng.next() % UInt64(sides.count))]]
     }
 }

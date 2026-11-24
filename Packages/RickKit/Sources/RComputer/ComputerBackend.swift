@@ -72,19 +72,27 @@ struct SystemComputerBackend {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AXComputerElement.messagingTimeout)
     }
 
-    private static let probed = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+    private static let probed = OSAllocatedUnfairLock(initialState: [pid_t: WebEnablement.Stamp]())
 
     /// Chromium and Electron build their accessibility tree only after being asked. Once per process.
     func root(pid: pid_t) -> any UIElementRef {
         let app = AXUIElementCreateApplication(pid)
-        if Self.trusted(), Self.probed.withLock({ $0.insert(pid).inserted }), Self.isChromium(pid: pid) { Self.ask(app) }
+        let stamp = WebEnablement.startStamp(pid: pid)
+        if Self.trusted(), Self.probed.withLock({ Self.claim(pid, stamp, in: &$0) }), Self.isChromium(pid: pid) { Self.ask(app) }
         return AXElement(element: app)
+    }
+
+    /// True the first time a process is seen. The start time tells a reused pid from the process already probed; a process with no readable start time is gone.
+    static func claim(_ pid: pid_t, _ stamp: WebEnablement.Stamp?, in probed: inout [pid_t: WebEnablement.Stamp]) -> Bool {
+        guard let stamp, probed[pid] != stamp else { return false }
+        probed[pid] = stamp
+        return true
     }
 
     /// Without the Accessibility grant every ask fails, so nothing learned then may outlive it: the first trusted look asks afresh.
     private static func trusted() -> Bool {
         guard AXIsProcessTrusted() else {
-            probed.withLock { $0 = [] }
+            probed.withLock { $0.removeAll() }
             return false
         }
         return true

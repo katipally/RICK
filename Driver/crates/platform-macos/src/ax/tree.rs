@@ -160,6 +160,13 @@ fn read_identity_attrs(
     }
 }
 
+/// A password field, which the tree names and labels but never reads. Modern
+/// AppKit and web fields are an `AXTextField` with the `AXSecureTextField`
+/// subrole; the role alone is the legacy form.
+fn is_secure_field(role: &str, subrole: Option<&str>) -> bool {
+    role == "AXSecureTextField" || subrole == Some("AXSecureTextField")
+}
+
 fn role_supports_value_addressing(role: &str) -> bool {
     matches!(
         role,
@@ -635,7 +642,20 @@ unsafe fn walk_element(
     // (parens), breaking _find_calc_button which searches for "(2)".
     // Read AXValue once with enough type information to preserve the existing
     // string-only markdown while also exposing numeric/boolean control state.
-    let copied_value = attrs.stringish(NodeAttr::Value);
+    // A secure field's value, its state and its description are never read.
+    // Only text fields can carry the subrole, so other roles skip that read.
+    let secure = is_secure_field(
+        &role,
+        matches!(role.as_str(), "AXTextField" | "AXComboBox")
+            .then(|| attrs.string(NodeAttr::Subrole))
+            .flatten()
+            .as_deref(),
+    );
+    let copied_value = if secure {
+        None
+    } else {
+        attrs.stringish(NodeAttr::Value)
+    };
     let value = copied_value
         .as_ref()
         .and_then(|copied| copied.string_value.clone());
@@ -723,6 +743,7 @@ unsafe fn walk_element(
             .filter(|v| !v.is_empty()),
         value_description: attrs
             .string(NodeAttr::ValueDescription)
+            .filter(|_| !secure)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty()),
         min_value: attrs.number(NodeAttr::MinValue),
@@ -1187,6 +1208,16 @@ mod tests {
             format_node_line(&node),
             "- [7] AXCheckBox \"Reset\" [enabled=false actions=[press]]"
         );
+    }
+
+    #[test]
+    fn password_fields_are_recognised_by_role_or_subrole() {
+        assert!(is_secure_field("AXTextField", Some("AXSecureTextField")));
+        assert!(is_secure_field("AXSecureTextField", None));
+        assert!(is_secure_field("AXComboBox", Some("AXSecureTextField")));
+        assert!(!is_secure_field("AXTextField", None));
+        assert!(!is_secure_field("AXTextField", Some("AXSearchField")));
+        assert!(!is_secure_field("AXStaticText", None));
     }
 
     #[test]

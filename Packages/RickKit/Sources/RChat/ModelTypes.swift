@@ -124,13 +124,13 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case contextTrimmed
     /// An entry the turn added to the model's transcript, in order, for the replay a later turn repeats. A steered message and the first prompt are left out: they are messages of their own.
     case recorded(Replay.Entry)
-    /// What the model was sent can no longer be replayed byte for byte, such as after a fallback to another model or a picture too large to keep, so the reply replays from its text.
+    /// What the model was sent can no longer be replayed byte for byte, such as a text over the replay limit or a picture too large to keep, so the reply replays from its text.
     case unrecorded
     /// Messages the person sent during the turn, now part of the conversation. The reply continues after them.
     case steered(String)
     /// A quiet line for the person, such as a watchdog giving up on a tool.
     case notice(String)
-    /// The model that is answering, as a message row records it. A fallback sends it again.
+    /// The model that is answering, as a message row records it. Sent at the start of every model round, always the one model the person selected.
     case answered(model: String, provider: String)
     /// A model round failed in a way worth another try. The next round starts after `delay`.
     case retrying(attempt: Int, delay: Duration, reason: String)
