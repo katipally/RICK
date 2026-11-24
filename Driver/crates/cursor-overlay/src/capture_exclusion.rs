@@ -10,7 +10,7 @@
 //! the agent is trying to read.
 //!
 //! The exclusion is scoped to the Driver's own agent-facing capture. External
-//! recorders and the Driver's recording feature keep seeing the cursor, so no
+//! recorders keep seeing the cursor, so no
 //! adapter may exclude the overlay from capture permanently.
 //!
 //! This module owns the cross-platform semantics:

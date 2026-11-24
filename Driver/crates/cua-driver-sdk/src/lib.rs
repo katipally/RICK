@@ -109,7 +109,6 @@ fn host_sessions_json_for_prefix(runtime_prefix: &str) -> Value {
             "client_kind": client_kind,
             "transport": transport,
             "cursor_visible": cua_driver_core::session::cursor_visible(&session.runtime_id),
-            "recording_active": cua_driver_core::session::recording_active(&session.runtime_id),
             "started_seconds_ago": session.started_for.as_secs(),
             "idle_seconds": session.idle.as_secs(),
             "expires_in_seconds": session.expires_in.as_secs(),
@@ -2500,21 +2499,6 @@ mod tests {
             );
         }
 
-        let second_recording_dir = tempfile::tempdir().unwrap();
-        let recording_started = second_session
-            .call_tool(
-                "start_recording".into(),
-                serde_json::json!({
-                    "session": "same-public-label",
-                    "output_dir": second_recording_dir.path(),
-                    "record_video": false
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(!recording_started.is_error);
-
         first_session
             .call_tool(
                 "end_session".into(),
@@ -2537,16 +2521,6 @@ mod tests {
             serde_json::from_str(second_state.structured_json.as_deref().unwrap()).unwrap();
         assert_eq!(structured["session"], "same-public-label");
         assert_eq!(structured["state"], "active");
-        let recording_state = second_session
-            .call_tool(
-                "get_recording_state".into(),
-                serde_json::json!({"session": "same-public-label"}).to_string(),
-            )
-            .await
-            .unwrap();
-        let recording: Value =
-            serde_json::from_str(recording_state.structured_json.as_deref().unwrap()).unwrap();
-        assert_eq!(recording["enabled"], true);
         if std::env::var("CUA_REQUIRE_GUI").as_deref() == Ok("1") {
             let windows_after_other_shutdown = second_session
                 .call_tool("list_windows".into(), "{}".into())
@@ -2558,14 +2532,6 @@ mod tests {
                 windows_after_other_shutdown.text
             );
         }
-
-        second_session
-            .call_tool(
-                "stop_recording".into(),
-                serde_json::json!({"session": "same-public-label"}).to_string(),
-            )
-            .await
-            .unwrap();
 
         second_session.close();
         second.shutdown().await.unwrap();

@@ -35,10 +35,9 @@ use serde_json::{json, Map, Value};
 use crate::{
     batch_tools::{
         locate::{self, Check, ElementSpec, Locator, WindowSpec},
-        BATCHABLE_TOOLS,
+        ReplayRegistrySlot, BATCHABLE_TOOLS,
     },
     protocol::{Content, ToolResult},
-    recording_tools::ReplayRegistrySlot,
     tool::{Tool, ToolDef, ToolRegistry, DISABLE_CONFIG_KEY, LEGACY_CONFIG_KEY},
 };
 

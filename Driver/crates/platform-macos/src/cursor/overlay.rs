@@ -1028,9 +1028,8 @@ unsafe fn create_surface(
     let _: () = msg_send![win, setIgnoresMouseEvents: true];
     // NSWindowSharingReadOnly = 1. AppKit documents this as the default, but
     // set it explicitly for the transparent agent overlay so ScreenCaptureKit
-    // includes browser-session cursors in Cua Driver recordings. Tahoe can
-    // otherwise show the overlay live while omitting it from an in-process
-    // display recording.
+    // keeps seeing it. Tahoe can otherwise show the overlay live while
+    // omitting it from an in-process display capture.
     let _: () = msg_send![win, setSharingType: 1u64];
     // NSNormalWindowLevel = 0.  The overlay lives at the normal window level so
     // it appears in CGWindowList layer=0 results (which agents inspect via

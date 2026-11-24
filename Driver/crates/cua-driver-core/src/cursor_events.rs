@@ -266,9 +266,6 @@ fn action_phrase(name: &str, args: &Value, element: Option<&str>) -> Option<Stri
         "browser_navigate" | "browser_go_back" | "browser_go_forward" | "browser_reload"
         | "browser_new_tab" | "browser_close_tab" | "browser_select_tab" => "browsing".to_owned(),
         "upload_file" | "download_file" | "copy_file" | "move_file" => "moving files".to_owned(),
-        "start_recording" | "stop_recording" | "get_recording_state" | "replay_trajectory" => {
-            "recording".to_owned()
-        }
         _ => return None,
     })
 }

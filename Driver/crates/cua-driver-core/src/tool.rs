@@ -17,17 +17,13 @@ thread_local! {
 }
 
 use crate::{
+    batch_tools::ReplayRegistrySlot,
     protocol::{Content, ToolResult},
-    recording::{now_ms, RecordingSession},
-    recording_tools::{
-        GetRecordingStateTool, ReplayRegistrySlot, ReplayTrajectoryTool, StartRecordingTool,
-        StopRecordingTool,
-    },
 };
 
 tokio::task_local! {
-    /// Authorization inherited by nested registry dispatch such as trajectory
-    /// replay. The value is installed only by a trusted runtime/session action
+    /// Authorization inherited by nested registry dispatch such as `run_steps`.
+    /// The value is installed only by a trusted runtime/session action
     /// surface; caller arguments and public session labels cannot influence it.
     static DISPATCH_AUTHORIZATION_CONTEXT:
         Arc<crate::session_authorization::EffectiveAuthorizationContext>;
@@ -900,8 +896,6 @@ fn deprecated_name_note(old: &str, new: &str) -> String {
 /// - `agent_cursor.move`, `agent_cursor.set_enabled`,
 ///   `agent_cursor.set_motion`, `agent_cursor.set_theme`,
 ///   `agent_cursor.state`
-/// - `recording.start`, `recording.stop`, `recording.state`,
-///   `recording.replay`, `recording.install_dependency`
 /// - `page.action`
 /// - `browser.state`, `browser.prepare`, `browser.navigate`,
 ///   `browser.motion.policy`,
@@ -1021,14 +1015,9 @@ pub fn default_capabilities_for(tool_name: &str) -> Vec<String> {
         "set_agent_cursor_theme" => &["agent_cursor.set_theme"],
         "get_agent_cursor_state" => &["agent_cursor.state"],
 
-        // ── recording / replay ───────────────────────────────────────
-        "start_recording" => &["recording.start"],
-        "stop_recording" => &["recording.stop"],
-        "get_recording_state" => &["recording.state"],
-        "replay_trajectory" => &["recording.replay"],
+        // ── batch / script ───────────────────────────────────────────
         "run_steps" => &["input.batch"],
         "run_script" => &["input.script"],
-        "install_ffmpeg" => &["recording.install_dependency"],
         "install_extension" => &["extension.install"],
 
         // ── cross-platform page ──────────────────────────────────────
@@ -1106,7 +1095,7 @@ fn schema_accepts_delivery_mode(input_schema: &Value) -> bool {
 /// Canonicalize the hidden pre-0.7 Windows `dispatch` compatibility alias.
 ///
 /// This runs at the native dispatch boundary before policy, protected-resource
-/// authorization, recording, and platform execution. Every downstream
+/// authorization, and platform execution. Every downstream
 /// consumer therefore sees the same modern field and one of the two supported
 /// values. The live schema remains modern-only, and schema gating prevents an
 /// unrelated tool's `dispatch` argument from being reinterpreted.
@@ -1355,8 +1344,6 @@ pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn Tool>>,
     /// Ordered list of tool names for `tools/list`.
     order: Vec<String>,
-    /// Shared recording session — auto-records each non-read-only tool call.
-    pub recording: Arc<RecordingSession>,
     /// Optional encrypted Computer History runtime. It is installed only by a
     /// trusted host that admitted the experimental preview.
     history: Option<Arc<crate::history::HistoryManager>>,
@@ -1364,7 +1351,6 @@ pub struct ToolRegistry {
     session_end_hooks: Vec<crate::session::SessionEndHookRegistration>,
     session_revive_hooks: Vec<crate::session::SessionReviveHookRegistration>,
     cursor_outcome_readers: Vec<crate::session::CursorOutcomeReaderRegistration>,
-    _recording_state_readers: Vec<crate::session::RecordingStateReaderRegistration>,
     runtime_cleanups: Vec<RuntimeCleanup>,
     capture_service: Arc<crate::capture_runtime::CaptureService>,
     /// Runtime-owned protected-consent broker shared by every resource
@@ -1433,25 +1419,14 @@ impl ToolRegistry {
                     });
                 }
             });
-        let recording = Arc::new(RecordingSession::new());
-        let weak_recording = Arc::downgrade(&recording);
-        let recording_state_reader =
-            crate::session::register_scoped_recording_state_reader(Arc::new(move |session_id| {
-                weak_recording.upgrade().is_some_and(|recording| {
-                    let state = recording.current_state();
-                    state.enabled && state.owner.as_deref() == Some(session_id)
-                })
-            }));
         Self {
             tools: HashMap::new(),
             order: Vec::new(),
-            recording,
             history: None,
             replay_registry: Arc::new(std::sync::Mutex::new(std::sync::Weak::new())),
             session_end_hooks: vec![session_end_hook],
             session_revive_hooks: Vec::new(),
             cursor_outcome_readers: Vec::new(),
-            _recording_state_readers: vec![recording_state_reader],
             runtime_cleanups: Vec::new(),
             capture_service,
             approval_broker,
@@ -1591,19 +1566,6 @@ impl ToolRegistry {
             .push(RuntimeCleanup(Some(Box::new(cleanup))));
     }
 
-    /// Register the four platform-independent recording/replay tools.
-    /// Call this after all platform tools have been registered.
-    pub fn register_recording_tools(&mut self) {
-        let session = self.recording.clone();
-        self.register(Box::new(StartRecordingTool::new(session.clone())));
-        self.register(Box::new(StopRecordingTool::new(session.clone())));
-        self.register(Box::new(GetRecordingStateTool::new(session)));
-        self.register(Box::new(ReplayTrajectoryTool::new(
-            self.replay_registry.clone(),
-        )));
-        self.register(Box::new(crate::recording_tools::InstallFfmpegTool));
-    }
-
     /// Install the encrypted history hook and its two permission-gated,
     /// read-only agent tools. Lifecycle mutation remains daemon-private.
     pub fn register_history_tools(&mut self, manager: Arc<crate::history::HistoryManager>) {
@@ -1620,8 +1582,7 @@ impl ToolRegistry {
 
     /// Register the platform-independent lifecycle and compatibility tools
     /// (`start_session`, `get_session`, `list_sessions`, `end_session`, and
-    /// the legacy capture-scope readers). Call alongside
-    /// `register_recording_tools` from each platform's `register_all`.
+    /// the legacy capture-scope readers).
     pub fn register_session_tools(&mut self) {
         use crate::session_tools::{
             EndSessionTool, GetSessionTool, ListSessionsTool, StartSessionTool,
@@ -1636,7 +1597,7 @@ impl ToolRegistry {
     /// Register `run_steps`, which re-enters this registry for every step.
     /// Called from [`Self::register_session_tools`] so every platform that
     /// registers sessions gets it; [`Self::init_self_weak`] supplies the
-    /// registry handle, as for `replay_trajectory`.
+    /// registry handle.
     fn register_batch_tools(&mut self) {
         self.register(Box::new(crate::batch_tools::RunStepsTool::new(
             self.replay_registry.clone(),
@@ -1686,7 +1647,7 @@ impl ToolRegistry {
         crate::perception_tools::register_perception_tool(self, client, resolve_binding);
     }
 
-    /// Wire up the replay tool's weak self-reference.
+    /// Wire up the batch and script tools' weak self-reference.
     /// Call this once, immediately after `Arc::new(registry)`.
     pub fn init_self_weak(self: &Arc<Self>) {
         *self.replay_registry.lock().unwrap() = Arc::downgrade(self);
@@ -1767,7 +1728,7 @@ impl ToolRegistry {
         self.order.iter().map(|s| s.as_str())
     }
 
-    /// Invoke a tool by name and (if recording is enabled) write its result to disk.
+    /// Invoke a tool by name.
     pub async fn invoke(&self, name: &str, args: Value) -> ToolResult {
         self.invoke_in_process(name, args, false).await
     }
@@ -1786,7 +1747,7 @@ impl ToolRegistry {
     /// It is a Rust API only. The marker it sets travels as trusted
     /// invocation evidence, never as a caller argument: dispatch strips every
     /// underscore-prefixed argument before evidence is applied, no protocol
-    /// adapter extracts the marker, and nested registry calls (replay) do not
+    /// adapter extracts the marker, and nested registry calls (`run_steps`) do not
     /// inherit it. MCP, the CLI, the SDK ABI and the wire therefore cannot
     /// reach it.
     pub async fn invoke_with_native_window_pixels(&self, name: &str, args: Value) -> ToolResult {
@@ -1896,7 +1857,7 @@ impl ToolRegistry {
     /// Invoke through an immutable context chosen by the trusted runtime host.
     ///
     /// The task-local scope deliberately propagates the same authority through
-    /// nested registry calls. Without this, replay or another composite tool
+    /// nested registry calls. Without this, `run_steps` or another composite tool
     /// could accidentally fall back to the process compatibility context.
     pub async fn invoke_with_context(
         &self,
@@ -2062,7 +2023,7 @@ impl ToolRegistry {
         }
 
         // Normalize deprecated public argument spellings before any policy,
-        // consent, recording, or implementation layer interprets the call.
+        // consent, or implementation layer interprets the call.
         coerce_string_scalars(&tool.def().input_schema, &mut args);
         normalize_delivery_mode_args(tool.def(), &mut args);
         if let Err(detail) = normalize_argument_aliases(resolved_name, &mut args) {
@@ -2144,9 +2105,7 @@ impl ToolRegistry {
             }
         }
 
-        // Reject modality violations before reserving a recording turn. A
-        // rejected action has no before/after evidence and must not leave a
-        // pending recorder entry behind.
+        // Reject modality violations before anything else observes the call.
         if let Err(violation) = crate::capture_scope::enforce_tool(resolved_name, &args) {
             let structured =
                 violation.as_json(args.get("session").and_then(Value::as_str).unwrap_or(""));
@@ -2157,7 +2116,7 @@ impl ToolRegistry {
 
         // A queued text mutation can become stale while another agent is
         // typing into the same process. Refuse that overlap before consent,
-        // cursor, recording, or platform focus behavior can begin. The guard
+        // cursor, or platform focus behavior can begin. The guard
         // is process-global so independent registries cannot interleave text
         // through separate platform workers, and RAII releases it on task
         // cancellation as well as normal completion.
@@ -2272,7 +2231,7 @@ impl ToolRegistry {
 
         // Resource adapters run at the same canonical boundary as policy and
         // manifest admission, after session capture-scope validation but
-        // before recording or the platform tool can observe user state. This
+        // before the platform tool can observe user state. This
         // avoids prompting for a call the capability manifest will refuse, while
         // preserving the public arguments in the grant scope and the private
         // runtime session key in its revocation lifecycle.
@@ -2335,7 +2294,6 @@ impl ToolRegistry {
             args = public_args.clone();
             namespace_runtime_args(&mut args, context, evidence);
         }
-        let recording_args = recording_args_for(resolved_name, &public_args);
         if has_adapter("desktop_input")
             && (!runtime_proves_driver_owned || context.capability_manifest().is_some())
         {
@@ -2528,34 +2486,16 @@ impl ToolRegistry {
                 None
             };
 
-        // Capture start time for recording timestamps only after validation.
         let launch_snapshot = if resolved_name == "launch_app" {
             self.snapshot_running_pids().await
         } else {
             None
         };
-        let start_ms = now_ms();
         let cursor_event = crate::cursor_events::begin_tool(resolved_name, &args);
         let pending_history = self.history.as_ref().and_then(|history| {
             history.begin_action(resolved_name, &public_args, runtime_session.as_deref())
         });
 
-        // Reserve and capture the turn before dispatch so recorded evidence
-        // shows the application immediately before the action changed it.
-        // Exclude session lifecycle calls, including one-shot CLI teardown.
-        let should_record = !tool.def().read_only
-            && !matches!(
-                resolved_name,
-                "start_recording"
-                    | "stop_recording"
-                    | "get_recording_state"
-                    | "replay_trajectory"
-                    | "run_steps"
-                    | "run_script"
-                    | "start_session"
-                    | "end_session"
-            );
-        let private_consent_turn = is_existing_profile_prepare(resolved_name, &args);
         let (desktop_call, lane_refusal) = if requires_desktop_coordination(
             resolved_name,
             &args,
@@ -2568,39 +2508,6 @@ impl ToolRegistry {
         } else {
             (None, None)
         };
-        let pending_turn = should_record
-            .then(|| {
-                // Use the same trusted identities the recording owner was minted from.
-                let caller = crate::recording::RecordingCaller {
-                    session: runtime_session.as_deref(),
-                    transport: args.get("_transport_session_id").and_then(Value::as_str),
-                };
-                if private_consent_turn {
-                    self.recording.begin_private_turn(
-                        resolved_name,
-                        &recording_args,
-                        start_ms,
-                        caller,
-                    )
-                } else {
-                    // A capture-bound click whose capture is already unknown,
-                    // expired, or superseded is refused by every platform
-                    // adapter before dispatch. Do not walk the application for
-                    // evidence of an action that cannot happen.
-                    let predicted_refusal =
-                        matches!(resolved_name, "click" | "double_click" | "right_click")
-                            .then(|| self.capture_service.predict_action_refusal(&args))
-                            .flatten();
-                    self.recording.begin_turn_with_refusal_hint(
-                        resolved_name,
-                        &recording_args,
-                        start_ms,
-                        caller,
-                        predicted_refusal,
-                    )
-                }
-            })
-            .flatten();
 
         // Desktop pixels read off a capped get_desktop_state image are mapped
         // back to the uncapped capture before any platform interprets them.
@@ -2615,15 +2522,11 @@ impl ToolRegistry {
             crate::tool_activity::note_tool_activity();
         }
         let invoke = tool.invoke(args.clone());
-        let mut result =
-            crate::recording::scope_dispatch_click_capture(pending_turn.as_ref(), async {
-                match (&desktop_call, lane_refusal) {
-                    (_, Some(refusal)) => refusal,
-                    (Some(call), None) => call.scope(invoke).await,
-                    (None, None) => invoke.await,
-                }
-            })
-            .await;
+        let mut result = match (&desktop_call, lane_refusal) {
+            (_, Some(refusal)) => refusal,
+            (Some(call), None) => call.scope(invoke).await,
+            (None, None) => invoke.await,
+        };
         match resolved_name {
             "get_desktop_state" if result.is_error != Some(true) => {
                 crate::desktop_capture_scale::record_desktop_state(
@@ -2679,24 +2582,10 @@ impl ToolRegistry {
             }
         }
         crate::cursor_events::end_tool(cursor_event);
-        // Coordinate the physical action itself, not post-action evidence
-        // capture or result shaping. Keeping the global desktop lock through
-        // recording screenshots would unnecessarily block an unrelated
-        // runtime after the input side effect has already completed. A
+        // Coordinate the physical action itself, not result shaping. A
         // platform worker still running keeps its own clone of the lease.
         drop(desktop_call);
         restore_public_runtime_result(&mut result, &runtime_prefix);
-        // Preserve the producer's private summary for recording/replay before
-        // the public ActionResult projection deliberately replaces legacy
-        // prose. Coordinate recovery and other internal diagnostics must not
-        // depend on the narrowed MCP text surface.
-        let recording_result_text = result.content.iter().find_map(|content| {
-            if let Content::Text { text, .. } = content {
-                Some(text.clone())
-            } else {
-                None
-            }
-        });
         if result.is_error != Some(true) && crate::action_record::is_action_tool(resolved_name) {
             if let Err(error) = publish_action_result(&mut result) {
                 result = ToolResult::error(format!(
@@ -2728,8 +2617,7 @@ impl ToolRegistry {
             }
         }
         // Use the original name for downstream code paths below so the
-        // exit-code matching and recording paths keep treating the alias
-        // as a distinct call site.
+        // exit-code matching keeps treating the alias as a distinct call site.
         let name = resolved_name;
 
         if let Some(deprecation) = crate::deprecation::lookup(resolved_name) {
@@ -2753,19 +2641,6 @@ impl ToolRegistry {
                     name == "start_session",
                 );
             }
-        }
-
-        // Record non-read-only, non-recording tool calls. The recording-
-        // control tools themselves are excluded so the recorded turn
-        // stream stays the actual user-action sequence (not the meta
-        // start/stop frames).
-        if let Some(pending_turn) = pending_turn {
-            self.recording.finish_turn_with_outcome(
-                pending_turn,
-                recording_result_text.as_deref().unwrap_or(""),
-                result.action_record.as_ref(),
-                result.is_error == Some(true),
-            );
         }
 
         if renamed_tool(original_name).is_some() {
@@ -2863,21 +2738,6 @@ impl ToolRegistry {
                     "pid": pid,
                 }),
                 format!("Allow Rick to observe process {pid}"),
-            )
-        } else if tool_name == "start_recording"
-            && args.get("record_video").and_then(Value::as_bool) != Some(true)
-        {
-            // A trajectory-only recording does not capture the display when it
-            // starts. Each later action still passes its own observation/input
-            // adapters, and the grant key is bound to this runtime-private
-            // lifecycle session. Requiring display discovery here would make
-            // this safe, headless-capable mode unusable on Linux CI.
-            (
-                serde_json::json!({
-                    "kind": "session_trajectory_recording",
-                    "record_video": false,
-                }),
-                "Allow Rick to record separately authorized actions in this session".to_owned(),
             )
         } else {
             // Whole-desktop and unfiltered listing calls are scoped to the
@@ -3177,59 +3037,6 @@ impl ToolRegistry {
                     "Allow Rick to write this screenshot to the exact local path".to_owned(),
                 )
             }
-            "start_recording" => {
-                let output = canonical_proposed_path(required_path_arg(args, "output_dir")?)?;
-                args["output_dir"] = Value::String(output.clone());
-                (
-                    serde_json::json!({
-                        "kind": "recording_output",
-                        "direction": "driver_to_local",
-                        "canonical_output_directory": output,
-                        "record_video": args.get("record_video").and_then(Value::as_bool).unwrap_or(false),
-                    }),
-                    "Allow Rick to write trajectory evidence to the exact local directory"
-                        .to_owned(),
-                )
-            }
-            "stop_recording" => {
-                let state = self.recording.current_state();
-                let Some(output_dir) = state.output_dir else {
-                    // Stopping an already-stopped recorder is a side-effect-free
-                    // no-op and must not manufacture an approval prompt.
-                    return Ok(());
-                };
-                let output = canonical_proposed_path(&output_dir)?;
-                (
-                    serde_json::json!({
-                        "kind": "recording_finalize",
-                        "direction": "driver_to_local",
-                        "canonical_output_directory": output,
-                    }),
-                    "Allow Rick to finalize the active recording in its exact local directory"
-                        .to_owned(),
-                )
-            }
-            "replay_trajectory" => {
-                let source = canonical_existing_directory(required_path_arg(args, "dir")?)?;
-                args["dir"] = Value::String(source.clone());
-                (
-                    serde_json::json!({
-                        "kind": "trajectory_replay",
-                        "direction": "local_to_driver",
-                        "canonical_source_directory": source,
-                    }),
-                    "Allow Rick to read and replay actions from the exact trajectory directory"
-                        .to_owned(),
-                )
-            }
-            "install_ffmpeg" if args.get("confirm").and_then(Value::as_bool) == Some(true) => (
-                serde_json::json!({
-                    "kind": "dependency_install",
-                    "dependency": "ffmpeg",
-                    "direction": "network_to_system",
-                }),
-                "Allow Rick to install ffmpeg using the detected system package manager".to_owned(),
-            ),
             "install_extension" if args.get("confirm").and_then(Value::as_bool) == Some(true) => (
                 serde_json::json!({
                     "kind": "extension_install",
@@ -3723,8 +3530,8 @@ fn namespace_runtime_args(
     // The registry is the first boundary shared by every transport and the
     // direct SDK. Transport adapters may already have injected `_session_id`,
     // but a direct runtime call only carries the public `session` field. Mint
-    // the trusted ownership key here, after authorization, so recording and
-    // every other session-owned resource use the same runtime-private identity
+    // the trusted ownership key here, after authorization, so every
+    // session-owned resource uses the same runtime-private identity
     // regardless of which adapter invoked the registry.
     if !arguments.contains_key("_session_id") {
         if let Some(session) = arguments
@@ -3797,7 +3604,7 @@ fn publish_action_result(result: &mut ToolResult) -> Result<(), String> {
         serde_json::to_value(public).map_err(|error| format!("projection failed: {error}"))?;
     // The breaking contract narrows machine-readable structured content. Keep
     // the outer ToolResult text/images intact for human diagnostics, refusal
-    // messages, recording/replay, and clients that intentionally degrade to
+    // messages and clients that intentionally degrade to
     // raw content.
     result.structured_content = Some(structured);
     Ok(())
@@ -3950,11 +3757,6 @@ mod runtime_isolation_tests {
         SessionAuthorizationRegistry::with_ceiling(ceiling)
             .compatibility_context(mode, Some(manifest))
             .unwrap()
-    }
-
-    struct ReplayProbe {
-        hits: Arc<AtomicUsize>,
-        def: super::ToolDef,
     }
 
     struct ObservationProbe {
@@ -4275,156 +4077,6 @@ mod runtime_isolation_tests {
             },
         }));
         Arc::new(registry)
-    }
-
-    #[async_trait::async_trait]
-    impl super::Tool for ReplayProbe {
-        fn def(&self) -> &super::ToolDef {
-            &self.def
-        }
-
-        async fn invoke(&self, _args: serde_json::Value) -> crate::protocol::ToolResult {
-            self.hits.fetch_add(1, Ordering::SeqCst);
-            crate::protocol::ToolResult::text("probe ran")
-        }
-    }
-
-    fn replay_registry(hits: Arc<AtomicUsize>) -> Arc<super::ToolRegistry> {
-        let mut registry = super::ToolRegistry::new();
-        registry.register(Box::new(ReplayProbe {
-            hits,
-            def: super::ToolDef {
-                name: "probe".into(),
-                description: "runtime-local replay probe".into(),
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                }),
-                read_only: false,
-                destructive: false,
-                idempotent: true,
-                open_world: false,
-            },
-        }));
-        registry.register_recording_tools();
-        let registry = Arc::new(registry);
-        registry.init_self_weak();
-        registry
-    }
-
-    fn recording_scope_registry(hits: Arc<AtomicUsize>) -> Arc<super::ToolRegistry> {
-        let mut registry = super::ToolRegistry::new();
-        registry.register(Box::new(ReplayProbe {
-            hits,
-            def: super::ToolDef {
-                name: "probe".into(),
-                description: "runtime-local recording-scope probe".into(),
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "properties": { "session": { "type": "string" } },
-                }),
-                read_only: false,
-                destructive: false,
-                idempotent: true,
-                open_world: false,
-            },
-        }));
-        registry.register_recording_tools();
-        registry.register_session_tools();
-        let registry = Arc::new(registry);
-        registry.init_self_weak();
-        registry
-    }
-
-    #[tokio::test]
-    async fn recording_keeps_only_the_owning_session_and_never_lifecycle_calls() {
-        let registry = recording_scope_registry(Arc::new(AtomicUsize::new(0)));
-        let context = unrestricted_context();
-        let output = tempfile::tempdir().expect("temp dir");
-
-        let started = registry
-            .invoke_with_context(
-                "start_recording",
-                serde_json::json!({
-                    "output_dir": output.path(),
-                    "record_video": false,
-                    "session": "owner",
-                }),
-                context.clone(),
-            )
-            .await;
-        assert_ne!(started.is_error, Some(true), "{started:?}");
-
-        for (tool, session) in [
-            ("probe", "other"),
-            ("end_session", "other"),
-            ("end_session", "owner-lifecycle"),
-        ] {
-            let result = registry
-                .invoke_with_context(
-                    tool,
-                    serde_json::json!({ "session": session }),
-                    context.clone(),
-                )
-                .await;
-            assert_ne!(result.is_error, Some(true), "{tool} {session}: {result:?}");
-        }
-
-        let owned = registry
-            .invoke_with_context(
-                "probe",
-                serde_json::json!({ "session": "owner" }),
-                context.clone(),
-            )
-            .await;
-        assert_ne!(owned.is_error, Some(true), "{owned:?}");
-        registry
-            .invoke_with_context("stop_recording", serde_json::json!({}), context)
-            .await;
-
-        let action: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(output.path().join("turn-00001").join("action.json"))
-                .expect("the owning session's action is turn-00001"),
-        )
-        .expect("parse action.json");
-        assert_eq!(action["tool"], "probe");
-        assert_eq!(action["arguments"]["session"], "owner");
-        assert!(
-            !output.path().join("turn-00002").exists(),
-            "foreign and lifecycle calls must not leave turn folders"
-        );
-    }
-
-    #[tokio::test]
-    async fn replay_dispatches_only_through_the_owning_registry() {
-        let hits_a = Arc::new(AtomicUsize::new(0));
-        let hits_b = Arc::new(AtomicUsize::new(0));
-        let registry_a = replay_registry(hits_a.clone());
-        let registry_b = replay_registry(hits_b.clone());
-        let context_b = unrestricted_context();
-        let trajectory = tempfile::tempdir().unwrap();
-        let turn = trajectory.path().join("turn-00001");
-        std::fs::create_dir(&turn).unwrap();
-        std::fs::write(
-            turn.join("action.json"),
-            serde_json::json!({"tool": "probe", "arguments": {}}).to_string(),
-        )
-        .unwrap();
-
-        let result = registry_b
-            .invoke_with_context(
-                "replay_trajectory",
-                serde_json::json!({"dir": trajectory.path(), "delay_ms": 0}),
-                context_b,
-            )
-            .await;
-        assert_ne!(result.is_error, Some(true));
-        assert_eq!(result.structured_content.unwrap()["succeeded"], 1);
-        assert_eq!(hits_a.load(Ordering::SeqCst), 0);
-        assert_eq!(hits_b.load(Ordering::SeqCst), 1);
-
-        drop(registry_a);
-        drop(registry_b);
     }
 
     #[tokio::test]
@@ -4958,48 +4610,6 @@ resources:
     }
 
     #[tokio::test]
-    async fn trajectory_only_recording_does_not_require_live_display_discovery() {
-        let hits = Arc::new(AtomicUsize::new(0));
-        let provider = Arc::new(AcceptingProvider {
-            requests: AtomicUsize::new(0),
-        });
-        let mut registry =
-            super::ToolRegistry::new_with_protected_consent_provider(Some(provider.clone()));
-        registry.register(Box::new(ObservationProbe {
-            hits: hits.clone(),
-            def: super::ToolDef {
-                name: "start_recording".into(),
-                description: "test trajectory-only recording".into(),
-                input_schema: serde_json::json!({"type": "object"}),
-                read_only: false,
-                destructive: false,
-                idempotent: true,
-                open_world: false,
-            },
-        }));
-
-        let result = registry
-            .invoke_with_context(
-                "start_recording",
-                serde_json::json!({
-                    "output_dir": "/synthetic/recording",
-                    "record_video": false,
-                    "session": "recording"
-                }),
-                standard_context(),
-            )
-            .await;
-
-        assert_ne!(result.is_error, Some(true));
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            provider.requests.load(Ordering::SeqCst),
-            0,
-            "routine standard recording is promptless"
-        );
-    }
-
-    #[tokio::test]
     async fn standard_desktop_input_is_promptless_across_delivery_modes() {
         let no_host_hits = Arc::new(AtomicUsize::new(0));
         let no_host = input_registry(None, no_host_hits.clone())
@@ -5288,7 +4898,7 @@ resources:
             .unwrap()
             .ends_with("native-pixels-viewer"));
 
-        // A nested call (replay) does not inherit the outer call's claim.
+        // A nested call (run_steps) does not inherit the outer call's claim.
         // (The outer probe's result is not a list_windows payload; only the
         // nested click's arguments matter here.)
         tokio::time::timeout(
@@ -5362,12 +4972,7 @@ resources:
 
     #[tokio::test]
     async fn deprecated_tools_still_work_and_say_when_they_go() {
-        // replay_trajectory refuses calls without a `dir` before it runs, so the
-        // dispatch half of this test covers the tools that take no arguments.
-        for entry in crate::deprecation::DEPRECATED_TOOLS
-            .iter()
-            .filter(|entry| entry.tool != "replay_trajectory")
-        {
+        for entry in crate::deprecation::DEPRECATED_TOOLS.iter() {
             let hits = Arc::new(AtomicUsize::new(0));
             let mut registry = super::ToolRegistry::new();
             registry.register(Box::new(ArgumentProbe {
@@ -7346,53 +6951,6 @@ fn is_existing_profile_prepare(tool_name: &str, args: &Value) -> bool {
             == Some("existing_profile")
 }
 
-fn recording_args_for(tool_name: &str, args: &Value) -> Value {
-    let mut redacted = args.clone();
-    if let Some(arguments) = redacted.as_object_mut() {
-        match tool_name {
-            "browser_prepare" => {
-                arguments.remove("_transport_session_id");
-            }
-            "browser_dialog" => {
-                if arguments.contains_key("prompt_text") {
-                    arguments.insert(
-                        "prompt_text".to_owned(),
-                        Value::String("[redacted]".to_owned()),
-                    );
-                }
-            }
-            "clipboard_write" => {
-                for field in ["text", "image_path", "file_path"] {
-                    if arguments.contains_key(field) {
-                        arguments.insert(field.to_owned(), Value::String("[redacted]".to_owned()));
-                    }
-                }
-            }
-            "browser_set_input_files" => {
-                if let Some(count) = arguments
-                    .get("files")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                {
-                    arguments.insert("files".to_owned(), serde_json::json!({ "count": count }));
-                }
-            }
-            "browser_download" => {
-                arguments.remove("_cua_browser_download_mcp_host_approved");
-                if arguments.contains_key("destination_root") {
-                    arguments.insert(
-                        "destination_root".to_owned(),
-                        Value::String("[redacted]".to_owned()),
-                    );
-                }
-            }
-            "browser_pointer" => {}
-            _ => {}
-        }
-    }
-    redacted
-}
-
 impl Default for ToolRegistry {
     fn default() -> Self {
         Self::new()
@@ -7406,89 +6964,6 @@ mod capability_tests {
     //! These belong in cua-driver-core because they cover the shape
     //! of the registry response — no platform code involved.
     use super::*;
-
-    #[test]
-    fn browser_prepare_recording_redacts_transport_identity() {
-        let recorded = recording_args_for(
-            "browser_prepare",
-            &serde_json::json!({
-                "pid": 42,
-                "window_id": 7,
-                "session": "public-session",
-                "strategy": {"kind": "existing_profile"},
-                "_transport_session_id": "private-transport",
-            }),
-        );
-        assert!(recorded.get("_transport_session_id").is_none());
-        assert_eq!(recorded["pid"], 42);
-        assert_eq!(recorded["window_id"], 7);
-        assert_eq!(recorded["strategy"]["kind"], "existing_profile");
-    }
-
-    #[test]
-    fn browser_sensitive_recording_args_are_path_and_text_free() {
-        let dialog = recording_args_for(
-            "browser_dialog",
-            &serde_json::json!({"action": "accept", "prompt_text": "private reply"}),
-        );
-        assert_eq!(dialog["prompt_text"], "[redacted]");
-
-        let upload = recording_args_for(
-            "browser_set_input_files",
-            &serde_json::json!({"files": ["/private/one", "/private/two"]}),
-        );
-        assert_eq!(upload["files"], serde_json::json!({"count": 2}));
-
-        let download = recording_args_for(
-            "browser_download",
-            &serde_json::json!({
-                "destination_root": "/private/destination",
-                "_cua_browser_download_mcp_host_approved": true,
-            }),
-        );
-        assert_eq!(download["destination_root"], "[redacted]");
-        assert!(download
-            .get("_cua_browser_download_mcp_host_approved")
-            .is_none());
-
-        let serialized = serde_json::json!([dialog, upload, download]).to_string();
-        for forbidden in [
-            "private reply",
-            "/private/one",
-            "/private/two",
-            "/private/destination",
-        ] {
-            assert!(
-                !serialized.contains(forbidden),
-                "recording leaked {forbidden}"
-            );
-        }
-    }
-
-    #[test]
-    fn clipboard_write_recording_args_are_content_free() {
-        let recorded = recording_args_for(
-            "clipboard_write",
-            &serde_json::json!({
-                "text": "private text",
-                "image_path": "/private/image.png",
-                "file_path": "/private/document.pdf",
-                "session": "public-session",
-            }),
-        );
-        assert_eq!(recorded["text"], "[redacted]");
-        assert_eq!(recorded["image_path"], "[redacted]");
-        assert_eq!(recorded["file_path"], "[redacted]");
-        assert_eq!(recorded["session"], "public-session");
-        let serialized = recorded.to_string();
-        for forbidden in [
-            "private text",
-            "/private/image.png",
-            "/private/document.pdf",
-        ] {
-            assert!(!serialized.contains(forbidden));
-        }
-    }
 
     #[test]
     fn existing_profile_prepare_is_a_private_consent_turn() {
@@ -7560,12 +7035,6 @@ mod capability_tests {
         "set_agent_cursor_motion",
         "set_agent_cursor_theme",
         "get_agent_cursor_state",
-        // recording / replay
-        "start_recording",
-        "stop_recording",
-        "get_recording_state",
-        "replay_trajectory",
-        "install_ffmpeg",
         "install_extension",
         // misc
         "page",
@@ -7653,12 +7122,6 @@ mod capability_tests {
         "agent_cursor.set_motion",
         "agent_cursor.set_theme",
         "agent_cursor.state",
-        // recording
-        "recording.start",
-        "recording.stop",
-        "recording.state",
-        "recording.replay",
-        "recording.install_dependency",
         "extension.install",
         "visual.regions.parse",
         // page

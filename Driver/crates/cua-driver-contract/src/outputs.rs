@@ -232,7 +232,6 @@ pub struct SessionOutput {
     pub client_kind: SessionClientKindOutput,
     pub transport: SessionTransportOutput,
     pub cursor_visible: bool,
-    pub recording_active: bool,
     pub idle_seconds: u64,
     pub expires_in_seconds: u64,
 }

@@ -53,7 +53,7 @@ fn start() -> ToolContract {
 fn get() -> ToolContract {
     contract::<GetSessionInput, SessionOutput>(
         "get_session",
-        "Read content-free lifecycle, cursor, recording, and idle status for one session visible to this authenticated transport. Omit `session` to inspect its implicit session.",
+        "Read content-free lifecycle, cursor, and idle status for one session visible to this authenticated transport. Omit `session` to inspect its implicit session.",
         &["session.lifecycle.read"],
         ToolAnnotations {
             read_only: true,
@@ -81,7 +81,7 @@ fn list() -> ToolContract {
 fn end() -> ToolContract {
     contract::<EndSessionInput, EndSessionOutput>(
         "end_session",
-        "End one visible lifecycle session and run its cursor, recording, configuration, and other cleanup hooks exactly once. Omit `session` to end the authenticated transport's implicit session. Idempotent.",
+        "End one visible lifecycle session and run its cursor, configuration, and other cleanup hooks exactly once. Omit `session` to end the authenticated transport's implicit session. Idempotent.",
         &["session.lifecycle.end"],
         ToolAnnotations {
             read_only: false,

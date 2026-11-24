@@ -336,7 +336,6 @@ mod tests {
             "client_kind": "mcp",
             "transport": "mcp_stdio",
             "cursor_visible": false,
-            "recording_active": false,
             "idle_seconds": 0,
             "expires_in_seconds": 300,
         });
