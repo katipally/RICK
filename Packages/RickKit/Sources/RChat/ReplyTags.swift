@@ -4,8 +4,8 @@ import Foundation
 ///
 /// Tags are `[point:12]` (a control of the glance), `[point:text:Export]` (a label on screen), `[point:@640,360]` (a pixel of the glance) or `[point:@640,360,d2]` (a screen point
 /// on display 2), each with an optional `|note` of at most `ReplyCue.noteLimit` characters; `[ink:box|arrow|circle|underline:<target>]` (ink only); and `[clear]`.
-/// A tag is one line of at most `byteLimit` UTF-8 bytes, a reply holds at most `cueLimit` cues, and a bracket inside a code fence or an inline code span is plain text.
-/// Only the verbs above open a tag, so prose brackets, JSON arrays and markdown links are never touched. A tag with the right verb and a wrong body is dropped without a cue.
+/// A tag is one line of at most `byteLimit` UTF-8 bytes, a reply holds at most `cueLimit` cues, and a bracket inside a code fence (backticks or tildes) or an inline code span is plain text.
+/// Only the verbs above open a tag, so prose brackets, JSON arrays and markdown links are never touched: a tag right before `(` is a link label and stays text. A tag with the right verb and a wrong body is dropped without a cue.
 /// A removed tag takes one neighboring space with it.
 ///
 /// The input is the reply so far, as the model sends it. Each snapshot normally extends the last, so a scan resumes where the last one ended, O(new bytes). A snapshot that does
@@ -27,6 +27,8 @@ struct ReplyTags {
     /// Cues found in this scan, and the most the caller has been given from any scan. A cue is new when its place in the scan is past `given`.
     private var found = 0, given = 0
     private var fence = 0, span = 0, ticks = 0, ticksStartLine = false, lineStart = true
+    /// The character of the fence line being read (`ticks` of it) and of the open fence.
+    private var tickByte: UInt8 = 0, fenceByte: UInt8 = 0
     /// After a tag took the space before it: put one back when a word follows. After a tag at the start of a line: skip the space after it.
     private var glueNext = false, dropNextSpace = false
 
@@ -51,11 +53,18 @@ struct ReplyTags {
     private mutating func scan(_ bytes: UnsafeBufferPointer<UInt8>, final: Bool) -> [ReplyCue] {
         var cues: [ReplyCue] = []
         var i = scanned
+        var end = bytes.count
         while true {
-            while i < bytes.count {
+            while i < end {
                 let byte = bytes[i]
                 if let start = tag {
                     if byte == UInt8(ascii: "]"), let body = Self.body(of: bytes[start...i]) {
+                        if i + 1 < bytes.count ? bytes[i + 1] == UInt8(ascii: "(") : !final {
+                            // A markdown link is plain text. The byte after the bracket may not have arrived, so the next scan starts at the bracket.
+                            if i + 1 < bytes.count { tag = nil; emit(bytes[start]); i = start + 1; continue }
+                            end = i
+                            break
+                        }
                         tag = nil
                         if let cue = Self.parse(body) { place(cue, into: &cues) }
                         takeSpace()
@@ -65,8 +74,9 @@ struct ReplyTags {
                     i += 1
                     continue
                 }
-                if byte == UInt8(ascii: "`") {
-                    if ticks == 0 { ticksStartLine = lineStart }
+                if byte == UInt8(ascii: "`") || byte == UInt8(ascii: "~") {
+                    if ticks > 0, byte != tickByte { settleTicks() }
+                    if ticks == 0 { ticksStartLine = lineStart; tickByte = byte }
                     ticks += 1; lineStart = false
                     emit(byte); i += 1
                     continue
@@ -80,16 +90,17 @@ struct ReplyTags {
             guard final, let start = tag else { break }
             tag = nil; emit(bytes[start]); i = start + 1
         }
-        scanned = bytes.count
+        scanned = end
         return cues
     }
 
     private mutating func settleTicks() {
         guard ticks > 0 else { return }
-        if fence > 0 { if ticksStartLine, ticks >= fence { fence = 0 } }
-        else if ticksStartLine, ticks >= 3 { fence = ticks }
-        else if span == 0 { span = ticks }
-        else if span == ticks { span = 0 }
+        if fence > 0 { if ticksStartLine, tickByte == fenceByte, ticks >= fence { fence = 0 } }
+        else if ticksStartLine, ticks >= 3 { (fence, fenceByte) = (ticks, tickByte) }
+        else if tickByte == UInt8(ascii: "`") {
+            if span == 0 { span = ticks } else if span == ticks { span = 0 }
+        }
         ticks = 0
     }
 

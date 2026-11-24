@@ -169,7 +169,7 @@ public final class WalkthroughRunner {
     }
 }
 
-/// The live stage: the board for pointing, `say` for speech, and a `WalkthroughWatch` for changes.
+/// The live stage: the board and Rick's agent cursor for pointing, `say` for speech, and a `WalkthroughWatch` for changes.
 @MainActor
 public final class ScreenWalkthrough: WalkthroughStage {
     /// Latest to speak, so a run that ends late never silences the run that replaced it.
@@ -177,17 +177,26 @@ public final class ScreenWalkthrough: WalkthroughStage {
     private let inkID = "walkthrough-" + UUID().uuidString
     private let say: (@MainActor @Sendable (String) async -> Void)?
     private let stopSpeech: (@MainActor @Sendable () -> Void)?
+    private let draw: @MainActor ([BoardItem]) -> Void
+    private let glide: @MainActor (CGPoint) -> Void
     private var watcher: WalkthroughWatch?
 
-    public init(say: (@MainActor @Sendable (String) async -> Void)? = nil, stopSpeech: (@MainActor @Sendable () -> Void)? = nil) { self.say = say; self.stopSpeech = stopSpeech }
+    public convenience init(say: (@MainActor @Sendable (String) async -> Void)? = nil, stopSpeech: (@MainActor @Sendable () -> Void)? = nil) {
+        self.init(say: say, stopSpeech: stopSpeech, draw: { Board.shared.draw($0) }, glide: { AgentPointer.shared.glide(to: $0) })
+    }
+
+    init(say: (@MainActor @Sendable (String) async -> Void)?, stopSpeech: (@MainActor @Sendable () -> Void)?, draw: @escaping @MainActor ([BoardItem]) -> Void, glide: @escaping @MainActor (CGPoint) -> Void) {
+        self.say = say; self.stopSpeech = stopSpeech; self.draw = draw; self.glide = glide
+    }
 
     public func locate(app: String, role: String, title: String) async -> ElementSighting? { await ScreenLocator.locate(app: app, role: role, title: title) }
 
     public func exists(app: String, role: String, title: String) async -> Bool { await ScreenLocator.exists(app: app, role: role, title: title) }
 
     public func present(_ spoken: String, at sighting: ElementSighting?) async {
-        let ink = sighting.map { BoardItem(id: inkID, kind: .arrow, anchor: .rect($0.frame), text: spoken) } ?? BoardItem(id: inkID, kind: .label, anchor: .screen, text: spoken)
-        _ = Board.shared.draw([ink])
+        let ink = sighting.map { BoardItem(id: inkID, kind: .box, anchor: .rect($0.frame), text: spoken) } ?? BoardItem(id: inkID, kind: .label, anchor: .screen, text: spoken)
+        draw([ink])
+        if let frame = sighting?.frame { glide(CGPoint(x: frame.midX, y: frame.midY)) }
         Self.speaker = self
         await say?(spoken)
     }

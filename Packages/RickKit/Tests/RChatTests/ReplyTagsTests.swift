@@ -97,6 +97,30 @@ import Testing
         #expect(parse("one `unclosed\nnext [point:5] go").cues.count == 1)
     }
 
+    @Test func tildeFencesHideTagsLikeBacktickFences() {
+        for text in ["~~~\n[point:1]\n~~~\nafter", "~~~swift\nlet a = [point:1]\n~~~", "   ~~~\n[clear]\n~~~", "````\n~~~\n[point:1]\n~~~\n````", "~~~~\n```\n[point:1]\n```\n~~~~"] {
+            let out = parse(text)
+            #expect(out.text == text, "\(text)")
+            #expect(out.cues.isEmpty, "\(text)")
+        }
+        let after = parse("~~~\n[point:1]\n~~~\nThen [point:2] here.")
+        #expect(after.text == "~~~\n[point:1]\n~~~\nThen here.")
+        #expect(after.cues == [ReplyCue(action: .point, target: .control(2), at: 22)])
+        for text in ["about ~5 items [point:1] go", "a ~~ b [point:1] c", "x ~~~ y [point:1] z"] { #expect(parse(text).cues.count == 1, "\(text)") }
+        #expect(stream("~~~\n[point:1]\n~~~\nThen [point:2] here.", step: 1).cues == after.cues)
+    }
+
+    @Test func aTagRightBeforeAParenthesisIsALinkAndStaysText() {
+        for text in ["see [point:12](https://example.com) here", "[clear](x)", "[ink:box:3](y) done"] {
+            let out = parse(text)
+            #expect(out.text == text, "\(text)")
+            #expect(out.cues.isEmpty, "\(text)")
+            let streamed = stream(text, step: 1)
+            #expect(streamed.text == text && streamed.cues.isEmpty, "streamed \(text)")
+        }
+        #expect(parse("Go [point:12] (see above)").cues.count == 1, "a space before the parenthesis makes it a tag")
+    }
+
     @Test func aTagIsAtMost96BytesAndOneLine() {
         let fits = "[point:text:" + String(repeating: "a", count: 96 - 13) + "]"
         #expect(fits.utf8.count == 96)
@@ -131,9 +155,14 @@ import Testing
         var tags = ReplyTags()
         #expect(tags.accept(snapshot: "Click here [poi", final: false).text == "Click here ")
         #expect(tags.accept(snapshot: "Click here [point:12", final: false).text == "Click here ")
-        let done = tags.accept(snapshot: "Click here [point:12]", final: false)
-        #expect(done.text == "Click here")
+        let closed = tags.accept(snapshot: "Click here [point:12]", final: false)
+        #expect(closed.text == "Click here " && closed.cues.isEmpty, "a closed tag waits for the next byte, which may open a link")
+        let done = tags.accept(snapshot: "Click here [point:12] now", final: false)
+        #expect(done.text == "Click here now")
         #expect(done.cues.count == 1)
+        var last = ReplyTags()
+        _ = last.accept(snapshot: "Click here [point:12]", final: false)
+        #expect(last.accept(snapshot: "Click here [point:12]", final: true).cues.count == 1)
         var open = ReplyTags()
         #expect(open.accept(snapshot: "Cost is [point:", final: false).text == "Cost is ")
         #expect(open.accept(snapshot: "Cost is [point:", final: true).text == "Cost is [point:")

@@ -149,8 +149,7 @@ struct TaskLiveView: View {
     private func look() async {
         do {
             guard let target = TaskControl.shared.target(for: id) else { problem = String(localized: "This task has not opened an app window yet."); return }
-            let shot = try await LiveWindow.shot(of: target)
-            guard !Task.isCancelled else { return }
+            guard let shot = try await LiveWindow.shot(of: target), !Task.isCancelled else { return }
             if shot.png != latest { latest = shot.png; image = NSImage(data: shot.png) }
             app = shot.appName
             problem = nil

@@ -57,6 +57,8 @@ public struct TurnJob: Sendable {
     public var front: String?
     /// The numbered controls of the window in `glance`, one per line, as `ControlsMap.prompt` writes them. Read with the picture, so the two describe the same moment.
     public var glanceControls: String?
+    /// The person asked for a tour of the screen: with a glance, the model walks across it part by part and points at each.
+    public var explain = false
     /// The medium the message arrived on. A phone turn is a `.notch` turn in every other respect.
     public var channel = TurnChannel.notch
 

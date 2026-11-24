@@ -69,6 +69,12 @@ final class BoardCanvasModel {
     var shapes: [BoardShape] = []
 }
 
+/// How much ink the board holds, observable so a button can show only while there is some.
+@MainActor @Observable
+public final class BoardInk {
+    public fileprivate(set) var count = 0
+}
+
 /// Floating annotations over the screen: ink (arrows, boxes, circles, lines, freehand strokes and labels) drawn straight on the display, and
 /// cards for text panels and images. The person keeps working in the apps underneath; only a card's buttons and each display's Clear pill
 /// take clicks. Items stay until the person closes them, clears the ink, or `clear` removes them.
@@ -78,6 +84,7 @@ final class BoardCanvasModel {
 @MainActor
 public final class Board {
     public static let shared = Board()
+    public let ink = BoardInk()
 
     private struct Display {
         let id: CGDirectDisplayID
@@ -221,6 +228,17 @@ public final class Board {
         refresh()
     }
 
+    /// Removes all ink on every display and leaves the cards, which the Clear pill does one display at a time.
+    public func clearInk() { clear(order.filter { store[$0]?.kind.isInk == true }) }
+
+    /// Keeps `ink.count` true. When the last piece goes the agent cursor goes with it, whichever way the ink was cleared. O(items).
+    private func countInk() {
+        let count = order.reduce(0) { store[$1]?.kind.isInk == true ? $0 + 1 : $0 }
+        guard count != ink.count else { return }
+        ink.count = count
+        if count == 0 { AgentPointer.shared.end() }
+    }
+
     // MARK: Anchors
 
     /// A box or circle with nothing to surround takes a size that follows its display; everything else keeps the cursor's small reach.
@@ -310,6 +328,7 @@ public final class Board {
     }
 
     private func refresh() {
+        countInk()
         guard !order.isEmpty else { teardown(); return }
         let (list, height) = displays()
         guard !list.isEmpty else { return }

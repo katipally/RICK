@@ -10,6 +10,10 @@ import Testing
     var holdOpen = false
     var canSpeak = true
     var prewarms = 0
+    /// Set to report words the way an output that can tell does: `heard` is moved by the test.
+    var tracksWords = false
+    var heard = 0.0
+    private var queuedWords = 0
     /// The turn each queued line was labeled with.
     var turns: [String?] = []
     let level: Float = 0
@@ -18,6 +22,7 @@ import Testing
     private var waiting: CheckedContinuation<Bool, Never>?
 
     var isSpeaking: Bool { queued > 0 }
+    var wordsSpoken: (queued: Int, heard: Double)? { tracksWords ? (queuedWords, heard) : nil }
 
     func speak(_ text: String) async -> Bool {
         said.append(text)
@@ -26,7 +31,7 @@ import Testing
         guard holdOpen else { return true }
         return await withCheckedContinuation { open = $0 }
     }
-    func enqueue(_ text: String) { said.append(text); queued += 1; turns.append(TurnTag.current?.turn) }
+    func enqueue(_ text: String) { said.append(text); queued += 1; queuedWords += text.split(separator: " ").count; turns.append(TurnTag.current?.turn) }
     func prewarm() { prewarms += 1 }
     func drained() async -> Bool {
         guard queued > 0 else { return true }
@@ -423,6 +428,128 @@ struct SpokenReplyTests {
         #expect(speech.stops == 1)
         replies.cutOff()
         #expect(speech.said == ["A long answer"])
+    }
+}
+
+@MainActor
+struct SpokenCueTests {
+    private func cue(_ id: Int, at: Int) -> ReplyCue { ReplyCue(action: .point, target: .control(id), at: at) }
+
+    /// A voice run that is saying `text`, with `cues` fed after it. `holdOpen` keeps the audio playing until the test finishes it.
+    private func run(_ text: String, cues: [ReplyCue], speech: FakeSpeech = FakeSpeech(), enabled: @escaping () -> Bool = { true }, voice: Bool = true) async -> (replies: SpokenReplies, speech: FakeSpeech, fired: Fired) {
+        speech.holdOpen = true
+        speech.tracksWords = true
+        let fired = Fired()
+        let replies = SpokenReplies(speech: speech, enabled: enabled, cuePoll: .milliseconds(5))
+        replies.onCue = { fired.cues.append($0) }
+        if voice { replies.sentByVoice(during: 1) }
+        replies.feed(run: 1, event: .textSnapshot(text: text))
+        if voice, enabled(), !text.isEmpty { await until { !speech.said.isEmpty } }
+        for cue in cues { replies.feed(run: 1, event: .cue(cue: cue)) }
+        return (replies, speech, fired)
+    }
+
+    @MainActor final class Fired { var cues: [ReplyCue] = [] }
+
+    private static let text = "First sentence here. Second one now. Third goes last. "
+
+    @Test func aCueFiresWhenTheAudioOfItsSentenceStartsNotBefore() async throws {
+        let (replies, speech, fired) = await run(Self.text, cues: [cue(1, at: 20), cue(2, at: 36)])
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(fired.cues.isEmpty, "queued is not played")
+        speech.heard = 0.5
+        await until { fired.cues.count == 1 }
+        #expect(fired.cues.map(\.target) == [.control(1)])
+        speech.heard = 3.2
+        await until { fired.cues.count == 2 }
+        #expect(fired.cues.map(\.target) == [.control(1), .control(2)], "in reply order, each as its own sentence begins")
+        replies.cutOff()
+    }
+
+    @Test func aCueKnowsTheSentenceItFollows() async throws {
+        let (replies, _, _) = await run(Self.text, cues: [])
+        #expect(replies.sentence(endingAt: 20) == "First sentence here.")
+        #expect(replies.sentence(endingAt: 36) == "Second one now.")
+        #expect(replies.sentence(endingAt: 0) == nil)
+        replies.cutOff()
+    }
+
+    @Test func aCueInsideASentenceFiresWithThatSentence() async throws {
+        let (replies, speech, fired) = await run(Self.text, cues: [cue(1, at: 10)])
+        speech.heard = 0.2
+        await until { !fired.cues.isEmpty }
+        #expect(fired.cues.count == 1)
+        replies.cutOff()
+    }
+
+    @Test func aCueInSkippedTextFiresWhenTheNextPieceBegins() async throws {
+        let list = "Intro line.\n- item one\n- item two\nAfter list. "
+        let (replies, speech, fired) = await run(list, cues: [cue(7, at: 33)])
+        speech.heard = 0.5
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(fired.cues.isEmpty, "the intro is playing, the cue is past the list")
+        speech.heard = 2.1
+        await until { !fired.cues.isEmpty }
+        #expect(fired.cues.map(\.target) == [.control(7)])
+        replies.cutOff()
+    }
+
+    @Test func theRestFireWhenTheAudioDrainsAfterTheRunSettled() async throws {
+        let (replies, speech, fired) = await run(Self.text, cues: [cue(1, at: 20), cue(9, at: 500)])
+        replies.settled(run: 1, reply: Self.text)
+        speech.heard = 0.5
+        await until { fired.cues.count == 1 }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(fired.cues.count == 1, "a cue past every piece waits while audio plays")
+        speech.finish()
+        await until { fired.cues.count == 2 }
+        #expect(fired.cues.last?.target == .control(9))
+    }
+
+    @Test func aCueThatArrivesAfterTheSettleWithNothingPlayingFiresAtOnce() async throws {
+        let speech = FakeSpeech()
+        let (replies, _, fired) = await run("", cues: [], speech: speech)
+        replies.settled(run: 1, reply: nil)
+        replies.feed(run: 1, event: .cue(cue: cue(1, at: 3)))
+        #expect(fired.cues.count == 1, "the run is over, so the cue is a text cue")
+    }
+
+    @Test func cuttingTheReplyOffDropsTheCuesThatWait() async throws {
+        let (replies, speech, fired) = await run(Self.text, cues: [cue(1, at: 20), cue(2, at: 36)])
+        replies.cutOff()
+        speech.heard = 5
+        speech.finish()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(fired.cues.isEmpty)
+    }
+
+    @Test func aNewVoiceRunDropsTheCuesOfTheOneBefore() async throws {
+        let (replies, speech, fired) = await run(Self.text, cues: [cue(1, at: 20)])
+        replies.sentByVoice(during: 2)
+        speech.heard = 5
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(fired.cues.isEmpty)
+        replies.cutOff()
+    }
+
+    @Test func textRunsVoiceOffAndOutputsThatCannotTellFireAtOnce() async throws {
+        let typed = await run(Self.text, cues: [cue(1, at: 20)], voice: false)
+        #expect(typed.fired.cues.count == 1, "a typed run is not spoken")
+        let silent = await run(Self.text, cues: [cue(2, at: 20)], enabled: { false })
+        #expect(silent.fired.cues.count == 1, "voice is off")
+        let blind = FakeSpeech()
+        let (replies, speech, fired) = await run(Self.text, cues: [], speech: blind)
+        speech.tracksWords = false
+        replies.feed(run: 1, event: .cue(cue: cue(3, at: 20)))
+        #expect(fired.cues.count == 1, "no word counts to follow")
+        replies.cutOff()
+    }
+
+    @Test func aReplyInAnotherLanguageStaysOnScreenWithItsCues() async throws {
+        let (replies, speech, fired) = await run(Self.text, cues: [cue(1, at: 36)])
+        replies.settled(run: 1, reply: "Esta es una respuesta larga en español que no se puede decir en voz alta con esta voz inglesa. Y otra frase más para que sea claro.")
+        #expect(fired.cues.count == 1)
+        _ = speech
     }
 }
 

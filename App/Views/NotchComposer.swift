@@ -482,7 +482,7 @@ struct NotchComposer: View {
         focus()
     }
 
-    /// A command takes the typed word with it and opens what it names under the field, or, for the two that write in the app the person was using, closes the notch and gets on with it.
+    /// A command takes the typed word with it and opens what it names under the field, or, for the two that write in the app the person was using, closes the notch and gets on with it. `/explain` sends its message at once.
     /// Another command is another case here.
     private func open(_ command: SlashCommand) {
         chat.draft = []
@@ -492,6 +492,7 @@ struct NotchComposer: View {
         case .routine: slashForm = RoutineSlashForm()
         case .reply: host?.close(); chat.core.writing?.reply()
         case .proofread: host?.close(); chat.core.writing?.proofread()
+        case .explain: chat.explainScreen()
         default: break
         }
     }

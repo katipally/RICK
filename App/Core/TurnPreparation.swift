@@ -32,9 +32,9 @@ extension RickCore {
         // Connects the skill's MCP servers; a read-only turn never calls them.
         var plan: SkillMCPPlan?
         if !readOnly, let skill, !skill.mcp.isEmpty { plan = await mcp.prepare(skill.mcp) }
-        // A greeting or a plain question never reads the screen: nothing is captured and no front-window line rides the turn, so the model has nothing to narrate.
+        // A greeting or a plain question never reads the screen: nothing is captured and no front-window line rides the turn, so the model has nothing to narrate. A tour of the screen always does.
         let glanceOn = (job.source == .notch || job.source == .voice) && job.channel == .notch && settingsFile.value.frontContext
-            && TurnIntent.mayNeedScreen(.init(job.intentWords ?? job.userWords), history: job.history, desktop: readOnly || skill != nil || plan != nil, apps: .init(runningAppNames()))
+            && (job.explain || TurnIntent.mayNeedScreen(.init(job.intentWords ?? job.userWords), history: job.history, desktop: readOnly || skill != nil || plan != nil, apps: .init(runningAppNames())))
         var front = "", frontApp = ""
         if glanceOn {
             let line = if let held = job.front { held } else { await frontLine() }
@@ -56,8 +56,8 @@ extension RickCore {
         request.budget = job.budget ?? request.budget
         if job.lengthens { request.lengthens = true }
         request.haltsOnLoop = job.source.haltsOnLoop
-        if glanceOn, job.source != .voice || Self.pointsAtScreen(job.userWords), let glance = job.glance, !request.messages.isEmpty {
-            let shown = capabilities?.vision == true ? Self.attaching(glance, to: request) : Self.noting(TurnContext.glanceUnsentNote, in: request)
+        if glanceOn, let glance = job.glance, !request.messages.isEmpty {
+            let shown = capabilities?.vision == true ? Self.attaching(glance, to: request, controls: job.glanceControls, explain: job.explain) : Self.noting(TurnContext.glanceUnsentNote, in: request)
             request = shown
             sent = shown.messages.last.map { var message = $0; message.context = shown.turnContext; return message }
         }
@@ -92,11 +92,6 @@ extension RickCore {
         return PreparedTurn(model: route.model, request: route.request, context: kit.request.turnContext, sent: sent, cleanup: cleanup, reviewed: review, question: kit.question, learned: learn)
     }
 
-    /// Whether spoken words point at what is on screen, which is the only reason a spoken turn carries its picture.
-    private static func pointsAtScreen(_ words: String) -> Bool {
-        words.lowercased().split { !$0.isLetter }.contains { ["this", "these", "here", "screen"].contains($0) }
-    }
-
     /// The names of the apps running now, Rick excluded, so a message that names one reads as work in it. O(apps).
     private func runningAppNames() -> [String] {
         toolSystem.workspace.runningApps().filter { $0.pid != toolSystem.ownPID }.map(\.name)
@@ -110,11 +105,13 @@ extension RickCore {
         return await FrontSnapshot.current()?.line ?? ""
     }
 
-    /// `request` with the glance as the last image of its last message, and the note that says it is Rick's own view and not the user's attachment.
-    static func attaching(_ glance: ImageSource, to request: ModelRequest) -> ModelRequest {
+    /// `request` with the glance as the last image of its last message, and the notes that say it is Rick's own view and not the user's attachment, how to point at it, and, when there are
+    /// some, which controls it holds. The notes ride the turn's context, so the cached system prompt is the same for every turn.
+    static func attaching(_ glance: ImageSource, to request: ModelRequest, controls: String? = nil, explain: Bool = false) -> ModelRequest {
         var request = request
         request.messages[request.messages.count - 1].content.append(.image(glance))
-        return noting(glanceNote, in: request)
+        let notes = [glanceNote, TurnContext.showTellNote] + (explain ? [TurnContext.explainNote] : []) + (controls.map { [TurnContext.controlsBlock($0)] } ?? [])
+        return notes.reduce(request) { noting($1, in: $0) }
     }
 
     static func noting(_ line: String, in request: ModelRequest) -> ModelRequest {

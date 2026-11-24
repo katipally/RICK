@@ -197,6 +197,7 @@ public final class SpokenReplies {
     private let turn: () -> String?
     private let now: () -> ContinuousClock.Instant
     private let tick: Duration
+    private let cuePoll: Duration
     private var voiceRun: Int?
     private var stream = SpokenStream()
     /// UTF-8 bytes of the run's text at which its language is judged next, growing by half each time so a long reply is judged O(log length) times.
@@ -213,6 +214,12 @@ public final class SpokenReplies {
     private var firstToken: (at: ContinuousClock.Instant, interval: OSSignpostIntervalState)?
     private var consumer: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
+    /// Cues of the spoken run whose sentence has not started playing, in reply order.
+    private var pendingCues: [ReplyCue] = []
+    private var cueWatcher: Task<Void, Never>?
+
+    /// Runs a cue of a reply: at once for text, and for a spoken run as the audio of the sentence the cue follows begins.
+    public var onCue: (@MainActor (ReplyCue) -> Void)?
 
     /// True from the moment something is queued until it was all said or cut off.
     public var isSpeaking: Bool { consumer != nil }
@@ -236,16 +243,17 @@ public final class SpokenReplies {
         return (piece.source, max(0, heard - Double(piece.from)) / Double(max(1, piece.words)))
     }
 
-    /// `tick` is how often a progress note is checked for. `turn` names the task the run being spoken belongs to, for the log lines a latency report joins.
+    /// `tick` is how often a progress note is checked for, and `cuePoll` how often a waiting cue is checked against the audio. `turn` names the task the run being spoken belongs to, for the log lines a latency report joins.
     public init(speech: any SpeechOutput, enabled: @escaping () -> Bool, progress: @escaping () -> Bool = { false }, turn: @escaping () -> String? = { nil },
-                now: @escaping () -> ContinuousClock.Instant = { .now }, tick: Duration = .milliseconds(100)) {
-        self.speech = speech; self.enabled = enabled; progressEnabled = progress; self.turn = turn; self.now = now; self.tick = tick
+                now: @escaping () -> ContinuousClock.Instant = { .now }, tick: Duration = .milliseconds(100), cuePoll: Duration = .milliseconds(40)) {
+        self.speech = speech; self.enabled = enabled; progressEnabled = progress; self.turn = turn; self.now = now; self.tick = tick; self.cuePoll = cuePoll
     }
 
     /// A spoken message started run `run` or joined it while it ran; that run's reply is the one to say. Text already written is not read.
     public func sentByVoice(during run: Int) {
         guard voiceRun != run else { return }
         endFirstSentenceTiming(queued: false)
+        dropCues()
         voiceRun = run
         stream = SpokenStream()
         nextLanguageCheck = SpokenLanguage.minLetters
@@ -274,7 +282,7 @@ public final class SpokenReplies {
             guard voiceRun == run else { return }
             if text.utf8.count >= nextLanguageCheck {
                 nextLanguageCheck = text.utf8.count * 3 / 2
-                if SpokenLanguage.isForeign(text) { return cutOff() }
+                if SpokenLanguage.isForeign(text) { flushCues(); return cutOff() }
             }
             if firstToken == nil, !stream.hasSpoken, !text.isEmpty {
                 firstToken = (now(), Self.signposter.beginInterval("firstSentence"))
@@ -287,6 +295,11 @@ public final class SpokenReplies {
             stream.toolStarted()
         case .toolFinished:
             if voiceRun == run { tool = "" }
+        case .cue(let cue):
+            guard voiceRun == run, enabled(), speech.wordsSpoken != nil else { onCue?(cue); return }
+            pendingCues.append(cue)
+            fireDueCues()
+            watchCues()
         default: break
         }
     }
@@ -296,15 +309,26 @@ public final class SpokenReplies {
         guard voiceRun == run else { return }
         voiceRun = nil
         ticker?.cancel()
-        guard let reply, !SpokenLanguage.isForeign(reply) else { return cutOff() }
+        guard let reply else { return cutOff() }
+        guard !SpokenLanguage.isForeign(reply) else { flushCues(); return cutOff() }
         enqueue(stream.settle(with: reply))
         endFirstSentenceTiming(queued: false)
+        if consumer == nil { flushCues() }
     }
 
     /// Says a line that is not a reply, in turn with the replies, never over them. `asking` marks a question that waits for an answer.
     public func announce(_ line: String, asking: Bool = false) {
         guard !SpokenLanguage.isForeign(line) else { return }
         enqueue([line], reply: false, asking: asking)
+    }
+
+    /// The sentence of the newest text that ends at UTF-8 offset `end`, at most 200 characters: what a cue that sits there points at. Nil when there is none. O(length of the text).
+    public func sentence(endingAt end: Int) -> String? {
+        guard let text = latest?.text, end > 0 else { return nil }
+        let head = Array(text.utf8.prefix(end))
+        let start = head.indices.dropLast().last { [UInt8(ascii: "."), UInt8(ascii: "!"), UInt8(ascii: "?"), UInt8(ascii: "\n")].contains(head[$0]) }.map { $0 + 1 } ?? 0
+        let line = String(decoding: head[start...], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : String(line.suffix(200))
     }
 
     /// The microphone was opened for what `replied` and `asked` stand for, so the next spoken line does not open it again.
@@ -314,12 +338,48 @@ public final class SpokenReplies {
     public func cutOff() {
         voiceRun = nil
         ticker?.cancel()
+        dropCues()
         endFirstSentenceTiming(queued: false)
         consumeFollowUp()
         guard let consumer else { return }
         consumer.cancel()
         self.consumer = nil
         speech.stop()
+    }
+
+    /// Fires the cues whose sentence has begun to play, in order. A cue waits for the first said piece that reaches its place in the text, which is the next piece when the text there is not said,
+    /// such as a list. O(cues x pieces) per call, and a call is made every `cuePoll` only while a cue waits.
+    private func fireDueCues() {
+        guard let heard = speech.wordsSpoken?.heard else { return flushCues() }
+        while let cue = pendingCues.first, let piece = said.first(where: { $0.source.upperBound >= cue.at }), heard > Double(piece.from) {
+            pendingCues.removeFirst()
+            onCue?(cue)
+        }
+    }
+
+    private func watchCues() {
+        guard cueWatcher == nil, !pendingCues.isEmpty else { return }
+        cueWatcher = Task { [weak self, cuePoll] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: cuePoll)
+                guard let self, !Task.isCancelled else { return }
+                fireDueCues()
+                if pendingCues.isEmpty { cueWatcher = nil; return }
+            }
+        }
+    }
+
+    /// Fires every waiting cue now: the run ended or the audio drained, so no later sentence will start for them.
+    private func flushCues() {
+        let waiting = pendingCues
+        dropCues()
+        for cue in waiting { onCue?(cue) }
+    }
+
+    private func dropCues() {
+        pendingCues = []
+        cueWatcher?.cancel()
+        cueWatcher = nil
     }
 
     private func check() {
@@ -360,6 +420,7 @@ public final class SpokenReplies {
         repeat { said = await speech.drained() } while said && speech.isSpeaking && !Task.isCancelled
         guard !Task.isCancelled else { return }
         consumer = nil
+        if voiceRun == nil || !said { flushCues() }
         if said { onIdle?() }
     }
 }

@@ -187,6 +187,20 @@ struct WalkthroughRunnerTests {
         #expect(await run.value == .stopped)
     }
 
+    @Test func aSightedStepBoxesTheControlAndGlidesTheCursorToItsCenterWhileAMissingOneOnlyLabels() async {
+        final class Log { var drawn: [BoardItem] = [], glides: [CGPoint] = [] }
+        let log = Log()
+        let stage = ScreenWalkthrough(say: nil, stopSpeech: nil, draw: { log.drawn += $0 }, glide: { log.glides.append($0) })
+        let seen = sighting(100)
+        await stage.present("Click Share.", at: seen)
+        #expect(log.drawn.count == 1 && log.drawn[0].kind == .box && log.drawn[0].anchor == .rect(seen.frame) && log.drawn[0].text == "Click Share.")
+        #expect(log.glides == [CGPoint(x: seen.frame.midX, y: seen.frame.midY)])
+        await stage.present("Look for it.", at: nil)
+        #expect(log.drawn.count == 2 && log.drawn[1].kind == .label && log.drawn[1].id == log.drawn[0].id, "the same ink is replaced")
+        #expect(log.glides.count == 1, "no sighting, nowhere to point")
+        stage.finish()
+    }
+
     @Test func aLateFinishDoesNotSilenceTheNewerRun() async {
         let count = SilenceCount()
         let older = ScreenWalkthrough(stopSpeech: { count.stops += 1 }), newer = ScreenWalkthrough(stopSpeech: { count.stops += 1 })

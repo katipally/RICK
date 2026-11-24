@@ -19,6 +19,8 @@ public final class ShowTell {
     /// How far from a pixel a control still counts as what it points at, as a share of the display's shorter side.
     static let snapShare: CGFloat = 0.02
     private static let minimumSnap: CGFloat = 12
+    /// Most zoom questions one reply may ask the model, one per cue.
+    static let zoomLimit = 2
     private static var drawn = 0
 
     private var frame: GlanceFrame?
@@ -28,35 +30,96 @@ public final class ShowTell {
     private let draw: ([BoardItem]) -> Void
     private let erase: () -> Void
     private let displays: () -> [CGRect]
+    private let zoom: (ZoomRequest) async -> CGPoint?
+    private let onBoard: (String) -> Bool
+    private var queue: Task<Void, Never>?
+    private var zooming: [Task<Void, Never>] = []
+    private var zoomsLeft = ShowTell.zoomLimit
+    /// Bumped whenever ink is wiped, so a zoom that finishes later does not draw into a screen the person or the model has cleared.
+    private var wipes = 0
 
     public convenience init() {
         self.init(find: { try? await ScreenLocator.find($0).frame }, glide: { AgentPointer.shared.glide(to: $0) }, draw: { Board.shared.draw($0) },
-                  erase: { Board.shared.clear(Board.shared.items.map(\.id).filter { $0.hasPrefix(ShowTell.inkPrefix) }) }, displays: ShowTell.screenFrames)
+                  erase: { Board.shared.clear(Board.shared.items.map(\.id).filter { $0.hasPrefix(ShowTell.inkPrefix) }) }, displays: ShowTell.screenFrames,
+                  zoom: { await ZoomGrounding.live.locate($0) }, onBoard: { id in Board.shared.items.contains { $0.id == id } })
     }
 
-    init(find: @escaping (String) async -> CGRect?, glide: @escaping (CGPoint) -> Void, draw: @escaping ([BoardItem]) -> Void, erase: @escaping () -> Void, displays: @escaping () -> [CGRect]) {
-        self.find = find; self.glide = glide; self.draw = draw; self.erase = erase; self.displays = displays
+    init(find: @escaping (String) async -> CGRect?, glide: @escaping (CGPoint) -> Void, draw: @escaping ([BoardItem]) -> Void, erase: @escaping () -> Void, displays: @escaping () -> [CGRect],
+         zoom: @escaping (ZoomRequest) async -> CGPoint? = { _ in nil }, onBoard: @escaping (String) -> Bool = { _ in true }) {
+        self.find = find; self.glide = glide; self.draw = draw; self.erase = erase; self.displays = displays; self.zoom = zoom; self.onBoard = onBoard
     }
 
-    /// Remembers the picture the model is looking at, and the controls read with it, for the cues that refer to them.
-    public func arm(_ frame: GlanceFrame, controls: ControlsMap?) { (self.frame, self.controls) = (frame, controls) }
+    /// Remembers the picture the model is looking at, and the controls read with it, for the cues that refer to them, and starts the new reply's zoom allowance.
+    /// Nil when the turn has no picture: a label can still be found on screen, but nothing is read from a picture.
+    public func arm(_ frame: GlanceFrame?, controls: ControlsMap?) {
+        (self.frame, self.controls) = (frame, controls)
+        zoomsLeft = Self.zoomLimit
+        zooming.removeAll()
+    }
+
+    /// Takes a cue of the reply being written. Cues are placed one after another in the order they came, however long one takes to find, and a mark that matched no control may be refined by a zoom.
+    /// `sentence` is the part of the reply the cue follows, which says what the model was pointing at.
+    public func receive(_ cue: ReplyCue, sentence: String? = nil) {
+        let before = queue
+        queue = Task { [weak self] in
+            await before?.value
+            guard !Task.isCancelled, let self else { return }
+            let placed = await place(cue)
+            refine(placed, of: cue, sentence: sentence)
+        }
+    }
+
+    /// Drops the cues still waiting and the zooms in flight, and ends the pointer's session. What is already drawn stays for whoever clears it.
+    public func stop() {
+        queue?.cancel(); queue = nil
+        zooming.forEach { $0.cancel() }
+        zooming = []
+        wipes += 1
+        AgentPointer.shared.end()
+    }
 
     /// Places one cue. A `point` cue moves the cursor and marks the spot; an `ink` cue only marks it; `clear` takes this class's ink off the screen.
     @discardableResult
-    public func perform(_ cue: ReplyCue) async -> Outcome {
-        guard cue.action != .clear else { erase(); return .cleared }
-        guard let target = cue.target else { return .unresolved(nil, guess: nil) }
+    public func perform(_ cue: ReplyCue) async -> Outcome { await place(cue).outcome }
+
+    private func place(_ cue: ReplyCue) async -> (outcome: Outcome, ink: String?) {
+        guard cue.action != .clear else { wipes += 1; erase(); return (.cleared, nil) }
+        guard let target = cue.target else { return (.unresolved(nil, guess: nil), nil) }
         let spot: (frame: CGRect, grounded: Bool)
         switch await resolve(target) {
         case .success(let found): spot = found
-        case .failure(let miss): return .unresolved(target, guess: miss.guess)
+        case .failure(let miss): return (.unresolved(target, guess: miss.guess), nil)
         }
-        Self.drawn += 1
         let bare = spot.frame.isEmpty
-        let kind = cue.mark.map { Self.kind(of: $0) } ?? (bare ? .arrow : .box)
-        draw([BoardItem(id: "\(Self.inkPrefix)\(Self.drawn)", kind: kind, anchor: bare ? .point(spot.frame.origin) : .rect(spot.frame), text: cue.note)])
+        let id = Self.nextInkID()
+        draw([BoardItem(id: id, kind: cue.mark.map { Self.kind(of: $0) } ?? (bare ? .arrow : .box), anchor: bare ? .point(spot.frame.origin) : .rect(spot.frame), text: cue.note)])
         if cue.action == .point { glide(CGPoint(x: spot.frame.midX, y: spot.frame.midY)) }
-        return .drawn(frame: spot.frame, grounded: spot.grounded)
+        return (.drawn(frame: spot.frame, grounded: spot.grounded), id)
+    }
+
+    private static func nextInkID() -> String {
+        drawn += 1
+        return "\(inkPrefix)\(drawn)"
+    }
+
+    /// Asks the zoom for a better spot when a cue was drawn on the model's say-so alone, or found nowhere but fell somewhere on screen. One question per cue and `zoomLimit` per reply.
+    /// It runs beside the cues that follow. A better spot replaces the first mark and the cursor moves there; no answer keeps the first mark as it was.
+    private func refine(_ placed: (outcome: Outcome, ink: String?), of cue: ReplyCue, sentence: String?) {
+        let guess: CGPoint
+        switch placed.outcome {
+        case .drawn(let frame, grounded: false): guess = frame.origin
+        case .unresolved(_, let near?): guess = near
+        default: return
+        }
+        guard zoomsLeft > 0 else { return }
+        zoomsLeft -= 1
+        let (wiped, request) = (wipes, ZoomRequest(note: cue.note, sentence: sentence, guess: guess))
+        let task = Task { [weak self] in
+            guard let found = await self?.zoom(request), !Task.isCancelled, let self, wipes == wiped, placed.ink.map(onBoard) ?? true else { return }
+            draw([BoardItem(id: placed.ink ?? Self.nextInkID(), kind: cue.mark.map { Self.kind(of: $0) } ?? .arrow, anchor: .point(found), text: cue.note)])
+            if cue.action == .point { glide(found) }
+        }
+        zooming.append(task)
     }
 
     private struct Miss: Error { var guess: CGPoint? }
