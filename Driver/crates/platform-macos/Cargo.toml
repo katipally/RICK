@@ -57,9 +57,6 @@ objc2-app-kit = { version = "0.2", features = [
     "block2", "libc",
 ] }
 
-# QuartzCore for CALayer
-objc2-quartz-core = { version = "0.2", features = ["CALayer"] }
-
 # Native ScreenCaptureKit bindings for window and display capture.
 # `macos_15_0` gates the macOS 15 content-filter APIs capture.rs calls.
 screencapturekit = { version = "8.0.1", features = ["macos_15_0"] }

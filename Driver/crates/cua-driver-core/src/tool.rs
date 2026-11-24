@@ -3790,7 +3790,7 @@ mod runtime_isolation_tests {
                 read_only: false,
                 destructive: false,
                 idempotent: false,
-                open_world: name == "page",
+                open_world: false,
             },
         }));
         Arc::new(registry)

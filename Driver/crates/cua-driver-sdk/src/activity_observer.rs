@@ -8,7 +8,6 @@ pub enum DriverActivityKind {
     AuthorizedAction,
     AuthorizationRefused,
     ActionFailed,
-    GrantIssued,
     GrantRevoked,
     SessionStarted,
     SessionEnded,

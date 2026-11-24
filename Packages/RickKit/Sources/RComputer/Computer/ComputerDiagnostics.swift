@@ -14,12 +14,6 @@ enum ComputerPhase {
         return try await body()
     }
 
-    static func timed<T>(_ name: StaticString, _ detail: @autoclosure () -> String = "", _ body: () throws -> T) rethrows -> T {
-        let id = signposter.makeSignpostID(), state = signposter.beginInterval(name, id: id), start = ContinuousClock.now
-        defer { end(name, state, since: start, detail) }
-        return try body()
-    }
-
     private static func end(_ name: StaticString, _ state: OSSignpostIntervalState, since start: ContinuousClock.Instant, _ detail: () -> String) {
         signposter.endInterval(name, state)
         let parts = (ContinuousClock.now - start).components

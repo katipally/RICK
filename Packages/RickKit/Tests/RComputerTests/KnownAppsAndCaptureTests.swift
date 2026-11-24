@@ -37,14 +37,6 @@ import Testing
         }
     }
 
-    @Test func nativeCaptureIsCappedByPixelCountKeepingTheAspect() {
-        let huge = WindowCapture.capped(CGSize(width: 12_000, height: 6_000))
-        #expect(Int(huge.width * huge.height) <= WindowCapture.maxCapturePixels)
-        #expect(abs(huge.width / huge.height - 2) < 0.01)
-        #expect(WindowCapture.capped(CGSize(width: 3_000, height: 2_000)) == CGSize(width: 3_000, height: 2_000))
-        #expect(WindowCapture.capped(CGSize(width: 0.2, height: 5)) == CGSize(width: 1, height: 5))
-    }
-
     @Test func aHungCallTimesOutSoftlyAndItsLateResultIsDropped() async throws {
         let finished = Locked(false)
         await #expect(throws: SoftFailure.self) {

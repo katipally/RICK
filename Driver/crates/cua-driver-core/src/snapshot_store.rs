@@ -2304,7 +2304,7 @@ mod tests {
     }
 
     #[test]
-    fn recording_discovery_does_not_extend_payload_lifetime() {
+    fn runtime_store_discovery_does_not_extend_payload_lifetime() {
         crate::tool::with_runtime_scope("snapshot-weak-discovery".into(), || {
             let cache = Arc::new(SnapshotStore::new());
             let drops = Arc::new(AtomicUsize::new(0));

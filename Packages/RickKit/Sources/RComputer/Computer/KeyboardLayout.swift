@@ -39,12 +39,8 @@ struct KeyboardKeymap: Sendable {
 }
 
 /// The layouts the machine has, read on the main actor because Text Services is not thread safe.
-protocol KeyboardLayoutProvider: Sendable {
+struct SystemKeyboardLayouts: Sendable {
     /// The Latin layout Command shortcuts follow. Nil when the system gives none.
-    func keymap() async -> KeyboardKeymap?
-}
-
-struct SystemKeyboardLayouts: KeyboardLayoutProvider {
     func keymap() async -> KeyboardKeymap? { await MainActor.run { LayoutCache.keymap() } }
 }
 

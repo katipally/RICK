@@ -37,8 +37,6 @@ zune-core = "=0.5.1"
 uniffi = "=0.31.0"
 postcard = { version = "1", features = ["alloc"] }
 sha2 = "0.10"
-serde_yaml = "0.9"
-libloading = "0.8"
 zstd = "0.13"
 chacha20poly1305 = { version = "0.11", features = ["rand_core", "zeroize"] }
 hkdf = "0.12"

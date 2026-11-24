@@ -1,11 +1,7 @@
 import CoreGraphics
 import Foundation
-import AppKit
-import ImageIO
 import RChat
 import ScreenCaptureKit
-import UniformTypeIdentifiers
-import os
 
 /// The ids of the displays that are on, in one place for every caller that needs them. O(displays).
 enum ActiveDisplays {
@@ -50,30 +46,10 @@ enum WindowCapture {
         }
     }
 
-    /// Whether the encoded image's own header says it is within `maxCapturePixels`, so a decode cannot be asked for more memory than a capture is allowed.
-    static func fits(_ source: CGImageSource) -> Bool {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int else { return false }
-        return width > 0 && height > 0 && width * height <= maxCapturePixels
-    }
-
-    /// `size` scaled down so it holds at most `maxCapturePixels`.
-    static func capped(_ size: CGSize) -> CGSize {
-        let fitted = ImageBudget.fit(width: max(1, Int(size.width)), height: max(1, Int(size.height)), maxPixels: maxCapturePixels)
-        return CGSize(width: fitted.width, height: fitted.height)
-    }
-
     /// `size` scaled down so its longer side is at most `maxEdge`; 0 or a smaller image keeps it. Never below one pixel.
     static func fit(_ size: CGSize, maxEdge: Int) -> CGSize {
         let edge = max(size.width, size.height)
         let scale = maxEdge > 0 && edge > CGFloat(maxEdge) ? CGFloat(maxEdge) / edge : 1
         return CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
-    }
-
-    private static func encode(_ image: CGImage) -> Data? {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
-        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 }

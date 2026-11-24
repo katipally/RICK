@@ -622,13 +622,13 @@ mod tests {
         let calls_for_hook = calls.clone();
         let observed_id = id.clone();
         let _registration =
-            crate::session::register_scoped_fallible_session_end_hook("recording", move |ended| {
+            crate::session::register_scoped_fallible_session_end_hook("redaction", move |ended| {
                 if ended != observed_id {
                     return Ok(());
                 }
                 let call = calls_for_hook.fetch_add(1, Ordering::SeqCst);
                 if call < 2 {
-                    Err("failed at /Users/private/recording.mov".into())
+                    Err("failed at /Users/private/adapter.log".into())
                 } else {
                     Ok(())
                 }

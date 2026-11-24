@@ -333,20 +333,6 @@ pub fn write_crosshair_png(png_bytes: &[u8], cx: f64, cy: f64, path: &str) -> Re
     Ok(())
 }
 
-/// Draw a red crosshair at pixel (cx, cy) and return the modified PNG bytes.
-/// Used by the recording subsystem's click-marker callback to produce
-/// `click.png` without a temp file.
-pub fn crosshair_png_bytes(png_bytes: &[u8], cx: f64, cy: f64) -> Result<Vec<u8>> {
-    let mut img = decode_png_to_rgba8(png_bytes)?;
-    validate_crosshair_point(&img, cx, cy)?;
-    draw_crosshair(&mut img, cx, cy);
-
-    let mut out = Vec::new();
-    DynamicImage::ImageRgba8(img)
-        .write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Png)?;
-    Ok(out)
-}
-
 fn validate_crosshair_point(
     img: &ImageBuffer<image::Rgba<u8>, Vec<u8>>,
     cx: f64,
@@ -680,17 +666,9 @@ mod tests {
     }
 
     #[test]
-    fn crosshair_returns_valid_png() {
-        let rgba = vec![0u8; 40 * 40 * 4];
-        let png = encode_rgba_to_png(&rgba, 40, 40).unwrap();
-        let marked = crosshair_png_bytes(&png, 20.0, 20.0).unwrap();
-        let (w, h) = png_dimensions(&marked).unwrap();
-        assert_eq!((w, h), (40, 40));
-    }
-
-    #[test]
     fn crosshair_rejects_invalid_centers_instead_of_clamping_to_an_edge() {
         let png = encode_rgba_to_png(&vec![0u8; 40 * 40 * 4], 40, 40).unwrap();
+        let img = decode_png_to_rgba8(&png).unwrap();
         for point in [
             (-1.0, 20.0),
             (20.0, -1.0),
@@ -699,10 +677,10 @@ mod tests {
             (f64::NAN, 20.0),
             (20.0, f64::INFINITY),
         ] {
-            assert!(crosshair_png_bytes(&png, point.0, point.1).is_err());
+            assert!(validate_crosshair_point(&img, point.0, point.1).is_err());
         }
-        assert!(crosshair_png_bytes(&png, 0.0, 0.0).is_ok());
-        assert!(crosshair_png_bytes(&png, 39.0, 39.0).is_ok());
+        assert!(validate_crosshair_point(&img, 0.0, 0.0).is_ok());
+        assert!(validate_crosshair_point(&img, 39.0, 39.0).is_ok());
     }
 
     #[test]

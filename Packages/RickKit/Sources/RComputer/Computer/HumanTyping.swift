@@ -5,8 +5,6 @@ import Foundation
 struct TypedKey: Equatable, Sendable {
     var character: Character
     var code: CGKeyCode
-    var shift = false
-    var option = false
     /// The text to deliver as a Unicode payload, so the character lands whatever the keyboard layout.
     var text: String?
 
@@ -50,8 +48,7 @@ struct HeldKeys {
 }
 
 /// Plans a typing run at a person's rhythm: about 150 words a minute, faster on common letter pairs, slower around digits and symbols, pauses after
-/// spaces and punctuation, keys held for a moment, an occasional next key down before the last is up, Shift and Option pressed as real keys and
-/// held across neighbours that need them. Pure: no clock, no events.
+/// spaces and punctuation, keys held for a moment, an occasional next key down before the last is up. Pure: no clock, no events.
 enum HumanTyping {
     /// Mean time between key presses over ordinary prose, in seconds: 150 words of five characters a minute.
     static let baseInterval = 0.08
@@ -66,7 +63,6 @@ enum HumanTyping {
         var rng = SeededRandom(seed: seed)
         let scale = base / baseInterval
         var raw: [KeyEvent] = []
-        var held: Set<CGKeyCode> = []
         var lastUp: [CGKeyCode: Double] = [:]
         var tempo = rng.lognormal(1, 0.1)
         var (prevDown, prevUp, prevHold) = (0.0, 0.0, 0.06)
@@ -75,9 +71,6 @@ enum HumanTyping {
         func tap(_ code: CGKeyCode, text: String?, at start: Double, hold: Double, index: Int) {
             raw.append(KeyEvent(at: start, code: code, down: true, flags: [], text: text, isModifier: false, index: index))
             raw.append(KeyEvent(at: start + hold, code: code, down: false, flags: [], text: text, isModifier: false, index: index))
-        }
-        func modifier(_ code: CGKeyCode, down: Bool, at time: Double, index: Int) {
-            raw.append(KeyEvent(at: time, code: code, down: down, flags: [], text: nil, isModifier: true, index: index))
         }
 
         for (index, key) in keys.enumerated() {
@@ -100,22 +93,6 @@ enum HumanTyping {
             var down = previous == nil ? 0.05 : prevDown + gap
             if !rolling { down = max(down, prevUp + 0.004) }
             down = max(down, lastUp[key.code].map { $0 + 0.004 } ?? down)
-            let needed = Set([key.shift ? KeyboardKeymap.shiftCode : nil, key.option ? KeyboardKeymap.optionCode : nil].compactMap { $0 })
-            if needed != held {
-                // The last key is up before a modifier changes, and a modifier is down a moment before its key.
-                down = max(down, prevUp + 0.006)
-                var settled = prevUp
-                for code in held.subtracting(needed).sorted() {
-                    settled = min(prevUp + rng.lognormal(0.018, 0.006), (prevUp + down) / 2)
-                    modifier(code, down: false, at: settled, index: index)
-                }
-                for code in needed.subtracting(held).sorted() {
-                    let pressed = max(down - min(max(rng.lognormal(0.032, 0.01), 0.015), 0.07), settled + 0.002)
-                    modifier(code, down: true, at: pressed, index: index)
-                    down = max(down, pressed + 0.015)
-                }
-                held = needed
-            }
 
             let keyHold = hold(&rng)
             tap(key.code, text: key.text, at: down, hold: keyHold, index: index)
@@ -123,19 +100,7 @@ enum HumanTyping {
             lastUp[key.code] = down + keyHold
             previous = key
         }
-        for code in held.sorted() { modifier(code, down: false, at: prevUp + rng.lognormal(0.02, 0.006), index: max(keys.count - 1, 0)) }
-
-        let ordered = raw.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map(\.element)
-        var flags = CGEventFlags()
-        return ordered.map { event in
-            var event = event
-            if event.isModifier {
-                let flag: CGEventFlags = event.code == KeyboardKeymap.shiftCode ? .maskShift : .maskAlternate
-                if event.down { flags.insert(flag) } else { flags.remove(flag) }
-            }
-            event.flags = flags
-            return event
-        }
+        return raw.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map(\.element)
     }
 
     private static func hold(_ rng: inout SeededRandom) -> Double { min(max(rng.lognormal(0.06, 0.015), 0.03), 0.12) }
