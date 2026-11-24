@@ -68,9 +68,10 @@ private struct BoardInkView: View {
         ZStack(alignment: .topLeading) {
             if let path {
                 let ink = BoardInkPath(path: path)
+                // A round cap draws a dot even on a zero-length trim, so the strokes stay hidden until the draw-on starts.
                 let drawn = ink.trim(from: 0, to: stroke)
-                drawn.stroke(.black.opacity(0.5), style: StrokeStyle(lineWidth: width + max(2, width * 0.6), lineCap: .round, lineJoin: .round))
-                drawn.stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+                drawn.stroke(.black.opacity(0.5), style: StrokeStyle(lineWidth: width + max(2, width * 0.6), lineCap: .round, lineJoin: .round)).opacity(stroke > 0 ? 1 : 0)
+                drawn.stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)).opacity(stroke > 0 ? 1 : 0)
                 if case .arrow = shape.form { ink.fill(color).opacity(fade) }
             }
             if let text = shape.text {

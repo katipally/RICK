@@ -9,9 +9,8 @@ public final class ShowTell {
     public enum Outcome: Sendable, Equatable {
         /// Ink and the cursor went to `frame`, in global points. `grounded` is false for a bare pixel that no control sits under, whose aim only the model's eye vouches for.
         case drawn(frame: CGRect, grounded: Bool)
-        case cleared
-        /// Nothing was drawn. `guess` is where a pixel target fell, when it fell anywhere on screen.
-        case unresolved(ReplyCue.Target?, guess: CGPoint?)
+        /// Nothing was drawn: the cue named no target, or the target matched nothing.
+        case unresolved(ReplyCue.Target?)
     }
 
     /// Board ids of the ink this draws start with this, so clearing it leaves the panels and ink of the board tool alone.
@@ -68,6 +67,7 @@ public final class ShowTell {
         queue = Task { [weak self] in
             await before?.value
             guard !Task.isCancelled, let self else { return }
+            guard cue.action != .clear else { wipes += 1; erase(); return }
             let placed = await place(cue)
             refine(placed, of: cue, sentence: sentence)
         }
@@ -82,21 +82,19 @@ public final class ShowTell {
         AgentPointer.shared.end()
     }
 
-    /// Places one cue. A `point` cue moves the cursor and marks the spot; an `ink` cue only marks it; `clear` takes this class's ink off the screen.
-    @discardableResult
-    public func perform(_ cue: ReplyCue) async -> Outcome { await place(cue).outcome }
-
-    private func place(_ cue: ReplyCue) async -> (outcome: Outcome, ink: String?) {
-        guard cue.action != .clear else { wipes += 1; erase(); return (.cleared, nil) }
-        guard let target = cue.target else { return (.unresolved(nil, guess: nil), nil) }
+    /// Places one cue. A `point` cue moves the cursor and marks the spot; an `ink` cue only marks it. A `clear` cue takes this class's ink off the screen, in `receive`.
+    func place(_ cue: ReplyCue) async -> (outcome: Outcome, ink: String?) {
+        guard let target = cue.target else { return (.unresolved(nil), nil) }
         let spot: (frame: CGRect, grounded: Bool, follow: ElementFollow?)
         switch await resolve(target) {
         case .success(let found): spot = found
-        case .failure(let miss): return (.unresolved(target, guess: miss.guess), nil)
+        case .failure: return (.unresolved(target), nil)
         }
         let bare = spot.frame.isEmpty
         let id = Self.nextInkID()
-        draw([BoardItem(id: id, kind: cue.mark.map { Self.kind(of: $0) } ?? (bare ? .arrow : .box), anchor: bare ? .point(spot.frame.origin) : spot.follow.map(BoardAnchor.element) ?? .rect(spot.frame), text: cue.note)])
+        let kind: BoardItem.Kind = cue.mark.map { Self.kind(of: $0) } ?? (bare ? .arrow : .box)
+        let anchor: BoardAnchor = bare ? .point(spot.frame.origin) : spot.follow.map(BoardAnchor.element) ?? .rect(spot.frame)
+        draw([BoardItem(id: id, kind: kind, anchor: anchor, text: cue.note)])
         if cue.action == .point { glide(CGPoint(x: spot.frame.midX, y: spot.frame.midY)) }
         return (.drawn(frame: spot.frame, grounded: spot.grounded), id)
     }
@@ -106,18 +104,12 @@ public final class ShowTell {
         return "\(inkPrefix)\(drawn)"
     }
 
-    /// Asks the zoom for a better spot when a cue was drawn on the model's say-so alone, or found nowhere but fell somewhere on screen. One question per cue and `zoomLimit` per reply.
+    /// Asks the zoom for a better spot when a cue was drawn on the model's say-so alone. One question per cue and `zoomLimit` per reply.
     /// It runs beside the cues that follow. A better spot replaces the first mark and the cursor moves there; no answer keeps the first mark as it was.
     private func refine(_ placed: (outcome: Outcome, ink: String?), of cue: ReplyCue, sentence: String?) {
-        let guess: CGPoint
-        switch placed.outcome {
-        case .drawn(let frame, grounded: false): guess = frame.origin
-        case .unresolved(_, let near?): guess = near
-        default: return
-        }
-        guard zoomsLeft > 0 else { return }
+        guard case .drawn(let frame, grounded: false) = placed.outcome, zoomsLeft > 0 else { return }
         zoomsLeft -= 1
-        let (wiped, request) = (wipes, ZoomRequest(note: cue.note, sentence: sentence, guess: guess))
+        let (wiped, request) = (wipes, ZoomRequest(note: cue.note, sentence: sentence, guess: frame.origin))
         let task = Task { [weak self] in
             guard let found = await self?.zoom(request), !Task.isCancelled, let self, wipes == wiped, placed.ink.map(onBoard) ?? true else { return }
             draw([BoardItem(id: placed.ink ?? Self.nextInkID(), kind: cue.mark.map { Self.kind(of: $0) } ?? .arrow, anchor: .point(found), text: cue.note)])
@@ -126,7 +118,7 @@ public final class ShowTell {
         zooming.append(task)
     }
 
-    private struct Miss: Error { var guess: CGPoint? }
+    private struct Miss: Error {}
 
     private func resolve(_ target: ReplyCue.Target) async -> Result<(frame: CGRect, grounded: Bool, follow: ElementFollow?), Miss> {
         switch target {
@@ -142,7 +134,8 @@ public final class ShowTell {
             let screen = displays().first { $0.contains(point) } ?? frame?.region ?? .zero
             let radius = max(Self.minimumSnap, min(screen.width, screen.height) * Self.snapShare)
             guard let control = controls?.nearest(toPoint: point, radius: radius) else { return .success((CGRect(origin: point, size: .zero), false, nil)) }
-            return .success((await liveFrame(of: control).frame, true, nil))
+            let live = await liveFrame(of: control)
+            return .success((live.frame, true, live.follow))
         }
     }
 

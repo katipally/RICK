@@ -518,7 +518,8 @@ final class ChatStore {
         let needsScreen = explains || TurnIntent.mayNeedScreen(screenWords)
         var shot = source == .voice && !retry ? glance : nil
         // A typed message has no earlier moment to read, so its picture is taken as it is sent: of the app that was in front of Rick, which the open notch does not change.
-        if source == .notch, channel == .notch, !retry, needsScreen { beginGlance(); shot = glance }
+        // A retried explain looks again, since the screen has moved on since the first try.
+        if channel == .notch, needsScreen, retry ? explains : source == .notch { beginGlance(); shot = glance }
         glance = nil
         task = Task { [weak self] in
             guard let self else { return }

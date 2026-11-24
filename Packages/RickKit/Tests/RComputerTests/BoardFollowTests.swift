@@ -86,7 +86,7 @@ private func waitFor(_ seconds: Double = 3, _ condition: () -> Bool) async {
 @MainActor
 @Suite struct BoardFollowTests {
     @Test func inkMovesWithItsElementAndPollingStopsWhenTheInkIsCleared() async {
-        let board = Board()
+        let board = Board(windows: false)
         let rect = OSAllocatedUnfairLock<CGRect?>(initialState: start)
         board.draw([BoardItem(id: "a", kind: .box, anchor: .element(ElementFollow(frame: start) { rect.withLock { $0 } }))])
         #expect(board.items.first?.anchor == .rect(start) && board.isFollowing)
@@ -99,7 +99,7 @@ private func waitFor(_ seconds: Double = 3, _ condition: () -> Bool) async {
     }
 
     @Test func inkWhoseElementStaysUnreadableIsRemovedAndPollingEnds() async {
-        let board = Board()
+        let board = Board(windows: false)
         board.draw([BoardItem(id: "a", kind: .box, anchor: .element(ElementFollow(frame: start) { nil })), BoardItem(id: "b", kind: .arrow, anchor: .rect(start))])
         await waitFor { board.items.count == 1 }
         #expect(board.items.map(\.id) == ["b"] && !board.isFollowing)
@@ -107,7 +107,7 @@ private func waitFor(_ seconds: Double = 3, _ condition: () -> Bool) async {
     }
 
     @Test func aReadThatFinishesAfterTheInkWasClearedOrRedrawnBringsNothingBack() async {
-        let board = Board()
+        let board = Board(windows: false)
         let calls = OSAllocatedUnfairLock(initialState: 0)
         let slow = ElementFollow(frame: start) {
             calls.withLock { $0 += 1 }
@@ -130,7 +130,7 @@ private func waitFor(_ seconds: Double = 3, _ condition: () -> Bool) async {
     }
 
     @Test func clearingAllInkEndsEveryFollower() async {
-        let board = Board()
+        let board = Board(windows: false)
         board.draw((0..<3).map { BoardItem(id: "i\($0)", kind: .circle, anchor: .element(follow())) })
         #expect(board.isFollowing)
         board.clear()

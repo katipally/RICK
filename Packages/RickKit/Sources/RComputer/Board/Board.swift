@@ -147,7 +147,7 @@ struct FollowTracker {
 /// take clicks. Items stay until the person closes them, clears the ink, or `clear` removes them.
 ///
 /// Ink drawn on an `.element` anchor follows that element while it lives: the board reads it every 100 ms (250 ms once nothing has moved for 2 s)
-/// and moves the ink with it, and drops the ink when the element stays unreadable for 1 s. At most 8 follow at once.
+/// and moves the ink with it, and drops the ink when the element stays unreadable, or off every display, for 1 s. At most 8 follow at once.
 ///
 /// All coordinates are global Quartz points (origin at the top-left of the primary display, y down), the space the accessibility
 /// API reports. An item whose display has been unplugged moves to the primary display.
@@ -221,7 +221,10 @@ public final class Board {
     /// Most items the board holds, and most one draw takes, so a runaway call cannot open an unbounded number of windows.
     private static let drawLimit = 64
 
-    init() {}
+    private let drawsWindows: Bool
+
+    /// With `windows` false the board holds and follows items but opens no panel and knows no display, so tests never create windows.
+    init(windows: Bool = true) { drawsWindows = windows }
 
     /// What is on the board now, oldest first. Anchors that were `.focusedElement`, `.cursor` or `.element` show the rect they resolved to.
     public var items: [BoardItem] { order.compactMap { store[$0] } }
@@ -347,8 +350,14 @@ public final class Board {
     }
 
     /// Reads that arrive after their ink was cleared or redrawn find no matching follower, so nothing is brought back.
+    /// An element read at a spot no display shows counts as unread, so the grace drops its ink instead of the layout clamping it onto the primary display.
     private func apply(_ sightings: [FollowTracker.Sighting]) {
-        let (moved, gone) = following.apply(sightings, at: ContinuousClock.now)
+        let frames = displays().list.map(\.frame)
+        let seen = sightings.map { sighting in
+            guard !frames.isEmpty, let rect = sighting.rect?.standardized, !frames.contains(where: { $0.intersects(rect.insetBy(dx: -1, dy: -1)) }) else { return sighting }
+            return FollowTracker.Sighting(id: sighting.id, token: sighting.token, rect: nil)
+        }
+        let (moved, gone) = following.apply(seen, at: ContinuousClock.now)
         for (id, frame) in moved { store[id]?.anchor = .rect(frame) }
         if !gone.isEmpty { clear(gone) } else if !moved.isEmpty { refresh() }
     }
@@ -392,7 +401,7 @@ public final class Board {
 
     private func displays() -> (list: [Display], primaryHeight: CGFloat) {
         let screens = NSScreen.screens
-        guard let height = screens.first?.frame.height else { return ([], 0) }
+        guard drawsWindows, let height = screens.first?.frame.height else { return ([], 0) }
         func quartz(_ rect: CGRect) -> CGRect {
             CGRect(origin: OverlayGeometry.cocoaPoint(CGPoint(x: rect.minX, y: rect.maxY), primaryHeight: height), size: rect.size)
         }
