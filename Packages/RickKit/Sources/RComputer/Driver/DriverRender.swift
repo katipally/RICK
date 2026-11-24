@@ -42,6 +42,18 @@ enum DriverRender {
         verdict(effect: "refused", summary: refusal.message, code: refusal.code)
     }
 
+    /// Whether a call worked: it errored, was refused or failed nowhere in its verdict.
+    static func succeeded(_ result: JSONValue) -> Bool {
+        result["isError"] != .bool(true) && !["refused", "failed", "cancelled"].contains(fields(of: result)["effect"]?.string)
+    }
+
+    /// `result` with one more line of text, which the model reads after the driver's own and which changes no verdict.
+    static func noting(_ line: String, in result: JSONValue) -> JSONValue {
+        var fields = result.object ?? [:]
+        fields["content"] = .array((result["content"]?.array ?? []) + [.object(["type": .string("text"), "text": .string(line)])])
+        return .object(fields)
+    }
+
     /// A verdict Rick makes itself, in the shape of the driver's.
     static func verdict(effect: String, summary: String, code: String? = nil) -> PictureResult {
         var fields: [String: JSONValue] = ["effect": .string(effect), "summary": .string(summary)]

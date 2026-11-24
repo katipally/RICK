@@ -16,6 +16,9 @@ public struct DriverRefusal: Error, Sendable {
 /// Runs after a call that passed its gate, with the driver's result, or nil when the call failed or was cancelled.
 public typealias DriverAfter = @Sendable (_ tool: String, _ arguments: JSONValue, _ result: JSONValue?) async -> Void
 
+/// Runs on the result of a call that passed its gate and worked, with the arguments the gate let through, and returns the result the model reads. It may add what Rick learned of the call; it never changes the verdict.
+public typealias DriverRefine = @Sendable (_ tool: String, _ arguments: JSONValue, _ result: JSONValue) async -> JSONValue
+
 /// The line a call is shown as while it runs, such as "Clicking New page in Notion". It reads the host's knowledge of the call's app and control, and changes nothing.
 public typealias DriverDescribe = @Sendable (_ tool: String, _ arguments: JSONValue) async -> String
 
@@ -33,10 +36,11 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
     private let host: DriverHost
     private let gate: DriverGate
     private let after: DriverAfter
+    private let refine: DriverRefine
     private let trace: ToolTrace
     private let describe: DriverDescribe
 
-    init(entry: DriverToolCatalog.Entry, session: String, host: DriverHost, gate: @escaping DriverGate, after: @escaping DriverAfter, trace: ToolTrace, describe: @escaping DriverDescribe) throws {
+    init(entry: DriverToolCatalog.Entry, session: String, host: DriverHost, gate: @escaping DriverGate, after: @escaping DriverAfter, refine: @escaping DriverRefine = { _, _, result in result }, trace: ToolTrace, describe: @escaping DriverDescribe) throws {
         var visible = entry.schema.object ?? [:]
         var properties = visible["properties"]?.object ?? [:]
         takesSession = properties.removeValue(forKey: "session") != nil
@@ -46,7 +50,7 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         parameters = try MCPSchema.generationSchema(name: entry.name, schema: schema)
         schemaVariant = schema.hashValue
         name = entry.name; description = entry.description
-        self.session = session; self.host = host; self.gate = gate; self.after = after; self.trace = trace; self.describe = describe
+        self.session = session; self.host = host; self.gate = gate; self.after = after; self.refine = refine; self.trace = trace; self.describe = describe
     }
 
     /// The call is a step from the moment it starts, before the gate can refuse it, so the pill names a refused or failed call too.
@@ -74,16 +78,40 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
 
     /// One call through the gate to the driver, for the model's calls and for Rick's own replay alike. Throws `DriverRefusal` when the gate refuses.
     func run(_ arguments: JSONValue) async throws -> JSONValue {
-        var sent = arguments.object ?? [:]
-        sent["session"] = nil
-        let asked = JSONValue.object(sent)
-        sent = try await gate(name, asked).object ?? sent
+        var fields = arguments.object ?? [:]
+        fields["session"] = nil
+        let asked = JSONValue.object(fields)
+        var (gated, result) = try await dispatch(name, asked, takesSession: takesSession)
+        if let retried = try await raisedAndRetried(asked, gated, result) { (gated, result) = retried }
+        result = DriverRender.succeeded(result) ? await refine(name, gated, result) : result
+        return name == "launch_app" ? await waitingForWindow(launch: result) : result
+    }
+
+    /// One call through the gate and the driver. Returns the arguments the gate let through, without the session, beside the driver's result.
+    private func dispatch(_ tool: String, _ asked: JSONValue, takesSession: Bool) async throws -> (gated: JSONValue, result: JSONValue) {
+        let gated = try await gate(tool, asked)
+        var sent = gated.object ?? asked.object ?? [:]
         if takesSession, !session.isEmpty { sent["session"] = .string(session) }
         let result: JSONValue
-        do { result = try await host.call(name: name, arguments: .object(sent)) }
-        catch { await after(name, asked, nil); throw error }
-        await after(name, asked, result)
-        return name == "launch_app" ? await waitingForWindow(launch: result) : result
+        do { result = try await host.call(name: tool, arguments: .object(sent)) }
+        catch { await after(tool, asked, nil); throw error }
+        await after(tool, asked, result)
+        return (gated, result)
+    }
+
+    private static let occluded: Set<String> = ["background_occluded", "target_occluded"]
+
+    /// A call another window covered, which the model left to go in the background: raise its window and send the call again, once, each through the same gate as any call of the model's, so the budget,
+    /// the approvals and the audit log see both. Nil when the call was no such refusal, or the raise or the retry did not work, and the first result stands. Cancellation passes through.
+    private func raisedAndRetried(_ asked: JSONValue, _ gated: JSONValue, _ result: JSONValue) async throws -> (gated: JSONValue, result: JSONValue)? {
+        guard let code = DriverRender.fields(of: result)["error_code"]?.string, Self.occluded.contains(code), gated["delivery_mode"]?.string != "foreground",
+              let pid = gated["pid"], let window = gated["window_id"] else { return nil }
+        do {
+            guard DriverRender.succeeded(try await dispatch("bring_to_front", .object(["pid": pid, "window_id": window]), takesSession: true).result) else { return nil }
+            let retry = try await dispatch(name, asked, takesSession: takesSession)
+            return DriverRender.succeeded(retry.result) ? (retry.gated, DriverRender.noting("Rick raised the window and retried.", in: retry.result)) : nil
+        } catch is CancellationError { throw CancellationError() }
+        catch { return nil }
     }
 
     private static let launchWait = Duration.seconds(20)

@@ -32,10 +32,10 @@ public struct DriverToolCatalog: Sendable {
         }
     }
 
-    /// The tools in `names` that the snapshot holds, in name order. `session` goes on every driver call that takes one; `gate` runs before each call and `after` once it ends.
+    /// The tools in `names` that the snapshot holds, in name order. `session` goes on every driver call that takes one; `gate` runs before each call, `after` once it ends and `refine` on the result of one that worked.
     /// Each call is a step on `trace` for as long as it runs, worded by `describe`.
     public func tools(named names: Set<String> = DriverToolNames.all, session: String, host: DriverHost = .shared, gate: @escaping DriverGate = { _, arguments in arguments }, after: @escaping DriverAfter = { _, _, _ in },
-                      trace: ToolTrace = ToolTrace(), describe: @escaping DriverDescribe = { tool, arguments in DriverActivity.line(tool, arguments.object ?? [:]) }) throws -> [DriverTool] {
-        try entries.filter { names.contains($0.name) }.map { try DriverTool(entry: $0, session: session, host: host, gate: gate, after: after, trace: trace, describe: describe) }
+                      refine: @escaping DriverRefine = { _, _, result in result }, trace: ToolTrace = ToolTrace(), describe: @escaping DriverDescribe = { tool, arguments in DriverActivity.line(tool, arguments.object ?? [:]) }) throws -> [DriverTool] {
+        try entries.filter { names.contains($0.name) }.map { try DriverTool(entry: $0, session: session, host: host, gate: gate, after: after, refine: refine, trace: trace, describe: describe) }
     }
 }

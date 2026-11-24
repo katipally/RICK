@@ -235,7 +235,8 @@ extension RickCore {
         let need = OSAllocatedUnfairLock(initialState: ModelRouter.Need(tokens: 0, images: false))
         let subAgents = subAgents(local: local, localSeesImages: localSeesImages, choice: model, window: window) { need.withLock { $0 } }
         let computer = ComputerTurn(backend: subAgents.backend, approver: approver, trace: trace, instructions: customInstructions, maxTokens: Self.maxReplyTokens, journal: taskJournal,
-                                    parentTaskID: taskID, caller: caller, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, status: computerUse)
+                                    parentTaskID: taskID, caller: caller, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, status: computerUse,
+                                    seesImages: { [router] in await router.capabilities(local: local.contextSize, localSeesImages: localSeesImages)?.vision ?? true })
         planState.judge = { [computer] goal, report, readings in await computer.review(goal: goal, report: report, readings: readings) }
         // One hop off the main actor and one back. An `async let` here would not do: its body starts on the main actor, so it waits for a frame to begin.
         let read = if let gathered { gathered } else { await Self.read(inputs) }
