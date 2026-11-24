@@ -21,6 +21,8 @@ final class DriverTurnGate {
     private static let chatApps: Set<String> = ["com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "ru.keepcoder.telegram", "org.telegram.desktop", "net.whatsapp.whatsapp",
                                                 "desktop.whatsapp", "com.microsoft.teams2", "com.microsoft.teams", "org.whispersystems.signal-desktop", "com.facebook.archon"]
     private static let rememberedRows = 4000
+    /// The acts the driver itself waits on after (its `post_action_wait` tools). A `run_steps` batch counts by its steps.
+    private static let settling: Set<String> = ["click", "double_click", "right_click", "drag", "scroll", "type_text", "press_key", "hotkey", "set_value"]
     private static let tokenRow = /^[\s+~]*(?:- )?\[(\d+)\] (\S+)(?: "((?:[^"\\]|\\.)*)")?(?: = "(?:[^"\\]|\\.)*")?(?: \(([^)]*)\))?/
     private static let windowControls: Set<String> = ["AXCloseButton", "AXZoomButton", "AXMinimizeButton", "AXFullScreenButton"]
     /// What macOS calls those four buttons, which a markdown read shows in place of a subrole.
@@ -36,9 +38,14 @@ final class DriverTurnGate {
     private let taskID: TaskID?
     private let running: Running
     private let panes: @Sendable (pid_t) async -> [String]
+    private let seesImages: @Sendable () async -> Bool
+    private let settle: ActSettle
     private var owners: [String: pid_t] = [:]
     private var rows: [String: (role: String, label: String)] = [:]
     private var subroles: [String: String] = [:]
+    private var windows: [String: Int] = [:]
+    private var lean = LeanRead()
+    private var leaned: [JSONValue: LeanRead.Reason] = [:]
     private(set) var frames = DriverFrames()
     private var target: pid_t?
     private var open: [JSONValue: [[Open]]] = [:]
@@ -46,14 +53,16 @@ final class DriverTurnGate {
     private(set) var used = false
 
     init(consent: AppConsent, budget: ComputerBudget, audit: @escaping Audit, status: ComputerUseStatus, awake: DisplayAwake, readOnly: Bool, taskID: TaskID?, controlOn: @escaping @MainActor () -> Bool,
-         running: @escaping Running = DriverTurnGate.runningApp, panes: @escaping @Sendable (pid_t) async -> [String] = DriverTurnGate.sidebarPanes) {
+         running: @escaping Running = DriverTurnGate.runningApp, panes: @escaping @Sendable (pid_t) async -> [String] = DriverTurnGate.sidebarPanes,
+         seesImages: @escaping @Sendable () async -> Bool = { true }, settle: ActSettle = ActSettle()) {
         self.consent = consent; self.budget = budget; self.audit = audit; self.status = status; self.awake = awake; self.readOnly = readOnly; self.taskID = taskID
-        self.controlOn = controlOn; self.running = running; self.panes = panes
+        self.controlOn = controlOn; self.running = running; self.panes = panes; self.seesImages = seesImages; self.settle = settle
     }
 
-    /// The gate, the closing hook and the call's wording, in the shapes `DriverToolCatalog.tools` takes.
-    var hooks: (gate: DriverGate, after: DriverAfter, describe: DriverDescribe) {
-        ({ [self] tool, arguments in try await before(tool, arguments) }, { [self] tool, arguments, result in await after(tool, arguments, result) }, { [self] tool, arguments in await describe(tool, arguments) })
+    /// The gate, the closing hook, the result refiner and the call's wording, in the shapes `DriverToolCatalog.tools` takes.
+    var hooks: (gate: DriverGate, after: DriverAfter, refine: DriverRefine, describe: DriverDescribe) {
+        ({ [self] tool, arguments in try await before(tool, arguments) }, { [self] tool, arguments, result in await after(tool, arguments, result) },
+         { [self] tool, arguments, result in await refine(tool, arguments, result) }, { [self] tool, arguments in await describe(tool, arguments) })
     }
 
     /// What the call is shown as while it runs: its first call's app and control, as far as this turn has read them, and how many more a `run_steps` batch makes.
@@ -99,7 +108,24 @@ final class DriverTurnGate {
             throw error
         }
         if !opened.isEmpty { open[Self.key(tool, arguments), default: []].append(opened) }
-        return Self.pinning(tool, arguments, pins)
+        return await prepared(tool, Self.pinning(tool, arguments, pins))
+    }
+
+    /// `arguments` as they go to the driver. A window read the model did not ask a picture of may go without one; an act is first measured, so it can be judged by what it changed.
+    private func prepared(_ tool: String, _ arguments: JSONValue) async -> JSONValue {
+        if tool == "get_window_state", var fields = arguments.object {
+            let window = fields["window_id"]?.int, pid = fields["pid"]?.int.map(pid_t.init)
+            let sensitive = pid.map(isSensitive) ?? true
+            guard let reason = await lean.reason(for: fields, window: window, sees: seesImages, glance: { sensitive ? nil : await settle.glance(window) }) else { return arguments }
+            fields["include_screenshot"] = .bool(false)
+            if leaned.count >= 8 { leaned = [:] }
+            leaned[.object(fields)] = reason
+            return .object(fields)
+        }
+        let calls = DriverToolNames.calls(tool, arguments)
+        if let target = settleTarget(calls) { await settle.prepare(target) }
+        else { for call in calls where !DriverToolNames.observation.contains(call.tool) { pid(of: call).map(settle.forget) } }
+        return arguments
     }
 
     private func refuseChanges(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
@@ -214,6 +240,17 @@ final class DriverTurnGate {
         try Task.checkCancellation()
     }
 
+    /// The window an act is judged by: the first call that is settled, in its app. Nil when no call is, or its app is not running.
+    private func settleTarget(_ calls: [(tool: String, arguments: [String: JSONValue])]) -> ActSettle.Target? {
+        guard let call = calls.first(where: { Self.settling.contains($0.tool) }), let pid = pid(of: call) else { return nil }
+        let window = call.arguments["window_id"]?.int ?? call.arguments["element_token"]?.string.flatMap { windows[String($0.prefix { $0 != ":" })] }
+        return ActSettle.Target(pid: pid, window: window, glances: window != nil && !isSensitive(pid), pixelAct: call.arguments["element_token"] == nil)
+    }
+
+    private func isSensitive(_ pid: pid_t) -> Bool {
+        running(pid).map { consent.isSensitive(bundleID: $0.bundleID, appName: $0.name) } ?? true
+    }
+
     // MARK: After
 
     func after(_ tool: String, _ arguments: JSONValue, _ result: JSONValue?) async {
@@ -233,11 +270,36 @@ final class DriverTurnGate {
         for item in closing ?? [] { await item.close(words + " ms=\(Int((ContinuousClock.now - item.began) / .milliseconds(1)))") }
     }
 
+    /// The result the model reads: a window read says when its screenshot was left out and is remembered as what the model holds, and an act that worked says whether its window changed. Never touches the verdict.
+    func refine(_ tool: String, _ arguments: JSONValue, _ result: JSONValue) async -> JSONValue {
+        guard DriverRender.succeeded(result) else { return result }
+        if tool == "get_window_state" { return await refinedRead(arguments, result) }
+        guard let target = settleTarget(DriverToolNames.calls(tool, arguments)), let line = await settle.settle(target) else { return result }
+        return DriverRender.noting(line, in: result)
+    }
+
+    private func refinedRead(_ arguments: JSONValue, _ result: JSONValue) async -> JSONValue {
+        let omitted = leaned.removeValue(forKey: arguments)
+        guard let structured = result["structuredContent"], let window = structured["window_id"]?.int ?? arguments["window_id"]?.int else { return result }
+        let pictured = (result["content"]?.array ?? []).contains { $0["type"]?.string == "image" }
+        let sensitive = (structured["pid"]?.int ?? arguments["pid"]?.int).map { isSensitive(pid_t($0)) } ?? true
+        lean.record(window: window, labelled: Self.labelled(structured), query: arguments["query"]?.string?.isEmpty == false, image: pictured && !sensitive ? await settle.glance(window) : nil)
+        return omitted.map { DriverRender.noting($0.line, in: result) } ?? result
+    }
+
+    /// How many rows of a window read carry a label. O(rows).
+    private static func labelled(_ structured: JSONValue) -> Int {
+        let elements = structured["elements"]?.array ?? []
+        if !elements.isEmpty { return elements.count { $0["label"]?.string?.isEmpty == false } }
+        return (structured["tree_markdown"]?.string ?? "").split(separator: "\n").count { line in line.firstMatch(of: tokenRow).flatMap { $0.output.3 ?? $0.output.4 }?.isEmpty == false }
+    }
+
     /// The rows of a window read, by token, so a later act names its control and is judged by it. Bounded, and dropped whole when full.
     private func remember(_ result: JSONValue) {
         guard let structured = result["structuredContent"], let snapshot = structured["snapshot_id"]?.string else { return }
-        if rows.count > Self.rememberedRows { rows = [:]; owners = [:]; subroles = [:] }
+        if rows.count > Self.rememberedRows { rows = [:]; owners = [:]; subroles = [:]; windows = [:] }
         if let pid = structured["pid"]?.int { owners[snapshot] = pid_t(pid) }
+        if let window = structured["window_id"]?.int { windows[snapshot] = window }
         for element in structured["elements"]?.array ?? [] {
             if let token = element["element_token"]?.string {
                 rows[token] = (element["role"]?.string ?? "", element["label"]?.string ?? "")

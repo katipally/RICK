@@ -27,7 +27,7 @@ public final class ComputerTurn {
 
     private func driverTools(named names: Set<String>) -> [DriverTool] {
         let hooks = gate.hooks
-        do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after, trace: trace, describe: hooks.describe) }
+        do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after, refine: hooks.refine, trace: trace, describe: hooks.describe) }
         catch {
             RickLog.fault("The computer driver's tools could not be built: \(error.localizedDescription)")
             return []
@@ -58,14 +58,14 @@ public final class ComputerTurn {
 
     public convenience init(backend: LocalBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                status: ComputerUseStatus = ComputerUseStatus()) {
+                status: ComputerUseStatus = ComputerUseStatus(), seesImages: @escaping @Sendable () async -> Bool = { true }) {
         self.init(backend: DeferredBackend(backend), approver: approver, trace: trace, instructions: instructions, maxTokens: maxTokens, journal: journal,
-                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, status: status)
+                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, status: status, seesImages: seesImages)
     }
 
     public init(backend: DeferredBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                status: ComputerUseStatus = ComputerUseStatus()) {
+                status: ComputerUseStatus = ComputerUseStatus(), seesImages: @escaping @Sendable () async -> Bool = { true }) {
         self.backend = backend; self.trace = trace; self.status = status
         let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true, taskID: parentTaskID, caller: caller),
                                  approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
@@ -75,7 +75,7 @@ public final class ComputerTurn {
         gate = DriverTurnGate(consent: consent, budget: budget, audit: { [parentTaskID] action, summary, risk in
             let authorization = try await approver.note(ApprovalRequest(tool: "computer", action: action, summary: summary, risk: risk, taskID: parentTaskID, caller: caller))
             return { result in await approver.finish(authorization, error: nil, undo: nil, result: result) }
-        }, status: status, awake: awake, readOnly: readOnly, taskID: parentTaskID, controlOn: { approver.appControl })
+        }, status: status, awake: awake, readOnly: readOnly, taskID: parentTaskID, controlOn: { approver.appControl }, seesImages: seesImages)
         session = "rick-" + (parentTaskID ?? UUID().uuidString.prefix(8).lowercased())
         self.journal = journal; self.parentTaskID = parentTaskID
         self.skillLibrary = skillLibrary; self.skills = skills
