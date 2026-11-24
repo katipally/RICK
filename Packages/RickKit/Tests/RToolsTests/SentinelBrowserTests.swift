@@ -143,6 +143,28 @@ struct SentinelBrowserTests {
         #expect(!site.requests.contains { $0.hasPrefix("localhost/") })
     }
 
+    @Test func aDoubleClickOrADragOntoALinkToAnotherHostIsStoppedBeforeItsRequestLeaves() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "rick-sentinel-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let site = try await LoggingSite()
+        defer { site.stop() }
+        let browser = makeBrowser(root)
+        defer { Task { await browser.close() } }
+
+        try await NavigationGuard.$judge.withValue(Self.judge) {
+            _ = try await browser.open(site.url(), newTab: false)
+            let page = try await browser.snapshot(fresh: true)
+            let doubled = try await browser.doubleClick(try ref(page.lines, containing: "Other site\""))
+            #expect(doubled.notes.contains { $0.contains("A page navigation was stopped") })
+            _ = try await browser.open(site.url(), newTab: false)
+            let again = try await browser.snapshot(fresh: true)
+            let dropped = try await browser.drag(try ref(again.lines, containing: "Same site redirect"), to: try ref(again.lines, containing: "Other site\""))
+            #expect(dropped.url.hasPrefix("http://127.0.0.1"))
+            try await Task.sleep(for: .seconds(1))
+        }
+        #expect(!site.requests.contains { $0.hasPrefix("localhost/") })
+    }
+
     /// Uses the real internet: example.com and example.org are reserved test domains, and the first links to iana.org.
     @Test @MainActor func aBackgroundTaskReachesAnAllowedDomainAndIsStoppedAtANewOneByOpenAndByLink() async throws {
         let h = Harness([.allowOnce, .deny])
@@ -150,17 +172,17 @@ struct SentinelBrowserTests {
         try h.settings.update { $0.sentinelMode = .background; $0.sentinelAllow = ["example.com"] }
         let browser = makeBrowser(h.root)
         defer { Task { await browser.close() } }
-        let tool = BrowseTool(gate: ToolGate(approver: h.approver, trace: h.trace, caller: "task"), browser: browser)
+        let tool = BrowseTool(gate: ToolGate(approver: h.approver, trace: h.trace, caller: "task"), browser: browser, paths: h.paths)
 
-        let opened = try await tool.call(arguments: .init(action: .open, url: "https://example.com/"))
+        let opened = try await tool.call(arguments: .init(action: .open, url: "https://example.com/")).text
         #expect(opened.contains("example.com"))
 
-        let refused = try await tool.call(arguments: .init(action: .open, url: "https://example.org/"))
+        let refused = try await tool.call(arguments: .init(action: .open, url: "https://example.org/")).text
         #expect(refused.contains("Declined"))
 
-        let page = try await tool.call(arguments: .init(action: .read))
+        let page = try await tool.call(arguments: .init(action: .read)).text
         let link = try ref(page.split(separator: "\n").map(String.init), containing: "iana.org")
-        let clicked = try await tool.call(arguments: .init(action: .click, ref: link))
+        let clicked = try await tool.call(arguments: .init(action: .click, ref: link)).text
         #expect(clicked.contains("A page navigation was stopped") && clicked.contains("iana.org"))
         #expect(h.presenter.asked.filter { $0.tool == "sentinel" }.count == 1)
     }

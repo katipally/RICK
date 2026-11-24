@@ -1,6 +1,8 @@
 import Foundation
+import ImageIO
 import Testing
 @testable import RChat
+import RComputer
 import RHome
 import SQLite3
 @testable import RTools
@@ -276,6 +278,25 @@ actor FakeBrowser: BrowserDriving {
     var element = ElementInfo(label: "Read more", tag: "a", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test")
     var snapshots = 0
     var failing: Set<String> = []
+    var dialog: DialogInfo?
+    var picture = FakeBrowser.png(width: 40, height: 30)
+    var ownWindow = true
+
+    static func png(width: Int, height: Int) -> Data {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
+    }
+
+    func configure(dialog: DialogInfo? = nil, picture: Data? = nil, ownWindow: Bool = true) {
+        self.dialog = dialog; self.ownWindow = ownWindow
+        if let picture { self.picture = picture }
+    }
 
     func configure(lines: [String]? = nil, handoff: String? = nil, element: ElementInfo? = nil, cut: Bool = false) {
         if let lines { self.lines = lines }
@@ -296,6 +317,19 @@ actor FakeBrowser: BrowserDriving {
     func switchTab(_ id: String) async throws -> PageState { calls.append("switch \(id)"); return page }
     func closeTab(_ id: String) async throws { calls.append("closeTab \(id)") }
     func close() async { calls.append("close") }
+    func requireOwnWindow() async throws { if !ownWindow { throw Self.ownWindowOnly } }
+    func screenshot() async throws -> Data { calls.append("screenshot"); return picture }
+    func hover(_ ref: String) async throws -> PageState { calls.append("hover \(ref)"); return page }
+    func rightClick(_ ref: String) async throws -> PageState { calls.append("rightClick \(ref)"); return page }
+    func doubleClick(_ ref: String) async throws -> PageState { calls.append("doubleClick \(ref)"); return page }
+    func drag(_ ref: String, to target: String) async throws -> PageState { calls.append("drag \(ref) \(target)"); return page }
+    func upload(_ ref: String, file: URL) async throws -> PageState { calls.append("upload \(ref) \(file.path)"); return page }
+    func pendingDialog() async -> DialogInfo? { dialog }
+    func answerDialog(accept: Bool, text: String?) async throws -> PageState {
+        guard dialog != nil else { throw ChatError.invalidRequest("No dialog is open.") }
+        calls.append("dialog \(accept) \(text ?? "")"); dialog = nil
+        return page
+    }
 }
 
 @MainActor
@@ -304,11 +338,11 @@ struct BrowseToolTests {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        let opened = try await tool.call(arguments: .init(action: .open, url: "shop.test/path?token=SECRET"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let opened = try await tool.call(arguments: .init(action: .open, url: "shop.test/path?token=SECRET")).text
         #expect(opened.contains("[t1] Shop") && opened.contains("Use read"))
         #expect(await fake.calls == ["open https://shop.test/path?token=SECRET false"])
-        _ = try await tool.call(arguments: .init(action: .open, url: "http://192.168.1.1/admin"))
+        _ = try await tool.call(arguments: .init(action: .open, url: "http://192.168.1.1/admin")).text
         #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .system])
         #expect(h.presenter.asked[0].key == "browse.open@shop.test" && h.presenter.asked[0].summary.contains("https://shop.test/path?token=SECRET"))
         #expect(!h.log.all.map { "\($0)" }.joined().contains("SECRET"))
@@ -328,15 +362,15 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(lines: ["Welcome", "[e1] input:text \"Search\"", "[e2] button \"Go\""])
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        let found = try await tool.call(arguments: .init(action: .find, text: "search"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let found = try await tool.call(arguments: .init(action: .find, text: "search")).text
         #expect(found.contains("[e1] input:text \"Search\"") && !found.contains("[e2]"))
-        #expect(try await tool.call(arguments: .init(action: .find, text: "nothing")).contains("No control matches"))
-        let prose = try await tool.call(arguments: .init(action: .text))
+        #expect(try await tool.call(arguments: .init(action: .find, text: "nothing")).text.contains("No control matches"))
+        let prose = try await tool.call(arguments: .init(action: .text)).text
         #expect(prose.contains("Welcome") && !prose.contains("[e1]"))
-        #expect(try await tool.call(arguments: .init(action: .click, ref: "e2")).contains("did not change"))
+        #expect(try await tool.call(arguments: .init(action: .click, ref: "e2")).text.contains("did not change"))
         await fake.configure(lines: ["Welcome", "[e1] input:text \"Search\" value=\"x\"", "[e3] link \"Results\""])
-        let summary = try await tool.call(arguments: .init(action: .click, ref: "e2"))
+        let summary = try await tool.call(arguments: .init(action: .click, ref: "e2")).text
         #expect(summary.contains("1 new, 1 gone, 1 edited") && summary.contains("[e3] link \"Results\"") && !summary.contains("Read again"))
     }
 
@@ -345,20 +379,20 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.fail(["e2"])
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        let result = try await tool.call(arguments: .init(action: .fill, fields: [.init(ref: "e1", text: "Ann"), .init(ref: "e2", text: "ann@x.test"), .init(ref: "e3", text: "later")]))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let result = try await tool.call(arguments: .init(action: .fill, fields: [.init(ref: "e1", text: "Ann"), .init(ref: "e2", text: "ann@x.test"), .init(ref: "e3", text: "later")])).text
         #expect(result.hasPrefix("Filled e1. Stopped at e2: That ref is out of date."))
         #expect(await fake.calls.filter { $0.hasPrefix("type") } == ["type e1 Ann false", "type e2 ann@x.test false"])
         #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].summary.hasPrefix("Fill 3 fields on shop.test"))
-        #expect(try await tool.call(arguments: .init(action: .fill)).contains("fill needs fields"))
+        #expect(try await tool.call(arguments: .init(action: .fill)).text.contains("fill needs fields"))
     }
 
     @Test func fillRefusesSecretsBeforeTypingAnything() async throws {
         let h = Harness([.allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        let refused = try await tool.call(arguments: .init(action: .fill, fields: [.init(ref: "e1", text: "Ann"), .init(ref: "e2", text: "sk-live-abcdefghijklmnopqrstuvwxyz123456")]))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let refused = try await tool.call(arguments: .init(action: .fill, fields: [.init(ref: "e1", text: "Ann"), .init(ref: "e2", text: "sk-live-abcdefghijklmnopqrstuvwxyz123456")])).text
         #expect(refused.contains("never types passwords"))
         #expect(await fake.calls.filter { $0.hasPrefix("type") }.isEmpty)
     }
@@ -366,10 +400,10 @@ struct BrowseToolTests {
     @Test func longAddressesShowTheirEndsLengthAndThatTheyCarryAQuery() async throws {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
-        let tool = BrowseTool(gate: h.gate, browser: FakeBrowser())
+        let tool = BrowseTool(gate: h.gate, browser: FakeBrowser(), paths: h.paths)
         let query = String(repeating: "private", count: 200)
-        _ = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/p/start?d=" + query + "&tail=END"))
-        _ = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/" + String(repeating: "a", count: 900)))
+        _ = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/p/start?d=" + query + "&tail=END")).text
+        _ = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/" + String(repeating: "a", count: 900))).text
         let summary = h.presenter.asked[0].summary
         #expect(summary.hasPrefix("Open https://shop.test/p/start?d=private") && summary.contains("&tail=END"))
         #expect(summary.contains("includes a query of \(query.count + 11) characters") && summary.contains("characters)"))
@@ -381,13 +415,13 @@ struct BrowseToolTests {
         let h = Harness([.alwaysAllow, .allowOnce, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e1"))
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e2"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e1")).text
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e2")).text
         #expect(h.presenter.asked.count == 1 && h.settings.value.alwaysAllow == ["browse.click@shop.test"])
         await fake.configure(element: ElementInfo(label: "Read more", tag: "a", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "other.test"))
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e1"))
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "hi"))
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e1")).text
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "hi")).text
         #expect(h.presenter.asked.map(\.key) == ["browse.click@shop.test", "browse.click@other.test", "browse.type@other.test"])
     }
 
@@ -395,11 +429,11 @@ struct BrowseToolTests {
         let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce])
         defer { h.cleanUp() }
         try h.settings.update { $0.alwaysAllow = ["browse.open", "browse.click", "browse.type", "browse.select"] }
-        let tool = BrowseTool(gate: h.gate, browser: FakeBrowser())
-        _ = try await tool.call(arguments: .init(action: .open, url: "shop.test"))
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e1"))
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "x"))
-        _ = try await tool.call(arguments: .init(action: .select, ref: "e1", text: "x"))
+        let tool = BrowseTool(gate: h.gate, browser: FakeBrowser(), paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .open, url: "shop.test")).text
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e1")).text
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "x")).text
+        _ = try await tool.call(arguments: .init(action: .select, ref: "e1", text: "x")).text
         #expect(h.presenter.asked.count == 4)
     }
 
@@ -413,25 +447,25 @@ struct BrowseToolTests {
         let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        _ = try await tool.call(arguments: .init(action: .open, url: "http://broadcasthost/"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .open, url: "http://broadcasthost/")).text
         #expect(h.presenter.asked[0].risk == .system && h.presenter.asked[0].summary.contains("on this Mac or your network"))
 
         await fake.land(on: "http://192.168.1.1/admin")
-        let redirected = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/go"))
+        let redirected = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/go")).text
         #expect(redirected.contains("went to 192.168.1.1") && redirected.contains("left it unread"))
         #expect(await fake.calls.last == "open about:blank false")
 
-        let clicked = try await tool.call(arguments: .init(action: .click, ref: "e1"))
+        let clicked = try await tool.call(arguments: .init(action: .click, ref: "e1")).text
         #expect(clicked.contains("went to 192.168.1.1"))
 
         // An address the user approved as local stays reachable, on that host and port only.
         await fake.land(on: "http://127.0.0.1:3000/app")
-        #expect(try await tool.call(arguments: .init(action: .open, url: "http://127.0.0.1:3000/")).contains("Use read"))
+        #expect(try await tool.call(arguments: .init(action: .open, url: "http://127.0.0.1:3000/")).text.contains("Use read"))
         await fake.configure(element: ElementInfo(label: "Next", tag: "a", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "127.0.0.1:3000"))
-        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).contains("Read again"))
+        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).text.contains("Read again"))
         await fake.land(on: "http://127.0.0.1:9999/other")
-        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).contains("went to 127.0.0.1:9999"))
+        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).text.contains("went to 127.0.0.1:9999"))
     }
 
     @Test func readingChecksTheTabsCurrentAddressNotTheOneItWasOpenedAt() async throws {
@@ -439,11 +473,11 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(lines: ["[e1] link \"Home\""])
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        _ = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/")).text
         await fake.land(on: "http://192.168.1.1/admin")
         for action in [BrowseAction.read, .text, .find] {
-            let reply = try await tool.call(arguments: .init(action: action, text: "Home"))
+            let reply = try await tool.call(arguments: .init(action: action, text: "Home")).text
             #expect(reply.contains("went to 192.168.1.1") && !reply.contains("Home"), "\(action)")
         }
         #expect(await fake.calls.last == "open about:blank false")
@@ -453,21 +487,21 @@ struct BrowseToolTests {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
         await fake.land(on: "https://login.shop.test/start")
-        #expect(try await tool.call(arguments: .init(action: .open, url: "shop.test")).contains("login.shop.test"))
+        #expect(try await tool.call(arguments: .init(action: .open, url: "shop.test")).text.contains("login.shop.test"))
         await fake.land(on: "about:blank")
-        #expect(try await tool.call(arguments: .init(action: .open, url: "shop.test")).contains("Use read"))
+        #expect(try await tool.call(arguments: .init(action: .open, url: "shop.test")).text.contains("Use read"))
     }
 
     @Test func typedAndChosenTextIsShownInFullOrByItsEndsWithTheCount() async throws {
         let h = Harness([.allowOnce, .allowOnce, .allowOnce])
         defer { h.cleanUp() }
-        let tool = BrowseTool(gate: h.gate, browser: FakeBrowser())
+        let tool = BrowseTool(gate: h.gate, browser: FakeBrowser(), paths: h.paths)
         let long = "START" + String(repeating: "x", count: 1_500) + "FINISH"
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "a message of about ninety characters, long enough to be clipped at sixty but not at four hundred."))
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: long))
-        _ = try await tool.call(arguments: .init(action: .select, ref: "e1", text: long))
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "a message of about ninety characters, long enough to be clipped at sixty but not at four hundred.")).text
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: long)).text
+        _ = try await tool.call(arguments: .init(action: .select, ref: "e1", text: long)).text
         let asked = h.presenter.asked.map(\.summary)
         #expect(asked[0].contains("not at four hundred.\""))
         #expect(asked[1].contains("START") && asked[1].contains("FINISH") && asked[1].contains("(1511 characters)") && asked[1].count < 600)
@@ -479,10 +513,10 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(element: ElementInfo(label: "Next", tag: "button", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test", text: "Buy now"))
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e1"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e1")).text
         await fake.configure(element: ElementInfo(label: "Next", tag: "button", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test", text: "next"))
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e1"))
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e1")).text
         #expect(h.presenter.asked[0].risk == .externalEffect && h.presenter.asked[0].summary.contains("Click \"Next\" (visible text \"Buy now\")"))
         #expect(h.presenter.asked[1].risk == .reversibleWrite && !h.presenter.asked[1].summary.contains("visible text"))
     }
@@ -491,14 +525,14 @@ struct BrowseToolTests {
         let h = Harness([.allowOnce, .allowOnce, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
         func field(_ submits: String) -> ElementInfo { ElementInfo(label: "Coupon", tag: "input", type: "text", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test", formSubmits: submits) }
         await fake.configure(element: field("Back | Confirm payment"))
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10", submit: true))
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10", submit: true)).text
         await fake.configure(element: field("Search"))
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10", submit: true))
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10", submit: true)).text
         await fake.configure(element: field("Confirm payment"))
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10"))
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10")).text
         #expect(h.presenter.asked.map(\.alwaysAsk) == [true, false, false])
     }
 
@@ -506,9 +540,9 @@ struct BrowseToolTests {
         let h = Harness()
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://user:pw@example.com"] {
-            #expect(try await tool.call(arguments: .init(action: .open, url: bad)).contains("http or https"))
+            #expect(try await tool.call(arguments: .init(action: .open, url: bad)).text.contains("http or https"))
         }
         #expect(await fake.calls.isEmpty && h.presenter.asked.isEmpty)
     }
@@ -520,13 +554,13 @@ struct BrowseToolTests {
             let results = ResultBudget(contextTokens: window)
             let fake = FakeBrowser()
             await fake.configure(lines: (1...3_000).map { "[e\($0)] link \"" + String(repeating: "word ", count: 60) + "\"" }, cut: true)
-            let page = BrowseTool(gate: ToolGate(approver: h.approver, trace: h.trace, results: results), browser: fake)
-            let first = try await page.call(arguments: .init(action: .read))
+            let page = BrowseTool(gate: ToolGate(approver: h.approver, trace: h.trace, results: results), browser: fake, paths: h.paths)
+            let first = try await page.call(arguments: .init(action: .read)).text
             #expect(first.count <= results.characters + 200, "window \(window): \(first.count)")
             #expect(first.contains("More available: call again with offset="))
             #expect(first.contains("only its first part") || first.contains("Result cut"))
             let offset = try #require(first.firstMatch(of: /offset=(\d+)/).flatMap { Int($0.1) })
-            let next = try await page.call(arguments: .init(action: .read, offset: offset))
+            let next = try await page.call(arguments: .init(action: .read, offset: offset)).text
             #expect(next.contains("[e\(offset + 1)]"))
             #expect(await fake.calls == ["snapshot true", "snapshot false"])
             #expect(h.presenter.asked.isEmpty)
@@ -538,22 +572,22 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(lines: ["# Pricing", "[e1] link \"Contact\"", "plain text"])
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        let hit = try await tool.call(arguments: .init(action: .read, text: "contact"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let hit = try await tool.call(arguments: .init(action: .read, text: "contact")).text
         #expect(hit.contains("[e1] link") && !hit.contains("plain text"))
-        #expect(try await tool.call(arguments: .init(action: .read, text: "zzz")).contains("No line contains"))
+        #expect(try await tool.call(arguments: .init(action: .read, text: "zzz")).text.contains("No line contains"))
         await fake.configure(lines: [])
-        #expect(try await tool.call(arguments: .init(action: .read)).contains("no readable text"))
+        #expect(try await tool.call(arguments: .init(action: .read)).text.contains("no readable text"))
     }
 
     @Test func clickingAsksStandardUnlessItLooksRisky() async throws {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e3"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e3")).text
         await fake.configure(element: ElementInfo(label: "Place order", tag: "button", type: "submit", href: "", submit: true, secret: false, formPassword: false, handoff: nil, host: "shop.test"))
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e4"))
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e4")).text
         #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .externalEffect])
         #expect(h.presenter.asked[1].key == "browse.click#externalEffect@shop.test" && h.presenter.asked[1].summary.contains("Place order"))
     }
@@ -563,11 +597,11 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(element: ElementInfo(label: "Sign in", tag: "button", type: "submit", href: "", submit: true, secret: false, formPassword: true, handoff: nil, host: "bank.test"))
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        for _ in 0..<2 { _ = try await tool.call(arguments: .init(action: .click, ref: "e1")) }
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        for _ in 0..<2 { _ = try await tool.call(arguments: .init(action: .click, ref: "e1")).text }
         #expect(h.presenter.asked.count == 1 && h.settings.value.alwaysAllow == ["browse.click#externalEffect@bank.test"])
         await fake.configure(element: ElementInfo(label: "Read more", tag: "a", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "bank.test"))
-        _ = try await tool.call(arguments: .init(action: .click, ref: "e2"))
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e2")).text
         #expect(h.presenter.asked.map(\.key) == ["browse.click#externalEffect@bank.test", "browse.click@bank.test"])
     }
 
@@ -578,11 +612,11 @@ struct BrowseToolTests {
             let fake = FakeBrowser()
             await fake.configure(lines: ["[e1] input:password \"Password\" [secret: the user types this]"], handoff: kind,
                                  element: ElementInfo(label: "Continue", tag: "button", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: kind, host: "bank.test"))
-            let tool = BrowseTool(gate: h.gate, browser: fake)
-            let read = try await tool.call(arguments: .init(action: .read))
+            let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+            let read = try await tool.call(arguments: .init(action: .read)).text
             #expect(read.contains("Rick stops here") && !read.contains("[e1]"))
             for action in [BrowseAction.click, .type, .select] {
-                let result = try await tool.call(arguments: .init(action: action, ref: "e2", text: "x"))
+                let result = try await tool.call(arguments: .init(action: action, ref: "e2", text: "x")).text
                 #expect(result.contains("Rick stops here"), "\(kind) \(action)")
             }
             #expect(h.presenter.asked.isEmpty)
@@ -596,11 +630,11 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(element: ElementInfo(label: "Card number", tag: "input", type: "text", href: "", submit: false, secret: true, formPassword: false, handoff: nil, host: "shop.test"))
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        #expect(try await tool.call(arguments: .init(action: .type, ref: "e1", text: "hello")).contains("never types"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        #expect(try await tool.call(arguments: .init(action: .type, ref: "e1", text: "hello")).text.contains("never types"))
         await fake.configure(element: ElementInfo(label: "Notes", tag: "input", type: "text", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test"))
-        #expect(try await tool.call(arguments: .init(action: .type, ref: "e1", text: "my password is hunter22hunter22")).contains("never types"))
-        #expect(try await tool.call(arguments: .init(action: .type, ref: "e1", text: "4111 1111 1111 1111")).contains("never types"))
+        #expect(try await tool.call(arguments: .init(action: .type, ref: "e1", text: "my password is hunter22hunter22")).text.contains("never types"))
+        #expect(try await tool.call(arguments: .init(action: .type, ref: "e1", text: "4111 1111 1111 1111")).text.contains("never types"))
         #expect(h.presenter.asked.isEmpty)
         #expect(!(await fake.calls.contains { $0.hasPrefix("type ") }))
     }
@@ -609,9 +643,9 @@ struct BrowseToolTests {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "red shoes"))
-        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "red shoes", submit: true))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "red shoes")).text
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "red shoes", submit: true)).text
         #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .externalEffect])
         #expect(await fake.calls.filter { $0.hasPrefix("type") } == ["type e1 red shoes false", "type e1 red shoes true"])
     }
@@ -621,10 +655,10 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(lines: ["hello"])
-        let tool = BrowseTool(gate: ToolGate(approver: h.approver, trace: h.trace, readOnly: true), browser: fake)
-        #expect(try await tool.call(arguments: .init(action: .read)).contains("hello"))
-        #expect(try await tool.call(arguments: .init(action: .open, url: "example.com")).contains("nothing was changed"))
-        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).contains("nothing was changed"))
+        let tool = BrowseTool(gate: ToolGate(approver: h.approver, trace: h.trace, readOnly: true), browser: fake, paths: h.paths)
+        #expect(try await tool.call(arguments: .init(action: .read)).text.contains("hello"))
+        #expect(try await tool.call(arguments: .init(action: .open, url: "example.com")).text.contains("nothing was changed"))
+        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).text.contains("nothing was changed"))
         #expect(await fake.calls.allSatisfy { $0.hasPrefix("snapshot") || $0.hasPrefix("element") })
     }
 
@@ -632,10 +666,10 @@ struct BrowseToolTests {
         let h = Harness()
         defer { h.cleanUp() }
         let fake = FakeBrowser()
-        let tool = BrowseTool(gate: h.gate, browser: fake)
-        let tabs = try await tool.call(arguments: .init(action: .tabs))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let tabs = try await tool.call(arguments: .init(action: .tabs)).text
         #expect(tabs.contains("[t1]* Shop") && tabs.contains("[t2] (untitled)"))
-        #expect(try await tool.call(arguments: .init(action: .close)).contains("Your own browser was not touched"))
+        #expect(try await tool.call(arguments: .init(action: .close)).text.contains("Your own browser was not touched"))
         #expect(await fake.calls == ["close"])
         #expect(h.presenter.asked.isEmpty)
     }
@@ -645,9 +679,9 @@ struct BrowseToolTests {
         defer { h.cleanUp() }
         let browser = ChromiumBrowser(root: h.root.appending(path: "browser"), wantsRealProfile: { false }, support: h.root, applications: [h.root],
                                       extraArguments: [], displays: { [] }, idleLimit: .seconds(600))
-        let tool = BrowseTool(gate: h.gate, browser: browser)
-        #expect(try await tool.call(arguments: .init(action: .open, url: "example.com")).contains("install Google Chrome"))
-        #expect(try await tool.call(arguments: .init(action: .read)).contains("No browser is open"))
+        let tool = BrowseTool(gate: h.gate, browser: browser, paths: h.paths)
+        #expect(try await tool.call(arguments: .init(action: .open, url: "example.com")).text.contains("install Google Chrome"))
+        #expect(try await tool.call(arguments: .init(action: .read)).text.contains("No browser is open"))
         #expect(await browser.processID == nil)
     }
 
@@ -850,5 +884,277 @@ struct BrowserLaunchTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         try await browser.revokeRealProfile()
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "real").path))
+    }
+}
+
+private func fileInput(host: String = "shop.test", label: String = "Resume") -> ElementInfo {
+    ElementInfo(label: label, tag: "input", type: "file", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: host)
+}
+
+private func control(_ label: String, host: String = "shop.test") -> ElementInfo {
+    ElementInfo(label: label, tag: "button", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: host)
+}
+
+@MainActor
+struct BrowseOwnWindowTests {
+    @Test func hoverReadsAndTheOtherPointerActionsAskLikeAClick() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .hover, ref: "e1"))
+        #expect(h.presenter.asked.isEmpty)
+        _ = try await tool.call(arguments: .init(action: .rightClick, ref: "e1"))
+        _ = try await tool.call(arguments: .init(action: .doubleClick, ref: "e2"))
+        _ = try await tool.call(arguments: .init(action: .drag, ref: "e3", target: "e4"))
+        #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .reversibleWrite, .reversibleWrite])
+        #expect(h.presenter.asked.map(\.key) == ["browse.rightClick@shop.test", "browse.doubleClick@shop.test", "browse.drag@shop.test"])
+        #expect(h.presenter.asked[0].summary.hasPrefix("Right-click \"Read more\"") && h.presenter.asked[1].summary.hasPrefix("Double-click "))
+        #expect(h.presenter.asked[2].summary.hasPrefix("Drag \"Read more\" onto \"Read more\" on shop.test"))
+        #expect(await fake.calls.filter { !$0.hasPrefix("element") && !$0.hasPrefix("snapshot") } == ["hover e1", "rightClick e1", "doubleClick e2", "drag e3 e4"])
+    }
+
+    @Test func riskyAndPaymentTargetsEscalateTheSameWayAClickDoes() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        await fake.configure(element: control("Delete account"))
+        _ = try await tool.call(arguments: .init(action: .doubleClick, ref: "e1"))
+        _ = try await tool.call(arguments: .init(action: .drag, ref: "e1", target: "e2"))
+        await fake.configure(element: control("Pay now"))
+        _ = try await tool.call(arguments: .init(action: .rightClick, ref: "e1"))
+        #expect(h.presenter.asked.map(\.risk) == [.externalEffect, .externalEffect, .externalEffect])
+        #expect(h.presenter.asked.map(\.alwaysAsk) == [false, false, true])
+    }
+
+    @Test func aHandoffPageStopsEveryPointerAction() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(element: ElementInfo(label: "Card", tag: "input", type: "text", href: "", submit: false, secret: false, formPassword: false, handoff: "payment", host: "shop.test"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        for action in [BrowseAction.rightClick, .doubleClick, .drag] {
+            #expect(try await tool.call(arguments: .init(action: action, ref: "e1", target: "e2")).text.contains("asks for payment details"))
+        }
+        let calls = await fake.calls
+        #expect(h.presenter.asked.isEmpty && !calls.contains { $0.hasPrefix("rightClick") || $0.hasPrefix("doubleClick") || $0.hasPrefix("drag") })
+    }
+
+    @Test func aScreenshotIsAReadThatComesBackAsAnImageWithinTheContextBudget() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(picture: FakeBrowser.png(width: 4000, height: 3000))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let result = try await tool.call(arguments: .init(action: .screenshot))
+        #expect(h.presenter.asked.isEmpty && tool.isReadOnly(.init(action: .screenshot)) && tool.isReadOnly(.init(action: .hover)))
+        #expect(result.text.contains("[t1] Shop") && result.text.contains("attached"))
+        let image = try #require(result.images.first)
+        #expect(result.images.count == 1 && image.mediaType == "image/jpeg")
+        let source = try #require(Data(base64Encoded: image.base64Data).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) })
+        let size = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(size.width * size.height <= ImageBudget.maxPixels(contextSize: 16_384) && abs(size.width * 3 - size.height * 4) <= 4)
+        #expect(Data(base64Encoded: image.base64Data)!.count <= ImageBudget.maxAttachedBytes)
+    }
+
+    @Test func aSmallScreenshotIsNotEnlargedAndAGarbledOneFailsClearly() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let image = try #require(try await tool.call(arguments: .init(action: .screenshot)).images.first)
+        #expect(try #require(Data(base64Encoded: image.base64Data)).count < 4_000)
+        await fake.configure(picture: Data("not an image".utf8))
+        #expect(try await tool.call(arguments: .init(action: .screenshot)).text.contains("could not be captured"))
+    }
+
+    @Test func aScreenshotNeverShowsAPageThatWantsTheUsersHands() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        await fake.configure(lines: ["[e1] input:text \"Card\""], handoff: "payment")
+        var result = try await tool.call(arguments: .init(action: .screenshot))
+        #expect(result.images.isEmpty && result.text.contains("payment details"))
+        await fake.configure(lines: ["[e1] input:text \"PIN\" [secret: the user types this]"])
+        result = try await tool.call(arguments: .init(action: .screenshot))
+        #expect(result.images.isEmpty && result.text.contains("did not take a picture"))
+        #expect(!(await fake.calls.contains("screenshot")))
+    }
+
+    @Test func uploadAsksEveryTimeWithThePathAndSizeAndSendsOnlyAFileTheFilesToolMayRead() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let file = h.home.appending(path: "Documents/resume.pdf")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: 2048).write(to: file)
+        let fake = FakeBrowser()
+        await fake.configure(element: fileInput())
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        _ = try await tool.call(arguments: .init(action: .upload, ref: "e1", path: "~/Documents/resume.pdf"))
+        let card = try #require(h.presenter.asked.first)
+        #expect(card.risk == .externalEffect && card.alwaysAsk && card.key == "browse.upload#externalEffect@shop.test")
+        #expect(card.summary.contains("resume.pdf") && card.summary.contains(file.path) && card.summary.contains("\"Resume\" on shop.test"))
+        #expect(await fake.calls.last == "upload e1 \(file.path)")
+    }
+
+    @Test func uploadRefusesCredentialFoldersRickSettingsMissingFilesAndFoldersBeforeAnyCard() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(element: fileInput())
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let folder = h.home.appending(path: "Documents"), key = h.home.appending(path: ".ssh/id_ed25519"), settings = h.home.appending(path: ".rick/settings.json")
+        for url in [key, settings] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("secret".utf8).write(to: url)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let link = h.home.appending(path: "Documents/innocent.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: key)
+        for path in [key.path, settings.path, link.path, "~/.SSH/id_ed25519"] {
+            #expect(try await tool.call(arguments: .init(action: .upload, ref: "e1", path: path)).text.contains("does not read credential folders"), Comment(rawValue: path))
+        }
+        #expect(try await tool.call(arguments: .init(action: .upload, ref: "e1", path: "~/Documents/missing.pdf")).text.contains("There is no file"))
+        #expect(try await tool.call(arguments: .init(action: .upload, ref: "e1", path: "~/Documents")).text.contains("There is no file"))
+        #expect(try await tool.call(arguments: .init(action: .upload, ref: "e1")).text.contains("Provide path"))
+        let calls = await fake.calls
+        #expect(h.presenter.asked.isEmpty && !calls.contains { $0.hasPrefix("upload") })
+    }
+
+    @Test func uploadNeedsAFileInputAndADeclinedCardSendsNothing() async throws {
+        let h = Harness([.deny])
+        defer { h.cleanUp() }
+        let file = h.home.appending(path: "a.txt")
+        try Data("a".utf8).write(to: file)
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        #expect(try await tool.call(arguments: .init(action: .upload, ref: "e1", path: file.path)).text.contains("needs the ref of an input:file"))
+        await fake.configure(element: fileInput())
+        #expect(try await tool.call(arguments: .init(action: .upload, ref: "e1", path: file.path)).text.contains("Declined"))
+        #expect(!(await fake.calls.contains { $0.hasPrefix("upload") }))
+    }
+
+    @Test func acceptingAConfirmAsksWhileDecliningIsFree() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        await fake.configure(dialog: DialogInfo(kind: "confirm", message: "Remove this item?", host: "shop.test"))
+        #expect(try await tool.call(arguments: .init(action: .dialog, accept: false)).text.contains("[t1] Shop"))
+        #expect(h.presenter.asked.isEmpty && tool.isReadOnly(.init(action: .dialog)) && tool.isReadOnly(.init(action: .dialog, accept: false)) && !tool.isReadOnly(.init(action: .dialog, accept: true)))
+        await fake.configure(dialog: DialogInfo(kind: "confirm", message: "Remove this item?", host: "shop.test"))
+        _ = try await tool.call(arguments: .init(action: .dialog, accept: true))
+        let card = try #require(h.presenter.asked.first)
+        #expect(card.summary == "Accept the confirm \"Remove this item?\" on shop.test. This looks like a sign-in, purchase, send or delete." && card.risk == .externalEffect && card.key == "browse.dialog#externalEffect@shop.test")
+        #expect(await fake.calls.filter { $0.hasPrefix("dialog") } == ["dialog false ", "dialog true "])
+    }
+
+    @Test func aPromptAnswerIsShownAndCheckedForSecretsAndAMissingDialogSaysSo() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        #expect(try await tool.call(arguments: .init(action: .dialog, accept: true)).text.contains("No dialog is open"))
+        await fake.configure(dialog: DialogInfo(kind: "prompt", message: "Your nickname", host: "shop.test"))
+        #expect(try await tool.call(arguments: .init(action: .dialog, text: "sk-live-abcdefghijklmnopqrstuvwxyz123456", accept: true)).text.contains("never types"))
+        _ = try await tool.call(arguments: .init(action: .dialog, text: "Rick", accept: true))
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].summary == "Accept the prompt \"Your nickname\" with \"Rick\" on shop.test" && h.presenter.asked[0].risk == .reversibleWrite)
+        #expect(await fake.calls.last == "dialog true Rick")
+    }
+
+    @Test func aPaymentQuestionAsksEvenOnAuto() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(dialog: DialogInfo(kind: "confirm", message: "Pay now?", host: "shop.test"))
+        _ = try await BrowseTool(gate: h.gate, browser: fake, paths: h.paths).call(arguments: .init(action: .dialog, accept: true))
+        #expect(h.presenter.asked.first?.alwaysAsk == true)
+    }
+
+    @Test func anyOtherActionDeclinesTheOpenDialogFirstAndSaysSo() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(dialog: DialogInfo(kind: "confirm", message: "Leave?", host: "shop.test"))
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        let read = try await tool.call(arguments: .init(action: .read)).text
+        #expect(read.hasPrefix("The page's confirm dialog \"Leave?\" was declined"))
+        #expect(await fake.calls.prefix(2) == ["dialog false ", "snapshot true"])
+        #expect(!(try await tool.call(arguments: .init(action: .read)).text.contains("declined")))
+    }
+
+    @Test func readOnlyTurnsRefuseUploadAndAcceptButAllowHoverScreenshotAndDecline() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let file = h.home.appending(path: "a.txt")
+        try Data("a".utf8).write(to: file)
+        let fake = FakeBrowser()
+        await fake.configure(element: fileInput())
+        await fake.configure(dialog: DialogInfo(kind: "confirm", message: "Sure?", host: "shop.test"))
+        let tool = BrowseTool(gate: ToolGate(approver: h.approver, trace: h.trace, readOnly: true), browser: fake, paths: h.paths)
+        #expect(try await tool.call(arguments: .init(action: .dialog, accept: true)).text.contains("nothing was changed"))
+        #expect(try await tool.call(arguments: .init(action: .upload, ref: "e1", path: file.path)).text.contains("nothing was changed"))
+        #expect(try await tool.call(arguments: .init(action: .rightClick, ref: "e1")).text.contains("nothing was changed"))
+        #expect(try await tool.call(arguments: .init(action: .hover, ref: "e1")).text.contains("[t1] Shop"))
+        #expect(!(await fake.calls.contains { $0.hasPrefix("upload") || $0.hasPrefix("rightClick") }))
+    }
+
+    @Test func aRouteOutsideRicksOwnWindowRefusesBeforeAnyCardOrPageRead() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(ownWindow: false)
+        let tool = BrowseTool(gate: h.gate, browser: fake, paths: h.paths)
+        for action in [BrowseAction.screenshot, .hover, .rightClick, .doubleClick, .drag, .upload, .dialog] {
+            await #expect(throws: ChatError.self) { try await tool.call(arguments: .init(action: action, ref: "e1", target: "e2", path: "/tmp/x", accept: true)) }
+        }
+        let calls = await fake.calls
+        #expect(h.presenter.asked.isEmpty && calls.isEmpty)
+    }
+
+    @Test func theBrowseSchemaStaysSmall() {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = BrowseTool(gate: h.gate, browser: FakeBrowser(), paths: h.paths)
+        let weight = tool.name.utf8.count + tool.description.utf8.count + ToolSchema.bytes(of: tool)
+        #expect(weight < 3_000, "browse costs \(weight) bytes of tool definition")
+    }
+}
+
+struct PageEventsDialogTests {
+    private func opening(_ kind: String, _ message: String = "m", session: String? = "S") -> CDPEvent {
+        CDPEvent(method: "Page.javascriptDialogOpening", params: .object(["type": .string(kind), "message": .string(message)]), session: session)
+    }
+
+    @Test func alertsAndLeavePagePromptsAreAnsweredAtOnceAndQuestionsAreHeld() {
+        let events = PageEvents()
+        #expect(events.handle(opening("alert")) == .answer(true) && events.handle(opening("beforeunload")) == .answer(true))
+        #expect(events.held("S") == nil && events.takeDialogs("S").count == 2)
+        guard case .held(let serial)? = events.handle(opening("confirm", "Sure?")) else { Issue.record("a confirm should be held"); return }
+        #expect(events.held("S") == PageEvents.Held(kind: "confirm", message: "Sure?", serial: serial) && events.held("T") == nil)
+        #expect(events.takeDialogs("S").isEmpty)
+    }
+
+    @Test func aHeldDialogEndsWhenTheBrowserClosesItAndATimeoutOnlyHitsTheSameDialog() {
+        let events = PageEvents()
+        guard case .held(let first)? = events.handle(opening("prompt", "Name?")) else { Issue.record("held"); return }
+        _ = events.handle(CDPEvent(method: "Page.javascriptDialogClosed", params: .null, session: "S"))
+        #expect(events.held("S") == nil && !events.expire("S", serial: first))
+        guard case .held(let second)? = events.handle(opening("confirm", "Sure?")) else { Issue.record("held"); return }
+        #expect(second != first && !events.expire("S", serial: first) && events.held("S") != nil)
+        #expect(events.expire("S", serial: second) && events.held("S") == nil)
+        #expect(events.takeDialogs("S") == ["confirm \"Sure?\""])
+    }
+
+    @Test func aDialogWithNoSessionIsDeclinedNotHeld() {
+        #expect(PageEvents().handle(opening("confirm", session: nil)) == .answer(false))
+    }
+
+    @Test func aNativeDragIsKeptOnceForItsPage() {
+        let events = PageEvents()
+        _ = events.handle(CDPEvent(method: "Input.dragIntercepted", params: .object(["data": .object(["items": .array([])])]), session: "S"))
+        #expect(events.takeDrag("S") != nil && events.takeDrag("S") == nil && events.takeDrag("T") == nil)
     }
 }
