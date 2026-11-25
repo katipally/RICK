@@ -179,9 +179,13 @@ public final class WalkthroughRunner {
         }
     }
 
-    /// A press on the anchor finishes a step that is about the anchor, except one waiting for a value the press alone cannot type in.
+    /// A press on the anchor finishes a step that is about the anchor, except one waiting for a value the press alone cannot type into a text field.
     private static func pressDoesStep(_ step: WalkthroughStep, start: ElementSighting?) -> Bool {
-        targetsAnchor(step) && (step.expect.condition != .valueContains || satisfied(step.expect, start))
+        targetsAnchor(step) && (step.expect.condition != .valueContains || satisfied(step.expect, start) || !takesText(step.anchor.role))
+    }
+
+    private static func takesText(_ role: String) -> Bool {
+        ["text", "field", "combo", "search"].contains { role.folded.contains($0) }
     }
 
     private static func targetsAnchor(_ step: WalkthroughStep) -> Bool {
