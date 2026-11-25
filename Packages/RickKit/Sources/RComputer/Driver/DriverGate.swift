@@ -24,6 +24,7 @@ final class DriverTurnGate {
     /// The acts the driver itself waits on after (its `post_action_wait` tools). A `run_steps` batch counts by its steps.
     private static let settling: Set<String> = ["click", "double_click", "right_click", "drag", "scroll", "type_text", "press_key", "hotkey", "set_value"]
     private static let tokenRow = /^[\s+~]*(?:- )?\[(\d+)\] (\S+)(?: "((?:[^"\\]|\\.)*)")?(?: = "(?:[^"\\]|\\.)*")?(?: \(([^)]*)\))?/
+    private static let looseRow = /^[\s+~]*(?:- )?\[(\d+)\]/
     private static let windowControls: Set<String> = ["AXCloseButton", "AXZoomButton", "AXMinimizeButton", "AXFullScreenButton"]
     /// What macOS calls those four buttons, which a markdown read shows in place of a subrole.
     private static let windowControlLabels: Set<String> = ["close button", "minimize button", "zoom button", "full screen button"]
@@ -44,6 +45,8 @@ final class DriverTurnGate {
     private var rows: [String: (role: String, label: String)] = [:]
     private var subroles: [String: String] = [:]
     private var windows: [String: Int] = [:]
+    /// A snapshot whose read said "no change" repeats the rows of the one it was compared with.
+    private var carried: [String: String] = [:]
     private var lean = LeanRead()
     private var leaned: [JSONValue: LeanRead.Reason] = [:]
     private(set) var frames = DriverFrames()
@@ -79,7 +82,7 @@ final class DriverTurnGate {
     func describe(_ tool: String, _ arguments: JSONValue) -> String {
         let calls = DriverToolNames.calls(tool, arguments)
         guard let first = calls.first else { return DriverActivity.line(tool, arguments.object ?? [:]) }
-        let element = first.arguments["element_token"]?.string.flatMap { rows[$0]?.label }
+        let element = first.arguments["element_token"]?.string.flatMap { known($0)?.label }
         return DriverActivity.line(first.tool, first.arguments, app: appName(of: first), element: element, more: calls.count - 1)
     }
 
@@ -151,7 +154,8 @@ final class DriverTurnGate {
             if call.arguments["window_id"]?.int == 0 { throw DriverRefusal(code: "invalid_window_id", message: "window_id 0 is not a window. Take window_id from list_windows for the app's pid.") }
             switch call.tool {
             case "press_key", "hotkey", "type_text": pins[index] = try keystrokePid(call)
-            case "click", "double_click", "right_click": try refuseBlindPress(call)
+            case "click", "double_click", "right_click": try refuseUnread(call); try refuseBlindPress(call)
+            case "set_value", "scroll": try refuseUnread(call)
             default: break
             }
         }
@@ -196,8 +200,20 @@ final class DriverTurnGate {
         return .object(fields)
     }
 
+    /// An element token whose snapshot this turn read but whose row no read printed: after a changed or filtered read the row numbers of unchanged rows moved, so the same number can name another control. Refused, since the driver would act on whatever sits there.
+    private func refuseUnread(_ call: (tool: String, arguments: [String: JSONValue])) throws {
+        guard let token = call.arguments["element_token"]?.string, owners[String(token.prefix { $0 != ":" })] != nil, known(token) == nil else { return }
+        throw DriverRefusal(code: "unread_element", message: "No input was sent: \(token) was never printed by a read of its window, so it may name a different control than you mean (row numbers shift when the window changes, and a changed or filtered read prints only some rows). Call get_window_state again for the window (since null for the full tree, or a query for the control) and use the element_token it prints.")
+    }
+
+    private func known(_ token: String) -> (role: String, label: String)? {
+        if let known = rows[token] { return known }
+        guard let colon = token.firstIndex(of: ":"), let base = carried[String(token[..<colon])] else { return nil }
+        return rows[base + token[colon...]]
+    }
+
     private func refuseBlindPress(_ call: (tool: String, arguments: [String: JSONValue])) throws {
-        guard let token = call.arguments["element_token"]?.string, let row = rows[token], ["axbutton", "button"].contains(row.role.lowercased()) else { return }
+        guard let token = call.arguments["element_token"]?.string, let row = known(token), ["axbutton", "button"].contains(row.role.lowercased()) else { return }
         let label = row.label.trimmingCharacters(in: .whitespacesAndNewlines)
         if subroles[token].map(Self.windowControls.contains) == true || Self.windowControlLabels.contains(label.lowercased()) || (label.isEmpty && frames.inTitleBar(token: token) == true) {
             throw DriverRefusal(code: "unlabeled_window_control", message: "No click was sent: \(token) is a window title-bar control (close, minimize, zoom or full screen), and pressing one blind closes, zooms or full-screens the window. Use set_window_frame to move or resize, hotkey cmd+w to close, or invoke_menu on the Window menu (Minimize, Zoom) or the View menu (Enter Full Screen).")
@@ -239,7 +255,7 @@ final class DriverTurnGate {
     }
 
     private func authorize(_ call: (tool: String, arguments: [String: JSONValue]), _ app: (bundleID: String, name: String, pid: pid_t?)) async throws {
-        let label = call.arguments["element_token"]?.string.flatMap { rows[$0] }
+        let label = call.arguments["element_token"]?.string.flatMap { known($0) }
         let intent = Self.intent(call, label: label?.label, app: app.name)
         try await consent.authorizeApp(bundleID: app.bundleID, appName: app.name, action: intent)
         if SensitiveAppList.isSettings(app.bundleID), let pid = app.pid {
@@ -306,8 +322,15 @@ final class DriverTurnGate {
 
     /// The rows of a window read, by token, so a later act names its control and is judged by it. Bounded, and dropped whole when full.
     private func remember(_ result: JSONValue) {
-        guard let structured = result["structuredContent"], let snapshot = structured["snapshot_id"]?.string else { return }
-        if rows.count > Self.rememberedRows { rows = [:]; owners = [:]; subroles = [:]; windows = [:] }
+        guard let structured = result["structuredContent"] else { return }
+        learn(structured)
+        if let observed = structured["observation"]?["state"] { learn(observed) }
+    }
+
+    private func learn(_ structured: JSONValue) {
+        guard let snapshot = structured["snapshot_id"]?.string else { return }
+        if rows.count > Self.rememberedRows { rows = [:]; owners = [:]; subroles = [:]; windows = [:]; carried = [:] }
+        if structured["since_status"]?.string == "no_change", let base = structured["since"]?.string, base != snapshot { carried[snapshot] = carried[base] ?? base }
         if let pid = structured["pid"]?.int { owners[snapshot] = pid_t(pid) }
         if let window = structured["window_id"]?.int { windows[snapshot] = window }
         for element in structured["elements"]?.array ?? [] {
@@ -316,8 +339,10 @@ final class DriverTurnGate {
                 subroles[token] = element["subrole"]?.string
             }
         }
-        for line in (structured["tree_markdown"]?.string ?? "").split(separator: "\n") {
+        let diff = (structured["tree_diff"]?.string ?? "").split(separator: "\n").filter { $0.hasPrefix("+") || $0.hasPrefix("~") }
+        for line in (structured["tree_markdown"]?.string ?? "").split(separator: "\n") + diff {
             if let row = line.firstMatch(of: Self.tokenRow) { rows[snapshot + ":" + row.output.1] = (String(row.output.2), String(row.output.3 ?? row.output.4 ?? "")) }
+            else if let index = line.firstMatch(of: Self.looseRow) { rows[snapshot + ":" + index.output.1] = ("", "") }
         }
     }
 
@@ -344,7 +369,7 @@ final class DriverTurnGate {
     private func summary(_ call: (tool: String, arguments: [String: JSONValue]), _ app: (bundleID: String, name: String, pid: pid_t?)?) -> String {
         let arguments = call.arguments
         var parts = ["tool=\(call.tool)", "app=\(app?.name ?? arguments["app"]?.string?.brief(50) ?? "-")"]
-        if let token = arguments["element_token"]?.string { parts.append("element=\(rows[token]?.role ?? "?") \"\((rows[token]?.label ?? "").brief(60))\"") }
+        if let token = arguments["element_token"]?.string { parts.append(known(token).map { "element=\($0.role) \"\($0.label.brief(60))\"" } ?? "element=unread \(token)") }
         if let x = arguments["x"]?.int, let y = arguments["y"]?.int { parts.append("at=\(x),\(y)") }
         if let text = arguments["text"]?.string ?? arguments["value"]?.string { parts.append("text=\(text.count) chars") }
         let chord = DriverToolNames.chord(call.tool, arguments)
