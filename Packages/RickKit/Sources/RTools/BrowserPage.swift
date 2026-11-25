@@ -270,13 +270,17 @@ enum BrowserScript {
         taken.add(n); known.set(n, el);
         return n;
       };
+      // Interactive by behavior: an onclick attribute (page-set handlers are invisible from this world), tabindex >= 0, draggable, or a pointer cursor its parent does not already have, so only the outermost of a pointer area. Costs O(1) per element plus one querySelector on each candidate; at most LOOSE_CAP are listed.
+      const LOOSE_CAP = 300;
+      const behaves = (el, cs) => el.hasAttribute('onclick') || (el.hasAttribute('tabindex') && el.tabIndex >= 0) || el.getAttribute('draggable') === 'true' || (cs.cursor === 'pointer' && !(el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer'));
       const walk = (root, out, st) => {
         for (const el of root.children || []) {
           if (out.length >= 2000 || st.chars > 80000) { st.cut = true; return; }
           if (SKIP.has(el.tagName.toUpperCase()) || el.hidden || el.getAttribute('aria-hidden') === 'true') continue;
           const cs = getComputedStyle(el);
           if (cs.display === 'none') continue;
-          const k = kind(el);
+          let k = kind(el);
+      if (!k && behaves(el, cs) && shown(el) && !el.querySelector(INTERACTIVE)) { if (st.loose++ < LOOSE_CAP) k = 'clickable'; else st.cut = true; }
           if (k) { if (shown(el)) add(out, st, line(el, k, stamp(el, st.taken))); continue; }
           if (unseen(el, cs)) continue;
           if (TEXTUAL.has(el.tagName) && !el.querySelector(INTERACTIVE)) {
@@ -298,7 +302,7 @@ enum BrowserScript {
         for (const el of document.querySelectorAll('[data-rick-ref]')) { const n = +el.getAttribute('data-rick-ref'); if (n <= 99999) next = Math.max(next, n + 1); }
       };
       return {
-        inspect() { renumber(); const out = [], st = { chars: 0, cut: false, taken: new Set() }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, handoff: handoff() }; },
+        inspect() { renumber(); const out = [], st = { chars: 0, cut: false, taken: new Set(), loose: 0 }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, handoff: handoff() }; },
         state,
         info(i) {
           const el = at(i); if (!el) return null;
