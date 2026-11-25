@@ -66,7 +66,11 @@ final class BoardCanvasModel {
     /// Top-left and size of this layer's display, in global Quartz points.
     var origin = CGPoint.zero
     var size = CGSize.zero
+    /// The part of this display that is not menu bar or Dock, in global Quartz points; empty until the board lays it out.
+    var visible = CGRect.zero
     var shapes: [BoardShape] = []
+    /// What each shape's text measured, by shape id, so text can be placed clear of the text beside it.
+    var textSizes: [String: CGSize] = [:]
 }
 
 /// How much ink the board holds, observable so a button can show only while there is some.
@@ -474,7 +478,11 @@ public final class Board {
                 inkDisplays[id, default: []].append(display.id)
                 return BoardShape(id: id, form: form, color: item.color, text: item.text)
             }
-            if shapes != layer.model.shapes { layer.model.shapes = shapes }
+            if layer.model.visible != display.visible { layer.model.visible = display.visible }
+            if shapes != layer.model.shapes {
+                layer.model.shapes = shapes
+                layer.model.textSizes = layer.model.textSizes.filter { size in shapes.contains { $0.id == size.key } }
+            }
             if shapes.isEmpty { closePill(display.id) } else { showPill(on: display, ink: shapes.map(\.id), primaryHeight: height) }
         }
 

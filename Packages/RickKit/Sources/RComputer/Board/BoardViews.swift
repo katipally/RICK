@@ -10,9 +10,12 @@ struct BoardCanvasView: View {
     var body: some View {
         let origin = model.origin
         let area = CGRect(origin: origin, size: model.size)
+        let room = model.visible.isEmpty ? area : model.visible
+        let origins = BoardGeometry.textOrigins(for: model.shapes, sizes: model.textSizes, in: room)
         ZStack(alignment: .topLeading) {
             ForEach(model.shapes) { shape in
-                BoardInkView(shape: shape, width: BoardGeometry.strokeWidth(on: model.size), fontSize: BoardGeometry.fontSize(on: model.size), area: area)
+                BoardInkView(shape: shape, width: BoardGeometry.strokeWidth(on: model.size), fontSize: BoardGeometry.fontSize(on: model.size), area: room, textOrigin: origins[shape.id],
+                             measured: { if model.textSizes[shape.id] != $0 { model.textSizes[shape.id] = $0 } })
             }
         }
         .offset(x: -origin.x, y: -origin.y)
@@ -50,6 +53,9 @@ private struct BoardInkView: View {
     let width: CGFloat
     let fontSize: CGFloat
     let area: CGRect
+    /// Where the text goes clear of the other text, once it is measured.
+    let textOrigin: CGPoint?
+    let measured: (CGSize) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var textSize = CGSize.zero
@@ -75,7 +81,7 @@ private struct BoardInkView: View {
                 if case .arrow = shape.form { ink.fill(color).opacity(fade) }
             }
             if let text = shape.text {
-                let origin = BoardGeometry.textOrigin(of: textSize, for: shape.form, in: area)
+                let origin = textOrigin ?? BoardGeometry.textOrigin(of: textSize, for: shape.form, in: area)
                 BoardWrap(width: area.width * BoardGeometry.inkTextShare) {
                     Text(text)
                         .font(.system(size: fontSize, weight: .bold, design: .rounded))
@@ -84,7 +90,7 @@ private struct BoardInkView: View {
                         .shadow(color: .black.opacity(0.6), radius: 3)
                         .multilineTextAlignment(.center)
                 }
-                .onGeometryChange(for: CGSize.self, of: \.size) { textSize = $0 }
+                .onGeometryChange(for: CGSize.self, of: \.size) { textSize = $0; measured($0) }
                 .opacity(textSize == .zero ? 0 : fade)
                 .position(x: origin.x + textSize.width / 2, y: origin.y + textSize.height / 2)
             }
