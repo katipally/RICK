@@ -402,6 +402,9 @@ final class ChatStore {
     private func clearMarks(for text: String) -> Bool {
         guard SpokenStop.clearsMarks(text) else { return false }
         ShowTell.eraseInk()
+        let line = String(localized: "Cleared.", comment: "Said and shown when the person wipes the marks Rick drew")
+        contextNotice = line
+        onWalkthroughStopped?(line)
         return true
     }
 
