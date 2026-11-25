@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import RChat
 
 /// Dialogs, sheets and alerts showing on screen from any process, including background agents such as System Events, SecurityAgent and UserNotificationCenter, which are never the front app.
 /// Read from accessibility: title, message text and button names only, never a field's value, and a sensitive app is skipped.
@@ -62,8 +63,10 @@ enum OnScreenDialogs {
             else if !titleAndButtonsOnly, child.role == kAXStaticTextRole, let label, texts.count < partLimit { texts.append(label) }
             if depth < depthLimit { stack.append(contentsOf: element.children().reversed().map { ($0, depth + 1) }) }
         }
-        let parts = [FrontSnapshot.clip(node.title, 120).map { "dialog \(JSONValue.string($0).json)" } ?? "dialog"]
-            + texts.map { "text \(JSONValue.string($0).json)" } + (buttons.isEmpty ? [] : ["buttons " + buttons.map { JSONValue.string($0).json }.joined(separator: ", ")])
+        let quoted = { (text: String) in JSONValue.string(text).json }
+        var parts = [FrontSnapshot.clip(node.title, 120).map { "dialog " + quoted($0) } ?? "dialog"]
+        parts += texts.map { "text " + quoted($0) }
+        if !buttons.isEmpty { parts.append("buttons " + buttons.map(quoted).joined(separator: ", ")) }
         return "\(app.isEmpty ? "An app" : app): " + parts.joined(separator: ", ")
     }
 }
