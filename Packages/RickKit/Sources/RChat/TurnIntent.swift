@@ -118,12 +118,23 @@ public enum TurnIntent: Sendable, Equatable {
 
     /// Whether a message plausibly needs a look at the screen: desktop work, a following turn of it, or words that point at something shown. "hi" and "what time is it" do not. `apps` are the running apps, so "bold the title in Notion" counts. O(message + history).
     public static func mayNeedScreen(_ words: Words, history: [NeutralMessage] = [], desktop: Bool = false, apps: AppNames = []) -> Bool {
-        classify(words, history: history, desktop: desktop, apps: apps) == .desktop || words.tokens.contains(where: pointing.contains) || namesShownThing(words.tokens)
+        classify(words, history: history, desktop: desktop, apps: apps) == .desktop || words.tokens.contains(where: pointing.contains) || namesShownThing(words.tokens) || asksWhereOnScreen(words)
     }
 
     /// "what's that error", "those buttons": a distant pointing word right before something a screen holds. Spoken questions point this way as often as with "this".
     private static func namesShownThing(_ tokens: [String]) -> Bool {
         zip(tokens, tokens.dropFirst()).contains { ["that", "those"].contains($0) && (screenNouns.contains($1) || screenNouns.contains(String($1.dropLast()))) }
+    }
+
+    private static let locatePhrases = ["where is", "where's", "where are", "where do i find", "where can i find", "show me", "point to", "point at", "point out"].wholeWords
+    /// Parts of a window a person asks to be shown, beyond the things "this" may mean.
+    private static let controlNouns: Set<String> = ["key", "icon", "toggle", "checkbox", "slider", "column", "row", "sidebar", "toolbar", "dropdown", "switch", "option", "setting", "control", "panel", "pane", "cell", "label"]
+
+    /// "where is the percent button", "show me the sidebar": a request to be shown a part of the window, which holds a locating phrase and a noun a screen holds. "where is Paris" has none. O(message).
+    private static func asksWhereOnScreen(_ words: Words) -> Bool {
+        words.says(locatePhrases) && words.tokens.contains { token in
+            [token, String(token.dropLast())].contains { screenNouns.contains($0) || controlNouns.contains($0) || desktopWords.contains($0) }
+        }
     }
 
     private static let explainPhrases = ["explain my screen", "explain the screen", "explain this screen", "explain my window", "explain this window", "explain this page", "what am i looking at", "what's on my screen", "what is on my screen",
