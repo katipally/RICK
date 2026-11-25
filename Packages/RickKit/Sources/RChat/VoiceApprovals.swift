@@ -420,7 +420,7 @@ public final class SpokenReplies {
         repeat { said = await speech.drained() } while said && speech.isSpeaking && !Task.isCancelled
         guard !Task.isCancelled else { return }
         consumer = nil
-        if voiceRun == nil || !said { flushCues() }
-        if said { onIdle?() }
+        // Not said means stopped from outside or never made, so the sentences the waiting cues belong to were not heard.
+        if said { if voiceRun == nil { flushCues() }; onIdle?() } else { dropCues() }
     }
 }
