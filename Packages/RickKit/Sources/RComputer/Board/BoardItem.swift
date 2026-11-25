@@ -201,6 +201,50 @@ enum BoardGeometry {
         }
     }
 
+    /// The rect a form's text goes with.
+    private static func subject(of form: BoardShape.Form) -> CGRect {
+        switch form {
+        case .arrow(let tail, let tip): bounds(of: [tail, tip])
+        case .box(let rect), .circle(let rect), .label(let rect): rect
+        case .line(let a, let b): bounds(of: [a, b])
+        case .freehand(let points): bounds(of: points)
+        }
+    }
+
+    /// `textOrigin`, moved off the rects in `taken` (the text already placed): else above, below, left or right of what it goes with, else down in steps of its own height until a gap is
+    /// found. With no gap in `area`, the first choice stays. O(taken x (4 + area height / text height)).
+    static func textOrigin(of size: CGSize, for form: BoardShape.Form, in area: CGRect, avoiding taken: [CGRect]) -> CGPoint {
+        let first = textOrigin(of: size, for: form, in: area)
+        func clear(_ origin: CGPoint) -> Bool {
+            let rect = CGRect(origin: origin, size: size).insetBy(dx: -gap / 2, dy: -gap / 2)
+            return !taken.contains { $0.intersects(rect) }
+        }
+        guard !clear(first) else { return first }
+        let subject = subject(of: form)
+        let sides = [CGPoint(x: subject.midX - size.width / 2, y: subject.minY - gap - size.height), CGPoint(x: subject.midX - size.width / 2, y: subject.maxY + gap),
+                     CGPoint(x: subject.minX - gap - size.width, y: subject.midY - size.height / 2), CGPoint(x: subject.maxX + gap, y: subject.midY - size.height / 2)]
+            .map { clamped($0, of: size, in: area) }
+        if let side = sides.first(where: { clear($0) && !CGRect(origin: $0, size: size).intersects(subject) }) { return side }
+        var origin = first
+        while origin.y + size.height + gap + size.height <= area.maxY {
+            origin.y += size.height + gap
+            if clear(origin) { return origin }
+        }
+        return first
+    }
+
+    /// Where each shape's text goes, in draw order, each clear of the text before it. `sizes` are the measured text sizes by shape id; a shape without one is left out.
+    static func textOrigins(for shapes: [BoardShape], sizes: [String: CGSize], in area: CGRect) -> [String: CGPoint] {
+        var taken: [CGRect] = [], origins: [String: CGPoint] = [:]
+        for shape in shapes {
+            guard shape.text != nil, let size = sizes[shape.id], size != .zero else { continue }
+            let origin = textOrigin(of: size, for: shape.form, in: area, avoiding: taken)
+            origins[shape.id] = origin
+            taken.append(CGRect(origin: origin, size: size))
+        }
+        return origins
+    }
+
     /// Bottom-right of `area`, `pillMargin` in from the edges.
     static func cornerOrigin(of size: CGSize, in area: CGRect) -> CGPoint {
         clamped(CGPoint(x: area.maxX - size.width - pillMargin, y: area.maxY - size.height - pillMargin), of: size, in: area)
