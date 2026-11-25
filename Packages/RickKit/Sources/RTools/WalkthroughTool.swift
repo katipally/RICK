@@ -9,7 +9,7 @@ import RComputer
     @Guide(description: "One short sentence telling the user what to do, spoken aloud, such as: Click the Share button.") public var instruction: String
     @Guide(description: "The app that shows the control, by its name in the menu bar.") public var app: String
     @Guide(description: "The control's accessibility role, such as button, text field, menu item, checkbox. Empty for any.") public var role: String
-    @Guide(description: "The control's title or label as written on screen. Rick points at it.") public var title: String
+    @Guide(description: "The control's name exactly as get_window_state lists it, not the symbol drawn on it: a + key is named Add and = is named Equals. Rick points at it.") public var title: String
     @Guide(description: "How Rick knows the user did it: appears (this control or expectTitle shows), gone (it is no longer shown), focused (it has keyboard focus), valueContains (its value contains expectText).") public var expect: String
     @Guide(description: "The control to check instead of the anchor, when the step changes something else, such as the dialog that opens. Omit to check the anchor.") public var expectTitle: String?
     @Guide(description: "valueContains: the text the value must contain.") public var expectText: String?
