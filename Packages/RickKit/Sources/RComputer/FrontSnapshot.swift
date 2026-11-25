@@ -17,7 +17,7 @@ public struct FrontSnapshot: Sendable, Equatable {
 
     /// One line for a turn's context. Everything after the app name is text from the screen, so it is quoted and labeled as data. It already answers which app, window and selection the person is on.
     public var line: String {
-        var parts = ["Front app now: \(app.isEmpty ? bundleID : app)"]
+        var parts = [app.isEmpty && bundleID.isEmpty ? "No app is in front" : "Front app now: \(app.isEmpty ? bundleID : app)"]
         if let windowTitle { parts.append("window \(JSONValue.string(windowTitle).json)") }
         if let pageURL { parts.append("page \(JSONValue.string(pageURL).json)") }
         if let selection { parts.append("selected: \(JSONValue.string(selection).json)") }
@@ -51,9 +51,13 @@ public struct FrontSnapshot: Sendable, Equatable {
     /// The pid `current()` would read, so a caller can tell whether a read it made earlier is still about the app in front.
     public nonisolated static var frontPID: pid_t? { ScreenContextMonitor.frontPID }
 
-    /// The app in front, or the last one before Rick when Rick is in front. Nil when there is none. Never blocks past about a second on a stuck app.
+    /// The app in front, or the last one before Rick when Rick is in front. With none, only the dialogs on screen, or nil when there are none. Never blocks past about a second on a stuck app.
     @MainActor public static func current() async -> FrontSnapshot? {
-        guard let app = ScreenContextMonitor.shared.frontApp else { return nil }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        guard let app = ScreenContextMonitor.shared.frontApp else {
+            let dialogs = await OnScreenDialogs.read(ownPID: ownPID)
+            return dialogs.isEmpty ? nil : FrontSnapshot(app: "", bundleID: "", dialogs: dialogs)
+        }
         let bundleID = app.bundleIdentifier ?? "", name = app.localizedName ?? ""
         let hidden = SensitiveApps.covers(bundleID: bundleID, name: name)
         let pid = app.processIdentifier, browser = DemoAX.isBrowser(bundleID)
@@ -63,7 +67,7 @@ public struct FrontSnapshot: Sendable, Equatable {
             return (root.element(kAXFocusedWindowAttribute)?.text(kAXTitleAttribute), focus?.text(kAXSelectedTextAttribute), browser ? DemoAX.pageURL(pid: pid) : nil, focus?.node().isSecure ?? false)
         }) ?? nil
         var snapshot = make(app: name, bundleID: bundleID, title: facts?.title, selection: facts?.selection, url: facts?.url, hidden: hidden, secureFocus: facts?.secure ?? false)
-        snapshot.dialogs = await OnScreenDialogs.read(ownPID: ProcessInfo.processInfo.processIdentifier)
+        snapshot.dialogs = await OnScreenDialogs.read(ownPID: ownPID)
         return snapshot
     }
 

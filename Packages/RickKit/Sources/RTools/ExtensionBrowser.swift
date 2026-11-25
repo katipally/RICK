@@ -31,7 +31,7 @@ struct ExtensionBrowser: BrowserDriving {
 
     func snapshot(fresh: Bool) async throws -> PageSnapshot {
         let page = try await call("snapshot")
-        return PageSnapshot(state: state(page), lines: page["lines"]?.array?.compactMap(\.string) ?? [], handoff: page["handoff"]?.string, cut: page["cut"] == .bool(true))
+        return PageSnapshot(state: state(page), lines: page["lines"]?.array?.compactMap(\.string) ?? [], handoff: page["handoff"]?.string, cut: page["cut"] == .bool(true), capped: page["capped"] == .bool(true))
     }
 
     func element(_ ref: String) async throws -> ElementInfo {

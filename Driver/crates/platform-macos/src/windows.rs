@@ -345,12 +345,14 @@ enum LayerFilter {
     ZeroOrPanel,
 }
 
-/// Floating panels, utility windows and modal alerts sit between the normal level and the Dock's (20).
-const PANEL_LAYERS: std::ops::RangeInclusive<i32> = 1..=19;
+/// Any positive level except system chrome: the Dock (20), the menu bar (24), status items (25) and the cursor. Floating, modal, alert and security panels sit at many levels (3, 8, 19, 101, 1000+).
+fn is_panel_layer(layer: i32) -> bool {
+    layer > 0 && !matches!(layer, 20 | 24 | 25) && layer < 2_147_483_630
+}
 
 /// A visible, opaque, dialog-sized window on a panel layer. Cheaper than reading AX for every window; the caller confirms with `AXWindows`.
 fn is_panel(layer: i32, is_on_screen: bool, alpha: f64, bounds: &WindowBounds) -> bool {
-    PANEL_LAYERS.contains(&layer) && is_on_screen && alpha > 0.0 && bounds.width >= 100.0 && bounds.height >= 60.0
+    is_panel_layer(layer) && is_on_screen && alpha > 0.0 && bounds.width >= 100.0 && bounds.height >= 60.0
 }
 
 /// One window as WindowServer describes it, before Space membership and

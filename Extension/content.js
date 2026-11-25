@@ -95,7 +95,7 @@ if (!globalThis.__rick) {
         const cs = getComputedStyle(el);
         if (cs.display === 'none') continue;
         let k = kind(el);
-    if (!k && behaves(el, cs) && shown(el) && !el.querySelector(INTERACTIVE)) { if (st.loose++ < LOOSE_CAP) k = 'clickable'; else st.cut = true; }
+    if (!k && behaves(el, cs) && shown(el) && !el.querySelector(INTERACTIVE)) { if (st.loose++ < LOOSE_CAP) k = 'clickable'; else st.capped = true; }
         if (k) { if (shown(el)) add(out, st, line(el, k, stamp(el, st.taken))); continue; }
         if (unseen(el, cs)) continue;
         if (TEXTUAL.has(el.tagName) && !el.querySelector(INTERACTIVE)) {
@@ -117,7 +117,7 @@ if (!globalThis.__rick) {
       for (const el of document.querySelectorAll('[data-rick-ref]')) { const n = +el.getAttribute('data-rick-ref'); if (n <= 99999) next = Math.max(next, n + 1); }
     };
     return {
-      inspect() { renumber(); const out = [], st = { chars: 0, cut: false, taken: new Set(), loose: 0 }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, handoff: handoff() }; },
+      inspect() { renumber(); const out = [], st = { chars: 0, cut: false, capped: false, taken: new Set(), loose: 0 }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, capped: st.capped, handoff: handoff() }; },
       state,
       info(i) {
         const el = at(i); if (!el) return null;
