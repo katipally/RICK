@@ -27,7 +27,8 @@ public struct WalkthroughStep: Sendable, Equatable {
     public init(instruction: String, anchor: WalkthroughAnchor, expect: WalkthroughExpect) { self.instruction = instruction; self.anchor = anchor; self.expect = expect }
 }
 
-public enum WalkthroughEvent: Sendable, Equatable { case change, next, stop, targetGone }
+/// `click` is a real mouse press by the person, at a point in global Quartz coordinates.
+public enum WalkthroughEvent: Sendable, Equatable { case change, next, stop, targetGone, click(CGPoint) }
 
 /// `anchorNotFound`: a step's control is not in its app at all, so the run stopped before pointing at nothing.
 public enum WalkthroughOutcome: Sendable, Equatable { case finished, stopped, targetGone, cancelled, anchorNotFound }
@@ -130,8 +131,17 @@ public final class WalkthroughRunner {
                 case .next: done = true
                 case .stop: return .stopped
                 case .targetGone: return .targetGone
-                case .change:
-                    changePending = false
+                case .change, .click:
+                    var pressed = false
+                    if case .click(let point) = event {
+                        // Pressing the step's own control is doing the step, whatever the model expected of it; the press lands before the next step is drawn.
+                        if Self.pressDoesStep(step, start: sighting) {
+                            let live = await stage.locate(app: step.anchor.app, role: step.anchor.role, title: step.anchor.title)
+                            pressed = [sighting?.frame, live?.frame].contains { $0?.contains(point) == true }
+                        }
+                        try? await Task.sleep(for: WalkthroughWatch.clickSettle)
+                    } else { changePending = false }
+                    if pressed { done = true; break }
                     let seen = await observe(step.expect, step.anchor)
                     guard Self.satisfied(step.expect, seen) else { armed = true; break }
                     done = armed || seen?.value != start?.value || seen?.focused != start?.focused
@@ -167,6 +177,11 @@ public final class WalkthroughRunner {
         case .focused: return seen?.focused == true
         case .valueContains: return seen?.value.folded.contains(expect.text.folded) == true
         }
+    }
+
+    /// A press on the anchor finishes a step that is about the anchor, except one waiting for a value the press alone cannot type in.
+    private static func pressDoesStep(_ step: WalkthroughStep, start: ElementSighting?) -> Bool {
+        targetsAnchor(step) && (step.expect.condition != .valueContains || satisfied(step.expect, start))
     }
 
     private static func targetsAnchor(_ step: WalkthroughStep) -> Bool {
@@ -266,11 +281,12 @@ final class WalkthroughWatch {
                 }
             }
         }
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [send] _ in
-            Task { @MainActor in
-                try? await Task.sleep(for: Self.clickSettle)
-                send(.change)
-            }
+        let own = ProcessInfo.processInfo.processIdentifier
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [send] event in
+            // Rick's own driver posts clicks too; only the person's presses count.
+            if event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == Int64(own) { return }
+            let point = event.cgEvent?.location ?? .zero
+            Task { @MainActor in send(.click(point)) }
         }
         if let running { watchQuit(of: running.processIdentifier) }
         let center = NotificationCenter.default

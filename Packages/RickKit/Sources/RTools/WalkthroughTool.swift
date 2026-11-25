@@ -38,8 +38,14 @@ public struct WalkthroughTool: Tool {
                 await MainActor.run { WalkthroughRunner.active?.send(.next) }
                 return await progress()
             case "stop":
-                await MainActor.run { WalkthroughRunner.stopActive() }
-                return "Walkthrough stopped; the drawings are gone. Tell the user in one short sentence that it is stopped."
+                let running = await MainActor.run { () -> Bool in
+                    let running = WalkthroughRunner.active != nil
+                    WalkthroughRunner.stopActive()
+                    if !running { ShowTell.eraseInk() }
+                    return running
+                }
+                return running ? "Walkthrough stopped; the drawings are gone. Tell the user in one short sentence that it is stopped."
+                    : "No walkthrough was running, so nothing was stopped. Show & Tell marks on screen are cleared. Tell the user in one short sentence that the marks are gone."
             default: throw ChatError.invalidRequest("walkthrough only shows and tells: it never clicks, types or presses keys for the user. Use action start, next or stop.")
             }
         }
