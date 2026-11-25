@@ -385,13 +385,15 @@ final class ChatStore {
         return true
     }
 
-    /// Leaves a reply in the thread saying the person ended the walkthrough, so the next turn does not read the last "call next" as a walkthrough still running. Skipped while a reply is writing into the thread.
+    @ObservationIgnored private var stopNotePending = false
+
+    /// Leaves a reply in the thread saying the person ended the walkthrough, so the next turn does not read the last "call next" as a walkthrough still running. Held until the run ends when a reply is still writing into the thread.
     private func noteWalkthroughStopped() {
         guard let segment = activeSegmentID else { return }
         let content: [ContentBlock] = [.text(String(localized: "Okay, stopped. You ended the walkthrough, so none is running.", comment: "Kept in the chat so the model knows the walkthrough was stopped by the person"))]
         Task {
             do {
-                guard let id = try await core.runner.appendReply(content, to: segment) else { return }
+                guard let id = try await core.runner.appendReply(content, to: segment) else { stopNotePending = true; return }
                 messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: content, end: .complete)))
             } catch { RickLog.error("Could not note the stopped walkthrough in the chat: \(error.localizedDescription)") }
         }
@@ -565,7 +567,7 @@ final class ChatStore {
         task = Task { [weak self] in
             guard let self else { return }
             var settledFailed = false
-            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if channel == .notch, self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; if channel != .notch { self.onRemoteReply?(self.remoteReply(since: replyBefore)) }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
+            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.stopNotePending { self.stopNotePending = false; self.noteWalkthroughStopped() }; if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if channel == .notch, self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; if channel != .notch { self.onRemoteReply?(self.remoteReply(since: replyBefore)) }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
             var userPersisted = retry
             do {
                 let shownBefore = activeSegmentID
