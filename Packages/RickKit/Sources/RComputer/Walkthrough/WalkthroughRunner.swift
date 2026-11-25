@@ -215,6 +215,7 @@ public final class ScreenWalkthrough: WalkthroughStage {
     private let draw: @MainActor ([BoardItem]) -> Void
     private let glide: @MainActor (CGPoint) -> Void
     private var watcher: WalkthroughWatch?
+    private var linesSpeaking = 0
 
     public convenience init(say: (@MainActor @Sendable (String) async -> Void)? = nil, stopSpeech: (@MainActor @Sendable () -> Void)? = nil) {
         self.init(say: say, stopSpeech: stopSpeech, draw: { Board.shared.draw($0) }, glide: { AgentPointer.shared.glide(to: $0) })
@@ -235,7 +236,12 @@ public final class ScreenWalkthrough: WalkthroughStage {
         draw([ink])
         if let frame = sighting?.frame { glide(CGPoint(x: frame.midX, y: frame.midY)) }
         Self.speaker = self
-        await say?(spoken)
+        // Speech runs beside the walk: a press during a long step must advance it at once, not after the last word.
+        if linesSpeaking > 0 { stopSpeech?() }
+        if let say {
+            linesSpeaking += 1
+            Task { await say(spoken); linesSpeaking -= 1 }
+        }
     }
 
     /// Follows the control when it came from the accessibility tree, so a moved or resized window keeps the box on it; a fixed rect otherwise.
