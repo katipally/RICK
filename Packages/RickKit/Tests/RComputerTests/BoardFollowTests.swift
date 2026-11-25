@@ -17,7 +17,7 @@ private func sight(_ id: String, _ follow: ElementFollow, _ rect: CGRect?) -> Fo
     let a = follow(), b = follow()
     #expect(a == a && a != b)
     #expect(BoardGeometry.frame(of: .element(a)) == start)
-    #expect(BoardGeometry.frame(of: .element(follow(CGRect(x: .nan, y: 0, width: 5, height: 5)))) == .zero)
+    #expect(BoardGeometry.frame(of: .element(follow(CGRect(x: CGFloat.nan, y: 0, width: 5, height: 5)))) == .zero)
 }
 
 @Test func aMoveOverAPointIsReportedOnceAndJitterIsIgnored() {
