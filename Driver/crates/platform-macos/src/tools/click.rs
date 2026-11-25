@@ -2128,7 +2128,9 @@ fn perform_ax_click(
     let advertised = unsafe { copy_action_names(element) };
 
     let role = unsafe { copy_string_attr(element, "AXRole") }.unwrap_or_default();
-    let title = unsafe { copy_string_attr(element, "AXTitle") }.unwrap_or_default();
+    let title = unsafe { copy_string_attr(element, "AXTitle").filter(|t| !t.is_empty()) }
+        .or_else(|| unsafe { copy_string_attr(element, "AXDescription") })
+        .unwrap_or_default();
 
     // A click on an AppKit collection item is frequently represented by a
     // label child or row that does not advertise AXPress. Prefer a bounded,
