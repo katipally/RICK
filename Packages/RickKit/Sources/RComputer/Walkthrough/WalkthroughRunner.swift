@@ -174,6 +174,8 @@ public final class WalkthroughRunner {
 public final class ScreenWalkthrough: WalkthroughStage {
     /// Latest to speak, so a run that ends late never silences the run that replaced it.
     private static var speaker: ScreenWalkthrough?
+    /// Longest step text drawn; the whole step is still spoken.
+    static let inkLimit = 160
     private let inkID = "walkthrough-" + UUID().uuidString
     private let say: (@MainActor @Sendable (String) async -> Void)?
     private let stopSpeech: (@MainActor @Sendable () -> Void)?
@@ -194,7 +196,9 @@ public final class ScreenWalkthrough: WalkthroughStage {
     public func exists(app: String, role: String, title: String) async -> Bool { await ScreenLocator.exists(app: app, role: role, title: title) }
 
     public func present(_ spoken: String, at sighting: ElementSighting?) async {
-        let ink = sighting.map { BoardItem(id: inkID, kind: .box, anchor: .rect($0.frame), text: spoken) } ?? BoardItem(id: inkID, kind: .label, anchor: .screen, text: spoken)
+        let shown = spoken.brief(Self.inkLimit)
+        let ink = sighting.map { BoardItem(id: inkID, kind: .box, anchor: .rect($0.frame), text: shown) } ?? BoardItem(id: inkID, kind: .label, anchor: .screen, text: shown)
+        ShowTell.eraseInk()
         draw([ink])
         if let frame = sighting?.frame { glide(CGPoint(x: frame.midX, y: frame.midY)) }
         Self.speaker = self
@@ -210,6 +214,7 @@ public final class ScreenWalkthrough: WalkthroughStage {
         watcher?.stop()
         watcher = nil
         Board.shared.clear([inkID])
+        ShowTell.eraseInk()
         if Self.speaker === self { Self.speaker = nil; stopSpeech?() }
     }
 }

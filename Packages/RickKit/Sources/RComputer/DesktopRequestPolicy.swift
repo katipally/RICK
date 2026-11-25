@@ -25,7 +25,7 @@ public enum DesktopRequestPolicy {
         return teaching.contains { text.contains(" " + $0 + " ") }
     }
 
-    public static let walkthroughGuidance = "The user wants to learn how, so teach with walkthrough (search for it): read the screen, plan the steps for the app as it is now, and start it. Rick points and speaks; the user does each step. Do not click or type for them unless they ask you to do it instead."
+    public static let walkthroughGuidance = "The user wants to learn how, so teach with walkthrough (search for it): read the screen, plan the steps for the app as it is now, and start it. Rick points and speaks; the user does each step. Do not click or type for them unless they ask you to do it instead. Give every step in order, skipping none. When they say stop, call walkthrough stop and confirm in one short sentence."
 
     public static let guidance = "This request is host-enforced read-only. Reading tools (web, file and calendar reads, contacts, memory and schedule lists) still work, and every change to files, calendar, reminders, clipboard, Mail, Messages, Shortcuts, memory or schedules is refused. So are shell, notifications, image generation, the board, external tools and tasks. On the desktop only reads (list_apps, list_windows, get_window_state, zoom, verify_state) and navigation (launch_app with a file, web or Settings URL, bring_to_front, scroll) work; click, type_text, set_value, press_key, hotkey, invoke_menu, run_steps and desktop_worker are refused with read_only_boundary. To read selected text, read the app's window by its pid. Read the relevant workflow and return a draft in chat."
 }

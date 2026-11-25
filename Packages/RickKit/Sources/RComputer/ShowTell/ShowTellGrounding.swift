@@ -39,7 +39,7 @@ public final class ShowTell {
 
     public convenience init() {
         self.init(find: { try? await ScreenLocator.find($0).frame }, glide: { AgentPointer.shared.glide(to: $0) }, draw: { Board.shared.draw($0) },
-                  erase: { Board.shared.clear(Board.shared.items.map(\.id).filter { $0.hasPrefix(ShowTell.inkPrefix) }) }, displays: ShowTell.screenFrames,
+                  erase: ShowTell.eraseInk, displays: ShowTell.screenFrames,
                   zoom: { await ZoomGrounding.live.locate($0) }, onBoard: { id in Board.shared.items.contains { $0.id == id } })
     }
 
@@ -66,7 +66,7 @@ public final class ShowTell {
         let before = queue
         queue = Task { [weak self] in
             await before?.value
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, WalkthroughRunner.active == nil else { return }
             guard cue.action != .clear else { wipes += 1; erase(); return }
             let placed = await place(cue)
             refine(placed, of: cue, sentence: sentence)
@@ -98,6 +98,9 @@ public final class ShowTell {
         if cue.action == .point { glide(CGPoint(x: spot.frame.midX, y: spot.frame.midY)) }
         return (.drawn(frame: spot.frame, grounded: spot.grounded), id)
     }
+
+    /// Takes this class's ink off the board, as a `clear` cue does. A walkthrough calls it so its own box is the only mark.
+    static func eraseInk() { Board.shared.clear(Board.shared.items.map(\.id).filter { $0.hasPrefix(inkPrefix) }) }
 
     private static func nextInkID() -> String {
         drawn += 1
