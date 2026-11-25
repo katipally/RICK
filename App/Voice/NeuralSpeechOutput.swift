@@ -204,6 +204,7 @@ final class NeuralSpeechOutput: SpeechOutput {
     /// Words this voice was given, and how many of them were heard by the time a playback ended or was cut.
     @ObservationIgnored private var queuedWords = 0
     @ObservationIgnored private var heardWords = 0.0
+    @ObservationIgnored private(set) var cuts = 0
 
     var isSpeaking: Bool { run != nil }
     var level: Float { playback?.level ?? 0 }
@@ -271,6 +272,7 @@ final class NeuralSpeechOutput: SpeechOutput {
     }
 
     func stop() {
+        cuts += 1
         run?.cancel()
         run = nil
         lines = []
