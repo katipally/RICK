@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Cua AI, Inc.
 
 use crate::element_token::{
-    current_snapshots_json, current_snapshots_phrase, format_snapshot_id, parse_token, refusal,
-    token_for, CurrentSnapshot, ResolvedElement, TokenOwner, LRU_CAP_PER_PID, STALE_TOKEN_ERROR,
+    current_snapshots_json, current_snapshots_phrase, format_snapshot_id, parse_snapshot_handle,
+    parse_token, refusal, token_for, CurrentSnapshot, ResolvedElement, TokenOwner, LRU_CAP_PER_PID,
+    STALE_TOKEN_ERROR,
 };
 use crate::protocol::ToolResult;
 use std::any::Any;
@@ -459,6 +460,24 @@ impl<S> SnapshotState<S> {
             .map(|(pid, _)| *pid)
     }
 
+    /// The live snapshot and row that name the control `index` of `snapshot_id` named, when a diff read replaced that snapshot. `Err(Some)` says why the row is gone; `Err(None)` that nothing live follows it.
+    fn follow(&self, mut snapshot_id: u32, mut index: usize) -> Result<(u32, usize), Option<String>> {
+        for _ in 0..RETIRED_MEMORY {
+            if self.pid_of_current(snapshot_id).is_some() {
+                return Ok((snapshot_id, index));
+            }
+            match crate::window_state_view::carry(&format_snapshot_id(snapshot_id), index as u64) {
+                Some(crate::window_state_view::Carry::Row(next, row)) => match parse_snapshot_handle(&next) {
+                    Some(next) => (snapshot_id, index) = (next, row as usize),
+                    None => break,
+                },
+                Some(crate::window_state_view::Carry::Gone(message)) => return Err(Some(message)),
+                None => break,
+            }
+        }
+        Err(None)
+    }
+
     /// The pid a snapshot id was minted for, including ids retired earlier.
     fn pid_of(&self, snapshot_id: u32) -> Option<i32> {
         self.pid_of_current(snapshot_id).or_else(|| {
@@ -884,16 +903,19 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
     /// ordinary missing-`pid` error.
     pub fn pid_for_token(&self, args: &serde_json::Value) -> Option<i32> {
         let token = args.get("element_token")?.as_str()?;
-        let (snapshot_id, _) = parse_token(token)?;
-        self.inner.lock().unwrap().pid_of_current(snapshot_id)
+        let (snapshot_id, index) = parse_token(token)?;
+        let inner = self.inner.lock().unwrap();
+        let (snapshot_id, _) = inner.follow(snapshot_id, index).ok()?;
+        inner.pid_of_current(snapshot_id)
     }
 
     /// The `(pid, window_id)` a live `element_token` was minted for. `None`
     /// when the token is absent, malformed, or no longer current.
     pub fn window_for_token(&self, args: &serde_json::Value) -> Option<(i32, u64)> {
         let token = args.get("element_token")?.as_str()?;
-        let (snapshot_id, _) = parse_token(token)?;
+        let (snapshot_id, index) = parse_token(token)?;
         let inner = self.inner.lock().unwrap();
+        let (snapshot_id, _) = inner.follow(snapshot_id, index).ok()?;
         let pid = inner.pid_of_current(snapshot_id)?;
         let window_id = inner
             .lanes
@@ -913,7 +935,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
     /// A token this runtime never minted — or one whose retirement has aged out
     /// of [`RETIRED_MEMORY`] — is reported as unattributed rather than guessed.
     pub fn token_owner(&self, args: &serde_json::Value) -> TokenOwner {
-        let Some((snapshot_id, _)) = args
+        let Some((snapshot_id, index)) = args
             .get("element_token")
             .and_then(serde_json::Value::as_str)
             .and_then(parse_token)
@@ -928,7 +950,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         TokenOwner {
             pid: Some(pid),
             current: inner.current_snapshots(pid, session),
-            live: inner.pid_of_current(snapshot_id).is_some(),
+            live: inner.follow(snapshot_id, index).is_ok(),
         }
     }
 
@@ -954,6 +976,19 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         let (snapshot, element_index) = match parse_token(token) {
             // A full token names its snapshot by id, whichever session read it.
             Some((snapshot_id, element_index)) => {
+                if let Some(message) = crate::window_state_view::unprinted(
+                    &format_snapshot_id(snapshot_id),
+                    element_index as u64,
+                ) {
+                    return Err(refusal("invalid_element_token", message));
+                }
+                // A token of a snapshot a diff read replaced still names its
+                // control, by the number that read gave it.
+                let (snapshot_id, element_index) = match inner.follow(snapshot_id, element_index) {
+                    Ok(found) => found,
+                    Err(Some(message)) => return Err(refusal("invalid_element_token", message)),
+                    Err(None) => (snapshot_id, element_index),
+                };
                 let Some(snapshot) = inner
                     .lane(pid)
                     .iter()

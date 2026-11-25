@@ -24,7 +24,7 @@
 
 use crate::protocol::{Content, ToolResult};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -85,7 +85,7 @@ pub fn schema_properties() -> Value {
         },
         "since": {
             "type": "string",
-            "description": "A `snapshot_id` from an earlier get_window_state of the same window, or \"latest\" for this window's most recent read with the same query/max_elements/max_depth. Use it on every re-read after acting. Returns only what changed against that snapshot: `+` added rows, `~` changed rows, `-` removed rows (removed ids are the old snapshot's), or `no change`. Falls back to a full read when the snapshot is unknown, expired, belongs to another window, or was read with a different query/max_elements/max_depth; `since_status` says which. The response still carries a NEW snapshot_id and its element_tokens; rows not listed keep their previous [N] unless a `reindexed:` line says otherwise."
+            "description": "A `snapshot_id` from an earlier get_window_state of the same window, or \"latest\" for this window's most recent read with the same query/max_elements/max_depth. Use it on every re-read after acting. Returns only what changed against that snapshot: `+` added rows, `~` changed rows, `-` removed rows (removed ids are the old snapshot's), or `no change`. Falls back to a full read when the snapshot is unknown, expired, belongs to another window, or was read with a different query/max_elements/max_depth; `since_status` says which. The response carries a NEW snapshot_id. Its element_tokens name only the `+` and `~` rows it prints; for an unchanged row keep using the token you already hold, which still works. A new-id token for a row the diff did not print is refused, because unchanged rows may have moved (see `reindexed:`)."
         },
         "verbose": {
             "type": "boolean",
@@ -369,6 +369,9 @@ pub fn apply(
                 .filter_map(|row| row.index)
                 .collect();
             retain_elements(structured, opts.tree_format, Some(&keep));
+            if let Some(sid) = &snapshot_id {
+                link_delta(sid, since, &report, keep);
+            }
             if let Some(obj) = structured.as_object_mut() {
                 obj.remove("tree_markdown");
             }
@@ -664,6 +667,76 @@ struct StoredSnapshot {
     key: ViewKey,
     markdown: String,
     at: Instant,
+    delta: Option<Delta>,
+}
+
+/// How a diff read relates to the read it was compared with.
+#[derive(Clone)]
+struct Delta {
+    base: String,
+    /// Unchanged rows: the row's number in `base` -> its number in this read.
+    kept: HashMap<u64, u64>,
+    /// The rows this read printed (`+` and `~`). `None` when nothing changed and every number is as before.
+    printed: Option<HashSet<u64>>,
+}
+
+/// What became of a row number of a snapshot a later diff read replaced.
+pub(crate) enum Carry {
+    Row(String, u64),
+    Gone(String),
+}
+
+/// Where row `index` of `snapshot_id` sits in the diff read made against it, or why it is gone. `None` when no diff read was made against that snapshot.
+pub(crate) fn carry(snapshot_id: &str, index: u64) -> Option<Carry> {
+    let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    let next = guard
+        .iter()
+        .rev()
+        .find(|s| s.delta.as_ref().is_some_and(|d| d.base == snapshot_id))?;
+    let delta = next.delta.as_ref()?;
+    Some(match delta.kept.get(&index) {
+        Some(&row) => Carry::Row(next.snapshot_id.clone(), row),
+        None => Carry::Gone(format!(
+            "{snapshot_id}:{index} names a row that the later read {0} removed or changed. Use the row {0} prints with + or ~, or call get_window_state again.",
+            next.snapshot_id
+        )),
+    })
+}
+
+/// The refusal for `snapshot_id:index` when that snapshot is a diff read that did not print the row: its number may be an older read's, and unchanged rows have moved.
+/// Names the token that does address the control: the one from the read that printed it.
+pub(crate) fn unprinted(snapshot_id: &str, index: u64) -> Option<String> {
+    let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    let delta_of = |id: &str| guard.iter().rev().find(|s| s.snapshot_id == id).and_then(|s| s.delta.as_ref());
+    let mut delta = delta_of(snapshot_id)?;
+    if delta.printed.as_ref().is_none_or(|printed| printed.contains(&index)) {
+        return None;
+    }
+    let mut at = index;
+    let mut named = None;
+    for _ in 0..STORE_TOTAL {
+        let Some((&old, _)) = delta.kept.iter().find(|(_, new)| **new == at) else {
+            break;
+        };
+        at = old;
+        let base = delta.base.as_str();
+        match delta_of(base) {
+            Some(next) if next.printed.as_ref().is_some_and(|printed| !printed.contains(&at)) => {
+                delta = next;
+            }
+            _ => {
+                named = Some(format!("{base}:{at}"));
+                break;
+            }
+        }
+    }
+    let cure = named.map_or_else(
+        || "Use the token you already have for that row, or call get_window_state again.".to_owned(),
+        |token| format!("The control that is row [{index}] now is {token}."),
+    );
+    Some(format!(
+        "{snapshot_id}:{index} is not a row that the diff read {snapshot_id} printed (it prints only its + and ~ rows), and unchanged rows have moved, so that number may mean another control. Unchanged rows keep the token they were printed with. {cure}"
+    ))
 }
 
 fn store() -> &'static Mutex<VecDeque<StoredSnapshot>> {
@@ -686,6 +759,7 @@ fn remember(snapshot_id: &str, ctx: &ViewContext<'_>, md: &str) {
         key: ctx.key.clone(),
         markdown: md.to_owned(),
         at: Instant::now(),
+        delta: None,
     });
     let same_window = |s: &StoredSnapshot| s.pid == ctx.pid && s.window_id == ctx.window_id;
     while guard.iter().filter(|s| same_window(s)).count() > STORE_PER_WINDOW {
@@ -695,6 +769,17 @@ fn remember(snapshot_id: &str, ctx: &ViewContext<'_>, md: &str) {
     }
     while guard.len() > STORE_TOTAL {
         guard.pop_front();
+    }
+}
+
+fn link_delta(snapshot_id: &str, base: &str, report: &DiffReport, printed: HashSet<u64>) {
+    let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(stored) = guard.iter_mut().rev().find(|s| s.snapshot_id == snapshot_id) {
+        stored.delta = Some(Delta {
+            base: base.to_owned(),
+            kept: report.kept.iter().copied().collect(),
+            printed: (!report.is_empty()).then_some(printed),
+        });
     }
 }
 
@@ -897,6 +982,8 @@ pub struct DiffReport {
     changed: Vec<Row>,
     removed: Vec<Row>,
     reindexed: Vec<(u64, u64, i64)>,
+    /// Unchanged rows as (old number, new number).
+    kept: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1001,6 +1088,7 @@ fn diff_markdown(old_md: &str, new_md: &str) -> Result<DiffReport, DiffError> {
             Op::Equal(o, n) => {
                 flush_hunk(&mut dels, &mut inss, &mut report);
                 if let (Some(oi), Some(ni)) = (old[o].index, new[n].index) {
+                    report.kept.push((oi, ni));
                     let delta = ni as i64 - oi as i64;
                     match (&mut run, delta) {
                         (Some((_, last_old, d)), delta2) if *d == delta2 && delta2 != 0 => {
@@ -1120,12 +1208,12 @@ impl DiffReport {
                 out.push_str(&format!("; focused element is {focus}"));
             }
             out.push_str(&format!(
-                ". Rows and indices are as before; use snapshot_id {new_id} in element_tokens ({new_id}:N)."
+                ". Rows and indices are as before; {new_id}:N and the tokens you already hold both name the same rows."
             ));
             return out;
         }
         let mut out = format!(
-            "since {since}: {} added, {} changed, {} removed. Use element_tokens {new_id}:N for + and ~ rows and unchanged rows; - ids are from {since}.\n",
+            "since {since}: {} added, {} changed, {} removed. Use element_tokens {new_id}:N for the + and ~ rows only (it is refused for a row not printed here, since unchanged rows may have moved); for an unchanged row keep the token you already hold; - ids are from {since}.\n",
             self.added.len(),
             self.changed.len(),
             self.removed.len()

@@ -203,7 +203,7 @@ final class DriverTurnGate {
     /// An element token whose snapshot this turn read but whose row no read printed: after a changed or filtered read the row numbers of unchanged rows moved, so the same number can name another control. Refused, since the driver would act on whatever sits there.
     private func refuseUnread(_ call: (tool: String, arguments: [String: JSONValue])) throws {
         guard let token = call.arguments["element_token"]?.string, owners[String(token.prefix { $0 != ":" })] != nil, known(token) == nil else { return }
-        throw DriverRefusal(code: "unread_element", message: "No input was sent: \(token) was never printed by a read of its window, so it may name a different control than you mean (row numbers shift when the window changes, and a changed or filtered read prints only some rows). Call get_window_state again for the window (since null for the full tree, or a query for the control) and use the element_token it prints.")
+        throw DriverRefusal(code: "unread_element", message: "No input was sent: \(token) was never printed by a read of its window, so it may name a different control than you mean (row numbers shift when the window changes, and a changed or filtered read prints only some rows). An unchanged row keeps the token it was printed with. Otherwise call get_window_state again for the window (since null for the full tree, or a query for the control) and use the element_token it prints.")
     }
 
     private func known(_ token: String) -> (role: String, label: String)? {
@@ -286,6 +286,7 @@ final class DriverTurnGate {
         if let result {
             remember(result)
             frames.record(result, arguments: arguments)
+            if let observed = result["structuredContent"]?["observation"]?["state"] { frames.record(.object(["structuredContent": observed]), arguments: arguments) }
             if let pid = (result["structuredContent"]?["pid"]?.int ?? arguments["pid"]?.int).map(pid_t.init) {
                 target = pid
                 TaskControl.shared.note(window: result["structuredContent"]?["window_id"]?.int ?? arguments["window_id"]?.int, pid: pid, for: taskID)
