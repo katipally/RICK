@@ -319,6 +319,6 @@ public struct BrowseTool: Tool, ReadOnlyCall {
             guard !lines.isEmpty else { return header + "\nNo line contains \"\(Page.clip(query, 60))\"; the page has \(page.lines.count) lines." }
         }
         return header + "\n" + Page.lines(lines, offset: a.offset, empty: "(no readable text yet; try wait, then read again)", limit: gate.window(after: header))
-            + (page.cut ? "\n[The page is very long; only its first part was read.]" : "")
+            + (page.cut ? "\n[The page is very long; only its first part was read.]" : "") + (page.capped ? "\n[Only the first 300 plain clickable elements are listed; later ones on the page are not shown.]" : "")
     }
 }

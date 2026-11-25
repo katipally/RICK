@@ -169,6 +169,36 @@ fn visible_layer0(spaces: bool) -> WindowEnumeration {
     )
 }
 
+/// What `list_windows` reports without a `pid`: layer-0 windows plus on-screen panels.
+pub(crate) fn listed_windows_with_space_snapshot(on_screen_only: bool) -> WindowEnumeration {
+    let on_screen = if on_screen_only {
+        kCGWindowListOptionOnScreenOnly
+    } else {
+        0
+    };
+    enumerate_windows(
+        on_screen | kCGWindowListExcludeDesktopElements,
+        LayerFilter::ZeroOrPanel,
+        None,
+        true,
+    )
+}
+
+/// Drop panel-layer windows that their app's `AXWindows` does not list: a real dialog or sheet is
+/// listed, AppKit helper surfaces are not. An unreadable list keeps them, as in [`retain_ax_reachable_with`].
+pub(crate) fn retain_ax_panels(windows: &mut Vec<WindowInfo>) {
+    let mut by_pid: std::collections::HashMap<i32, Option<std::collections::HashSet<u32>>> =
+        std::collections::HashMap::new();
+    windows.retain(|window| {
+        window.layer == 0
+            || by_pid
+                .entry(window.pid)
+                .or_insert_with(|| crate::ax::bindings::ax_window_ids_of_pid(window.pid))
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&window.window_id))
+    });
+}
+
 pub(crate) fn pid_windows_with_space_snapshot(pid: i32, on_screen_only: bool) -> WindowEnumeration {
     let on_screen = if on_screen_only {
         kCGWindowListOptionOnScreenOnly
@@ -310,6 +340,19 @@ enum LayerFilter {
     ZeroOnly,
     /// Every layer, accessory windows included.
     AnyLayer,
+    /// Layer 0 plus on-screen floating, modal and alert panels ([`is_panel`]), so a dialog owned by a
+    /// background agent such as System Events is listed. Tooltips, menus, the Dock and the menu bar stay out.
+    ZeroOrPanel,
+}
+
+/// Any positive level except system chrome: the Dock (20), the menu bar (24), status items (25) and the cursor. Floating, modal, alert and security panels sit at many levels (3, 8, 19, 101, 1000+).
+fn is_panel_layer(layer: i32) -> bool {
+    layer > 0 && !matches!(layer, 20 | 24 | 25) && layer < 2_147_483_630
+}
+
+/// A visible, opaque, dialog-sized window on a panel layer. Cheaper than reading AX for every window; the caller confirms with `AXWindows`.
+fn is_panel(layer: i32, is_on_screen: bool, alpha: f64, bounds: &WindowBounds) -> bool {
+    is_panel_layer(layer) && is_on_screen && alpha > 0.0 && bounds.width >= 100.0 && bounds.height >= 60.0
 }
 
 /// One window as WindowServer describes it, before Space membership and
@@ -482,11 +525,16 @@ fn enumerate_windows(
             bounds,
             layer,
             is_on_screen,
-            ..
+            alpha,
         } = description;
 
-        // Only include layer-0 windows, unless the caller asked for every layer.
-        if layer != 0 && layers == LayerFilter::ZeroOnly {
+        // Only include layer-0 windows, unless the caller asked for more.
+        let admitted = match layers {
+            LayerFilter::AnyLayer => true,
+            LayerFilter::ZeroOnly => layer == 0,
+            LayerFilter::ZeroOrPanel => layer == 0 || is_panel(layer, is_on_screen, alpha, &bounds),
+        };
+        if !admitted {
             continue;
         }
         if pid_filter.is_some_and(|wanted| wanted != pid) {

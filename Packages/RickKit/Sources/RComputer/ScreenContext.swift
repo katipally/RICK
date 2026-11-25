@@ -107,7 +107,7 @@ enum ScreenTarget {
 
     /// The panels of `window`'s app that a capture of the window alone leaves out. `windows` are on screen. O(n).
     static func panels(of window: ScreenWindow, among windows: [ScreenWindow]) -> [ScreenWindow] {
-        windows.filter { $0.pid == window.pid && $0.id != window.id && WindowCatalog.panelLayers.contains($0.layer) && $0.width > 40 && $0.height > 40 }
+        windows.filter { $0.pid == window.pid && $0.id != window.id && WindowCatalog.isPanelLayer($0.layer) && $0.width > 40 && $0.height > 40 }
     }
 }
 
