@@ -16,8 +16,8 @@ struct PageSnapshot: Sendable, Equatable {
     /// "password", "payment" or "passkey" when the page needs the user's own hands.
     var handoff: String?
     var cut: Bool
-    /// More plain clickable elements than the list holds; the ones past the cap are not shown.
-    var capped = false
+    /// The plain clickable cap when the page has more such elements than the list holds (the ones past it are not shown), else 0.
+    var capped = 0
 }
 
 struct ElementInfo: Sendable, Equatable {
@@ -304,7 +304,7 @@ enum BrowserScript {
         for (const el of document.querySelectorAll('[data-rick-ref]')) { const n = +el.getAttribute('data-rick-ref'); if (n <= 99999) next = Math.max(next, n + 1); }
       };
       return {
-        inspect() { renumber(); const out = [], st = { chars: 0, cut: false, capped: false, taken: new Set(), loose: 0 }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, capped: st.capped, handoff: handoff() }; },
+        inspect() { renumber(); const out = [], st = { chars: 0, cut: false, capped: false, taken: new Set(), loose: 0 }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, capped: st.capped ? LOOSE_CAP : 0, handoff: handoff() }; },
         state,
         info(i) {
           const el = at(i); if (!el) return null;

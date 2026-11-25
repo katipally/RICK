@@ -562,7 +562,7 @@ public actor ChromiumBrowser: BrowserDriving {
         let stamp = generation
         let page = try await evaluate(connection, "inspect()", tab: tab)
         let snapshot = PageSnapshot(state: try await state(connection, tab), lines: page["lines"]?.array?.compactMap(\.string) ?? [],
-                                    handoff: page["handoff"]?.string, cut: page["cut"] == .bool(true), capped: page["capped"] == .bool(true))
+                                    handoff: page["handoff"]?.string, cut: page["cut"] == .bool(true), capped: Int(page["capped"]?.double ?? 0))
         if stamp == generation { cache = (tab, snapshot) }
         handedOff = snapshot.handoff != nil
         touch()
