@@ -1,37 +1,56 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import os
 import RChat
 
 /// Dialogs, sheets and alerts showing on screen from any process, including background agents such as System Events, SecurityAgent and UserNotificationCenter, which are never the front app.
 /// Read from accessibility: title, message text and button names only, never a field's value, and a sensitive app is skipped.
 enum OnScreenDialogs {
-    static let appLimit = 5, lineLimit = 3, partLimit = 6, depthLimit = 4, nodeLimit = 120, seconds = 1.0, minSide: CGFloat = 60
+    static let appLimit = 5, lineLimit = 3, partLimit = 6, depthLimit = 4, nodeLimit = 120, seconds = 1.0, coldSeconds = 2.5, minSide: CGFloat = 60
     /// The one sensitive app whose dialogs are listed, by title and button names only: a password prompt that is up is something to know about, never to read.
     static let authorizationAgent = "com.apple.securityagent"
     static let subroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXSheet"]
 
-    /// One line per dialog, front to back. O(windows) for the candidates, then at most `appLimit` apps with `nodeLimit` nodes read per dialog. Empty without Accessibility or when an app does not answer in `seconds`.
+    /// Apps already read once. A cold app builds its accessibility tree on the first read, so it gets `coldSeconds`.
+    private static let warmed = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+
+    /// One line per dialog, topmost app first. O(windows log windows) for the candidates, then at most `appLimit` apps read concurrently, each with its own budget and `nodeLimit` nodes per dialog, so one slow app never costs another its answer.
+    /// An app that times out or shows no readable windows still yields one line per panel-level window from the window list, so a dialog is never silently dropped. Empty without Accessibility.
     static func read(ownPID: pid_t) async -> [String] {
         guard ComputerPermissions.current.accessibility else { return [] }
         let candidates = candidates(in: WindowCatalog.all(onScreenOnly: true), ownPID: ownPID, isWorkApp: { NSRunningApplication(processIdentifier: $0).map(ScreenContextMonitor.isWorkApp) ?? false })
+            .sorted { $0.zIndex > $1.zIndex }
         let pids = candidates.reduce(into: [pid_t]()) { if !$0.contains($1.pid) { $0.append($1.pid) } }.prefix(appLimit)
-        guard !pids.isEmpty else { return [] }
-        let found = (try? await bounded(seconds) { () -> [String] in
-            let ax = SystemComputerAX()
-            return pids.flatMap { pid -> [String] in
-                guard let app = NSRunningApplication(processIdentifier: pid) else { return [] }
+        let lines = await withTaskGroup(of: (Int, [String]).self) { group in
+            for (rank, pid) in pids.enumerated() {
+                guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
                 let sensitive = SensitiveApps.covers(bundleID: app.bundleIdentifier ?? "", name: app.localizedName ?? "")
-                guard !sensitive || app.bundleIdentifier == authorizationAgent else { return [] }
-                let frames = candidates.filter { $0.pid == pid }.map(\.bounds)
-                return ax.application(pid: pid).elements(kAXWindowsAttribute).compactMap { window in
-                    let node = window.node()
-                    guard let frame = node.frame, frames.contains(where: { matches($0, frame) }), isDialog(node, window) else { return nil }
-                    return describe(app: app.localizedName ?? "", window: window, node: node, titleAndButtonsOnly: sensitive)
+                guard !sensitive || app.bundleIdentifier == authorizationAgent else { continue }
+                let mine = candidates.filter { $0.pid == pid }, name = app.localizedName ?? ""
+                let budget = warmed.withLock { $0.contains(pid) } ? seconds : coldSeconds
+                group.addTask {
+                    let read = (try? await bounded(budget) { () -> [String]? in
+                        let windows = SystemComputerAX().application(pid: pid).elements(kAXWindowsAttribute)
+                        guard !windows.isEmpty else { return nil }
+                        return windows.compactMap { window in
+                            let node = window.node()
+                            guard let frame = node.frame, mine.contains(where: { matches($0.bounds, frame) }), isDialog(node, window) else { return nil }
+                            return describe(app: name, window: window, node: node, titleAndButtonsOnly: sensitive)
+                        }
+                    }) ?? nil
+                    if read != nil { warmed.withLock { _ = $0.insert(pid) } }
+                    return (rank, read ?? mine.filter { WindowCatalog.isPanelLayer($0.layer) }.map { unread($0, app: name) })
                 }
             }
-        }) ?? nil
-        return Array((found ?? []).prefix(lineLimit))
+            return await group.reduce(into: [(Int, [String])]()) { $0.append($1) }
+        }
+        return Array(lines.sorted { $0.0 < $1.0 }.flatMap(\.1).prefix(lineLimit))
+    }
+
+    private static func unread(_ window: WindowRecord, app: String) -> String {
+        let title = FrontSnapshot.clip(window.title, 120).map { " titled " + JSONValue.string($0).json } ?? ""
+        return "A window from \(app.isEmpty ? window.appName : app) is on screen\(title); its contents could not be read"
     }
 
     /// Visible, opaque, dialog-sized windows of other processes: floating, modal and alert panels of any app, and ordinary windows of apps that are not work apps. Rick's own windows, tooltips, menus and the Dock stay out.
