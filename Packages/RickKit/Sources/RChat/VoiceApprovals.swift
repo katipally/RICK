@@ -256,7 +256,7 @@ public final class SpokenReplies {
     public func sentByVoice(during run: Int) {
         guard voiceRun != run else { return }
         endFirstSentenceTiming(queued: false)
-        dropCues()
+        dropCues("a new spoken run began")
         voiceRun = run
         stream = SpokenStream()
         nextLanguageCheck = SpokenLanguage.minLetters
@@ -281,11 +281,12 @@ public final class SpokenReplies {
     public func feed(run: Int, event: RickEvent) {
         switch event {
         case .textSnapshot(let text):
+            let before = latest?.run == run ? latest?.text ?? "" : ""
             latest = (run, text)
             guard voiceRun == run else { return }
             if text.utf8.count >= nextLanguageCheck {
                 nextLanguageCheck = text.utf8.count * 3 / 2
-                if SpokenLanguage.isForeign(text) { flushCues(); return cutOff() }
+                if SpokenLanguage.isForeign(text) { flushCues("the reply is not English"); return cutOff() }
             }
             if firstToken == nil, !stream.hasSpoken, !text.isEmpty {
                 firstToken = (now(), Self.signposter.beginInterval("firstSentence"))
@@ -293,8 +294,9 @@ public final class SpokenReplies {
             }
             let rewrites = stream.rewrites
             let pieces = stream.accept(snapshot: text)
-            // The text was rewritten, as when a round retries, so the places the waiting cues point at are gone.
-            if stream.rewrites != rewrites { dropCues() }
+            // The text was rewritten, as when a round retries, so the places the waiting cues point at past what still matches are gone. A tag that takes the space before it
+            // shortens the text by that space only, which leaves every earlier cue where it was.
+            if stream.rewrites != rewrites { dropCues("the text was rewritten", after: zip(before.utf8, text.utf8).prefix { $0 == $1 }.count) }
             enqueue(pieces)
         case .toolStarted(let name, _, _, _):
             guard voiceRun == run else { return }
@@ -303,7 +305,8 @@ public final class SpokenReplies {
         case .toolFinished:
             if voiceRun == run { tool = "" }
         case .cue(let cue):
-            guard voiceRun == run, enabled(), speech.wordsSpoken != nil else { onCue?(cue); return }
+            guard voiceRun == run, enabled(), speech.wordsSpoken != nil else { log("fired at once, nothing to time it by", cue); onCue?(cue); return }
+            log("queued", cue)
             pendingCues.append(cue)
             fireDueCues()
             watchCues()
@@ -317,10 +320,10 @@ public final class SpokenReplies {
         voiceRun = nil
         ticker?.cancel()
         guard let reply else { return cutOff() }
-        guard !SpokenLanguage.isForeign(reply) else { flushCues(); return cutOff() }
+        guard !SpokenLanguage.isForeign(reply) else { flushCues("the reply is not English"); return cutOff() }
         enqueue(stream.settle(with: reply))
         endFirstSentenceTiming(queued: false)
-        if consumer == nil { flushCues() }
+        if consumer == nil { flushCues("the run ended with nothing playing") }
     }
 
     /// Says a line that is not a reply, in turn with the replies, never over them. `asking` marks a question that waits for an answer.
@@ -345,7 +348,7 @@ public final class SpokenReplies {
     public func cutOff() {
         voiceRun = nil
         ticker?.cancel()
-        dropCues()
+        dropCues("speech was cut off")
         endFirstSentenceTiming(queued: false)
         consumeFollowUp()
         guard let consumer else { return }
@@ -357,11 +360,14 @@ public final class SpokenReplies {
     /// Fires the cues whose sentence has begun to play, in order. A cue waits for the first said piece that reaches its place in the text, which is the next piece when the text there is not said,
     /// such as a list. A cue whose piece was queued before the output was last stopped is dropped, since stopping counts the cut sentences as heard. O(cues x pieces) per call, and a call is made every `cuePoll` only while a cue waits.
     private func fireDueCues() {
-        guard let heard = speech.wordsSpoken?.heard else { return flushCues() }
+        guard let heard = speech.wordsSpoken?.heard else { return flushCues("the output cannot tell what was heard") }
         while let cue = pendingCues.first, let piece = said.first(where: { $0.source.upperBound >= cue.at }) {
             if piece.cuts == speech.cuts {
                 guard heard > Double(piece.from) else { return }
+                log("fired, its sentence began playing", cue)
                 onCue?(cue)
+            } else {
+                log("dropped, the output was stopped after its sentence was queued (cuts \(piece.cuts) then, \(speech.cuts) now)", cue)
             }
             pendingCues.removeFirst()
         }
@@ -380,16 +386,24 @@ public final class SpokenReplies {
     }
 
     /// Fires every waiting cue now: the run ended or the audio drained, so no later sentence will start for them.
-    private func flushCues() {
+    private func flushCues(_ reason: String) {
         let waiting = pendingCues
-        dropCues()
-        for cue in waiting { onCue?(cue) }
-    }
-
-    private func dropCues() {
         pendingCues = []
         cueWatcher?.cancel()
         cueWatcher = nil
+        for cue in waiting { log("fired early, \(reason)", cue); onCue?(cue) }
+    }
+
+    /// Drops the waiting cues, except those at or before byte `keep` of the run's text.
+    private func dropCues(_ reason: String, after keep: Int = -1) {
+        for cue in pendingCues where cue.at > keep { log("dropped, \(reason)", cue) }
+        pendingCues.removeAll { $0.at > keep }
+        if pendingCues.isEmpty { cueWatcher?.cancel(); cueWatcher = nil }
+    }
+
+    /// One line per step of a cue's life, timed from the start of the run, so the wait between a cue and its sentence can be measured.
+    private func log(_ what: String, _ cue: ReplyCue) {
+        RickLog.info("Cue \(cue.action.rawValue) at byte \(cue.at) \(what), \(Int((now() - started) / .milliseconds(1))) ms into the run, \(pendingCues.count) waiting\(TurnTag(turn: turn()).suffix)")
     }
 
     private func check() {
@@ -431,6 +445,6 @@ public final class SpokenReplies {
         guard !Task.isCancelled else { return }
         consumer = nil
         // Not said means stopped from outside or never made, so the sentences the waiting cues belong to were not heard.
-        if said { if voiceRun == nil { flushCues() }; onIdle?() } else { dropCues() }
+        if said { if voiceRun == nil { flushCues("the audio drained") }; onIdle?() } else { dropCues("the audio was cut off or never made") }
     }
 }

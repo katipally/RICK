@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import RCore
+import RHome
 
 /// Turns the cues of a reply into what the person sees: the agent cursor gliding to the spot and ink drawn on it. Each cue is placed by the most exact thing it names: a numbered control of the
 /// glance, a label on screen, or a pixel that snaps to the control under it. A target that matches nothing is reported, never drawn on a guess.
@@ -69,6 +70,10 @@ public final class ShowTell {
             guard !Task.isCancelled, let self, WalkthroughRunner.active == nil else { return }
             guard cue.action != .clear else { wipes += 1; erase(); return }
             let placed = await place(cue)
+            switch placed.outcome {
+            case .drawn(let frame, let grounded): RickLog.info("Cue \(cue.action.rawValue) at byte \(cue.at) drawn at \(Int(frame.midX)),\(Int(frame.midY)), grounded \(grounded)")
+            case .unresolved(let target): RickLog.info("Cue \(cue.action.rawValue) at byte \(cue.at) not drawn, target \(target.map(String.init(describing:)) ?? "missing") matched nothing")
+            }
             refine(placed, of: cue, sentence: sentence)
         }
     }
