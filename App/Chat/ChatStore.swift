@@ -381,12 +381,34 @@ final class ChatStore {
         let line = String(localized: "Okay, stopped.", comment: "Said and shown when the person stops a walkthrough")
         contextNotice = line
         onWalkthroughStopped?(line)
+        noteWalkthroughStopped()
+        return true
+    }
+
+    /// Leaves a reply in the thread saying the person ended the walkthrough, so the next turn does not read the last "call next" as a walkthrough still running. Skipped while a reply is writing into the thread.
+    private func noteWalkthroughStopped() {
+        guard let segment = activeSegmentID else { return }
+        let content: [ContentBlock] = [.text(String(localized: "Okay, stopped. You ended the walkthrough, so none is running.", comment: "Kept in the chat so the model knows the walkthrough was stopped by the person"))]
+        Task {
+            do {
+                guard let id = try await core.runner.appendReply(content, to: segment) else { return }
+                messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: content, end: .complete)))
+            } catch { RickLog.error("Could not note the stopped walkthrough in the chat: \(error.localizedDescription)") }
+        }
+    }
+
+    /// A whole message that only says to clear Rick's marks wipes them here, with no model round trip. False when the text is not that.
+    @discardableResult
+    private func clearMarks(for text: String) -> Bool {
+        guard SpokenStop.clearsMarks(text) else { return false }
+        ShowTell.eraseInk()
         return true
     }
 
     func send() {
         guard canSend else { return }
         if endWalkthrough(for: draft.text) { draft = []; return }
+        if clearMarks(for: draft.text) { draft = []; return }
         onUserSend?()
         start(content: ComposerSegment.blocks(from: draft))
     }
@@ -456,6 +478,7 @@ final class ChatStore {
             interrupt()
             return true
         }
+        if phase == .idle, clearMarks(for: text) { return true }
         if phase == .idle, SpokenStop.matches(text) {
             if endWalkthrough(for: text) { return true }
             if core.backgroundTasks.hasActive { onStopLeftWork?() }

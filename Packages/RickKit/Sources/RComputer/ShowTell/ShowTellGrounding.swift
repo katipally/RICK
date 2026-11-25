@@ -100,7 +100,7 @@ public final class ShowTell {
     }
 
     /// Takes this class's ink off the board, as a `clear` cue does. A walkthrough calls it so its own box is the only mark.
-    static func eraseInk() { Board.shared.clear(Board.shared.items.map(\.id).filter { $0.hasPrefix(inkPrefix) }) }
+    public static func eraseInk() { Board.shared.clear(Board.shared.items.map(\.id).filter { $0.hasPrefix(inkPrefix) }) }
 
     private static func nextInkID() -> String {
         drawn += 1

@@ -47,6 +47,15 @@ public enum SpokenStop {
     private static let everythingPhrases = PhraseList.set(String(localized: "spoken.stop.everything", defaultValue: "stop everything|stop everything now|stop all|emergency stop", bundle: .module, comment: "Whole messages that stop all of Rick's activity, separated by |, lowercase, no punctuation."))
     private static let addressing = PhraseList.set(String(localized: "spoken.stop.addressing", defaultValue: "rick|hey|ok|okay|please", bundle: .module, comment: "Words that may come before a stop-everything phrase to address Rick, separated by |, lowercase, no punctuation."))
 
+    private static let clearMarksPhrases = PhraseList.set(String(localized: "spoken.stop.clearMarks", defaultValue: "clear the marks|clear marks|clear the drawings|clear drawings|clear the ink|erase the marks|erase the drawings|remove the marks|remove the drawings", bundle: .module, comment: "Whole messages that only tell Rick to wipe the marks and drawings it put on screen, separated by |, lowercase, no punctuation."))
+
+    /// Wipes Rick's marks from the screen. The whole utterance must be the phrase, optionally addressed to Rick: "clear the drawings in the notes app" is a new instruction.
+    public static func clearsMarks(_ heard: String) -> Bool {
+        var words = PhraseList.words(heard)[...]
+        while let first = words.first, addressing.contains(first) { words.removeFirst() }
+        return clearMarksPhrases.contains(words.joined(separator: " "))
+    }
+
     /// Stops all of Rick's activity, not just the reply. The whole utterance must be the phrase, optionally addressed to Rick: "stop everything in this folder" is a new instruction.
     public static func everything(_ heard: String) -> Bool {
         var words = PhraseList.words(heard)[...]
