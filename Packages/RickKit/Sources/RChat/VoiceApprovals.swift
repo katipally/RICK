@@ -26,11 +26,14 @@ public protocol SpeechOutput: AnyObject, Sendable {
     /// Words queued since the output was made, and how many of them were heard: a line counts as heard once it was cut off, and the line playing counts by how much of it has played.
     /// Nil when the output cannot tell. Both only grow, so the difference between two readings is what was said in between.
     var wordsSpoken: (queued: Int, heard: Double)? { get }
+    /// How many times the output was stopped, which counts the line cut off as heard in `wordsSpoken`. A line queued before a change was cut, however much of it `wordsSpoken` credits.
+    var cuts: Int { get }
 }
 
 public extension SpeechOutput {
     var wordsPerSecond: Double { SpeechPace.typical }
     var wordsSpoken: (queued: Int, heard: Double)? { nil }
+    var cuts: Int { 0 }
     func prewarm() {}
 }
 
@@ -206,8 +209,8 @@ public final class SpokenReplies {
     private var started = ContinuousClock.Instant.now
     private var tool = ""
     private var latest: (run: Int, text: String)?
-    /// The pieces of the run's text queued to be said: the snapshot range each was said from, where its words start among the words the output was given, and how many it has.
-    private var said: [(source: Range<Int>, from: Int, words: Int)] = []
+    /// The pieces of the run's text queued to be said: the snapshot range each was said from, where its words start among the words the output was given, how many it has, and the output's `cuts` when it was queued.
+    private var said: [(source: Range<Int>, from: Int, words: Int, cuts: Int)] = []
     /// Pieces of `stream.sources` already queued or dropped.
     private var placed = 0
     /// When the reply's first text arrived, until its first sentence was queued to be said.
@@ -288,7 +291,11 @@ public final class SpokenReplies {
                 firstToken = (now(), Self.signposter.beginInterval("firstSentence"))
                 if enabled() { speech.prewarm() }
             }
-            enqueue(stream.accept(snapshot: text))
+            let rewrites = stream.rewrites
+            let pieces = stream.accept(snapshot: text)
+            // The text was rewritten, as when a round retries, so the places the waiting cues point at are gone.
+            if stream.rewrites != rewrites { dropCues() }
+            enqueue(pieces)
         case .toolStarted(let name, _, _, _):
             guard voiceRun == run else { return }
             tool = name
@@ -348,12 +355,15 @@ public final class SpokenReplies {
     }
 
     /// Fires the cues whose sentence has begun to play, in order. A cue waits for the first said piece that reaches its place in the text, which is the next piece when the text there is not said,
-    /// such as a list. O(cues x pieces) per call, and a call is made every `cuePoll` only while a cue waits.
+    /// such as a list. A cue whose piece was queued before the output was last stopped is dropped, since stopping counts the cut sentences as heard. O(cues x pieces) per call, and a call is made every `cuePoll` only while a cue waits.
     private func fireDueCues() {
         guard let heard = speech.wordsSpoken?.heard else { return flushCues() }
-        while let cue = pendingCues.first, let piece = said.first(where: { $0.source.upperBound >= cue.at }), heard > Double(piece.from) {
+        while let cue = pendingCues.first, let piece = said.first(where: { $0.source.upperBound >= cue.at }) {
+            if piece.cuts == speech.cuts {
+                guard heard > Double(piece.from) else { return }
+                onCue?(cue)
+            }
             pendingCues.removeFirst()
-            onCue?(cue)
         }
     }
 
@@ -400,7 +410,7 @@ public final class SpokenReplies {
                 let from = speech.wordsSpoken?.queued
                 speech.enqueue(line)
                 guard let from, let to = speech.wordsSpoken?.queued, index < sources.count, let source = sources[index] else { continue }
-                said.append((source, from, to - from))
+                said.append((source, from, to - from, speech.cuts))
             }
         }
         if consumer == nil { consumer = Task { [weak self] in await self?.drain() } }
@@ -420,7 +430,7 @@ public final class SpokenReplies {
         repeat { said = await speech.drained() } while said && speech.isSpeaking && !Task.isCancelled
         guard !Task.isCancelled else { return }
         consumer = nil
-        if voiceRun == nil || !said { flushCues() }
-        if said { onIdle?() }
+        // Not said means stopped from outside or never made, so the sentences the waiting cues belong to were not heard.
+        if said { if voiceRun == nil { flushCues() }; onIdle?() } else { dropCues() }
     }
 }

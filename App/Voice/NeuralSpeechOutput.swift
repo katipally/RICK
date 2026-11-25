@@ -204,6 +204,7 @@ final class NeuralSpeechOutput: SpeechOutput {
     /// Words this voice was given, and how many of them were heard by the time a playback ended or was cut.
     @ObservationIgnored private var queuedWords = 0
     @ObservationIgnored private var heardWords = 0.0
+    @ObservationIgnored private(set) var cuts = 0
 
     var isSpeaking: Bool { run != nil }
     var level: Float { playback?.level ?? 0 }
@@ -217,7 +218,7 @@ final class NeuralSpeechOutput: SpeechOutput {
         var words = 0.0
         for span in spans {
             let length = span.end.map { $0 - span.start } ?? max(playback.fed - span.start, Int(Double(span.words) / pace.wordsPerSecond * Double(PocketTtsConstants.audioSampleRate)))
-            guard length > 0 else { continue }
+            guard length > 0 else { if span.end != nil, played >= span.start { words += Double(span.words) }; continue }
             words += Double(span.words) * min(1, Double(max(0, played - span.start)) / Double(length))
             if played < span.start + length { break }
         }
@@ -271,6 +272,7 @@ final class NeuralSpeechOutput: SpeechOutput {
     }
 
     func stop() {
+        cuts += 1
         run?.cancel()
         run = nil
         lines = []

@@ -218,6 +218,8 @@ public struct SpokenStream: Sendable {
 
     /// The UTF-8 range of the snapshot each piece handed out so far was said from, in order, nil for a line of its own such as `tail`.
     public private(set) var sources: [Range<Int>?] = []
+    /// How many snapshots did not continue the text read so far, so what was read of it is rewritten.
+    public private(set) var rewrites = 0
 
     public init(budget: Int = 700, maxSentences: Int = 6) { self.budget = budget; self.maxSentences = maxSentences }
 
@@ -242,7 +244,7 @@ public struct SpokenStream: Sendable {
         let grew = Self.continues(snapshot, seen, through: scanned)
         let extends = grew || Self.continues(snapshot, seen, through: consumed)
         seen = snapshot
-        if !extends { consume(to: snapshot.utf8.count) }
+        if !extends { rewrites += 1; consume(to: snapshot.utf8.count) }
         else if !grew { rewind() }
         return drain(final: false)
     }
