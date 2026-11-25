@@ -345,9 +345,20 @@ enum LayerFilter {
     ZeroOrPanel,
 }
 
-/// Any positive level except system chrome: the Dock (20), the menu bar (24), status items (25) and the cursor. Floating, modal, alert and security panels sit at many levels (3, 8, 19, 101, 1000+).
+/// Any positive level except system chrome: the Dock, the menu bar, status items and the cursor, whose levels the system names. Floating, modal, alert and security panels sit at many levels (3, 8, 19, 101, 1000+).
 fn is_panel_layer(layer: i32) -> bool {
-    layer > 0 && !matches!(layer, 20 | 24 | 25) && layer < 2_147_483_630
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGWindowLevelForKey(key: i32) -> i32;
+    }
+    // CGWindowLevelKey: dock 7, mainMenu 8, status 9, cursor 19.
+    const DOCK: i32 = 7;
+    const MAIN_MENU: i32 = 8;
+    const STATUS: i32 = 9;
+    const CURSOR: i32 = 19;
+    // SAFETY: a pure lookup of a window level by key.
+    let level = |key| unsafe { CGWindowLevelForKey(key) };
+    layer > 0 && ![level(DOCK), level(MAIN_MENU), level(STATUS)].contains(&layer) && layer < level(CURSOR)
 }
 
 /// A visible, opaque, dialog-sized window on a panel layer. Cheaper than reading AX for every window; the caller confirms with `AXWindows`.

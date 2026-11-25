@@ -17,8 +17,11 @@ struct WindowRecord: Sendable, Equatable {
 }
 
 enum WindowCatalog {
-    /// Any positive level except system chrome: the Dock (20), the menu bar (24), status items (25) and the cursor. Floating, modal, alert and security panels sit at many levels (3, 8, 19, 101, 1000+).
-    static func isPanelLayer(_ layer: Int) -> Bool { layer > 0 && ![20, 24, 25].contains(layer) && layer < 2_147_483_630 }
+    /// Any positive level except system chrome: the Dock, the menu bar, status items and the cursor, whose levels the system names. Floating, modal, alert and security panels sit at many levels (3, 8, 19, 101, 1000+).
+    static func isPanelLayer(_ layer: Int) -> Bool {
+        let chrome = [CGWindowLevelKey.dockWindow, .mainMenuWindow, .statusWindow].map { Int(CGWindowLevelForKey($0)) }
+        return layer > 0 && !chrome.contains(layer) && layer < Int(CGWindowLevelForKey(.cursorWindow))
+    }
 
     /// One WindowServer read, O(windows). Without Screen Recording the system hides other apps' titles; the ids and bounds stay.
     /// `desktopElements` keeps the windows below the apps, such as Finder's desktop icons and the wallpaper.
