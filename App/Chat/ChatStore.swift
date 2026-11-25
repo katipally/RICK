@@ -178,6 +178,8 @@ final class ChatStore {
     @ObservationIgnored var onUserSend: (() -> Void)?
     /// Fires when a spoken "stop" finds the chat idle while background work still runs, which only "stop everything" ends.
     @ObservationIgnored var onStopLeftWork: (() -> Void)?
+    /// Told the line to speak when a lone stop ended a walkthrough.
+    @ObservationIgnored var onWalkthroughStopped: ((String) -> Void)?
     /// Fires at the start of `interrupt`, before anything is cancelled, so speech stops at once rather than when the chat settles.
     @ObservationIgnored var onInterrupt: (() -> Void)?
     private var lastPrompt: [ContentBlock]?
@@ -263,7 +265,7 @@ final class ChatStore {
     @discardableResult
     func queue(_ text: String) -> Bool {
         guard phase == .responding else { return false }
-        if SpokenStop.matches(text) { interrupt(); return true }
+        if SpokenStop.matches(text) { endWalkthrough(for: text); interrupt(); return true }
         guard text.trimmingCharacters(in: .whitespacesAndNewlines).count <= SteerQueue.maxCharacters else {
             errorText = String(localized: "That message is too long to send while Rick is replying. Wait for the reply, or shorten it.")
             return false
@@ -371,8 +373,20 @@ final class ChatStore {
     /// `offset` counts characters of the draft's text; chips already at that spot stay before the new ones.
     func insert(_ segments: [ComposerSegment], atTextOffset offset: Int) { draft.insert(segments, atTextOffset: offset) }
 
+    /// A lone stop while a walkthrough runs ends it here, with no model round trip, and says so. False when the text is not that.
+    @discardableResult
+    private func endWalkthrough(for text: String) -> Bool {
+        guard WalkthroughRunner.active != nil, SpokenStop.matches(text) else { return false }
+        WalkthroughRunner.stopActive()
+        let line = String(localized: "Okay, stopped.", comment: "Said and shown when the person stops a walkthrough")
+        contextNotice = line
+        onWalkthroughStopped?(line)
+        return true
+    }
+
     func send() {
         guard canSend else { return }
+        if endWalkthrough(for: draft.text) { draft = []; return }
         onUserSend?()
         start(content: ComposerSegment.blocks(from: draft))
     }
@@ -438,11 +452,12 @@ final class ChatStore {
     /// While a reply runs, speaking interrupts it and the words follow as a new message; a lone "stop" only interrupts.
     func sendDictation(_ text: String) -> Bool {
         if phase == .responding {
-            if !SpokenStop.matches(text) { interruptingDictation = [interruptingDictation, text].compactMap { $0 }.joined(separator: " ") }
+            if !endWalkthrough(for: text), !SpokenStop.matches(text) { interruptingDictation = [interruptingDictation, text].compactMap { $0 }.joined(separator: " ") }
             interrupt()
             return true
         }
         if phase == .idle, SpokenStop.matches(text) {
+            if endWalkthrough(for: text) { return true }
             if core.backgroundTasks.hasActive { onStopLeftWork?() }
             return true
         }

@@ -16,6 +16,10 @@ public struct ElementSighting: Sendable, Equatable {
     public let frame: CGRect
     public let value: String
     public let focused: Bool
+    /// The live element, so ink can follow it when it moves. Nil for a sighting that has none.
+    var element: (any UIElementRef)? = nil
+
+    public static func == (a: Self, b: Self) -> Bool { a.frame == b.frame && a.value == b.value && a.focused == b.focused }
 }
 
 /// Resolves "the thing labeled X" to a frame: the accessibility trees of the apps showing windows first, then the pixels.
@@ -37,6 +41,7 @@ public enum ScreenLocator {
         let ambient: Bool
         let value: String
         let focused: Bool
+        let element: any UIElementRef
         var rank = 0
     }
 
@@ -83,7 +88,7 @@ public enum ScreenLocator {
             return ranked
         }
         guard let best = shown.max(by: { ($0.quality, $0.rank) < ($1.quality, $1.rank) }) else { return nil }
-        return ElementSighting(frame: best.frame, value: best.value, focused: best.focused)
+        return ElementSighting(frame: best.frame, value: best.value, focused: best.focused, element: best.element)
     }
 
     /// Whether `app` has a control with this role (any when empty) and title in its windows or menus, drawn or not: the items of a closed menu count. False when the app is not running. True when it cannot be told, for want of
@@ -201,11 +206,11 @@ public enum ScreenLocator {
         var budget = WalkBudget(seconds: accessibilitySeconds, maxNodes: walkNodes)
         var hits: [Hit] = []
         var container = ""
-        ElementSearch.walk(SystemComputerBackend().root(pid: pid), budget: &budget) { _, path, node in
+        ElementSearch.walk(SystemComputerBackend().root(pid: pid), budget: &budget) { element, path, node in
             if path.count == 1 { container = node.role }
             guard hits.count < matchLimit, let frame = node.frame, frame.width > 0, frame.height > 0, !node.isSecure,
                   let (quality, text) = best([node.title, node.desc, node.value], for: needle), !ComputerSafety.isPasswordLike(node) else { return }
-            hits.append(Hit(frame: frame, text: text, kind: words(node.role), app: name, pid: pid, quality: quality, ambient: ![kAXWindowRole, kAXMenuBarRole].contains(container), value: node.value, focused: node.focused))
+            hits.append(Hit(frame: frame, text: text, kind: words(node.role), app: name, pid: pid, quality: quality, ambient: ![kAXWindowRole, kAXMenuBarRole].contains(container), value: node.value, focused: node.focused, element: element))
         }
         return hits
     }

@@ -121,13 +121,20 @@ public final class WalkthroughRunner {
                 return .anchorNotFound
             }
             await stage.present(sighting == nil ? Self.fallback(step) : step.instruction, at: sighting)
+            // An expectation on the step's own control can already hold when the step is shown, so it counts only after a real action: it lapses and returns, or the control's value or focus changes.
+            let start = Self.targetsAnchor(step) ? sighting : nil
+            var armed = start == nil || !Self.satisfied(step.expect, start)
             var done = false
             wait: for await event in events {
                 switch event {
                 case .next: done = true
                 case .stop: return .stopped
                 case .targetGone: return .targetGone
-                case .change: changePending = false; done = await holds(step.expect, step.anchor)
+                case .change:
+                    changePending = false
+                    let seen = await observe(step.expect, step.anchor)
+                    guard Self.satisfied(step.expect, seen) else { armed = true; break }
+                    done = armed || seen?.value != start?.value || seen?.focused != start?.focused
                 }
                 if done { break wait }
             }
@@ -149,14 +156,21 @@ public final class WalkthroughRunner {
         }
     }
 
-    private func holds(_ expect: WalkthroughExpect, _ anchor: WalkthroughAnchor) async -> Bool {
-        let seen = await stage.locate(app: anchor.app, role: expect.role ?? anchor.role, title: expect.title ?? anchor.title)
+    private func observe(_ expect: WalkthroughExpect, _ anchor: WalkthroughAnchor) async -> ElementSighting? {
+        await stage.locate(app: anchor.app, role: expect.role ?? anchor.role, title: expect.title ?? anchor.title)
+    }
+
+    static func satisfied(_ expect: WalkthroughExpect, _ seen: ElementSighting?) -> Bool {
         switch expect.condition {
         case .appears: return seen != nil
         case .gone: return seen == nil
         case .focused: return seen?.focused == true
         case .valueContains: return seen?.value.folded.contains(expect.text.folded) == true
         }
+    }
+
+    private static func targetsAnchor(_ step: WalkthroughStep) -> Bool {
+        (step.expect.role ?? step.anchor.role) == step.anchor.role && (step.expect.title ?? step.anchor.title) == step.anchor.title
     }
 
     static func missing(_ step: WalkthroughStep) -> String {
@@ -174,6 +188,8 @@ public final class WalkthroughRunner {
 public final class ScreenWalkthrough: WalkthroughStage {
     /// Latest to speak, so a run that ends late never silences the run that replaced it.
     private static var speaker: ScreenWalkthrough?
+    /// Longest step text drawn; the whole step is still spoken.
+    static let inkLimit = 160
     private let inkID = "walkthrough-" + UUID().uuidString
     private let say: (@MainActor @Sendable (String) async -> Void)?
     private let stopSpeech: (@MainActor @Sendable () -> Void)?
@@ -194,11 +210,20 @@ public final class ScreenWalkthrough: WalkthroughStage {
     public func exists(app: String, role: String, title: String) async -> Bool { await ScreenLocator.exists(app: app, role: role, title: title) }
 
     public func present(_ spoken: String, at sighting: ElementSighting?) async {
-        let ink = sighting.map { BoardItem(id: inkID, kind: .box, anchor: .rect($0.frame), text: spoken) } ?? BoardItem(id: inkID, kind: .label, anchor: .screen, text: spoken)
+        let shown = spoken.brief(Self.inkLimit)
+        let ink = sighting.map { BoardItem(id: inkID, kind: .box, anchor: Self.anchor(of: $0), text: shown) } ?? BoardItem(id: inkID, kind: .label, anchor: .screen, text: shown)
+        ShowTell.eraseInk()
         draw([ink])
         if let frame = sighting?.frame { glide(CGPoint(x: frame.midX, y: frame.midY)) }
         Self.speaker = self
         await say?(spoken)
+    }
+
+    /// Follows the control when it came from the accessibility tree, so a moved or resized window keeps the box on it; a fixed rect otherwise.
+    private static func anchor(of sighting: ElementSighting) -> BoardAnchor {
+        guard let element = sighting.element else { return .rect(sighting.frame) }
+        let read: @Sendable () async -> CGRect? = { ((try? await bounded(0.3) { element.node().frame }) ?? nil).flatMap { $0.isEmpty ? nil : $0 } }
+        return .element(ElementFollow(frame: sighting.frame, locate: read))
     }
 
     public func watch(app: String, _ send: @escaping @MainActor @Sendable (WalkthroughEvent) -> Void) {
@@ -210,6 +235,7 @@ public final class ScreenWalkthrough: WalkthroughStage {
         watcher?.stop()
         watcher = nil
         Board.shared.clear([inkID])
+        ShowTell.eraseInk()
         if Self.speaker === self { Self.speaker = nil; stopSpeech?() }
     }
 }

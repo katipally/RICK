@@ -205,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.proactive.onShown = { if let line = SpokenProactive.line(for: $0) { telegram.nudge(line); if core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } } }
                 core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0); telegram.consider($0) }
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
+                chat.onWalkthroughStopped = { replies.announce($0) }
                 chat.onStopLeftWork = { replies.announce(String(localized: "Say stop everything to stop the background tasks.")) }
                 pushToTalk.onPress = { core.warmForTurn(); if core.voiceReady { speech.prewarm() } }
                 chat.onUserSend = { replies.cutOff() }

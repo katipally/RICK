@@ -23,7 +23,7 @@ import RComputer
 /// Teaches by showing: it points at the real control, says each step, and moves on only when the user did it. It has no way to click, type or press a key.
 public struct WalkthroughTool: Tool {
     public let name = "walkthrough"
-    public let description = "Teach the user how to do something in an app, step by step, when they ask how or want to be shown. Rick points at each control on screen and says the step; the user does it themselves and Rick moves on when it is done. Rick never clicks or types here. Plan 1 to 15 steps from what is on screen (get_window_state first), then start. When the user says next or stop, call next or stop. Use the computer tools (click, type_text, invoke_menu) instead when the user wants it done for them."
+    public let description = "Teach the user how to do something in an app, step by step, when they ask how or want to be shown. Rick points at each control on screen and says the step; the user does it themselves and Rick moves on when it is done. Rick never clicks or types here. Plan 1 to 15 steps from what is on screen (get_window_state first), one step for every control the user must use in order, none skipped and a control used twice listed twice, then start. When the user says next or stop, call next or stop. Use the computer tools (click, type_text, invoke_menu) instead when the user wants it done for them."
     static let limit = 15
     let gate: ToolGate
     let say: (@MainActor @Sendable (String) async -> Void)?
@@ -39,7 +39,7 @@ public struct WalkthroughTool: Tool {
                 return await progress()
             case "stop":
                 await MainActor.run { WalkthroughRunner.stopActive() }
-                return "Walkthrough stopped; the drawings are gone."
+                return "Walkthrough stopped; the drawings are gone. Tell the user in one short sentence that it is stopped."
             default: throw ChatError.invalidRequest("walkthrough only shows and tells: it never clicks, types or presses keys for the user. Use action start, next or stop.")
             }
         }
@@ -60,7 +60,7 @@ public struct WalkthroughTool: Tool {
             let runner = WalkthroughRunner(steps: steps, stage: ScreenWalkthrough(say: say, stopSpeech: stopSpeech))
             Task { _ = await runner.run() }
         }
-        return "Walkthrough started with \(steps.count) steps. Step 1 is being shown and spoken; do not repeat it. Say nothing more until the user speaks. Call next when they say next, stop when they say stop. A step finishes by itself when the user does it."
+        return "Walkthrough started with \(steps.count) steps. Step 1 is being shown and spoken; do not repeat it. Do not write point or ink tags: the walkthrough draws its own mark. Say nothing more until the user speaks. Call next when they say next, stop when they say stop. A step finishes by itself when the user does it."
     }
 
     private func progress() async -> String {
