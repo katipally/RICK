@@ -118,28 +118,6 @@ public enum ScreenLocator {
 
     private static func roleKey(_ role: String) -> String { role.folded.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "ax", with: "", options: .anchored) }
 
-    /// What shows at a screen point: the accessibility label there when an app answers, and the front window's app and title.
-    /// O(windows) and one accessibility call, time-bounded. Nil when the point is over nothing known.
-    public static func under(_ point: CGPoint) async -> String? {
-        let own = ProcessInfo.processInfo.processIdentifier
-        guard let window = WindowCatalog.all(onScreenOnly: true, desktopElements: true).first(where: { $0.pid != own && $0.bounds.width > 0 && $0.bounds.contains(point) }) else { return nil }
-        let owner = NSRunningApplication(processIdentifier: window.pid)
-        if SensitiveApps.covers(bundleID: owner?.bundleIdentifier ?? "", name: window.appName) || SensitiveApps.hidesWindow(bundleID: owner?.bundleIdentifier ?? "", title: window.title.isEmpty ? nil : window.title) { return nil }
-        let node = ComputerPermissions.current.accessibility ? (try? await bounded(0.5) { elementNode(at: point, pid: window.pid) }) ?? nil : nil
-        if let node, !node.isSecure, !ComputerSafety.isPasswordLike(node), let label = [node.title, node.desc, node.value].first(where: { !$0.isEmpty }) {
-            return "\"\(label.brief(40))\" (\(words(node.role)), \(window.appName))"
-        }
-        return window.title.isEmpty ? window.appName : "\(window.appName) window \"\(window.title.brief(40))\""
-    }
-
-    /// Asked of the app that owns the window under the point, so a hung or unrelated app cannot answer for it.
-    private static func elementNode(at point: CGPoint, pid: pid_t) -> UINode? {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.3)
-        var element: AXUIElement?
-        return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success ? element.map { AXElement(element: $0).node() } : nil
-    }
-
     // MARK: Accessibility
 
     /// The best visible match, else the matches that are covered or off screen, described for the model.

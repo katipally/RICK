@@ -39,7 +39,7 @@ extension CapabilityCatalog {
         "meetings": ["meeting", "action item", "action items", "delete meeting", "transcript", "mark done"],
         "chat_search": ["past chat", "earlier chat", "talked", "you said", "last time", "conversation history"],
         "brief": ["my day", "agenda", "schedule today", "morning brief", "evening brief", "what is on today", "loose ends"],
-        "board": ["draw", "arrow", "highlight", "point", "annotate", "show", "guide", "overlay", "panel", "draft", "reply", "rewrite", "insert", "image", "clear", "remove", "hide", "erase", "close", "dismiss"]
+        "board": ["show", "panel", "card", "draft", "reply", "rewrite", "insert", "image", "clear", "remove", "hide", "erase", "close", "dismiss"]
     ].merging(DriverToolNames.all.subtracting(DriverToolNames.core).map { ($0, ["click", "type", "enter", "field", "menu", "button", "window", "app", "screen", "visible"]) }) { first, _ in first }
 
     /// The catalog for one turn. Without a `snapshot` nothing has been probed, so tools count as ready, as they did before probes existed;

@@ -131,15 +131,6 @@ public final class ComputerTurn {
     /// False until the turn's first driver call, and after the turn ends. Without a call no element token can resolve.
     public var hasDriver: Bool { gate.used && !ended }
 
-    /// The screen frame of a token from this turn's latest `get_window_state` of its window. Nil when that read did not list it: only reads with `tree_format` "elements" or "both" carry frames.
-    /// It never reads the window itself, since a read replaces the tokens the model holds.
-    public func frame(ofToken token: String) async -> CGRect? { ended ? nil : gate.frames.frame(ofToken: token) }
-
-    /// A rect in a window's screenshot pixels, as `get_window_state` reports them, as screen points. Nil until that window has been read this turn.
-    public func screenRect(window: Int, pixels: CGRect) -> CGRect? {
-        ended ? nil : gate.frames.screenRect(window: window, pixels: pixels, now: WindowCatalog.window(id: window)?.bounds)
-    }
-
     public func modelForResumingTask(_ checkpointID: String) -> any ChatModel {
         CheckpointResumeModel(trace: trace) { [self] in
             guard !ended else { throw SoftFailure("Computer turn ended.") }

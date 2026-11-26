@@ -1,13 +1,12 @@
 import CoreGraphics
 import RChat
 
-/// What the latest `get_window_state` of each window said about where things are, kept from the driver's own results so a token or a screenshot pixel becomes a screen point without a read of its own,
+/// What the latest `get_window_state` of each window said about where things are, kept from the driver's own results so a token's position is known without a read of its own,
 /// which would replace the tokens the model holds. Frames come only from reads with `tree_format` "elements" or "both". Screen points, origin top left of the main display.
 struct DriverFrames {
     private struct Window {
         var snapshot = ""
         var frames: [String: CGRect] = [:]
-        var pixels = CGSize.zero
         var bounds = CGRect.zero
         var window = CGRect.zero
     }
@@ -35,10 +34,7 @@ struct DriverFrames {
             if let token = element["element_token"]?.string { window.frames[token] = frame }
             if element["role"]?.string == "AXWindow" { window.window = frame }
         }
-        if let width = Self.number(structured["screenshot_width"]), let height = Self.number(structured["screenshot_height"]), let bounds = Self.rect(structured["window_bounds"]) {
-            window.pixels = CGSize(width: width, height: height)
-            window.bounds = bounds
-        }
+        if let bounds = Self.rect(structured["window_bounds"]) { window.bounds = bounds }
         windows[id] = window
     }
 
@@ -53,14 +49,6 @@ struct DriverFrames {
         let area = window.bounds.isEmpty ? window.window : window.bounds
         guard !area.isEmpty else { return nil }
         return frame.minY - area.minY < 32 && frame.minX - area.minX < 90
-    }
-
-    /// `pixels`, in the pixels of the window's latest screenshot, as screen points. The window's position now, and its size and scale as the screenshot saw them. Nil without a screenshot of that window.
-    func screenRect(window id: Int, pixels: CGRect, now: CGRect?) -> CGRect? {
-        guard let window = windows[id], window.pixels.width > 0, window.bounds.width > 0 else { return nil }
-        let scale = window.pixels.width / window.bounds.width
-        let origin = (now ?? window.bounds).origin
-        return CGRect(x: origin.x + pixels.minX / scale, y: origin.y + pixels.minY / scale, width: pixels.width / scale, height: pixels.height / scale)
     }
 
     private static func number(_ value: JSONValue?) -> Double? {

@@ -25,7 +25,7 @@ final class WorkingStatusTests: XCTestCase {
             "get_window_state": "Reading window", "desktop_worker": "Delegating",
             "read_skill": "Reading a skill",
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
-            "update_plan": "Planning", "board": "Marking your screen", "something_new": "Working", "generate_image": "Making a picture",
+            "update_plan": "Planning", "board": "Showing a card", "something_new": "Working", "generate_image": "Making a picture",
             "memory": "Recalling",
             "browse": "Using Chrome", "schedule": "Scheduling", "task": "Working with a task", "card": "Making a card", "system": "Changing a Mac setting"
         ]

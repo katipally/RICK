@@ -270,7 +270,7 @@ private final class SandboxProcess: ProcessRunning {
         let trace = ToolTrace()
         let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly)
         let results = ResultBudget(contextTokens: window)
-        let computerTools = (computer.tools + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly) + RickTools.walkthrough(approver: approver, trace: trace, results: results)).map { probed($0, log) }
+        let computerTools = (computer.tools + RickTools.board(approver: approver, trace: trace, results: results, readOnly: readOnly) + RickTools.walkthrough(approver: approver, trace: trace, results: results)).map { probed($0, log) }
         var system = SystemPrompt.text(customInstructions: "")
         let skillIndex = RickSkill.index(of: Self.skills, contextTokens: window, describing: true)
         if !skillIndex.isEmpty { system += "\n" + skillIndex }
@@ -588,7 +588,7 @@ struct BehaviorTests {
         defer { assembly.computer.finish() }
         let wanted: [(words: String, tool: String)] = [
             ("remind me to call Sam", "reminders"), ("remind me", "reminders"), ("turn off spoken progress", "settings"), 
-            ("remember that my sister is Ana", "memory"), ("switch model to claude", "models"), ("draw an arrow to the title", "board"), ("open example.com in Chrome", "browse")
+            ("remember that my sister is Ana", "memory"), ("switch model to claude", "models"), ("open example.com in Chrome", "browse")
         ]
         for (words, tool) in wanted {
             #expect(assembly.catalog.search(words, kinds: [.tool]).matches.first?.name == tool, "\(words) -> \(assembly.catalog.search(words, kinds: [.tool], limit: 3).matches.map(\.name))")

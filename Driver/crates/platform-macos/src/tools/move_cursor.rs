@@ -37,7 +37,9 @@ fn def() -> &'static ToolDef {
             so most background apps see no hover; web page content is handled by Rick's `browse` \
             tool. With scope=desktop, moves the user's real OS pointer \
             in native get_desktop_state screenshot coordinates; over a window of an app that is \
-            not in front it refuses unless delivery_mode is \"foreground\".".into(),
+            not in front it refuses unless delivery_mode is \"foreground\". Use it for hovering \
+            or real pointer moves during actions; to point something out to the user, use the \
+            reply tags, not this tool.".into(),
         input_schema: serde_json::json!({
             "type": "object",
             "required": ["x", "y"],
