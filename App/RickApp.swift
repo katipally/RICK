@@ -165,7 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.voiceApprovals = approvals
                 chat.onVoiceRun = { replies.sentByVoice(during: $0) }
                 chat.onReplyEvent = { replies.feed(run: $0, event: $1) }
-                chat.onGlance = { [showTell] in showTell.arm($0, controls: $1) }
+                chat.onGlance = { [showTell] in showTell.arm($0, controls: $1, asked: $2) }
+                chat.onReplyUnpointed = { [showTell] in showTell.pointAtAsked() }
                 replies.onCue = { [showTell, weak replies] in showTell.receive($0, sentence: replies?.sentence(endingAt: $0.at)) }
                 chat.replyPace = { replies.voice }
                 let interrupt = { if chat.phase == .responding || chat.isRevealing, approvals.status == .idle { chat.interrupt() } else { replies.cutOff() } }
