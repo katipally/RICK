@@ -137,6 +137,20 @@ public enum TurnIntent: Sendable, Equatable {
         }
     }
 
+    private static let leadingFiller: Set<String> = ["the", "a", "an", "my", "your", "this", "that", "these", "those", "me", "please", "where", "is", "are"]
+    private static let phraseEnd: Set<String> = ["on", "in", "at", "of", "from", "for", "inside", "within", "here", "there"]
+    private static let genericNouns = controlNouns.union(["button", "menu", "tab", "field", "link", "item", "bar"])
+    private static let phraseWords = 4
+
+    /// What a locating question asks for, as the label to look for on screen: "where is the percent button on my screen" gives "percent". Articles and generic nouns such as button or icon are left out,
+    /// since a label rarely says them. Nil when the message is not a locating question, or only a generic noun is left, which no label can be found by. O(message).
+    public static func locatedPhrase(_ words: Words) -> String? {
+        guard asksWhereOnScreen(words), let found = locatePhrases.compactMap({ words.padded.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
+        let asked = words.padded[found.upperBound...].split(separator: " ").prefix { !phraseEnd.contains(String($0)) }.map(String.init).drop { leadingFiller.contains($0) }
+        let label = asked.filter { !genericNouns.contains($0) && !leadingFiller.contains($0) }.prefix(phraseWords)
+        return label.isEmpty ? nil : label.joined(separator: " ")
+    }
+
     private static let explainPhrases = ["explain my screen", "explain the screen", "explain this screen", "explain my window", "explain this window", "explain this page", "what am i looking at", "what's on my screen", "what is on my screen",
                                           "what's on the screen", "what is on the screen", "what's on this screen", "walk me through this screen", "walk me through my screen", "walk me through this window", "walk me through this page"].wholeWords
 

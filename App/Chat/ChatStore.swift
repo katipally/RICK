@@ -122,7 +122,11 @@ final class ChatStore {
     /// The medium of the newest turn. A phone turn never touches the composer and never opens the notch.
     private var lastChannel = TurnChannel.notch
     /// Told, as each turn's picture is settled, what the turn's pointing cues refer to: the picture and its controls, or nil for a turn that has none.
-    @ObservationIgnored var onGlance: ((GlanceFrame?, ControlsMap?) -> Void)?
+    /// The third value is the label of a "where is" question the turn asked with a picture, which Rick points at itself when the reply draws nothing.
+    @ObservationIgnored var onGlance: ((GlanceFrame?, ControlsMap?, String?) -> Void)?
+    /// The reply ended without a pointing or ink cue, so a locating question it was asked still gets pointed at.
+    @ObservationIgnored var onReplyUnpointed: (() -> Void)?
+    private var cuesSeen = 0
     /// Hands a finished phone turn's reply to whoever carries it to the phone.
     @ObservationIgnored var onRemoteReply: ((RemoteReply) -> Void)?
     /// The newest turn was spoken, so an approval it raises may be read aloud.
@@ -599,7 +603,8 @@ final class ChatStore {
                 (job.glance, job.front) = (glance?.image, glance?.front)
                 job.glanceControls = glance?.controls.map(\.prompt).flatMap { $0.isEmpty ? nil : $0 }
                 job.explain = explains
-                onGlance?(glance?.frame, glance?.controls)
+                cuesSeen = 0
+                onGlance?(glance?.frame, glance?.controls, glance != nil && channel == .notch ? TurnIntent.locatedPhrase(screenWords) : nil)
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
@@ -611,6 +616,7 @@ final class ChatStore {
                     }
                 }
                 flushReply()
+                if result.failure == nil, !Task.isCancelled, cuesSeen == 0 { onReplyUnpointed?() }
                 // An interrupt that landed after the runner read what was shown still cuts the reply.
                 if frozen != nil { cutFinishedReply() }
                 settledFailed = result.failure != nil
@@ -700,7 +706,10 @@ final class ChatStore {
     /// What the Notch shows of one event of the model's turn, and what it tells the voice.
     private func handle(_ event: RickEvent, run: Int) {
         // A reply for the phone is read there, so its cues never move anything on this Mac.
-        if case .cue = event, lastChannel != .notch { return }
+        if case .cue(let cue) = event {
+            if lastChannel != .notch { return }
+            if cue.action != .clear { cuesSeen += 1 }
+        }
         onReplyEvent?(run, event)
         track(event)
         if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }

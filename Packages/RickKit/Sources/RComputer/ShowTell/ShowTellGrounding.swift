@@ -35,6 +35,9 @@ public final class ShowTell {
     private var queue: Task<Void, Never>?
     private var zooming: [Task<Void, Never>] = []
     private var zoomsLeft = ShowTell.zoomLimit
+    /// The label the person asked to be shown this reply, when the reply may still be pointed there by Rick itself, and whether that one try was spent.
+    private var asked: String?
+    private var askedTried = false
     /// Bumped whenever ink is wiped, so a zoom that finishes later does not draw into a screen the person or the model has cleared.
     private var wipes = 0
 
@@ -52,8 +55,9 @@ public final class ShowTell {
     /// Remembers the picture the model is looking at, and the controls read with it, for the cues that refer to them, and starts the new reply's zoom allowance.
     /// Nil when the turn has no picture: a label can still be found on screen, but nothing is read from a picture. The last reply's cues still waiting and zooms in flight are dropped, so none lands
     /// on the new picture; what is already drawn stays.
-    public func arm(_ frame: GlanceFrame?, controls: ControlsMap?) {
+    public func arm(_ frame: GlanceFrame?, controls: ControlsMap?, asked: String? = nil) {
         (self.frame, self.controls) = (frame, controls)
+        (self.asked, askedTried) = (asked, false)
         queue?.cancel(); queue = nil
         zooming.forEach { $0.cancel() }
         zooming.removeAll()
@@ -63,16 +67,28 @@ public final class ShowTell {
 
     /// Takes a cue of the reply being written. Cues are placed one after another in the order they came, however long one takes to find, and a mark that matched no control may be refined by a zoom.
     /// `sentence` is the part of the reply the cue follows, which says what the model was pointing at.
-    public func receive(_ cue: ReplyCue, sentence: String? = nil) {
+    public func receive(_ cue: ReplyCue, sentence: String? = nil) { receive(cue, sentence: sentence, fallback: nil) }
+
+    /// Points at what the person asked to be shown when the reply drew nothing, once per reply: a locating question the model answered in words, or with a tag that matched nothing. Does nothing without an asked label.
+    public func pointAtAsked() {
+        guard let asked, !askedTried else { return }
+        askedTried = true
+        receive(ReplyCue(action: .point, target: .text(asked), note: String(asked.prefix(ReplyCue.noteLimit)), at: 0), sentence: nil, fallback: asked)
+    }
+
+    private func receive(_ cue: ReplyCue, sentence: String?, fallback: String?) {
         let before = queue
         queue = Task { [weak self] in
             await before?.value
             guard !Task.isCancelled, let self, WalkthroughRunner.active == nil else { return }
             guard cue.action != .clear else { wipes += 1; erase(); return }
             let placed = await place(cue)
+            let name = fallback.map { "Locate fallback for \"\($0)\"" } ?? "Cue \(cue.action.rawValue) at byte \(cue.at)"
             switch placed.outcome {
-            case .drawn(let frame, let grounded): RickLog.info("Cue \(cue.action.rawValue) at byte \(cue.at) drawn at \(Int(frame.midX)),\(Int(frame.midY)), grounded \(grounded)")
-            case .unresolved(let target): RickLog.info("Cue \(cue.action.rawValue) at byte \(cue.at) not drawn, target \(target.map(String.init(describing:)) ?? "missing") matched nothing")
+            case .drawn(let frame, let grounded): RickLog.info("\(name) drawn at \(Int(frame.midX)),\(Int(frame.midY)), grounded \(grounded)")
+            case .unresolved(let target):
+                RickLog.info("\(name) not drawn, target \(target.map(String.init(describing:)) ?? "missing") matched nothing")
+                if fallback == nil, cue.action != .clear { pointAtAsked() }
             }
             refine(placed, of: cue, sentence: sentence)
         }
