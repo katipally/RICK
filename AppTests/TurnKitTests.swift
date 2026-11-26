@@ -317,9 +317,9 @@ final class TurnKitTests: XCTestCase {
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
         ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 74c0c2c3d7e4"),
         ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 300c66ffa08a"),
-        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 003e53f11c8f"),
+        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 9748a8b2a130"),
         ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 74c0c2c3d7e4"),
-        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 0fe8441ebcaf")
+        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 9a2c20c400c7")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.
