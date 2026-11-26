@@ -127,12 +127,14 @@ public enum TurnIntent: Sendable, Equatable {
     }
 
     private static let locatePhrases = ["where is", "where's", "where are", "where do i find", "where can i find", "show me", "point to", "point at", "point out"].wholeWords
+    /// Pointing is a request about the screen whatever it points at, so "point to the 7" needs no noun a screen holds.
+    private static let pointPhrases = ["point to", "point at", "point out"].wholeWords
     /// Parts of a window a person asks to be shown, beyond the things "this" may mean.
     private static let controlNouns: Set<String> = ["key", "icon", "toggle", "checkbox", "slider", "column", "row", "sidebar", "toolbar", "dropdown", "switch", "option", "setting", "control", "panel", "pane", "cell", "label"]
 
-    /// "where is the percent button", "show me the sidebar": a request to be shown a part of the window, which holds a locating phrase and a noun a screen holds. "where is Paris" has none. O(message).
+    /// "where is the percent button", "show me the sidebar": a request to be shown a part of the window, which holds a locating phrase and a noun a screen holds, or a pointing phrase. "where is Paris" has none. O(message).
     private static func asksWhereOnScreen(_ words: Words) -> Bool {
-        words.says(locatePhrases) && words.tokens.contains { token in
+        words.says(pointPhrases) || words.says(locatePhrases) && words.tokens.contains { token in
             [token, String(token.dropLast())].contains { screenNouns.contains($0) || controlNouns.contains($0) || desktopWords.contains($0) }
         }
     }
