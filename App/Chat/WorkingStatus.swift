@@ -100,7 +100,7 @@ struct WorkingStatus: Equatable {
         case "card": (String(localized: "Making a card"), .none)
         case "generate_image": (String(localized: "Making a picture"), .none)
         case "update_plan": (String(localized: "Planning"), .none)
-        case "board": (argument.hasPrefix("clear") ? String(localized: "Clearing your screen") : String(localized: "Marking your screen"), .none)
+        case "board": (argument.hasPrefix("clear") ? String(localized: "Clearing your screen") : String(localized: "Showing a card"), .none)
         case "desktop_worker": (String(localized: "Delegating"), .whole)
         case "memory": (argument.hasPrefix("save") || argument.hasPrefix("profile") ? String(localized: "Remembering") : argument.hasPrefix("delete") ? String(localized: "Forgetting") : String(localized: "Recalling"), .none)
         case "meeting_search": (String(localized: "Searching your meetings"), .none)

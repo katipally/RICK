@@ -81,9 +81,7 @@ struct ReadOnlyTests {
     @Test func aReadOnlyTurnRefusesTheBoardWithoutAsking() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        let computer = ComputerTurn(backend: .apple, approver: h.approver, trace: h.trace, instructions: "", maxTokens: 512, readOnly: true)
-        defer { computer.finish() }
-        let board = try #require(RickTools.board(computer: computer, approver: h.approver, trace: h.trace, readOnly: true).first as? BoardTool)
+        let board = try #require(RickTools.board(approver: h.approver, trace: h.trace, readOnly: true).first as? BoardTool)
         let reply = try await board.call(arguments: BoardArguments(items: nil, clear: ["all"]))
         #expect(reply.contains(Self.refused) && h.presenter.asked.isEmpty)
     }

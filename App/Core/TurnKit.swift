@@ -229,7 +229,7 @@ extension RickCore {
         // A read-only turn lists the MCP tools like any other, but its budget reaches no server, so a search or a call is refused.
         let serverNames = readOnly ? [] : servers.map(\.name)
         let budget = MCPCallBudget(servers: Set(serverNames + planServers))
-        // The board draws in this app on a screen someone is at, so a call from outside or an unattended routine never gets it.
+        // Board cards show in this app on a screen someone is at, so a call from outside or an unattended routine never gets it.
         let boardOffered = source.runsModel && !source.unattended
         // The route reads the request's size, which is known only once the tools it holds are built, so it is filled in at the end.
         let need = OSAllocatedUnfairLock(initialState: ModelRouter.Need(tokens: 0, images: false))
@@ -302,7 +302,7 @@ extension RickCore {
             let appCLIs = role == nil && restriction.allows("app") ? appMaps.map(\.capability) : []
             if role == nil {
                 sized += computer.tools
-                if boardOffered { sized += RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + RickTools.walkthrough(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, say: speakStep, stopSpeech: stopSpeakingStep) }
+                if boardOffered { sized += RickTools.board(approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + RickTools.walkthrough(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, say: speakStep, stopSpeech: stopSpeakingStep) }
             }
             let onDemand = SystemPrompt.onDemand(ToolDeferral.split(sized, core: core).deferred.map(\.name))
             if !onDemand.isEmpty { system += "\n" + onDemand }
