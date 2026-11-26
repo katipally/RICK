@@ -115,10 +115,12 @@ public enum TurnIntent: Sendable, Equatable {
 
     /// Words that point at something the person sees, so a message holding one may need the screen even when no desktop word is in it.
     private static let pointing: Set<String> = ["this", "these", "here", "above", "below", "selected", "highlighted"]
+    /// Ink the person asks for is aimed at the screen, so "circle the display" needs a fresh picture even with no noun a screen holds.
+    private static let inkPhrases = ["circle the", "circle my", "underline the", "draw an arrow", "draw a box", "draw a circle", "draw a line", "highlight the"].wholeWords
 
     /// Whether a message plausibly needs a look at the screen: desktop work, a following turn of it, or words that point at something shown. "hi" and "what time is it" do not. `apps` are the running apps, so "bold the title in Notion" counts. O(message + history).
     public static func mayNeedScreen(_ words: Words, history: [NeutralMessage] = [], desktop: Bool = false, apps: AppNames = []) -> Bool {
-        classify(words, history: history, desktop: desktop, apps: apps) == .desktop || words.tokens.contains(where: pointing.contains) || namesShownThing(words.tokens) || asksWhereOnScreen(words)
+        classify(words, history: history, desktop: desktop, apps: apps) == .desktop || words.tokens.contains(where: pointing.contains) || namesShownThing(words.tokens) || asksWhereOnScreen(words) || words.says(inkPhrases)
     }
 
     /// "what's that error", "those buttons": a distant pointing word right before something a screen holds. Spoken questions point this way as often as with "this".
