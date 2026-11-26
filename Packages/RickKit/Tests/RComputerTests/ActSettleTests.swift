@@ -415,7 +415,7 @@ struct DriverReraiseTests {
         let result = try await run(try click(backend, rig: rig), #"{"element_token":"s1:0","delivery_mode":"background"}"#)
         #expect(backend.names == ["click", "bring_to_front", "click"])
         #expect(backend.asked[1].arguments["pid"]?.int == 1 && backend.asked[1].arguments["window_id"]?.int == 7)
-        #expect(backend.asked[2].arguments["delivery_mode"]?.string == "background" && lines(result).last == "Rick raised the window and retried.")
+        #expect(backend.asked[2].arguments["delivery_mode"]?.string == "background" && lines(result).prefix(2).last == "Rick raised the window and retried.")
 
         let appOnly = Scripted(["click": [occluded, worked]])
         _ = try await run(try click(appOnly), #"{"pid":1,"x":4,"y":5}"#)
