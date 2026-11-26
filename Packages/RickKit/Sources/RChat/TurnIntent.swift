@@ -134,10 +134,13 @@ public enum TurnIntent: Sendable, Equatable {
     /// Parts of a window a person asks to be shown, beyond the things "this" may mean.
     private static let controlNouns: Set<String> = ["key", "icon", "toggle", "checkbox", "slider", "column", "row", "sidebar", "toolbar", "dropdown", "switch", "option", "setting", "control", "panel", "pane", "cell", "label"]
 
+    /// Controls that are named by what they set, with no "button" after them: "where is the font size".
+    private static let settingNouns: Set<String> = ["size", "font", "color", "style", "alignment", "spacing"]
+
     /// "where is the percent button", "show me the sidebar": a request to be shown a part of the window, which holds a locating phrase and a noun a screen holds, or a pointing phrase. "where is Paris" has none. O(message).
     private static func asksWhereOnScreen(_ words: Words) -> Bool {
         words.says(pointPhrases) || words.says(locatePhrases) && words.tokens.contains { token in
-            [token, String(token.dropLast())].contains { screenNouns.contains($0) || controlNouns.contains($0) || desktopWords.contains($0) }
+            [token, String(token.dropLast())].contains { screenNouns.contains($0) || controlNouns.contains($0) || settingNouns.contains($0) || desktopWords.contains($0) }
         }
     }
 
