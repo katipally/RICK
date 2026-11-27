@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What a button means, which sets how loud it is.
-enum RickButtonRole {
+public enum RickButtonRole {
     /// The one action a view is for: accent fill.
     case primary
     /// Any other action: raised surface with a hairline.
@@ -12,7 +12,7 @@ enum RickButtonRole {
     case ghost
 }
 
-enum RickButtonSize {
+public enum RickButtonSize {
     case regular
     /// Tighter padding and the caption font: rows, pills and tray buttons.
     case compact
@@ -22,17 +22,18 @@ enum RickButtonSize {
 
 /// The one button look. States: hover brightens, press shrinks (dims under Reduce Motion), disabled fades, and keyboard focus
 /// draws the system ring on the button's own shape. With no size given it follows `controlSize`, where small and mini mean `compact`.
-struct RickButtonStyle: ButtonStyle {
+/// Every size grows its pointer target toward `minHit`, and a primary one toward `hitTarget`, however small it draws (`rickHitTarget`).
+public struct RickButtonStyle: ButtonStyle {
     var role: RickButtonRole = .secondary
     var size: RickButtonSize?
 
-    func makeBody(configuration: Configuration) -> some View {
+    public func makeBody(configuration: Configuration) -> some View {
         RickButtonBody(configuration: configuration, role: configuration.role == .destructive && role != .ghost ? .destructive : role, size: size)
     }
 }
 
 extension ButtonStyle where Self == RickButtonStyle {
-    static func rick(_ role: RickButtonRole = .secondary, size: RickButtonSize? = nil) -> RickButtonStyle {
+    public static func rick(_ role: RickButtonRole = .secondary, size: RickButtonSize? = nil) -> RickButtonStyle {
         RickButtonStyle(role: role, size: size)
     }
 }
@@ -58,6 +59,7 @@ private struct RickButtonBody: View {
                 chrome
             }
         }
+        .rickHitTarget(role == .primary ? RickSize.hitTarget : RickSize.minHit)
         .rickPress(configuration.isPressed)
         .opacity(isEnabled ? 1 : RickOpacity.disabled)
         .onHover { hovering = $0 }
@@ -73,7 +75,6 @@ private struct RickButtonBody: View {
             .padding(.vertical, compact ? RickSpacing.xxs : RickSpacing.xs)
             .background(shape.fill(fill))
             .overlay { if let stroke { shape.strokeBorder(stroke, lineWidth: RickSize.hairline) } }
-            .contentShape(.interaction, shape)
             .contentShape(.focusEffect, shape)
     }
 

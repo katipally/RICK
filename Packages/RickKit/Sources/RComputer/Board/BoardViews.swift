@@ -1,4 +1,5 @@
 import ImageIO
+import RDesign
 import SwiftUI
 
 // MARK: Drawing layer
@@ -28,26 +29,24 @@ struct BoardCanvasView: View {
 private extension BoardColor {
     var ink: Color {
         switch self {
-        case .red: .red
-        case .orange: .orange
-        case .yellow: .yellow
-        case .green: .green
-        case .blue: .blue
-        case .purple: .purple
+        case .red: RickInk.red
+        case .orange: RickInk.orange
+        case .yellow: RickInk.yellow
+        case .green: RickInk.green
+        case .blue: RickInk.blue
+        case .purple: RickInk.purple
         }
     }
 }
 
-/// How ink draws on: strokes run out over `duration`, then the arrow head and the text fade in over `fade`.
+/// How ink draws on, on the `RickMotion.DrawOn` clock.
 enum BoardDrawOn {
-    static let duration = 0.35, fade = 0.2
-
     /// 1 when a phase has been reached, and always 1 with Reduce Motion, so ink shows fully drawn from its first frame.
     static func progress(reached: Bool, reduceMotion: Bool) -> Double { reached || reduceMotion ? 1 : 0 }
 }
 
-/// One piece of ink in global points; the canvas shifts the whole stack to its display. Strokes carry a thin dark outline and text a soft
-/// dark halo, so ink reads on any background.
+/// One piece of ink in global points; the canvas shifts the whole stack to its display. Strokes carry a thin `RickInk.halo` outline and text a soft
+/// halo, so ink reads on any background.
 private struct BoardInkView: View {
     let shape: BoardShape
     let width: CGFloat
@@ -76,7 +75,7 @@ private struct BoardInkView: View {
                 let ink = BoardInkPath(path: path)
                 // A round cap draws a dot even on a zero-length trim, so the strokes stay hidden until the draw-on starts.
                 let drawn = ink.trim(from: 0, to: stroke)
-                drawn.stroke(.black.opacity(0.5), style: StrokeStyle(lineWidth: width + max(2, width * 0.6), lineCap: .round, lineJoin: .round)).opacity(stroke > 0 ? 1 : 0)
+                drawn.stroke(RickInk.halo, style: StrokeStyle(lineWidth: width + max(2, width * 0.6), lineCap: .round, lineJoin: .round)).opacity(stroke > 0 ? 1 : 0)
                 drawn.stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)).opacity(stroke > 0 ? 1 : 0)
                 if case .arrow = shape.form { ink.fill(color).opacity(fade) }
             }
@@ -86,8 +85,8 @@ private struct BoardInkView: View {
                     Text(text)
                         .font(.system(size: fontSize, weight: .bold, design: .rounded))
                         .foregroundStyle(color)
-                        .shadow(color: .black.opacity(0.85), radius: 1)
-                        .shadow(color: .black.opacity(0.6), radius: 3)
+                        .shadow(color: RickInk.halo, radius: 1)
+                        .shadow(color: RickInk.halo, radius: 3)
                         .multilineTextAlignment(.center)
                 }
                 .onGeometryChange(for: CGSize.self, of: \.size) { textSize = $0; measured($0) }
@@ -96,8 +95,8 @@ private struct BoardInkView: View {
             }
         }
         .onAppear {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: BoardDrawOn.duration)) { stroked = true }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: BoardDrawOn.fade).delay(BoardDrawOn.duration)) { settled = true }
+            withAnimation(reduceMotion ? nil : RickMotion.DrawOn.stroke) { stroked = true }
+            withAnimation(reduceMotion ? nil : RickMotion.DrawOn.settle) { settled = true }
         }
     }
 
@@ -164,7 +163,7 @@ private struct BoardInkPath: Shape {
 
 // MARK: Clear pill
 
-/// The one control for a display's ink: removes it all. A small glass pill that reports its fitted size so the window follows it.
+/// The one control for a display's ink: removes it all. A small glass pill in the notch's look that reports its fitted size so the window follows it.
 struct BoardClearPill: View {
     let onSize: @MainActor (CGSize) -> Void
     let onClear: @MainActor () -> Void
@@ -172,19 +171,23 @@ struct BoardClearPill: View {
     @State private var fitted = CGSize.zero
 
     var body: some View {
+        let hint = String(localized: "Clear ink", bundle: .module, comment: "Spoken label and tooltip of the pill that removes Rick's screen annotations on this display")
         Button(action: onClear) {
-            Label("Clear", systemImage: "xmark")
-                .font(.callout.weight(.semibold))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+            Label(String(localized: "Clear", bundle: .module, comment: "Pill that removes Rick's screen annotations on this display"), systemImage: "xmark")
+                .font(.rickRowEmphasis)
+                .foregroundStyle(Color.rickTextPrimary)
+                .padding(.horizontal, RickSpacing.md)
+                .padding(.vertical, RickSpacing.sm)
+                .frame(minHeight: RickSize.minHit)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular, in: Capsule())
+        .buttonStyle(.rick(.ghost, size: .bare))
+        .rickGlass(Capsule(), interactive: true, shadow: false)
         .fixedSize()
         .environment(\.controlActiveState, .key)
-        .accessibilityLabel("Clear ink")
-        .help("Clear ink")
+        .environment(\.colorScheme, .dark)
+        .accessibilityLabel(hint)
+        .help(hint)
         .onGeometryChange(for: CGSize.self, of: \.size) { fitted = $0 }
         .onChange(of: fitted, initial: true) { _, size in onSize(size) }
     }
@@ -210,49 +213,51 @@ struct BoardChipView: View {
     @State private var fitted = CGSize.zero
     @State private var unmeasured = false
 
-    private static let pad: CGFloat = 12
-    private static let radius: CGFloat = 12
-    private static let gap: CGFloat = 8
     /// Shares of `maxSize.height`.
     private static let bodyShare: CGFloat = 0.75, headingShare: CGFloat = 0.2, imageShare: CGFloat = 0.6
     /// Headings leave room for the close button beside them.
     private static let headingWidthShare: CGFloat = 0.85
+    private static var close: String { String(localized: "Close", bundle: .module, comment: "Spoken label and tooltip of the x that closes a screen card") }
 
-    private var inner: CGFloat { max(0, maxSize.width - 2 * Self.pad) }
+    private var inner: CGFloat { max(0, maxSize.width - 2 * RickSpacing.md) }
     private var title: String? { item.title.flatMap { $0.isEmpty ? nil : $0 } }
     private var text: String? { item.text.flatMap { $0.isEmpty ? nil : $0 } }
 
     var body: some View {
         card(imagePath: item.kind == .image ? item.imagePath ?? "" : nil)
-            .padding(Self.pad)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Self.radius))
+            .foregroundStyle(Color.rickTextPrimary)
+            .buttonStyle(.rick())
+            .padding(RickSpacing.md)
+            .rickGlass(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous), shadow: false)
             .fixedSize()
             .environment(\.controlActiveState, .key)
+            .environment(\.colorScheme, .dark)
             .onGeometryChange(for: CGSize.self, of: \.size) { fitted = $0 }
             .onPreferenceChange(BoardUnmeasured.self) { unmeasured = $0 }
             .onChange(of: unmeasured ? CGSize.zero : fitted, initial: true) { _, size in onSize(size) }
     }
 
     private func card(imagePath: String?) -> some View {
-        VStack(alignment: .leading, spacing: Self.gap) {
-            HStack(alignment: .top, spacing: Self.gap) {
-                if let title { BoardText(text: title, font: .headline, maxWidth: inner * Self.headingWidthShare, maxHeight: maxSize.height * Self.headingShare) }
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            HStack(alignment: .top, spacing: RickSpacing.sm) {
+                if let title { BoardText(text: title, font: .rickTitle, maxWidth: inner * Self.headingWidthShare, maxHeight: maxSize.height * Self.headingShare) }
                 Spacer(minLength: 0)
-                BoardCloseButton(action: onClose)
+                RickCloseButton(Text(Self.close), action: onClose).foregroundStyle(Color.rickTextSecondary).help(Self.close)
             }
             if let imagePath {
                 BoardImage(path: imagePath, generation: item.generation, limit: CGSize(width: inner, height: maxSize.height * Self.imageShare))
-                if let text { BoardText(text: text, font: .callout, maxWidth: inner, maxHeight: maxSize.height * Self.headingShare) }
+                if let text { BoardText(text: text, font: .rickCaption, maxWidth: inner, maxHeight: maxSize.height * Self.headingShare) }
             } else {
-                if let text { BoardText(text: text, font: .body, maxWidth: inner, maxHeight: maxSize.height * Self.bodyShare) }
+                if let text { BoardText(text: text, font: .rickBody, maxWidth: inner, maxHeight: maxSize.height * Self.bodyShare) }
                 actions
             }
         }
     }
 
     private var actions: some View {
-        HStack(spacing: Self.gap) {
-            Button(copied ? "Copied" : "Copy") {
+        HStack(spacing: RickSpacing.sm) {
+            Button(copied ? String(localized: "Copied", bundle: .module, comment: "A screen card's Copy button just after it copied the card's text")
+                   : String(localized: "Copy", bundle: .module, comment: "Button on a screen card that copies its text")) {
                 onCopy()
                 copied = true
                 Task {
@@ -261,7 +266,7 @@ struct BoardChipView: View {
                 }
             }
             if canInsert {
-                Button("Insert") {
+                Button(String(localized: "Insert", bundle: .module, comment: "Button on a screen card that types its text into the field the person was using")) {
                     inserting = true
                     outcome = nil
                     Task {
@@ -269,30 +274,14 @@ struct BoardChipView: View {
                         inserting = false
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.rick(.primary))
                 .disabled(inserting)
             }
-            if let hint = outcome?.hint { Text(hint).font(.footnote).foregroundStyle(.secondary) }
+            if let hint = outcome?.hint { Text(hint).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary) }
         }
-        .controlSize(.small)
     }
 }
 
-private struct BoardCloseButton: View {
-    let action: @MainActor () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark")
-                .font(.footnote.weight(.semibold))
-                .padding(4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Close")
-        .help("Close")
-    }
-}
 
 /// True while any text in the chip has not been measured yet, so the chip does not report the size of its padding alone.
 private struct BoardUnmeasured: PreferenceKey {
@@ -350,7 +339,6 @@ private struct BoardImage: View {
         let side: Int
     }
 
-    private static let corner: CGFloat = 8
     /// Share of `limit` the placeholder takes.
     private static let placeholderShare: CGSize = CGSize(width: 0.6, height: 0.4)
     private static let retries = 60
@@ -363,17 +351,17 @@ private struct BoardImage: View {
                 Image(decorative: image, scale: scale)
                     .resizable()
                     .frame(width: fit.width, height: fit.height)
-                    .clipShape(RoundedRectangle(cornerRadius: Self.corner))
+                    .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
             } else {
-                RoundedRectangle(cornerRadius: Self.corner)
-                    .fill(.quaternary)
+                RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous)
+                    .fill(Color.rickSurface)
                     .frame(width: limit.width * Self.placeholderShare.width, height: limit.height * Self.placeholderShare.height)
                     .overlay {
-                        VStack(spacing: 4) {
-                            Image(systemName: "photo").font(.title2)
-                            Text(path.isEmpty ? "No image" : gaveUp ? "Image not found" : "Waiting for image").font(.footnote)
+                        VStack(spacing: RickSpacing.xxs) {
+                            Image(systemName: "photo").font(.rickIcon)
+                            Text(waiting).font(.rickFootnote).multilineTextAlignment(.center)
                         }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.rickTextSecondary)
                     }
             }
         }
@@ -389,6 +377,12 @@ private struct BoardImage: View {
             }
             gaveUp = true
         }
+    }
+
+    private var waiting: String {
+        if path.isEmpty { String(localized: "No image", bundle: .module, comment: "Placeholder on a screen image card that has no file") }
+        else if gaveUp { String(localized: "Image not found", bundle: .module, comment: "Placeholder on a screen image card whose file never appeared") }
+        else { String(localized: "Waiting for image", bundle: .module, comment: "Placeholder on a screen image card while its file is still being written") }
     }
 
     private static func fit(_ size: CGSize, in limit: CGSize) -> CGSize {

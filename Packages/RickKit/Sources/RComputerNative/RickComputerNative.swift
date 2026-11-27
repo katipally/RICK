@@ -1,9 +1,12 @@
+import AppKit
 import CRickComputer
 import Foundation
 import os
 import RChat
 import RComputer
+import RDesign
 import RHome
+import SwiftUI
 
 /// The computer driver (librick_computer.a) running inside Rick's own process, so macOS judges its Accessibility and Screen Recording access as Rick's.
 /// Starts when created. Every call waits for the start, so one made at launch never meets a driver that is not up yet.
@@ -54,7 +57,14 @@ public final class RickComputerNative: DriverBackend {
     }
 
     private struct Options: Encodable {
-        struct Cursor: Encodable { let enabled = true }
+        struct Cursor: Encodable {
+            let enabled = true
+            /// The agent cursor is drawn in the notch's black, from the same token, as sRGB bytes.
+            let fill: [UInt8] = {
+                let color = NSColor(Color.rickNotch).usingColorSpace(.sRGB) ?? .black
+                return [color.redComponent, color.greenComponent, color.blueComponent].map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
+            }()
+        }
         let hostBundleID: String, stateDir: String, logPath: String
         let cursor = Cursor()
         enum CodingKeys: String, CodingKey { case hostBundleID = "host_bundle_id", stateDir = "state_dir", logPath = "log_path", cursor }
