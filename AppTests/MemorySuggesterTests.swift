@@ -89,8 +89,40 @@ final class MemorySuggesterTests: XCTestCase {
         await memory.reflect()
         let kept = await store.fact(id: flat.id)
         XCTAssertEqual(kept?.text, "The user lives in a flat with a green door.")
+        let bike = await store.facts().first { $0.text == "The user has a bike named Comet." }
+        XCTAssertEqual(bike?.status, .tentative, "a pass writes only inferred facts, whatever the model said")
+    }
+
+    func testAnUpdateKeepsTheOldFactsWordsAndNeedsOnlyTheNewOnesFromTheQuote() async throws {
+        let store = try XCTUnwrap(core.toolSystem.memory)
+        let dog = try await store.remember("The user's dog Max is 4 years old.", source: "Max is 4", origin: "chat", status: .tentative)
+        try await say("Max turned 5 today")
+        let memory = suggester(propose: { [id = dog.id] _ in
+            [MemoryOps.Op(kind: .update, message: 1, quote: "Max turned 5 today", text: "The user's dog Max is 5 years old.", target: id)]
+        })
+        await memory.reflect()
         let texts = await store.facts().map(\.text)
-        XCTAssertTrue(texts.contains("The user has a bike named Comet."))
+        XCTAssertEqual(texts, ["The user's dog Max is 5 years old."])
+    }
+
+    func testOnlyAWindowTheModelCannotReadCountsTowardSkippingIt() async throws {
+        let store = try XCTUnwrap(core.toolSystem.memory)
+        try await say("I just moved into a new flat downtown")
+        let locked = suggester(propose: { _ in throw HTTPFailure(status: 401) })
+        for _ in 0..<3 {
+            await locked.reflect()
+            advance(minutes: 21)
+        }
+        let afterAuth = await store.reflectMark()
+        XCTAssertNil(afterAuth, "an expired key is the provider's fault, not the window's")
+
+        let garbled = suggester(propose: { _ in throw MemoryOps.Rejection.tooMany })
+        for _ in 0..<3 {
+            await garbled.reflect()
+            advance(minutes: 21)
+        }
+        let afterBad = await store.reflectMark()
+        XCTAssertNotNil(afterBad, "three answers that fail the checks skip the window")
     }
 
     func testArchivingAStatedFactAndUpdatingAHandWrittenOneAreOnlyOffered() async throws {
@@ -113,6 +145,35 @@ final class MemorySuggesterTests: XCTestCase {
         let update = try XCTUnwrap(memory.suggestions.first { !$0.fact.isEmpty })
         XCTAssertEqual(update.replacing, van.id)
         XCTAssertEqual(update.fact, "The user drives a green van.")
+        memory.chatMoved()
+        XCTAssertEqual(memory.suggestions.count, 2, "sending the next message keeps what is still unanswered")
+    }
+
+    func testAnUpdateToAStatedFactIsOfferedAndAYesKeepsItStatedAsConfirmedByThePerson() async throws {
+        let store = try XCTUnwrap(core.toolSystem.memory)
+        let dog = try await store.remember("The user's dog Max is 4 years old.", source: "Max is 4", origin: "chat", status: .stated)
+        try await say("Max turned 5 today")
+        let memory = suggester(propose: { [id = dog.id] _ in
+            [MemoryOps.Op(kind: .update, message: 1, quote: "Max turned 5 today", text: "The user's dog Max is 5 years old.", target: id)]
+        })
+        await memory.reflect()
+        let untouched = await store.fact(id: dog.id)
+        XCTAssertEqual(untouched?.text, dog.text, "a pass never rewrites a stated fact on its own")
+        let offer = try XCTUnwrap(memory.suggestions.first)
+        XCTAssertEqual(offer.replacing, dog.id)
+        XCTAssertEqual(offer.status, .stated)
+
+        memory.accept(offer)
+        var updated: MemoryFact?
+        for _ in 0..<500 where updated == nil {
+            updated = await store.facts().first { $0.text == "The user's dog Max is 5 years old." }
+            if updated == nil { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        let saved = try XCTUnwrap(updated)
+        XCTAssertEqual(saved.status, .stated)
+        XCTAssertEqual(saved.writer?.path, .tool, "the Yes records the person as the one who confirmed it")
+        let replaced = await store.fact(id: dog.id)
+        XCTAssertNil(replaced)
     }
 
     func testMergingTwoTentativeFactsArchivesTheSecondAsMergedByTheNewOne() async throws {

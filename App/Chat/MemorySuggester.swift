@@ -51,9 +51,10 @@ private struct ProposedOps {
 /// or "withheld" when that reply or an earlier one in the chat read outside content; never a tool result, a page or the screen. With them go the memories and lessons that bear on them,
 /// and the selected model proposes changes: add, update or merge facts, archive one that is no longer true, or keep a lesson from a correction of what Rick did.
 /// A pass runs 90 s after a chat turn goes quiet, at launch, or when a long chat folds: when 3 messages wait, or 1 and 20 minutes passed since the last pass, and never within 10 minutes of it.
-/// Every change must quote a message word for word, or the whole batch is thrown away; a fact that changed since the model saw it is left alone. A low-stakes change is saved on its own when "Learn automatically" is on,
-/// and announced with Undo for the whole pass; a sensitive one, or one that touches a fact the person stated or wrote, waits for the person to say Yes.
-/// With no model selected, the day's background budget spent or a billed model offline, nothing is read.
+/// When only the clock holds it back, one wake is set for when it may run. Every change must quote a message word for word, or that change alone is left out; a fact that changed since the model saw it is left alone.
+/// Everything a pass writes is tentative, so none of it reaches the standing note. A low-stakes change is saved on its own when "Learn automatically" is on,
+/// and announced with Undo for the whole pass; a sensitive one, one that touches a fact the person stated or wrote, or one only checked across languages, waits for the person to say Yes.
+/// With no model selected, the day's background budget spent or a billed model offline, nothing is read. A provider failure moves no mark and is tried again later, waiting longer each time.
 @MainActor @Observable
 final class MemorySuggester {
     private(set) var suggestions: [MemorySuggestion] = []
@@ -61,6 +62,11 @@ final class MemorySuggester {
     private(set) var error: String?
     private let core: RickCore
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The one pending retry, for when the cooldown or the message-count rule opens, or after a provider failure.
+    @ObservationIgnored private var wakeTask: Task<Void, Never>?
+    /// Provider failures in a row, for the backoff.
+    @ObservationIgnored private var providerFailures = 0
+    @ObservationIgnored private var offeredAt: [UUID: Date] = [:]
     @ObservationIgnored private var maintenance: Task<Void, Never>?
     @ObservationIgnored private var reflecting = false
     @ObservationIgnored private var lastPass: Date?
@@ -82,6 +88,10 @@ final class MemorySuggester {
     private static let cooldown: TimeInterval = 600
     private static let backlog: TimeInterval = 30 * 86_400
     private static let failuresAllowed = 3
+    private static let longestBackoff: TimeInterval = 6 * 3_600
+    /// An offer nobody answered is dropped after this, and only the newest `offersKept` stay.
+    private static let offerLifetime: TimeInterval = 3 * 86_400
+    private static let offersKept = 20
     private static let lintInterval = Duration.seconds(86_400)
     /// Characters the instructions and the reply take from a model's window.
     private static let overhead = 2_500
@@ -150,22 +160,56 @@ final class MemorySuggester {
     /// and only when at least `minimumMessages` are waiting, a fold asked for it, or `interval` has passed since the last pass. A refusal of the model (none selected, budget spent, offline) moves no mark.
     /// Each pass costs O(W * F * d) to rank the F facts against W messages, one model call, and O(ops * message length) to check. A message older than the backlog is skipped by moving the mark.
     func reflect() async {
-        guard core.memorySuggestions || core.learnAutomatically, let store = core.toolSystem.memory, Self.canSpendPower, !reflecting,
-              lastPass.map({ now().timeIntervalSince($0) >= Self.cooldown }) ?? true else { return }
+        guard core.memorySuggestions || core.learnAutomatically, let store = core.toolSystem.memory, Self.canSpendPower, !reflecting else { return }
+        if let lastPass, now().timeIntervalSince(lastPass) < Self.cooldown { return wake(at: lastPass.addingTimeInterval(Self.cooldown)) }
         reflecting = true
         defer { reflecting = false }
         let forced = self.forced
         self.forced = false
         let cutoff = now().addingTimeInterval(-Self.backlog)
         var mark = await store.reflectMark().flatMap { $0.createdAt >= cutoff ? $0 : nil } ?? ReflectMark(createdAt: cutoff, messageID: "")
-        guard let waiting = try? await core.database.userMessages(after: mark, limit: Self.minimumMessages), !waiting.isEmpty,
-              waiting.count >= Self.minimumMessages || forced || lastPass.map({ now().timeIntervalSince($0) >= Self.interval }) ?? true else { return }
+        guard let waiting = try? await core.database.userMessages(after: mark, limit: Self.minimumMessages), !waiting.isEmpty else { return }
+        if waiting.count < Self.minimumMessages, !forced, let lastPass, now().timeIntervalSince(lastPass) < Self.interval { return wake(at: lastPass.addingTimeInterval(Self.interval)) }
         for _ in 0..<Self.passes {
-            guard !Task.isCancelled, let backend = try? await admit() else { return }
+            guard !Task.isCancelled else { return }
+            let backend: LocalBackend
+            do throws(SideJobRefusal) { backend = try await admit() } catch {
+                if error != .noModel { backOff(error) }
+                return
+            }
             lastPass = now()
             guard let next = await pass(after: mark, store: store, backend: backend) else { return }
             mark = next
         }
+    }
+
+    /// Sets the one pending wake, replacing any other. Nothing survives a quit: `start` reads once at launch.
+    private func wake(at date: Date) {
+        wakeTask?.cancel()
+        let delay = max(date.timeIntervalSince(now()), 1)
+        wakeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, !reflecting else { return }
+            // Moved to `task` first, so a wake the pass sets for later does not cancel the pass itself, and `clear` still can.
+            task?.cancel()
+            (task, wakeTask) = (wakeTask, nil)
+            await reflect()
+        }
+    }
+
+    /// The model could not be reached or refused for reasons of its own (key, credit, rate, timeout, server, network, budget): no mark moves and no strike counts,
+    /// and the pass tries again after a wait that doubles each time, from the cooldown up to `longestBackoff`.
+    private func backOff(_ error: Error) {
+        providerFailures += 1
+        RickLog.info("Could not learn from recent chats, will try again later: \(error.localizedDescription)")
+        wake(at: now().addingTimeInterval(min(Self.cooldown * pow(2, Double(providerFailures - 1)), Self.longestBackoff)))
+    }
+
+    /// Only an answer that shows the window itself is the trouble counts toward skipping it: output that did not parse or pass `MemoryOps.verify`, a guardrail on its words,
+    /// or a window too large for the model even cut down.
+    private static func blamesWindow(_ error: Error) -> Bool {
+        if error is MemoryOps.Rejection || error is GeneratedContent.ParsingError { return true }
+        return [.guardrail, .contextOverflow].contains(ErrorClassifier.classify(error))
     }
 
     /// One window. Returns the mark it reached, or nil to stop: nothing left to read, a failure, or a cancel.
@@ -195,23 +239,23 @@ final class MemorySuggester {
             } catch is CancellationError {
                 return nil
             } catch {
-                if ErrorClassifier.classify(error) == .offline { return nil }
-                return await failed(reached, because: error, store: store)
+                guard Self.blamesWindow(error) else { backOff(error); return nil }
+                return await failed(ReflectMark(createdAt: messages[0].at, messageID: messages[0].id), skippingTo: reached, because: error, store: store)
             }
         }
-        failing = nil
+        (failing, providerFailures) = (nil, 0)
         do { try await store.setReflectMark(reached) } catch { RickLog.error("Could not save how far memory has read: \(error.localizedDescription)"); return nil }
         return reached
     }
 
-    /// Three failures in a row on one window skip it, so a message the model cannot handle does not block the rest.
-    private func failed(_ window: ReflectMark, because error: Error, store: MemoryStore) async -> ReflectMark? {
-        failing = (window, failing?.mark == window ? failing!.count + 1 : 1)
+    /// Three failures in a row on the window whose first message is `start` skip it, so a message the model cannot handle does not block the rest. Keyed on the first message, which new messages do not move.
+    private func failed(_ start: ReflectMark, skippingTo reached: ReflectMark, because error: Error, store: MemoryStore) async -> ReflectMark? {
+        failing = (start, failing?.mark == start ? failing!.count + 1 : 1)
         RickLog.info("Could not learn from recent chats (\(failing!.count) of \(Self.failuresAllowed)): \(error.localizedDescription)")
-        guard failing!.count >= Self.failuresAllowed else { return nil }
+        guard failing!.count >= Self.failuresAllowed else { wake(at: now().addingTimeInterval(Self.cooldown)); return nil }
         RickLog.error("Skipped a window of chat messages that memory could not read after \(Self.failuresAllowed) tries.")
         failing = nil
-        try? await store.setReflectMark(window)
+        try? await store.setReflectMark(reached)
         return nil
     }
 
@@ -230,28 +274,38 @@ final class MemorySuggester {
                 do {
                     switch op.kind {
                     case .add:
-                        guard MemorySuggestions.isGrounded(item.text, in: item.message.text), !declined.contains(item.text.lowercased()) else { continue }
+                        // Grounded in the person's words, or for a message in another language only checked for its names and numbers, which then waits for a Yes.
+                        let grounded = MemorySuggestions.isGrounded(item.text, in: item.message.text)
+                        guard grounded || MemorySuggestions.carriesOver(item.text, from: item.quote), !declined.contains(item.text.lowercased()) else { continue }
                         var replaced: MemoryFact?
                         if let id = op.target {
                             guard let found = await unchanged(id, in: store, shown: shown) else { continue }
                             replaced = found
                         }
                         if MemoryStore.repeats(item.text, among: known) {
-                            try await store.remember(item.text, source: item.quote, origin: "chat", kind: op.factKind, status: op.status, on: op.on, until: op.until, writer: writer)
+                            // A background pass never rewrites a protected file only to count a confirmation.
+                            if !known.contains(where: { $0.isProtected && MemoryStore.repeats(item.text, among: [$0]) }) {
+                                try await store.remember(item.text, source: item.quote, origin: "chat", kind: op.factKind, status: .tentative, on: op.on, until: op.until, writer: writer)
+                            }
                             continue
                         }
-                        guard !MemorySuggestions.isKnown(item.text, among: known) else { continue }
-                        var suggestion = MemorySuggestion(fact: item.text, source: item.quote, kind: op.factKind, status: op.status, on: op.on, until: op.until, replacing: op.target)
+                        guard !MemorySuggestions.isKnown(item.text, among: known.filter { $0.id != op.target }) else { continue }
+                        var suggestion = MemorySuggestion(fact: item.text, source: item.quote, kind: op.factKind, status: .tentative, on: op.on, until: op.until, replacing: op.target)
                         suggestion.writer = writer
-                        if learning && !item.sensitive && replaced?.isProtected != true {
+                        if learning && grounded && !item.sensitive && replaced?.isProtected != true {
                             saved.append(Learned(fact: try await Self.remember(suggestion, in: store), isLesson: false, replaced: op.target, group: group))
                         } else if offering { offered.append(suggestion) }
                     case .update:
-                        guard let id = op.target, let target = await unchanged(id, in: store, shown: shown),
-                              MemorySuggestions.isGrounded(item.text, in: item.message.text), !declined.contains(item.text.lowercased()) else { continue }
-                        var suggestion = MemorySuggestion(fact: item.text, source: item.quote, kind: target.kind, status: op.status, on: op.on ?? target.on, until: op.until ?? target.until, replacing: id)
+                        guard let id = op.target, let target = await unchanged(id, in: store, shown: shown), !declined.contains(item.text.lowercased()) else { continue }
+                        // New words must come from the quote; words kept from the fact need none.
+                        let grounded = MemorySuggestions.isGrounded(item.text, in: item.quote, over: target.text)
+                        guard grounded || MemorySuggestions.carriesOver(item.text, from: item.quote, over: target.text) else { continue }
+                        // A stated fact is only offered, and keeps its status when the person says Yes.
+                        let stated = target.status == .stated
+                        var suggestion = MemorySuggestion(fact: item.text, source: item.quote, kind: target.kind, status: stated ? .stated : .tentative, on: op.on ?? target.on,
+                                                          until: op.until ?? target.until, replacing: id)
                         suggestion.writer = writer
-                        if learning && !target.isProtected && !item.sensitive {
+                        if learning && grounded && !target.isProtected && !stated && !item.sensitive {
                             saved.append(Learned(fact: try await Self.remember(suggestion, in: store), isLesson: false, replaced: id, group: group))
                         } else if offering { offered.append(suggestion) }
                     case .merge:
@@ -296,9 +350,18 @@ final class MemorySuggester {
                 } catch { RickLog.error("Could not apply a learned change to memory: \(error.localizedDescription)") }
             }
         }
-        let fresh = offered.filter { suggestion in !suggestions.contains { $0.fact == suggestion.fact && $0.archives == suggestion.archives } }
-        suggestions += fresh
+        offer(offered.filter { suggestion in !suggestions.contains { $0.fact == suggestion.fact && $0.archives == suggestion.archives } })
         announce(saved)
+    }
+
+    /// Adds `fresh` to what is offered, after dropping offers older than `offerLifetime`, and keeps the newest `offersKept`. O(S) for S offers.
+    private func offer(_ fresh: [MemorySuggestion]) {
+        let cutoff = now().addingTimeInterval(-Self.offerLifetime)
+        for suggestion in fresh { offeredAt[suggestion.id] = now() }
+        let kept = Array((suggestions.filter { (offeredAt[$0.id] ?? .distantPast) >= cutoff } + fresh).suffix(Self.offersKept))
+        if kept != suggestions { suggestions = kept }
+        let live = Set(kept.map(\.id))
+        offeredAt = offeredAt.filter { live.contains($0.key) }
     }
 
     /// The fact as the model was shown it, or nil when it changed or went since, so a pass never overwrites an edit made while the model read.
@@ -321,11 +384,17 @@ final class MemorySuggester {
         let session = LanguageModelSession(model: backend.model, instructions: instructions)
         let found: [ProposedOp]
         do { found = try await session.respond(to: input, generating: ProposedOps.self, options: backend.options(maximumResponseTokens: 900)).content.ops }
-        catch { SideModel.failed(error, on: backend); throw error }
+        catch {
+            SideModel.failed(error, on: backend)
+            // Stopped mid-call, the request may still be billed for what it sent.
+            if error is CancellationError { await SideModel.spent(session, metered: backend.metered, characters: instructions.count + input.count) }
+            throw error
+        }
         await SideModel.spent(session, metered: backend.metered, characters: instructions.count + input.count)
+        // Inferred, whatever the model says: nothing a pass reads may reach the standing note without the person's Yes.
         return found.map { item in
             MemoryOps.Op(kind: .init(rawValue: item.op.rawValue) ?? .add, message: item.m, quote: item.quote, text: item.text, factKind: MemoryKind(rawValue: item.kind.rawValue) ?? .fact,
-                         status: MemoryStatus(rawValue: item.status.rawValue) ?? .tentative, on: item.on.nonEmpty, until: item.until.nonEmpty, target: item.target.nonEmpty,
+                         status: .tentative, on: item.on.nonEmpty, until: item.until.nonEmpty, target: item.target.nonEmpty,
                          reason: MemoryArchiveReason(rawValue: item.reason.rawValue) ?? .superseded, did: item.did.nonEmpty ?? "", other: item.other.nonEmpty)
         }
     }
@@ -366,7 +435,10 @@ final class MemorySuggester {
                 if suggestion.fact.isEmpty {
                     for id in suggestion.archives { try await store.archive(id: id, reason: suggestion.reason, by: "user") }
                 } else {
-                    let saved = try await Self.remember(suggestion, in: store)
+                    // The person's Yes makes them the one who confirmed it.
+                    var confirmed = suggestion
+                    confirmed.writer = MemoryWriter(path: .tool, messageID: suggestion.writer?.messageID, surface: suggestion.writer?.surface)
+                    let saved = try await Self.remember(confirmed, in: store)
                     for id in suggestion.archives where id != saved.id { try await store.archive(id: id, reason: .merged, by: saved.id) }
                 }
             } catch { self?.error = error.localizedDescription }
@@ -387,10 +459,19 @@ final class MemorySuggester {
         } catch { RickLog.error("Could not save declined memory suggestions: \(error.localizedDescription)") }
     }
 
-    /// Drops what is offered and stops looking: the next message was sent, the chat changed, or the data is being erased.
+    /// The next message was sent or the chat changed. A pass still waiting out `settle` starts over when the next turn ends; one already reading runs to the end, since it was paid for
+    /// and a fact changed meanwhile is left alone. Offers stay until answered or `offerLifetime` passes.
+    func chatMoved() {
+        if !reflecting { task?.cancel(); task = nil }
+        offer([])
+        error = nil
+    }
+
+    /// Drops what is offered and stops looking, a pass mid-read included: the data is being erased.
     func clear() {
         task?.cancel(); task = nil
-        suggestions = []
+        wakeTask?.cancel(); wakeTask = nil
+        (suggestions, offeredAt) = ([], [:])
         error = nil
     }
 
