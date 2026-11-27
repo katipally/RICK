@@ -1,6 +1,6 @@
 # Meetings
 
-Rick can record a call you say yes to, transcribe it on this Mac, and keep a summary, action items and memory offers. Audio is opened only inside a meeting you accepted. Everything stays in `~/.rick/meetings/`. Meetings live in the Meetings subtab of the Routines tab, next to Memory.
+Rick can record a call you say yes to, transcribe it on this Mac, and keep a summary, action items and memory offers. Audio is opened only inside a meeting you accepted. Audio, transcripts and summaries are kept in `~/.rick/meetings/`. The summary, action items and memory offers are written by the model you selected, which reads the transcript wherever it runs: on this Mac with Apple's on-device model, at the provider with a cloud model. With no model selected there is no summary. Meetings live in the Meetings subtab of the Routines tab, next to Memory.
 
 ```
  detect -> prompt -> record -> transcribe -> summarize
@@ -43,7 +43,7 @@ The prompt asks every time and does nothing on its own. Not now snoozes that cal
 
 ## After the meeting
 
-1. Summary and action items from the on-device model, chunked when the transcript outgrows its context.
+1. Summary and action items from the selected model (`MeetingSummarizer` through `SideModel`), chunked when the transcript outgrows its context.
 2. "Add N action items to Reminders?" is one approval, then each item is added and keeps its `reminder_id`, which is a routine id for Rick's own reminders (the `rm_` ids from before reminders became routines still resolve) or an Apple Reminders id.
 3. Rick proposes memory facts one by one. Each needs its own tap and is saved with the transcript words as its source.
 

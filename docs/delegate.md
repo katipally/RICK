@@ -170,6 +170,13 @@ Code: `PK/RHome/AgentProfiles.swift`, `PK/RChat/WorkerRole.swift`, `PK/REngine/E
 - **Only delegated tasks.** `Engine.launch` calls `TaskControl.begin`, `finished` calls `end`. A chat turn has no hold, so its behavior is unchanged.
 - **Live view.** `DriverTurnGate` notes the window each driver call names. `TaskLiveView` looks at it every 2 seconds while the detail is open, through `LiveWindow` and the driver's `get_window_state` with `display_only`, so the window's own pixels come back whatever covers it and no snapshot a task holds is replaced; it skips a look while the driver is busy with a model's call. Sensitive apps (`SensitiveApps`) and the sign-in screen are refused before the driver is asked.
 - Stop, Stop Everything and quit cancel a parked task; the wait ends with cancellation.
+- **Your own hands.** `Takeover` (RComputer) runs a listen-only tap from a turn's first act to its end, chat turns included. A key or click aimed at an app the turn drives, or any key, click, scroll or mouse travel once the turn has acted in the foreground, holds every driving turn with reason `hand`, abandons the driver call in flight (it answers `user_took_over`) and makes the gate refuse acts (`observe_first`) until the turn reads the screen again. Input to Rick's own windows (a click or key, or mouse travel and scrolling over them), input made before the turn's first act, and ⌘Esc never count. While the turn waits on an approval card only a key typed into an app it drives counts, so reaching the card or a notification's Allow is no takeover. A hand hold never lifts by itself; Rick waits until the person resumes. Needs Input Monitoring; without it the pill tip says Rick cannot pause.
+
+```
+ user key/click --> tap --> main: own window? --> takesOver(drive)? --> hold(hand) + cancel in-flight
+                                                                         |
+ Resume ---------> hold cleared --> next act refused until get_window_state <--+
+```
 
 ## Sentinel
 
@@ -184,7 +191,7 @@ Code: `PK/RHome/AgentProfiles.swift`, `PK/RChat/WorkerRole.swift`, `PK/REngine/E
 - A list entry covers its subdomains; the most specific entry wins and a block beats an allow of equal length.
 - Entry points: `ToolGate.sentinel` for `web` and `browse`, `ShellTool` (any `scheme://` address, and bare hosts, IPv4 addresses, `user@host` and `host:path` after `curl`, `wget`, `nc`, `ssh`, `scp`, `sftp`, `rsync` or `ftp`), `wait_until` `url_contains` when the wait is set, `callMCP` through `Sentinel.destination` for HTTP servers. Only an address literal is "this Mac" (`127.attacker.com` is a public name).
 - Requests that cannot stop to ask are refused when they go to a new domain: a `web fetch` redirect (`LiveFetcher.judgeRedirect`), and in `browse` any top-level navigation a link, form, redirect or script starts (`NavigationGuard`, DevTools `Fetch.requestPaused`, judged before the request leaves). The model is told to request the domain directly, which asks. A popup is checked once it has loaded and cleared unread.
-- Not covered: the search engine behind `web search` and shell commands that reach the network without saying so. The shell approval card still shows the full command.
+- Not covered: the search service behind `web search` (the model provider's own search, or Tavily on your key) and shell commands that reach the network without saying so. The shell approval card still shows the full command.
 - Auto approval mode asks nothing, so only the block list applies, except in an unattended run (routine, `rick run --unattended`): nobody can answer, so a new domain is declined in every approval mode.
 
 ## Show Rick how

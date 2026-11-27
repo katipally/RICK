@@ -1,13 +1,12 @@
 # Personal sources
 
-Rick can learn from your browser history, Messages, Mail, the places you stay at and Health summaries. Each source is off until you turn it on. Everything is indexed locally in `~/.rick/sources`, and a cloud model reads a source only as far as you allow it.
+Rick can learn from your browser history, Messages, Mail and the places you stay at. Each source is off until you turn it on. Everything is indexed locally in `~/.rick/sources`, and a cloud model reads a source only as far as you allow it.
 
 ```
  Safari and Chromium history --+
  Messages (read only)  -------+
  Mail (no bodies)  ----------+--> SourcesService pass, when due --> sources.sqlite
  Places (CoreLocation)  -----+                                        |
- Health summaries  ----------+                                        |
  Calendar, meetings --> people, places, topics --+
                                                                       |
             personal tool, per-turn about-note, habit routines +
@@ -21,12 +20,12 @@ Rick can learn from your browser history, Messages, Mail, the places you stay at
 |---|---|
 | Off | Not turned on. Nothing is read |
 | Needs Full Disk Access | Safari, Messages and Mail. The row opens the Full Disk Access pane. macOS gives no prompt for it |
-| Needs Location or Health access | The system's own question. Declining leaves the source off |
+| Needs Location access | The system's own question. Declining leaves the source off |
 | Indexing | A pass is running |
 | Ready | Indexed; the time of the last pass is shown |
-| Unavailable, with a reason | For example "Messages has no conversations on this Mac", or "This build of Rick is not signed for Health." |
+| Unavailable, with a reason | For example "Messages has no conversations on this Mac" |
 
-Chromium-family browsers (Chrome, Brave, Edge, Arc, Vivaldi, Chromium) need no Full Disk Access. The Health source needs the HealthKit entitlement, which this build does not carry, so that row reads unavailable until a build is signed with it.
+Chromium-family browsers (Chrome, Brave, Edge, Arc, Vivaldi, Chromium) need no Full Disk Access. There is no Health source: HealthKit gives a Mac app no data, so Rick does not offer one.
 
 ## The sources
 
@@ -36,7 +35,6 @@ Chromium-family browsers (Chrome, Brave, Edge, Arc, Vivaldi, Chromium) need no F
 | Messages | The Messages database | Who, when and what was said, with secrets blanked | Pass every 2 minutes |
 | Mail | The mailbox index | Sender, subject, date and mailbox. Never the body | Pass every 10 minutes |
 | Places I stay at | Visits as macOS notices them | Coordinates rounded to three decimals (about 100 m), arrival and departure. No route | No lookup online. A calendar event's location can name a nearby place |
-| Health summaries | Daily steps, time asleep and workouts | Daily summaries | Pass hourly. Needs the HealthKit entitlement |
 
 Passes are paced by the system: the intervals above are the normal pace, and Low Power Mode or a hot Mac stretches every source four times over. Rick never writes into Messages, Mail, Safari or the other apps' files.
 
@@ -64,7 +62,7 @@ Each source has a cloud setting, used when a turn can leave this Mac (Apple's Pr
 | Allowed | The source is read without asking |
 | Never | The source is kept out of that turn |
 
-Calendar reads off the Mac ask each time. Meetings never leave this Mac.
+Calendar reads off the Mac ask each time. Meeting tools are not offered on a turn that leaves this Mac, but a meeting's summary is written by the selected model, so a cloud model reads that transcript (see [Meetings](meetings.md)).
 
 ## Habit routines
 
@@ -96,7 +94,7 @@ Everything is in the `sources` object of `~/.rick/settings.json`:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sources.enabled` | `[]` | The sources that are on: `browser`, `messages`, `mail`, `location`, `health` |
+| `sources.enabled` | `[]` | The sources that are on: `browser`, `messages`, `mail`, `location` |
 | `sources.graph` | false | People and places |
 | `sources.habits` | false | Habit routine suggestions |
 | `sources.writingStyle` | false | Keep a note on how you write, from sent texts and mail |
