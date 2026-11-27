@@ -436,7 +436,7 @@ struct RoutineFormFields: View {
                             .foregroundStyle(chosen ? Color.rickTextPrimary : Color.rickTextSecondary)
                             .padding(.vertical, RickSpacing.xs).frame(maxWidth: .infinity)
                             .background(Capsule().fill(chosen ? Color.rickAccent : Color.rickSurface).overlay(Capsule().strokeBorder(Color.rickStroke)))
-                            .contentShape(Capsule())
+                            .rickHitTarget()
                     }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }

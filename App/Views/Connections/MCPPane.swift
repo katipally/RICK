@@ -14,7 +14,7 @@ struct MCPPane: View {
         SettingsSection("MCP connections", actionTitle: "Add…") { draft.showMCPImport.toggle() } content: {
             Text("Connect external tools while keeping AI inference local. Local stdio servers run installed commands; remote servers receive tool arguments. Each tool call is reviewable before it is sent.")
                 .settingsFootnote(.rickTextSecondary)
-            if core.mcpServers.isEmpty { Text("No MCP servers added").settingsFootnote() }
+            if core.mcpServers.isEmpty { RickEmptyState(inline: "No MCP servers added") }
             ForEach(core.mcpServers) { server in
                 VStack(alignment: .leading, spacing: RickSpacing.xs) {
                     HStack(spacing: RickSpacing.sm) {
@@ -63,7 +63,7 @@ struct MCPPane: View {
         }
     }
 
-    private static func tone(of status: MCPTestStatus) -> SettingsTone {
+    private static func tone(of status: MCPTestStatus) -> RickTone {
         switch status {
         case .connected: .success
         case .connecting: .neutral

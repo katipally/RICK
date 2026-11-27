@@ -3,6 +3,17 @@ import Foundation
 /// How Rick treats an approval. `askOnce` asks the first time and remembers an "Always allow"; `auto` allows everything except what `Hardline` blocks.
 public enum ApprovalMode: String, Codable, Sendable, CaseIterable { case askOnce, auto }
 
+/// Which displays show a notch: every one, the one with a camera notch (or the main display when none has one), or the one holding the front window.
+public enum NotchDisplays: String, Codable, Sendable, CaseIterable { case all, notchOrMain, active }
+
+/// A system-wide key combination: a virtual key code, Carbon modifier masks, and the key as it was typed, for display.
+public struct HotKeySetting: Codable, Sendable, Equatable {
+    public var keyCode: Int
+    public var modifiers: Int
+    public var key: String
+    public init(keyCode: Int, modifiers: Int, key: String) { self.keyCode = keyCode; self.modifiers = modifiers; self.key = key }
+}
+
 /// Contents of `settings.json`. Missing keys take defaults; unknown top-level keys are kept when the file is rewritten.
 public struct RickSettings: Codable, Sendable, Equatable {
     public var customInstructions = ""
@@ -19,11 +30,19 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var voiceKey = "option"
     /// A tap of the talk key, with no other key pressed, opens the notch to type instead of doing nothing.
     public var voiceTapToType = false
+    /// Saying "Hey Rick" opens the notch to type, as hovering does, and never starts voice input. It listens on this Mac only, and only while Push to talk is on.
+    public var wakeWord = true
     /// Names and terms the speech engine gets wrong, spelled the way the person wants them.
     public var voiceDictionary: [String] = []
     public static let maxVoiceDictionaryWords = 100
     /// A closed notch opens by itself when an answer, an error or an approval needs to be seen.
     public var autoOpenOnAnswer = false
+    /// The displays that show a notch.
+    public var notchDisplays = NotchDisplays.all
+    /// Resting the pointer on a closed notch opens it. Off, only a click, a drop or a shortcut does.
+    public var notchHoverOpens = true
+    /// Opens Rick to type from any app, or closes it when it is open and has the keyboard. Nil until the person records one.
+    public var summonShortcut: HotKeySetting?
     /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
     public var browserUseRealProfile = false
     /// Browsers by name whose logins may be copied. Nil means the one Rick would use by default, as before this was a choice.
@@ -38,6 +57,12 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var fanOutLimit = 4
     /// Wall time a long job may use in all, in minutes, clamped to 1...1440, unless its start names another.
     public var longJobMinutes = 30
+    /// Input plus output tokens one chat turn may use on a model billed per token, clamped to `TokenAllowance.range`. Continue allows one more turn.
+    public var turnUsageLimit = TokenAllowance.turnDefault
+    /// The same across every turn of one local day.
+    public var dailyUsageLimit = TokenAllowance.dayDefault
+    /// One run of a routine, a background task or a phone message, which nobody watches and nothing continues by itself.
+    public var unattendedUsageLimit = TokenAllowance.unattendedDefault
     /// Server address per cloud provider; only `custom` reads it, since every other provider has a fixed one.
     public var cloudBaseURLs: [String: String] = [:]
     /// Thinking level per provider (`anthropic`, `google`, ...): `default`, `off`, `low`, `medium` or `high`. A missing entry or `default` sends nothing extra.
@@ -54,7 +79,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     /// Rick waits a few seconds before an outward action the person already allowed, such as a send, and shows a Cancel. Chat only; tasks and routines have no one to cancel.
     public var cancelWindow = true
     /// Every chat turn carries a line naming the front app, its window, its selected text and a browser's page address, and a spoken turn may carry a screenshot of that window. Sensitive apps share their name only.
-    public var frontContext = true
+    /// Off on a new install until the person allows it in setup or Settings.
+    public var frontContext = false
     /// File search also finds words inside documents.
     public var searchInsideFiles = true
     /// Rick says what a long task is doing while it works.
@@ -67,6 +93,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var speakProactive = true
     /// First-run setup has been finished or closed, so it does not open again by itself.
     public var onboardingCompleted = false
+    /// The person's answer about the `rick` command: a link in ~/.local/bin and one marked PATH line in their login profile. Nil until they answer, and nothing is installed before then.
+    public var commandLineTool: Bool?
     /// Audit rows older than this many days are dropped, clamped to 1...3650.
     public var auditRetentionDays = 90
     /// Undo entries and their saved file copies older than this many days are dropped, clamped to 1...3650.
@@ -99,10 +127,13 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, telegramEnabled, stayReachable, lidAwake, meetingsRetentionDays
+        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, telegramEnabled, stayReachable, lidAwake, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case fanOutLimit, longJobMinutes
+        case turnUsageLimit, dailyUsageLimit, unattendedUsageLimit
+        case notchDisplays, notchHoverOpens, summonShortcut
+        case commandLineTool
     case proactive
         case sources
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
@@ -124,9 +155,13 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&voiceEnabled, .voiceEnabled)
         try c.fill(&voiceKey, .voiceKey)
         try c.fill(&voiceTapToType, .voiceTapToType)
+        try c.fill(&wakeWord, .wakeWord)
         try c.fill(&voiceDictionary, .voiceDictionary)
         voiceDictionary = Array(voiceDictionary.prefix(Self.maxVoiceDictionaryWords))
         try c.fill(&autoOpenOnAnswer, .autoOpenOnAnswer)
+        c.fillRaw(&notchDisplays, .notchDisplays)
+        try c.fill(&notchHoverOpens, .notchHoverOpens)
+        try c.fill(&summonShortcut, .summonShortcut)
         try c.fill(&browserUseRealProfile, .browserUseRealProfile)
         try c.fill(&browserConsent, .browserConsent)
         try c.fill(&browserExtension, .browserExtension)
@@ -136,6 +171,13 @@ public struct RickSettings: Codable, Sendable, Equatable {
         fanOutLimit = min(max(fanOutLimit, 1), 32)
         try c.fill(&longJobMinutes, .longJobMinutes)
         longJobMinutes = min(max(longJobMinutes, 1), 1440)
+        let usage = TokenAllowance.range
+        try c.fill(&turnUsageLimit, .turnUsageLimit)
+        turnUsageLimit = min(max(turnUsageLimit, usage.lowerBound), usage.upperBound)
+        try c.fill(&dailyUsageLimit, .dailyUsageLimit)
+        dailyUsageLimit = min(max(dailyUsageLimit, usage.lowerBound), usage.upperBound)
+        try c.fill(&unattendedUsageLimit, .unattendedUsageLimit)
+        unattendedUsageLimit = min(max(unattendedUsageLimit, usage.lowerBound), usage.upperBound)
         try c.fill(&cloudBaseURLs, .cloudBaseURLs)
         try c.fill(&reasoningEffort, .reasoningEffort)
         try c.fill(&imageOutput, .imageOutput)
@@ -150,6 +192,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&notifyTaskUpdates, .notifyTaskUpdates)
         try c.fill(&speakProactive, .speakProactive)
         try c.fill(&onboardingCompleted, .onboardingCompleted)
+        try c.fill(&commandLineTool, .commandLineTool)
         try c.fill(&auditRetentionDays, .auditRetentionDays)
         auditRetentionDays = min(max(auditRetentionDays, 1), 3650)
         try c.fill(&undoRetentionDays, .undoRetentionDays)

@@ -32,7 +32,7 @@ struct AppsPane: View {
             let paths = Dictionary(apps.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
             if listing.connected.isEmpty && listing.available.isEmpty {
                 RickEmptyState(symbol: "app.dashed", title: apps.isEmpty ? "No apps found" : "No matching apps", message: apps.isEmpty ? nil : "Try another search.")
-                    .frame(maxWidth: .infinity, minHeight: 180)
+                    .frame(maxWidth: .infinity, minHeight: RickSize.emptyPane)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: RickSpacing.xs) {
@@ -105,10 +105,10 @@ private struct BuildStatus: View {
         case .done(_, let issues) where !issues.isEmpty:
             Button { open.toggle() } label: {
                 HStack(spacing: RickSpacing.xs) {
-                    Image(systemName: "chevron.right").font(.rickGlyph).rotationEffect(.degrees(open ? 90 : 0)).accessibilityHidden(true)
                     Text("\(issues.count) notes from the check").font(.rickCaption)
+                    RickChevron(open: open)
                 }
-                .foregroundStyle(Color.rickTextSecondary).contentShape(Rectangle())
+                .foregroundStyle(Color.rickTextSecondary).rickHitTarget()
             }
             .buttonStyle(.plain).accessibilityValue(open ? Text("Expanded") : Text("Collapsed"))
             if open { ForEach(issues, id: \.self) { Text($0).settingsFootnote().textSelection(.enabled) } }
@@ -192,7 +192,7 @@ private struct ConnectedAppRow: View {
                             Text("\(map.commands.count) commands").font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "chevron.right").font(.rickGlyph).rotationEffect(.degrees(open ? 90 : 0)).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true)
+                        RickChevron(open: open)
                     }
                     .contentShape(Rectangle())
                 }

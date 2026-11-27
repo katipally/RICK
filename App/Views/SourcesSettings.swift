@@ -15,7 +15,7 @@ struct SourcesSettingsView: View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
             SettingsSection("Sources Rick learns from") {
                 Text("Everything stays on this Mac, in a local index. Rick blanks keys, passwords and card numbers before it stores any text.").settingsFootnote()
-                ForEach(PersonalSource.allCases) { source in
+                ForEach(PersonalSource.offered) { source in
                     VStack(alignment: .leading, spacing: RickSpacing.xs) {
                         SettingsToggle(source.title, footnote: source.footnote, isOn: Binding(get: { settings.isOn(source) }, set: { value in report.attempt { try core.setSource(source, on: value) } }))
                         if settings.isOn(source), let status = statuses[source] { statusRow(source, status) }

@@ -79,29 +79,44 @@ private struct GeneralSettingsView: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
             SettingsSection("Custom instructions") { instructions }
-            SettingsSection {
+            SettingsSection("Answers") {
                 answering
+                SettingsToggle("Show details", footnote: "Shows steps, thinking and which model answered under each reply. Also in the right-click menu on a reply.", isOn: $showDetails)
                 SettingsToggle("Notify me about background tasks",
                                footnote: "A banner when a task finishes, fails, stops at its limit or needs you, while the notch is closed. An approval banner can allow a low-risk action once; anything risky only opens Rick. Turn Rick on in System Settings > Notifications if macOS blocks it.",
                                isOn: Binding(get: { core.notifyTaskUpdates }, set: { value in report.attempt { try core.setNotifyTaskUpdates(value) } }))
-                SettingsToggle("Suggest things to remember",
-                               footnote: "After a reply, Rick may offer to remember a lasting fact you stated about yourself, such as a pet's name. It reads only your own words, on this Mac. With Learn automatically off, nothing is saved until you say Yes.",
-                               isOn: Binding(get: { core.memorySuggestions }, set: { value in report.attempt { try core.setMemorySuggestions(value) } }))
-                SettingsToggle("Learn automatically",
-                               footnote: "Rick saves everyday facts you state about yourself without asking, and with a model selected, keeps rules from your corrections. Health, money, legal, home location and other people's private details still ask first. See and undo it all in Routines, Memory.",
-                               isOn: Binding(get: { core.learnAutomatically }, set: { value in report.attempt { try core.setLearnAutomatically(value) } }))
+                if core.notifyTaskUpdates { NotificationAccessNote() }
             }
+            SettingsSection("Notch") { notch }
             SettingsSection("Proactive") { ProactiveSettingsView(core: core) }
-            if updater.isEnabled {
-                SettingsSection("Updates") {
+            SettingsSection("Startup") { StartupSettings(core: core) }
+            SettingsSection("Updates") {
+                if updater.isEnabled {
                     SettingsToggle("Check for updates automatically", isOn: Binding(get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
                     SettingsRow("Check for updates now") {
                         Button("Check…") { updater.check() }.disabled(!updater.canCheck)
                     }
+                    if let failure = updater.failure { StatusLabel(text: "The last update check failed: \(failure)", tone: .warning) }
+                } else {
+                    StatusLabel(text: "This copy of Rick was built without an update feed, so it cannot check for updates.", tone: .warning)
                 }
             }
             SettingsDisclosure("Advanced") { advanced }
         }
+    }
+
+    @ViewBuilder private var notch: some View {
+        SettingsRow("Show on", footnote: "Notched display is the one with the camera, or the main display when none has one. Active display follows the window in front.") {
+            SettingsMenu(selection: notchSetting(\.notchDisplays), options: NotchDisplays.allCases, title: \.title)
+        }
+        SettingsToggle("Open on hover", footnote: "Resting the pointer on the notch opens it. Off, a click opens it.", isOn: notchSetting(\.notchHoverOpens))
+        SettingsRow("Open Rick shortcut", footnote: "Opens Rick to type from any app, with voice on or off. Press it again to close.") {
+            ShortcutRecorder(shortcut: notchSetting(\.summonShortcut))
+        }
+    }
+
+    private func notchSetting<Value>(_ path: WritableKeyPath<RickSettings, Value>) -> Binding<Value> {
+        Binding(get: { core.settingsFile.value[keyPath: path] }, set: { value in report.attempt { try core.settingsFile.update { $0[keyPath: path] = value } } })
     }
 
     private var answering: some View {
@@ -133,15 +148,19 @@ private struct GeneralSettingsView: View {
         SettingsSection("Search") {
             FileSearchSettingsView(core: core)
         }
-        SettingsSection("Replies") {
-            SettingsToggle("Show details", footnote: "Shows steps, thinking and which model answered under each reply. Also in the right-click menu on a reply.", isOn: $showDetails)
-        }
         SettingsSection("Tools") {
             SettingsRow("Open ~/.rick in Finder", footnote: "Your settings and tool connections are plain files in this folder. You can edit them by hand, and changes apply while Rick is running.") {
                 Button("Open") { NSWorkspace.shared.open(core.home.root) }
             }
-            SettingsRow("Set up Rick", footnote: "Walks through the model, permissions and a first message again.") {
+            SettingsRow("Set up Rick", footnote: "Walks through the model, what Rick may use and a first message again.") {
                 Button("Open") { OnboardingLauncher.shared.show() }
+            }
+        }
+        SettingsSection("About") {
+            SettingsRow("What leaves your Mac") { Button("Open") { RickDocument.privacy.show() } }
+            SettingsRow("License agreement") { Button("Open") { RickDocument.license.show() } }
+            SettingsRow("Acknowledgements", footnote: "The open-source software inside Rick and its licenses.") {
+                Button("Open") { RickDocument.acknowledgements.show() }
             }
         }
         Text(Self.versionLine).settingsFootnote()
@@ -202,7 +221,13 @@ private struct PrivacySettingsView: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
+            SettingsSection {
+                SettingsRow("What leaves your Mac", footnote: "Where each kind of data goes, when, and how to turn it off.") {
+                    Button("Open") { RickDocument.privacy.show() }
+                }
+            }
             approvals
+            RememberedPermissionsView(core: core)
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 SystemAccessSection(title: "System access", includesSpeedUp: true)
                 Text("Rick never types into password fields. Unless you let Rick act freely until you quit, it asks before anything that looks destructive and before sensitive apps. Stop ends a task, and Command–Escape stops everything.")
@@ -213,8 +238,10 @@ private struct PrivacySettingsView: View {
                 SettingsToggle("Give me 5 seconds to cancel",
                                footnote: "When you chat with Rick and it is about to send, post or delete something you already allowed, a countdown shows in the notch first. Click Cancel, press Escape or say stop to call it off. Tasks and routines run without it.",
                                isOn: Binding(get: { core.settingsFile.value.cancelWindow }, set: { value in report.attempt { try core.setCancelWindow(value) } }))
+            }
+            SettingsSection("What Rick sees") {
                 SettingsToggle("Tell Rick what I am looking at",
-                               footnote: "Each message carries the front app, its window title, any text you have selected and, in a browser, the page address. A spoken message can also carry a screenshot of that window when the model reads images. Clipboard is never included. Sensitive apps share only their name, and Rick never captures them.",
+                               footnote: "Each message carries the front app, its window title, any text you have selected and, in a browser, the page address. A spoken message can also carry a screenshot of that window when the model reads images. Clipboard is never included. Sensitive apps, listed below, share only their name, and Rick never captures them. An eye beside Rick's status in the notch shows when a message carried this.",
                                isOn: Binding(get: { core.settingsFile.value.frontContext }, set: { value in report.attempt { try core.setFrontContext(value) } }))
             }
             SensitiveAppsView(core: core)
@@ -225,7 +252,6 @@ private struct PrivacySettingsView: View {
                 if core.settingsFile.value.browserUseRealProfile { BrowserConsentView(core: core) }
                 BrowserExtensionView(core: core)
             }
-            RememberedPermissionsView(core: core)
             SourcesSettingsView(core: core)
             DataSettingsView(core: core)
             SettingsDisclosure("Advanced") {
@@ -269,7 +295,7 @@ private struct RememberedPermissionsView: View {
         let remembered = core.settingsFile.value.alwaysAllow.map(RememberedPermission.init)
         SettingsSection("Remembered permissions", actionTitle: remembered.isEmpty && grants.isEmpty ? nil : "Reset all", action: { confirmingReset = true }) {
             if remembered.isEmpty && grants.isEmpty {
-                Text("Nothing yet. Always allow and Allow for 1 hour on an approval card add it here, and Rick asks again once you remove it.").settingsFootnote()
+                RickEmptyState(inline: "Nothing yet. Always allow and Allow for 1 hour on an approval card add it here, and Rick asks again once you remove it.")
             }
             ForEach(remembered) { entry in
                 let title = entry.title.isEmpty ? entry.key : entry.title
@@ -346,6 +372,11 @@ private struct VoiceSettingsView: View {
                                footnote: "A quick tap of \(core.voiceKey.label), with no other key, opens Rick so you can type. Holding it still talks.",
                                isOn: option(\.voiceTapToType))
                 .disabled(!core.voiceEnabled)
+                SettingsToggle("Say \u{201C}\(WakePhrase.text)\u{201D} to open the notch",
+                               footnote: "Said on its own, with a pause before and after, it opens the notch the way hovering does, ready for you to type. It listens on this Mac only, never starts talking to Rick and never sends what it hears. While it is on, macOS shows the orange microphone indicator.",
+                               isOn: option(\.wakeWord))
+                .disabled(!core.voiceEnabled)
+                if core.voiceEnabled { wakeStatus }
                 Group {
                     SettingsRow("My words", footnote: "One name or term per line, spelled the way you want it. Close sound-alikes in what you say become these.") {
                         Button("Save words") { report.attempt { try core.setVoiceOption { $0.voiceDictionary = Self.words(in: words) } } }
@@ -356,7 +387,7 @@ private struct VoiceSettingsView: View {
                 }.disabled(!core.voiceEnabled)
             }
             SettingsSection("Speaking") {
-                voiceInstall
+                VoiceInstallRow(core: core)
                 Group {
                     SettingsToggle("Say progress on long tasks", isOn: option(\.spokenProgress))
                     SettingsToggle("Say when background tasks finish", isOn: option(\.speakTaskResults))
@@ -379,7 +410,36 @@ private struct VoiceSettingsView: View {
         grants = (ComputerPermissions.cached.accessibility, microphone)
     }
 
-    @ViewBuilder private var voiceInstall: some View {
+    @ViewBuilder private var wakeStatus: some View {
+        switch core.wakeWord?.state {
+        case .starting?: StatusLabel(text: "Starting to listen…")
+        case .listening?: StatusLabel(text: "Listening on this Mac for \u{201C}\(WakePhrase.text)\u{201D}.", tone: .success)
+        case .paused(let pause)?: StatusLabel(text: "\(pause.label)")
+        case .failed(let error)?: StatusLabel(text: "\(error.localizedDescription)", tone: .warning)
+        case .off?, nil: EmptyView()
+        }
+    }
+
+    private static func words(in text: String) -> [String] {
+        Array(text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(RickSettings.maxVoiceDictionaryWords))
+    }
+
+    private func option<Value>(_ path: WritableKeyPath<RickSettings, Value>) -> Binding<Value> {
+        Binding(get: { core.settingsFile.value[keyPath: path] }, set: { value in
+            report.attempt { try core.setVoiceOption { $0[keyPath: path] = value } }
+        })
+    }
+
+    private func save(enabled: Bool, key: PushToTalkKey) {
+        report.attempt { try core.setVoice(enabled: enabled, key: key) }
+    }
+}
+
+/// Rick's voice: installed, downloading with progress and Cancel, missing with Install, or failed with Retry. In Settings > Voice and in setup.
+struct VoiceInstallRow: View {
+    @Bindable var core: RickCore
+
+    var body: some View {
         let model = core.voiceModel
         let size = NeuralVoiceModel.downloadBytes.formatted(.byteCount(style: .file))
         switch model.state {
@@ -391,7 +451,7 @@ private struct VoiceSettingsView: View {
             }.font(.rickCaption)
         case .downloading(let fraction):
             HStack(spacing: RickSpacing.sm) {
-                ProgressView(value: fraction)
+                ProgressView(value: fraction).accessibilityLabel("Downloading Rick's voice")
                 Button("Cancel") { model.cancel() }
             }
         case .missing:
@@ -411,20 +471,6 @@ private struct VoiceSettingsView: View {
                 Button("Retry") { model.download() }
             }.font(.rickCaption)
         }
-    }
-
-    private static func words(in text: String) -> [String] {
-        Array(text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(RickSettings.maxVoiceDictionaryWords))
-    }
-
-    private func option<Value>(_ path: WritableKeyPath<RickSettings, Value>) -> Binding<Value> {
-        Binding(get: { core.settingsFile.value[keyPath: path] }, set: { value in
-            report.attempt { try core.setVoiceOption { $0[keyPath: path] = value } }
-        })
-    }
-
-    private func save(enabled: Bool, key: PushToTalkKey) {
-        report.attempt { try core.setVoice(enabled: enabled, key: key) }
     }
 }
 
@@ -515,6 +561,8 @@ private struct BrainSettingsView: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
             ModelSelectionView(core: core)
+            WebSearchSettingsView(core: core)
+            UsageSettingsView(core: core)
             CrewSettingsView(core: core)
             SettingsDisclosure("Advanced") {
                 ImageSettingsView(core: core)
@@ -754,7 +802,7 @@ struct ModelChoiceView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: RickSpacing.xxs) {
                     if found.recommended.isEmpty && found.others.isEmpty && typed.isEmpty {
-                        (loading ? Text("Loading models…") : Text("No models listed. Type the model id.")).settingsFootnote()
+                        RickEmptyState(inline: loading ? "Loading models…" : "No models listed. Type the model id.")
                     }
                     group(found.recommended, title: "Recommended", current: current)
                     group(found.others, title: found.recommended.isEmpty ? nil : "All models", current: current)
@@ -830,7 +878,7 @@ private struct ModelRow: View {
             .font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
             .padding(.vertical, RickSpacing.xs).padding(.horizontal, RickSpacing.sm)
             .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(selected ? Color.rickSurfaceActive : .clear))
-            .contentShape(Rectangle())
+            .rickHitTarget()
         }
         .buttonStyle(.plain).help(model.id).accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -855,7 +903,7 @@ private struct CrewSettingsView: View {
             Text("Helpers and side jobs use the selected model. The coder helper uses its own agent’s model.").settingsFootnote()
         }
         SettingsSection("Agents") {
-            if agents.isEmpty { Text("No agents yet. Ask Rick to create one.").settingsFootnote() }
+            if agents.isEmpty { RickEmptyState(inline: "No agents yet. Ask Rick to create one.") }
             ForEach(agents) { agent in
                 HStack(alignment: .top, spacing: RickSpacing.md) {
                     VStack(alignment: .leading, spacing: RickSpacing.xxs) {

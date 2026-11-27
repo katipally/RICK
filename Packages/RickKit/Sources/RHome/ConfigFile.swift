@@ -58,7 +58,7 @@ public final class ConfigFile<Value: Equatable & Sendable> {
             if next != value { value = next; announce(); onChange?(next) }
         } catch {
             let message = "\(url.lastPathComponent) was not applied: \(Self.describe(error)). Rick is using the last valid version."
-            if message != self.error { RickLog.error(message) }
+            if message != self.error { RickLog.error("\(url.lastPathComponent, privacy: .public) was not applied: \(Self.describe(error)). Rick is using the last valid version.") }
             self.error = message
         }
     }
@@ -74,7 +74,11 @@ public final class ConfigFile<Value: Equatable & Sendable> {
     }
 
     private func write(_ next: Value) throws {
-        do { try encode(next).write(to: url, options: .atomic) } catch { throw DiskFull.mapped(error, saving: url.lastPathComponent) }
+        do {
+            try encode(next).write(to: url, options: .atomic)
+            // An atomic write replaces the file with a new one in the default mode, so owner-only is set again each time.
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch { throw DiskFull.mapped(error, saving: url.lastPathComponent) }
         let changed = next != value
         value = next
         warning = nil

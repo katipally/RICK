@@ -169,20 +169,22 @@ struct DiagnosticsSettingsView: View {
     @Environment(\.settingsReport) private var report
     @Environment(\.rickContentHidden) private var hidden
     @State private var files: [URL] = []
-    @State private var copied = false
 
     private var reports: DiagnosticReports { DiagnosticReports(directory: core.home.diagnostics) }
 
     var body: some View {
         SettingsSection("Diagnostics") {
             SettingsRow(files.isEmpty ? "No crash or hang reports" : "\(files.count) saved reports",
-                        footnote: "If Rick crashes or hangs, macOS hands the details to Rick on a later launch and Rick keeps the newest \(reports.keep) here. Nothing is uploaded; copy a report yourself if you want to share it.") {
+                        footnote: "If Rick crashes or hangs, macOS hands the details to Rick on a later launch and Rick keeps the newest \(reports.keep) here. Nothing is uploaded. Review the latest one to copy it with private details taken out.") {
                 VStack(alignment: .trailing, spacing: RickSpacing.xs) {
                     Button("Show in Finder") { show() }.disabled(files.isEmpty)
                         .accessibilityLabel("Show diagnostic reports in Finder")
-                    Button(copied ? LocalizedStringKey("Copied") : "Copy latest report") { copyLatest() }.disabled(files.isEmpty)
-                        .accessibilityLabel(copied ? LocalizedStringKey("Copied") : "Copy the latest diagnostic report")
+                    Button("Review latest report…") { reviewLatest() }.disabled(files.isEmpty)
+                        .accessibilityLabel("Review the latest diagnostic report")
                 }
+            }
+            SettingsRow("Send diagnostics", footnote: "Builds a report with Rick's version, your Mac's model and macOS version, recent crash and hang reports and the end of Rick's log, with private details taken out. You see the exact text first, then copy it, save it or email it.") {
+                Button("Review…") { review() }
             }
         }
         .task(id: hidden) {
@@ -196,16 +198,20 @@ struct DiagnosticsSettingsView: View {
         NSWorkspace.shared.activateFileViewerSelecting([latest])
     }
 
-    private func copyLatest() {
-        guard let latest = files.first else { return }
+    private func review() {
+        let home = core.home
         report.perform {
-            let text = try await Task.detached(priority: .userInitiated) { try String(contentsOf: latest, encoding: .utf8) }.value
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            copied = true
-            AccessibilityNotification.Announcement(String(localized: "Copied")).post()
-            try? await Task.sleep(for: .seconds(2))
-            copied = false
+            let text = try await Task.detached(priority: .userInitiated) { try Diagnostics.report(home: home) }.value
+            RickWindows.shared.show("diagnostics", title: String(localized: "Send diagnostics")) { DiagnosticsReportView(text: text) }
+        }
+    }
+
+    private func reviewLatest() {
+        guard let latest = files.first else { return }
+        let home = core.home
+        report.perform {
+            let text = try await Task.detached(priority: .userInitiated) { try Diagnostics.report(file: latest, home: home) }.value
+            RickWindows.shared.show("diagnostics", title: String(localized: "Send diagnostics")) { DiagnosticsReportView(text: text) }
         }
     }
 }

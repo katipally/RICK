@@ -25,6 +25,7 @@ extension RickCore {
         do { try TelegramConfig.keychain.delete(TelegramConfig.tokenAccount) } catch { problems.append(String(localized: "Telegram token: \(error.localizedDescription)")) }
         if includingKeys {
             do { try await forgetAllKeys() } catch { problems.append(String(localized: "API keys: \(error.localizedDescription)")) }
+            do { try TavilySearch.forget() } catch { problems.append(String(localized: "Search key: \(error.localizedDescription)")) }
         }
         return problems
     }

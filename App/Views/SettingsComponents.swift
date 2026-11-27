@@ -1,29 +1,6 @@
 import RChat
 import SwiftUI
 
-/// What a message or status means, so the same meaning always gets the same color and glyph.
-enum SettingsTone {
-    case neutral, success, warning, error
-
-    var color: Color {
-        switch self {
-        case .neutral: .rickTextSecondary
-        case .success: .rickSuccess
-        case .warning: .rickWarning
-        case .error: .rickError
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .neutral: "info.circle"
-        case .success: "checkmark.circle.fill"
-        case .warning: "exclamationmark.triangle.fill"
-        case .error: "exclamationmark.circle.fill"
-        }
-    }
-}
-
 // MARK: Text
 
 extension View {
@@ -43,7 +20,7 @@ extension View {
 /// A glyph and a sentence in a tone's color.
 struct StatusLabel: View {
     let text: LocalizedStringKey
-    var tone = SettingsTone.neutral
+    var tone = RickTone.neutral
     var symbol: String?
 
     var body: some View {
@@ -68,6 +45,7 @@ struct SettingsPage<Content: View>: View {
         .scrollBounceBehavior(.basedOnSize)
         .rickScrollEdges()
         .toggleStyle(RickToggleStyle())
+        .disclosureGroupStyle(RickDisclosureStyle())
     }
 }
 
@@ -149,20 +127,31 @@ struct SettingsDisclosure<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.lg) {
-            Button { open.toggle() } label: {
-                HStack(spacing: RickSpacing.xs) {
-                    Image(systemName: "chevron.right").font(.rickGlyph).rotationEffect(.degrees(open ? 90 : 0))
-                    Text(title).font(.rickRow)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .foregroundStyle(Color.rickTextSecondary).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).contentShape(Rectangle())
-            .accessibilityValue(open ? Text("Expanded") : Text("Collapsed"))
-            if open { content().transition(.opacity) }
+        DisclosureGroup(isExpanded: $open) {
+            VStack(alignment: .leading, spacing: RickSpacing.lg) { content() }.padding(.top, RickSpacing.sm)
+        } label: {
+            Text(title).font(.rickRow).foregroundStyle(Color.rickTextSecondary)
         }
-        .rickAnimation(.reveal, value: open)
+        .disclosureGroupStyle(RickDisclosureStyle())
+    }
+}
+
+/// The one disclosure: the label and a trailing chevron as one button, and the content only while open.
+struct RickDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            Button { configuration.isExpanded.toggle() } label: {
+                HStack(spacing: RickSpacing.xs) {
+                    configuration.label
+                    RickChevron(open: configuration.isExpanded)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.rick(.ghost, size: .bare))
+            .accessibilityValue(configuration.isExpanded ? Text("Expanded") : Text("Collapsed"))
+            if configuration.isExpanded { configuration.content.transition(.opacity) }
+        }
+        .rickAnimation(.reveal, value: configuration.isExpanded)
     }
 }
 
@@ -202,6 +191,7 @@ struct SettingsMenu<Value: Hashable>: View {
             .font(.rickCaption).foregroundStyle(Color.rickTextPrimary)
             .padding(.vertical, RickSpacing.xs).padding(.horizontal, RickSpacing.sm)
             .background(Capsule().fill(Color.rickSurface).overlay(Capsule().strokeBorder(Color.rickStroke)))
+            .rickHitTarget()
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize(horizontal: false, vertical: true)
         .help(title(selection))
@@ -253,7 +243,7 @@ struct RickStepper: View {
 final class SettingsReport {
     struct Message: Equatable {
         let text: String
-        let tone: SettingsTone
+        let tone: RickTone
     }
     nonisolated static let inert = SettingsReport()
     private(set) var message: Message?

@@ -33,7 +33,7 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
 @Test func everyReadableRowWritesBackItsOwnValue() throws {
     let start = RickSettings()
     for spec in SettingsSchema.all where spec.kind != .object {
-        guard let value = spec.read(from: start) else { #expect(["browser_consent", "model"].contains(spec.key), "\(spec.key) has no value to write back"); continue }
+        guard let value = spec.read(from: start) else { #expect(["browser_consent", "model", "command_line_tool"].contains(spec.key), "\(spec.key) has no value to write back"); continue }
         #expect(try spec.write(value, into: start) == start, "\(spec.key)")
     }
 }

@@ -76,7 +76,7 @@ struct ProactiveSettingsView: View {
     @ViewBuilder private var history: some View {
         let entries = core.proactive.history.suffix(12).reversed()
         if entries.isEmpty {
-            Text("Nothing yet.").settingsFootnote()
+            RickEmptyState(inline: "Nothing yet.")
         } else {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 ForEach(Array(entries)) { entry in

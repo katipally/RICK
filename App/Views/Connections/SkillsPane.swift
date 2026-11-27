@@ -119,7 +119,7 @@ private struct SkillMCPRow: View {
         case .error(let reason): String(localized: "error: \(reason)", comment: "MCP dependency status")
         }
     }
-    private var tone: SettingsTone {
+    private var tone: RickTone {
         switch status {
         case .connected: .success
         case .configured: .neutral

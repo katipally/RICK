@@ -33,8 +33,8 @@ public struct SourcesSettings: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey { case enabled, graph, habits, writingStyle, retentionDays, cloud }
 
-    public func isOn(_ source: PersonalSource) -> Bool { enabled.contains(source.rawValue) }
-    public var anyOn: Bool { !enabled.isEmpty }
+    public func isOn(_ source: PersonalSource) -> Bool { PersonalSource.offered.contains(source) && enabled.contains(source.rawValue) }
+    public var anyOn: Bool { PersonalSource.offered.contains(where: isOn) }
 
     public mutating func set(_ source: PersonalSource, on: Bool) {
         enabled.removeAll { $0 == source.rawValue }
