@@ -70,9 +70,13 @@ struct MemoryLintTests {
 
     @Test func lessonsAgeOutWhenUnusedIdleOrUnhelpfulAndStayUnderTheCap() {
         let unused = fact("unused", created: old(46)), young = fact("young", created: old(10)), idle = fact("idle", created: old(200)), unhelpful = fact("unhelpful", created: old(5))
-        let usage = ["idle": MemoryUsage(injected: 4, lastInjected: old(91), misses: 0), "unhelpful": MemoryUsage(injected: 5, lastInjected: old(1), misses: 3)]
+        let usage = ["unused": MemoryUsage(), "young": MemoryUsage(), "idle": MemoryUsage(injected: 4, lastInjected: old(91), misses: 0), "unhelpful": MemoryUsage(injected: 5, lastInjected: old(1), misses: 3)]
         #expect(MemoryLint.planLessons([unused, young, idle, unhelpful], usage: usage, now: now) == [
             .archive(id: "unused", reason: .stale, by: "lint"), .archive(id: "idle", reason: .stale, by: "lint"), .archive(id: "unhelpful", reason: .contradicted, by: "lint")])
+        let legacy = fact("legacy", created: old(300))
+        #expect(MemoryLint.planLessons([legacy], usage: [:], now: now).isEmpty, "a lesson counting never saw is not unused")
+        #expect(MemoryLint.planLessons([legacy], usage: ["legacy": MemoryUsage(since: old(10))], now: now).isEmpty, "the clock starts when counting began")
+        #expect(MemoryLint.planLessons([legacy], usage: ["legacy": MemoryUsage(since: old(46))], now: now) == [.archive(id: "legacy", reason: .stale, by: "lint")])
         #expect(MemoryLint.planLessons([fact("hand", origin: "", created: old(400))], usage: [:], now: now).isEmpty, "a hand-written lesson is never touched")
         let many = (0..<(MemoryLint.maxLessons + 2)).map { fact("l\($0)", created: old(Double($0) / 10)) }
         #expect(MemoryLint.planLessons(many, usage: [:], now: now) == [.archive(id: "l\(MemoryLint.maxLessons)", reason: .stale, by: "lint"), .archive(id: "l\(MemoryLint.maxLessons + 1)", reason: .stale, by: "lint")])

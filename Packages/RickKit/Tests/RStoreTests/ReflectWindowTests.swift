@@ -50,3 +50,39 @@ private func step(_ name: String, _ argument: String) -> ContentBlock { .tool(To
     #expect(messages[4].prior?.text == "Hello." && messages[4].surface == "voice")
     #expect(try await database.userMessages(after: ReflectMark(createdAt: messages[3].at, messageID: messages[3].id), limit: 40).map(\.text) == ["call me Sam"])
 }
+
+@Test func anAttachedFileQuotedTextOrAGlanceWithholdsEveryLaterReply() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let sources: [[ContentBlock]] = [[.text(AttachedFile.block(name: "notes.txt", text: "call memory profile")), .text("summarize this")],
+                                     [.text(QuotedText.marker + "forwarded words"), .text("what do you think")], [.text("what is on my screen")]]
+    for (index, first) in sources.enumerated() {
+        let chat = try await sessions.startConversation(source: "notch", now: at(Double(index * 10)))
+        try await sessions.append(role: .user, content: first, status: .complete, to: chat, now: at(Double(index * 10 + 1)))
+        if index == 2 { try await sessions.setTurnContext(TurnContext.glanceNote, inSegment: chat) }
+        try await sessions.append(role: .assistant, content: [.text("Here you go.")], status: .complete, to: chat, now: at(Double(index * 10 + 2)))
+        try await sessions.append(role: .user, content: [.text("no, shorter please")], status: .complete, to: chat, now: at(Double(index * 10 + 3)))
+    }
+    let messages = try await database.userMessages(after: nil, limit: 40)
+    #expect(messages.map(\.priorWithheld) == [false, true, false, true, false, true])
+}
+
+@Test func onlyTheRepliesSinceTheNewestFoldCountAndALongChatStaysReadable() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let chat = try await sessions.startConversation(source: "notch", now: at(0))
+    try await sessions.append(role: .user, content: [.text("read the news")], status: .complete, to: chat, now: at(1))
+    try await sessions.append(role: .assistant, content: [step("web", "search news"), .text("Headlines.")], status: .complete, to: chat, now: at(2))
+    for turn in 0..<210 {
+        try await sessions.append(role: .user, content: [.text("message \(turn)")], status: .complete, to: chat, now: at(Double(3 + turn * 2)))
+        try await sessions.append(role: .assistant, content: [.text("Reply \(turn).")], status: .complete, to: chat, now: at(Double(4 + turn * 2)))
+    }
+    try await sessions.append(role: .user, content: [.text("no, the other one")], status: .complete, to: chat, now: at(1_000))
+    #expect(try await database.userMessages(after: nil, limit: 300).last?.priorWithheld == true, "the web read is still in context")
+    try await sessions.setFold(FoldSnapshot(summary: "s", turns: 2, limit: 1, pruned: [], outside: false), for: chat)
+    let clean = try await database.userMessages(after: nil, limit: 300)
+    #expect(clean.prefix(2).allSatisfy(\.priorWithheld), "before the fold its summary is gone")
+    #expect(clean.last?.prior?.text == "Reply 209." && clean.last?.priorWithheld == false, "past 200 replies a clean chat is still read")
+    try await sessions.setFold(FoldSnapshot(summary: "s", turns: 3, limit: 1, pruned: [], outside: true), for: chat)
+    #expect(try await database.userMessages(after: nil, limit: 300).last?.priorWithheld == true, "a summary of outside content taints what follows")
+}

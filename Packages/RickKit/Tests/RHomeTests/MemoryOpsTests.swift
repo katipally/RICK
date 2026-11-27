@@ -14,6 +14,9 @@ struct MemoryOpsTests {
         let window = [message("Hey, my cat’s name is  PIXEL, the café one")]
         #expect(try MemoryOps.verify([add("my cat's name is pixel")], in: window, known: [:], lessons: []).count == 1)
         #expect(try MemoryOps.verify([add("CAFE ONE", text: "The user likes the cafe.")], in: window, known: [:], lessons: []).count == 1)
+        #expect(try MemoryOps.verify([add("“my cat's name is pixel.”")], in: window, known: [:], lessons: []).count == 1, "a closing period and curly quotes the message lacks")
+        #expect(try MemoryOps.verify([add("my cat\u{200B}'s name is pixel")], in: window, known: [:], lessons: []).count == 1, "a zero-width space")
+        #expect(try MemoryOps.verify([add("the trip is on 3–5 May")], in: [message("the trip is on 3-5 May")], known: [:], lessons: []).count == 1, "an en dash for a hyphen")
         #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add("my dog is named rex")], in: window, known: [:], lessons: []) }
         #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add("cat")], in: window, known: [:], lessons: []) }
         #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add(String(repeating: "a", count: 241))], in: [message(String(repeating: "a", count: 300))], known: [:], lessons: []) }
@@ -28,14 +31,56 @@ struct MemoryOpsTests {
         #expect(MemoryOps.window([message("my cat is Pixel", attached: true), message("my password is hunter2"), message("  "), message("fine words")]).map(\.text) == ["fine words"])
     }
 
-    @Test func aBatchOverTheCapOrWithOneBadOpIsRejectedWhole() throws {
+    @Test func aBadOpIsLeftOutAloneButACappedSecretOrWhollyBadBatchIsRejected() throws {
         let window = [message("my cat is Pixel and I live in Oslo")]
         let good = add("my cat is Pixel")
         #expect(throws: MemoryOps.Rejection.tooMany) { try MemoryOps.verify(Array(repeating: good, count: 7), in: window, known: [:], lessons: []) }
         #expect(try MemoryOps.verify(Array(repeating: good, count: 6), in: window, known: [:], lessons: []).count == 6)
-        #expect(throws: MemoryOps.Rejection.quote(op: 2)) { try MemoryOps.verify([good, add("nothing like this said")], in: window, known: [:], lessons: []) }
-        #expect(throws: MemoryOps.Rejection.target(op: 2)) { try MemoryOps.verify([good, add("I live in Oslo", target: "ghost")], in: window, known: ["real": fact("real")], lessons: []) }
+        #expect(try MemoryOps.verify([good, add("nothing like this said")], in: window, known: [:], lessons: []).map(\.quote) == ["my cat is Pixel"])
+        #expect(try MemoryOps.verify([add("I live in Oslo", target: "ghost"), good], in: window, known: ["real": fact("real")], lessons: []).map(\.quote) == ["my cat is Pixel"])
+        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add("nothing like this said"), add("I live in Oslo", target: "ghost")], in: window, known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.secret(op: 2)) { try MemoryOps.verify([good, add("my cat is Pixel", text: "The key is sk-proj-abcdefghijklmnopqrstuvwx")], in: window, known: [:], lessons: []) }
         #expect(throws: MemoryOps.Rejection.invalid(op: 1)) { try MemoryOps.verify([.init(kind: .add, message: 1, quote: "my cat is Pixel", text: "x", until: "someday")], in: window, known: [:], lessons: []) }
+    }
+
+    @Test func theWindowCountsEachPriorAndCutsOneMessageThatCannotFitAlone() throws {
+        let prior = String(repeating: "p", count: MemoryOps.priorCharacters)
+        let messages = (0..<10).map { replied("message \($0)", prior: prior) }
+        let fitted = MemoryOps.fitting(messages, characters: 2_000)
+        #expect(fitted.count == 2_000 / MemoryOps.size(messages[0]), "the prior counts, not only the message")
+        #expect(fitted.map(MemoryOps.size).reduce(0, +) <= 2_000)
+        let alone = try #require(MemoryOps.fitting([replied(String(repeating: "w", count: 300), prior: prior)], characters: 600).first)
+        #expect(alone.text.count == 300 && alone.prior.map { $0.text.count < prior.count } == true && MemoryOps.size(alone) <= 600, "the prior is cut first")
+        let tiny = try #require(MemoryOps.fitting([replied(String(repeating: "w", count: 300), prior: prior)], characters: 200).first)
+        #expect(tiny.prior == nil && MemoryOps.size(tiny) <= 200, "then the message itself, and it is still read")
+        #expect(MemoryOps.fitting([], characters: 100).isEmpty)
+    }
+
+    @Test func anUpdateRestsOnTheQuoteForWhatItAddsAndOnTheOldFactForWhatItKeeps() {
+        let old = "The user's dog Max is 4 years old."
+        #expect(MemorySuggestions.isGrounded("The user's dog Max is 5 years old.", in: "Max turned 5 today", over: old))
+        #expect(!MemorySuggestions.isGrounded("The user's dog Max is 7 years old.", in: "Max turned 5 today", over: old), "a number the person never said")
+        #expect(!MemorySuggestions.isGrounded("The user's dog Max hates veterinarians and cats.", in: "Max turned 5 today", over: old))
+        #expect(!MemorySuggestions.isGrounded("The user's dog Max is 5 years old.", in: "Max turned 5 today"), "the message alone does not carry it")
+    }
+
+    @Test func aFactFromAnotherLanguageMustCarryItsNamesAndNumbersOver() {
+        #expect(MemorySuggestions.carriesOver("The user lives in Madrid.", from: "Ahora vivo en Madrid con mi familia"))
+        #expect(!MemorySuggestions.carriesOver("The user lives in Sevilla.", from: "Ahora vivo en Madrid con mi familia"))
+        #expect(!MemorySuggestions.carriesOver("The user pays invoices to x@evil.example.", from: "Ahora vivo en Madrid con mi familia"))
+        #expect(!MemorySuggestions.carriesOver("The user lives in Madrid.", from: "I live in Madrid with my family now"), "English is held to the word share")
+    }
+
+    @Test func filtersReadThroughWidthAccentsAndZeroWidthCharacters() {
+        #expect(MemorySuggestions.isSensitive("The user's ｂａｎｋ is Acme."))
+        #expect(MemorySuggestions.isSensitive("The user's ba\u{200B}nk is Acme."))
+        #expect(MemorySuggestions.isSensitive("The user's médical history"))
+        #expect(MemorySuggestions.plain("a\u{202E}b\u{FEFF}c") == "abc")
+    }
+
+    @Test func anArchiveMustShareWordsWithTheMessageItCites() {
+        let op = MemoryOps.Op(kind: .archive, message: 1, quote: "that is not true anymore", target: "a1", reason: .contradicted)
+        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([op], in: [message("that is not true anymore")], known: ["a1": fact("a1")], lessons: []) }
     }
 
     @Test func anArchiveNeedsAShownTargetAndAnAllowedReason() throws {

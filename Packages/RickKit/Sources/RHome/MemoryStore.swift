@@ -105,6 +105,8 @@ public struct MemoryJournalEntry: Sendable, Equatable, Codable, Identifiable {
     public var archived: String?
     /// The learning pass that made this change, or nil. Synthesized Decodable reads a missing key as nil, so old entries load.
     public var group: String? = nil
+    /// Whether the file in `before` read as edited outside Rick, so an undo keeps that protection and no more. Nil on old entries, read as not edited.
+    public var beforeHandEdited: Bool? = nil
 
     /// Set by a learning pass around its writes; `replace` stamps it on every entry it writes.
     @TaskLocal public static var currentGroup: String?
@@ -125,7 +127,9 @@ public struct MemoryUsage: Codable, Sendable, Equatable {
     public var injected = 0
     public var lastInjected: Date?
     public var misses = 0
-    public init(injected: Int = 0, lastInjected: Date? = nil, misses: Int = 0) { self.injected = injected; self.lastInjected = lastInjected; self.misses = misses }
+    /// When counting began for this lesson; nil for an entry made by a count, which counts from the lesson's creation.
+    public var since: Date?
+    public init(injected: Int = 0, lastInjected: Date? = nil, misses: Int = 0, since: Date? = nil) { self.injected = injected; self.lastInjected = lastInjected; self.misses = misses; self.since = since }
 }
 
 public enum MemoryError: Error, LocalizedError, Equatable {
@@ -273,7 +277,7 @@ public actor MemoryStore {
         guard !fact.isEmpty else { throw MemoryError.empty }
         guard !source.isEmpty else { throw MemoryError.missingSource }
         guard fact.fits(characters: maxFactCharacters) else { throw MemoryError.tooLong(maxFactCharacters) }
-        guard !SecretGuard.looksSecret(fact), !SecretGuard.looksSecret(source) else { throw MemoryError.secret }
+        guard !SecretGuard.looksSecret(MemorySuggestions.plain(fact)), !SecretGuard.looksSecret(MemorySuggestions.plain(source)) else { throw MemoryError.secret }
         return (fact, source.clipped(characters: maxSourceCharacters))
     }
 
@@ -411,10 +415,17 @@ public actor MemoryStore {
         }
     }
 
-    /// Undoes the newest saved change to this fact: the fact it created goes, or the text it replaced comes back.
+    /// Undoes the newest saved change to this fact: the fact it created goes, or the text it replaced comes back. When a learning pass made it, the facts that pass archived for it
+    /// (what an update replaced, the other half of a merge) come back too, if they are still archived by it. O(J * U) for J journal entries and U undone.
     public func undoChange(to id: String) async throws {
-        guard let entry = journal().first(where: { $0.factID == id && $0.operation != "undo" }) else { throw MemoryError.unknown(id) }
+        let entries = journal()
+        guard let entry = entries.first(where: { $0.factID == id && $0.operation != "undo" }) else { throw MemoryError.unknown(id) }
         try await undo(entry.id)
+        guard let group = entry.group else { return }
+        for other in entries where other.group == group && other.operation == "archive" && other.factID != id
+            && Self.load(archiveDirectory.appendingPathComponent(other.factID + ".md"))?.archive?.by == id {
+            try await undo(other.id)
+        }
     }
 
     /// Loads the embedding model and embeds every fact that has no current vector, with no time budget, off the actor at utility priority, so the first search does not pay for either.
@@ -554,10 +565,15 @@ public actor MemoryStore {
     }
 
     /// `MemoryLint.planLessons` applied to this store (the lessons store), then usage counts of lessons no longer here are dropped. Daily. O(L log L) for L lesson files.
+    /// A lesson with no usage entry, such as one kept before counting existed, starts its unused clock now, so it gets a full window of real counting before it can expire.
     @discardableResult
     public func lintLessons(now: Date = Date()) async -> [MemoryLint.Action] {
-        let counts = usage()
-        let done = await apply(MemoryLint.planLessons(allFacts(), usage: counts, now: now))
+        let lessons = allFacts()
+        var counts = usage()
+        let untracked = lessons.filter { counts[$0.id] == nil }
+        for lesson in untracked { counts[lesson.id] = MemoryUsage(since: now) }
+        if !untracked.isEmpty { saveUsage(counts) }
+        let done = await apply(MemoryLint.planLessons(lessons, usage: counts, now: now))
         let kept = counts.filter { fact(id: $0.key) != nil }
         if kept.count != counts.count { saveUsage(kept) }
         return done
@@ -596,12 +612,22 @@ public actor MemoryStore {
             .compactMap { try? JSONDecoder().decode(MemoryJournalEntry.self, from: Data(contentsOf: $0)) }
     }
 
-    /// Puts the fact file back as it was before this entry. The undo is itself journaled.
+    /// Puts the fact file back as it was before this entry, with its writer and protection as they were. The rewrite moves the file's modification date, so `written` moves with it:
+    /// to now for a file Rick wrote, and to a minute before for one edited outside Rick, so it still reads as edited. The undo is itself journaled.
     public func undo(_ entryID: String) async throws {
         guard let entry = journal().first(where: { $0.id == entryID }) else { throw MemoryError.unknown(entryID) }
         let restoresArchive = ["archive", "restore"].contains(entry.operation) || entry.archived != nil
-        try replace(entry.factID, with: entry.before, operation: "undo", archive: restoresArchive ? .set(entry.archived) : .keep)
+        let moment = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let before = entry.before.map { Self.restamped($0, at: entry.beforeHandEdited == true ? moment.addingTimeInterval(-60) : moment) }
+        try replace(entry.factID, with: before, operation: "undo", archive: restoresArchive ? .set(entry.archived) : .keep)
         if entry.before == nil { for run in onRemoved { await run(entry.factID) } }
+    }
+
+    /// The file text with its front matter's `written` set to `date`; unchanged when it has none (written by hand, or saved before the stamp).
+    private static func restamped(_ text: String, at date: Date) -> String {
+        guard text.hasPrefix("---\n"), let end = text.range(of: "\n---\n"),
+              let line = text.range(of: #"(?m)^written: .*$"#, options: .regularExpression, range: text.startIndex..<end.lowerBound) else { return text }
+        return text.replacingCharacters(in: line, with: "written: " + date.formatted(.iso8601))
     }
 
     /// Undoes every change journaled under `group`, newest first, skipping an entry whose fact file no longer reads as that entry's `after` (someone changed it since). Returns how many were undone. O(J * U) for J journal entries (at most `journalLimit`) and U undone, since each undo reads the journal.
@@ -659,7 +685,8 @@ public actor MemoryStore {
 
     /// Counts one injection for each id and remembers them as what `conversation` was last shown (in memory, newest 32 conversations). O(L).
     public func noteInjected(_ ids: [String], conversation: String?) {
-        guard !ids.isEmpty else { return }
+        // A turn that showed no lessons must not leave an older turn's for a correction to count against.
+        guard !ids.isEmpty else { lastShown.removeAll { $0.conversation == conversation }; return }
         var counts = usage()
         for id in ids {
             counts[id, default: MemoryUsage()].injected += 1
@@ -693,7 +720,7 @@ public actor MemoryStore {
             let valid = held && indexed?.stamp == Self.stamp(of: directory, profile: file(Self.profileID))
             lastStamp = max(Int(now().timeIntervalSince1970 * 1000), lastStamp + 1)
             let entry = MemoryJournalEntry(id: "\(lastStamp)-\(Self.newID())", date: now(), operation: operation, factID: id, before: before, after: text, archived: archivedBefore,
-                                           group: MemoryJournalEntry.currentGroup)
+                                           group: MemoryJournalEntry.currentGroup, beforeHandEdited: before == nil ? nil : Self.load(url)?.handEdited)
             do {
                 try JSONEncoder().encode(entry).write(to: journalDirectory.appendingPathComponent(entry.id + ".json"), options: .atomic)
                 if case .set(let copy) = archive {
@@ -718,8 +745,17 @@ public actor MemoryStore {
         }
     }
 
-    /// Drops the cached index so the next read rescans the folder. Call when a surface opens, so an edit in place is seen.
-    public func refresh() { indexed = nil }
+    /// Sees an edit made in place, which leaves the folder's date alone: re-reads only the indexed files whose modification date moved, and drops the index only when the folder itself changed.
+    /// O(S) stats for the S indexed files plus O(C * S log S) for C changed ones, so a surface may call it on every reload without making the next turn read every file.
+    public func refresh() {
+        guard var index = indexed, index.stamp == Self.stamp(of: directory, profile: file(Self.profileID)) else { indexed = nil; return }
+        for slot in index.slots {
+            let url = file(slot.id)
+            guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { indexed = nil; return }
+            if modified != slot.modified { index.put(.init(id: slot.id, modified: modified, fact: Self.load(url))) }
+        }
+        indexed = index
+    }
 
     /// Read with `attributesOfItem`: a URL caches its resource values, so a long-lived URL would report a change made by another store as the old date.
     private static func stamp(of directory: URL, profile: URL) -> [Date?] {
