@@ -19,6 +19,10 @@ packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: "2.10.1"
+  # A closed binary built with Swift 6.2 interfaces, so it is pinned like Sparkle. Only the iOS target links it.
+  SwiftChat:
+    url: https://github.com/unionst/swift-chat.git
+    exactVersion: "1.3.0"
 targets:
   Rick:
     type: application
@@ -54,7 +58,7 @@ targets:
             subpath: Contents/Library/LaunchDaemons
     dependencies:
       - package: RickKit
-        products: [RApps, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RMCP, RMeetings, RModels, RSources, RStore, RTools]
+        products: [RApps, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RLink, RMCP, RMeetings, RModels, RPhone, RSources, RStore, RSync, RTools, RToolsCore, RTurn]
       - target: RickCLI
         embed: true
         codeSign: true
@@ -95,13 +99,15 @@ targets:
           - CFBundleURLName: com.katipally.rick
             CFBundleURLSchemes: [rick]
         NSUserActivityTypes: [com.katipally.rick.chat]
+        RickKeychainGroup: $(RICK_TEAM_ID).com.katipally.rick.shared
         # Xcode has no INFOPLIST_KEY_ build setting for this key, so it is written to the plist directly.
         NSScreenCaptureUsageDescription: Rick looks at app windows to see what you see when you ask about your screen, when it uses an app for you, and with a message about your screen while Tell Rick what I am looking at is on.
         NSAudioCaptureUsageDescription: When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.
         NSFocusStatusUsageDescription: Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.
         NSLocationUsageDescription: When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.
         NSLocationAlwaysAndWhenInUseUsageDescription: When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.
-        NSLocalNetworkUsageDescription: Rick connects to a device on your network only when you give it that address, such as a model server or a tool server you set up.
+        NSLocalNetworkUsageDescription: Rick uses your local network so your iPhone can reach this Mac directly.
+        NSBonjourServices: [_rick._tcp]
         NSDesktopFolderUsageDescription: Rick finds, reads and changes files on your Desktop when you ask it to.
         NSDocumentsFolderUsageDescription: Rick finds, reads and changes files in your Documents folder when you ask it to.
         NSDownloadsFolderUsageDescription: Rick finds, reads and changes files in your Downloads folder when you ask it to.
@@ -177,7 +183,7 @@ targets:
       - path: Keeper
     dependencies:
       - package: RickKit
-        products: [REngineWire, RHome, RPower, RTelegram]
+        products: [REngineWire, RHome, RPower]
     settings:
       base:
         PRODUCT_NAME: rick-keeper
@@ -213,6 +219,83 @@ targets:
         SWIFT_ENABLE_EXPLICIT_MODULES: NO
         GENERATE_INFOPLIST_FILE: YES
         CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+  RickIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: iOS
+      - path: Shared/Cards
+      - path: App/Views/WidgetView.swift
+      - path: App/Views/SandboxedHTML.swift
+      - path: App/Views/RickToggleStyle.swift
+    dependencies:
+      - package: RickKit
+        products: [RCore, RChat, RDesign, RHome, RLink, RModels, RPhone, RStore, RSync, RToolsCore, RTurn]
+      - package: SwiftChat
+        products: [SwiftChat]
+      - package: MarkdownUI
+        products: [MarkdownUI]
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.katipally.rick.ios
+            CFBundleURLSchemes: [rick]
+        UIBackgroundModes: [remote-notification]
+        RickKeychainGroup: $(AppIdentifierPrefix)com.katipally.rick.shared
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: Rick uses the camera when you take a photo to send in a message.
+        NSPhotoLibraryUsageDescription: Rick attaches the photos you pick to a message.
+        NSCalendarsFullAccessUsageDescription: Rick reads and edits your calendar when you ask it to.
+        NSRemindersFullAccessUsageDescription: Rick reads and edits your reminders when you ask it to.
+        NSMicrophoneUsageDescription: Rick listens through the microphone when you dictate a message, and sends what you say as text.
+        NSSpeechRecognitionUsageDescription: Rick turns what you dictate into text.
+        NSLocalNetworkUsageDescription: Rick finds your Mac on your Wi-Fi network to stay connected to it, so your tasks and approvals reach it faster.
+        NSBonjourServices: [_rick._tcp]
+    entitlements:
+      path: iOS/Rick.entitlements
+      properties:
+        aps-environment: development
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.katipally.rick]
+        com.apple.developer.icloud-services: [CloudKit]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.katipally.rick.shared]
+    settings:
+      base:
+        PRODUCT_NAME: Rick
+        PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Rick
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+  RickIOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: iOSUITests
+    dependencies:
+      - target: RickIOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.uitests
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
   RickAppTests:
     type: bundle.unit-test
     platform: macOS
@@ -248,7 +331,6 @@ schemes:
         - package: RickKit/RCoreTests
         - package: RickKit/RDesignTests
         - package: RickKit/RHomeTests
-        - package: RickKit/RTelegramTests
         - package: RickKit/RChatTests
         - package: RickKit/RComputerTests
         - package: RickKit/RMCPTests
@@ -260,3 +342,16 @@ schemes:
         - package: RickKit/RSourcesTests
         - package: RickKit/RAgentsTests
         - package: RickKit/REngineTests
+        - package: RickKit/RSyncTests
+        - package: RickKit/RPhoneTests
+        - package: RickKit/RToolsCoreTests
+  RickIOS:
+    build:
+      targets:
+        RickIOS: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - RickIOSUITests

@@ -148,9 +148,16 @@ struct ChoicePart: View {
     // MARK: segments
 
     private var segments: some View {
+        #if os(macOS)
         RickTabs(items.indices.map { RickTabItem($0, items[$0].title) },
                  selection: Binding(get: { picked.first ?? -1 }, set: toggle), style: .segment)
             .fixedSize(horizontal: true, vertical: false)
+        #else
+        Picker(selection: Binding(get: { picked.first ?? -1 }, set: toggle)) {
+            ForEach(items.indices, id: \.self) { Text(items[$0].title).tag($0) }
+        } label: { EmptyView() }
+            .pickerStyle(.segmented)
+        #endif
     }
 
     // MARK: swatch

@@ -1,0 +1,142 @@
+import RCore
+import RDesign
+import RStore
+import SwiftUI
+
+/// One routine: when it runs, whether it is on, how it went lately, and the two things to do with it, run it now or delete it.
+/// The schedule is read-only, because the routines model can change a routine's switch and nothing else about it.
+struct RoutineSheet: View {
+    let routineID: String
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var routine: Routine?
+    @State private var runs: [RoutineRun] = []
+    @State private var loaded = false
+    @State private var asked = false
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let routine { details(routine) } else if loaded { RickEmptyState(symbol: "questionmark.circle", title: "This routine is gone", message: "It was deleted on another device.") }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.rickSolid)
+            .navigationTitle(routine?.name ?? "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .task(id: app.routines.groups) { await reload() }
+    }
+
+    private func reload() async {
+        async let latest = app.routines.routine(routineID)
+        async let history = app.routines.runs(of: routineID)
+        (routine, runs) = await (latest, history)
+        loaded = true
+    }
+
+    private func details(_ routine: Routine) -> some View {
+        List {
+            if let failure = app.routines.failure {
+                Label { Text(verbatim: failure) } icon: { Image(systemName: RickTone.error.symbol) }
+                    .font(.rickCaption)
+                    .foregroundStyle(Color.rickError)
+                    .listRowBackground(Color.rickError.opacity(RickOpacity.wash))
+            }
+            Section {
+                LabeledContent("Schedule") { Text(verbatim: routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent))) }
+                Toggle("On", isOn: Binding(get: { routine.enabled }, set: { on in Task { await app.routines.setEnabled(routine.id, on); await reload() } }))
+                LabeledContent("Runs on") { Text("Your Mac") }
+                LabeledContent("Next run") { next(routine) }
+            }
+            .listRowBackground(Color.rickSurface)
+            if let missed = missedRun {
+                Section {
+                    Label { Text(verbatim: missed) } icon: { Image(systemName: RickTone.warning.symbol) }
+                        .font(.rickCaption)
+                        .foregroundStyle(Color.rickWarning)
+                }
+                .listRowBackground(Color.rickWarning.opacity(RickOpacity.wash))
+            }
+            Section { recent } header: { RickSectionHeader(title: "Recent runs").textCase(nil) }
+                .listRowBackground(Color.rickSurface)
+            Section { actions(routine) }
+                .listRowBackground(Color.clear)
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    @ViewBuilder
+    private func next(_ routine: Routine) -> some View {
+        if !routine.enabled { Text("Off") } else if let date = routine.nextAt { NextRunText(date: date) } else { Text("None coming") }
+    }
+
+    /// The newest run was skipped, for the reason it recorded, such as the Mac being asleep.
+    private var missedRun: String? {
+        guard let last = runs.first, last.kind == .skipped else { return nil }
+        return last.note.isEmpty ? String(localized: "Missed its last run.") : String(localized: "Missed its last run. \(last.note)")
+    }
+
+    @ViewBuilder
+    private var recent: some View {
+        if runs.isEmpty {
+            RickEmptyState(inline: "It has not run yet.")
+        } else {
+            ForEach(runs) { run in
+                let when = Text(run.slotAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { when; Spacer(minLength: RickSpacing.sm); outcome(run) }
+                        VStack(alignment: .leading, spacing: RickSpacing.xxs) { when; outcome(run) }
+                    }
+                    .font(.rickCaption)
+                    if let blocked = run.taskBlocked { Text(verbatim: blocked).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary) }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func outcome(_ run: RoutineRun) -> some View {
+        let look: (LocalizedStringKey, String, RickTone) = switch (run.kind, run.taskStatus) {
+        case (.skipped, _): ("Missed", "moon.zzz", .warning)
+        case (.quiet, _): ("Nothing new", "minus.circle", .neutral)
+        case (_, .completed?): ("Done", "checkmark.circle.fill", .success)
+        case (_, .failed?): ("Failed", "exclamationmark.triangle.fill", .error)
+        case (_, .cancelled?): ("Stopped", "stop.circle", .neutral)
+        case (_, .needsApproval?), (_, .needsInput?): ("Needs you", "hand.raised.fill", .warning)
+        default: ("Started", "circle.dotted", .accent)
+        }
+        return Label(look.0, systemImage: look.1).foregroundStyle(look.2.color)
+    }
+
+    private func actions(_ routine: Routine) -> some View {
+        VStack(spacing: RickSpacing.sm) {
+            Button {
+                asked = true
+                Task { await app.routines.runNow(routine.id) }
+            } label: {
+                Text("Run now").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            }
+            .buttonStyle(.rick(.primary))
+            if asked { Text("Asked your Mac. It runs as soon as the Mac is awake.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).multilineTextAlignment(.center) }
+            Button(role: .destructive) { confirmingDelete = true } label: {
+                Text("Delete").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            }
+            .buttonStyle(.rick(.destructive))
+        }
+        .confirmationDialog("Delete this routine?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete routine", role: .destructive) {
+                Task {
+                    await app.routines.delete(routine.id)
+                    if app.routines.failure == nil { dismiss() }
+                }
+            }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("It is removed on every device and cannot be undone.")
+        }
+    }
+}

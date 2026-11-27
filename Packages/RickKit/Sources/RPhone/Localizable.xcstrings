@@ -1,0 +1,94 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "another device" : {
+      "comment" : "Stands for the device name when a thread is held by a device that gave none",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "another device"
+          }
+        }
+      }
+    },
+    "Needs iCloud to avoid answering twice" : {
+      "comment" : "Shown when a synced thread cannot reach iCloud to claim it",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs iCloud to avoid answering twice"
+          }
+        }
+      }
+    },
+    "Rick can read images, PDFs, Office documents, web pages, and text or code files. “%@” is another kind of file." : {
+      "comment" : "Shown for an attachment of an unsupported type; the argument is its name",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick can read images, PDFs, Office documents, web pages, and text or code files. “%@” is another kind of file."
+          }
+        }
+      }
+    },
+    "Rick is answering on %@" : {
+      "comment" : "Shown when another device holds the thread; the argument is its name",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick is answering on %@"
+          }
+        }
+      }
+    },
+    "Rick is still replying. Wait for it to finish." : {
+      "comment" : "Shown when a message is sent while a reply is running",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick is still replying. Wait for it to finish."
+          }
+        }
+      }
+    },
+    "There is no message to try again." : {
+      "comment" : "Shown when retry has no earlier message",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There is no message to try again."
+          }
+        }
+      }
+    },
+    "Write a message or attach a file." : {
+      "comment" : "Shown when a message is empty",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a message or attach a file."
+          }
+        }
+      }
+    },
+    "“%@” is over %lld MB, the most an image can be." : {
+      "comment" : "Shown for a picture over the size limit; the arguments are its name and the limit in megabytes",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” is over %lld MB, the most an image can be."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

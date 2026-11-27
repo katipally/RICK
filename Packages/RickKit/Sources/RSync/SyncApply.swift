@@ -1,0 +1,149 @@
+import CloudKit
+import Foundation
+import GRDB
+import RHome
+import RStore
+
+enum SyncApply {
+    /// Runs `body` with the change triggers silenced. The flag is set and cleared in the caller's transaction, so a rollback or a crash leaves it 0.
+    static func quiet<T>(_ db: Database, _ body: () throws -> T) throws -> T {
+        try db.execute(sql: "UPDATE sync_flag SET applying = 1")
+        let result = try body()
+        try db.execute(sql: "UPDATE sync_flag SET applying = 0")
+        return result
+    }
+}
+
+private struct Chunk: Sendable {
+    var keys = Set<SyncKey>()
+    var segments = Set<String>()
+}
+
+private enum Item: Sendable {
+    case remove(SyncKey)
+    case save(CKRecord)
+
+    /// Deletions, then conversations, then messages, then the rest (routines among them), then routine runs, so a child finds its parent.
+    var rank: Int {
+        switch self {
+        case .remove: 0
+        case .save(let record):
+            switch record.recordType {
+            case SyncType.segment.rawValue: 1
+            case SyncType.message.rawValue: 2
+            case SyncType.routineRun.rawValue: 4
+            default: 3
+            }
+        }
+    }
+
+    var cost: Int {
+        switch self {
+        case .remove: 64
+        case .save(let record): SyncStore.size(of: record)
+        }
+    }
+}
+
+extension SyncCoordinator {
+    /// Applies one page of fetched changes in write transactions of at most `applyRecords` records or `applyBytes` bytes. A page is already in memory when it arrives, so
+    /// the chunking bounds the transaction, not the page. O(N) records in O(N / applyRecords) transactions, each with one derived refresh per touched conversation.
+    func apply(modifications: [CKRecord], deletions: [CKRecord.ID]) async {
+        let removals: [Item] = deletions.compactMap { id in SyncKey(recordID: id).map { .remove($0) } }
+        let saves: [Item] = modifications.compactMap { record in SyncKey(recordID: record.recordID) == nil ? nil : .save(record) }
+        let unordered = removals + saves
+        let items = (0...4).flatMap { rank in unordered.filter { $0.rank == rank } }
+        for record in modifications {
+            guard let zone = SyncKey(recordID: record.recordID)?.type.zone, case .collecting(var seen)? = reconciling[zone] else { continue }
+            seen.insert(record.recordID.recordName)
+            reconciling[zone] = .collecting(seen)
+        }
+        var chunk: [Item] = [], bytes = 0
+        for item in items {
+            chunk.append(item)
+            bytes += item.cost
+            guard chunk.count >= options.applyRecords || bytes >= options.applyBytes else { continue }
+            await applyChunk(chunk)
+            (chunk, bytes) = ([], 0)
+        }
+        if !chunk.isEmpty { await applyChunk(chunk) }
+    }
+
+    private func applyChunk(_ items: [Item]) async {
+        let known = codecs
+        do {
+            let done = try await database.writer.write { db -> Chunk in
+                var done = Chunk()
+                try SyncApply.quiet(db) {
+                    for item in items {
+                        do {
+                            try db.inSavepoint {
+                                switch item {
+                                case .remove(let key):
+                                    try known[key.type]?.remove(key, in: db)
+                                    try SyncStore.removeRecord(key, in: db)
+                                    // The record is gone for everyone, so a local edit still queued for it has nothing to go to.
+                                    try db.execute(sql: "DELETE FROM sync_outbox WHERE record_type = ? AND record_name = ?", arguments: [key.type.rawValue, key.name])
+                                    done.keys.insert(key)
+                                case .save(let record):
+                                    guard let key = SyncKey(recordID: record.recordID), let codec = known[key.type] else { break }
+                                    try SyncAssets.fill(record, type: key.type)
+                                    guard case .applied(let touched) = try codec.apply(record, in: db) else { break }
+                                    try SyncStore.saveSystemFields(of: record, in: db)
+                                    done.keys.insert(key)
+                                    if key.type == .segment || key.type == .message { done.segments.formUnion(touched) }
+                                }
+                                return .commit
+                            }
+                        } catch {
+                            RickLog.error("A record from iCloud could not be applied: \(RickLog.kind(error), privacy: .public)")
+                        }
+                    }
+                    try SessionManager.refreshDerived(done.segments, in: db)
+                }
+                return done
+            }
+            await notify(done.keys)
+        } catch {
+            RickLog.error("Could not apply changes from iCloud: \(RickLog.kind(error), privacy: .public)")
+            publish(SyncStatus(failure: error))
+        }
+    }
+
+    func notify(_ keys: Set<SyncKey>) async {
+        guard !keys.isEmpty else { return }
+        for sink in sinks { await sink.synced(keys) }
+    }
+
+    /// After the change token expired and the zone was fetched again from the start: a local row CloudKit once had (it has system fields) that the refetch did not return
+    /// was deleted elsewhere in the meantime. A row still queued to send, or never sent, is kept. O(synced rows of the zone), once. An empty refetch is not trusted: it is
+    /// more likely an incremental fetch than a zone with nothing in it.
+    func reconcileDeletes(_ zone: SyncZone, seen: Set<String>) async {
+        guard !seen.isEmpty else { return }
+        let types = SyncType.allCases.filter { $0.zone == zone }.map(\.rawValue), known = codecs
+        do {
+            let removed = try await database.writer.write { db -> Set<SyncKey> in
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT record_type, record_name FROM sync_record
+                    WHERE system_fields IS NOT NULL AND record_type IN (\(databaseQuestionMarks(count: types.count)))
+                      AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o.record_type = sync_record.record_type AND o.record_name = sync_record.record_name)
+                    """, arguments: StatementArguments(types))
+                let stale = rows.compactMap { row -> SyncKey? in
+                    guard let type = SyncType(rawValue: row["record_type"]), !seen.contains(row["record_name"] as String) else { return nil }
+                    return SyncKey(type, row["record_name"])
+                }
+                try SyncApply.quiet(db) {
+                    for key in stale {
+                        try known[key.type]?.remove(key, in: db)
+                        try SyncStore.removeRecord(key, in: db)
+                    }
+                }
+                return Set(stale)
+            }
+            if !removed.isEmpty { RickLog.notice("Removed \(removed.count) local records that were deleted in iCloud while this device was away") }
+            await notify(removed)
+        } catch {
+            RickLog.error("Could not reconcile deletions from iCloud: \(RickLog.kind(error), privacy: .public)")
+        }
+    }
+}

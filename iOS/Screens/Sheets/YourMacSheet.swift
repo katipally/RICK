@@ -1,0 +1,241 @@
+import RCore
+import RDesign
+import RPhone
+import RSync
+import SwiftUI
+import UIKit
+
+/// The Mac behind the header capsule: whether it is reachable, what it is doing now, and the two settings that change on the Mac itself.
+struct YourMacSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.openURL) private var openURL
+    /// What the person just chose, until the Mac reports it back. The Mac applies a change when it next syncs, so its own value lags.
+    @State private var stay: Bool?
+    @State private var lid: Bool?
+    @State private var sending = false
+    @State private var failure: String?
+
+    var body: some View {
+        RickSheet("Your Mac") {
+            VStack(alignment: .leading, spacing: RickSpacing.lg) {
+                syncNote
+                if let mac = app.work.mac { known(mac) } else { unknown }
+            }
+        }
+        .onChange(of: app.work.mac?.stayReachable) { stay = nil }
+        .onChange(of: app.work.mac?.lidWanted) { lid = nil }
+        .liveWhilePresented(app.work.mac != nil, work: app.work)
+    }
+
+    // MARK: no Mac
+
+    private var unknown: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            Image(systemName: "macbook").font(.rickIcon).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true)
+            Text("No Mac yet").font(.rickTitle).foregroundStyle(Color.rickTextPrimary)
+            Text("On your Mac, open Rick, go to Settings, Connections, iPhone, and turn on Take work from my iPhone. Use the same iCloud account on both.")
+                .font(.rickBody)
+                .foregroundStyle(Color.rickTextSecondary)
+        }
+    }
+
+    // MARK: the Mac
+
+    @ViewBuilder
+    private func known(_ mac: MacPresenceView) -> some View {
+        header(mac)
+        if let task = rightNow { rightNowCard(task) }
+        settings(mac)
+        facts
+        Text("Works on power and on battery. On battery it stops at 30%, when the Mac is hot, or after 2 hours.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+    }
+
+    private func header(_ mac: MacPresenceView) -> some View {
+        let line = mac.look
+        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            Text(verbatim: mac.name).font(.rickTitle).foregroundStyle(Color.rickTextPrimary)
+            if let model = mac.model { Text(verbatim: model).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+            Label(line.title, systemImage: line.symbol).font(.rickCaptionMedium).foregroundStyle(line.tone.color)
+            if mac.state.isAway {
+                HStack(spacing: RickSpacing.xxs) {
+                    Text("Last seen")
+                    RelativeTimeText(date: mac.lastSeen)
+                }
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickTextSecondary)
+            }
+        }
+    }
+
+    /// The task the Mac is working on. One still waiting for the Mac to wake is counted under "Waiting for this Mac" instead.
+    private var rightNow: MacTaskView? {
+        app.work.snapshot.tasks.lazy.filter { !$0.state.isTerminal && $0.state != .requested }.max { $0.updatedAt < $1.updatedAt }
+    }
+
+    private func rightNowCard(_ task: MacTaskView) -> some View {
+        let stopLabel: LocalizedStringKey = task.cancelRequested ? "Stopping" : "Stop"
+        return VStack(alignment: .leading, spacing: RickSpacing.md) {
+            Text("Right now").font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary)
+            Button { app.sheet = .macWork(task.id) } label: {
+                HStack(spacing: RickSpacing.sm) {
+                    VStack(alignment: .leading, spacing: RickSpacing.hair) {
+                        Text(verbatim: task.title).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary)
+                        if !task.progress.isEmpty { Text(verbatim: task.progress).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) }
+                    }
+                    .multilineTextAlignment(.leading)
+                    Spacer(minLength: RickSpacing.sm)
+                    Image(systemName: "chevron.forward").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary).flipsForRightToLeftLayoutDirection(true)
+                }
+                .frame(minHeight: RickSize.hitTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(Text("Opens the task"))
+            Button(role: .destructive) { stop(task.id) } label: {
+                Text(stopLabel).frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            }
+            .buttonStyle(.rick(.secondary))
+            .disabled(task.cancelRequested || sending)
+        }
+        .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
+    }
+
+    private func stop(_ id: TaskID) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            await app.work.cancel(id)
+            failure = app.work.failure
+            sending = false
+        }
+    }
+
+    // MARK: settings on the Mac
+
+    private func settings(_ mac: MacPresenceView) -> some View {
+        let reachable = Self.canReach(app.sync.status)
+        let lidOn = lid ?? mac.lidWanted
+        return VStack(alignment: .leading, spacing: RickSpacing.md) {
+            Toggle("Stay reachable on power and battery", isOn: Binding { stay ?? mac.stayReachable } set: { change(stay: $0) })
+            Toggle("Keep awake with the lid closed", isOn: Binding { lidOn } set: { change(lid: $0) })
+                .disabled(!mac.lidHelperReady && !lidOn)
+            if !mac.lidHelperReady, !lidOn { Text("Needs a one-time setup on your Mac.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+            if let note = holdNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+            if let note = curtainNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+            if let note = applyNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+            SheetFailure(text: failure)
+        }
+        .font(.rickRow)
+        .tint(Color.rickAccent)
+        .disabled(!reachable)
+        .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
+    }
+
+    private func change(stay on: Bool) {
+        stay = on
+        save(stayReachable: on, lidAwake: nil)
+    }
+
+    private func change(lid on: Bool) {
+        lid = on
+        save(stayReachable: nil, lidAwake: on)
+    }
+
+    private func save(stayReachable: Bool?, lidAwake: Bool?) {
+        Task {
+            await app.work.setPreference(stayReachable: stayReachable, lidAwake: lidAwake)
+            failure = app.work.failure
+            if failure != nil {
+                if stayReachable != nil { stay = nil }
+                if lidAwake != nil { lid = nil }
+            }
+        }
+    }
+
+    private func applyNote(_ mac: MacPresenceView) -> LocalizedStringKey? {
+        if case .offline = app.sync.status { return "You're offline. The change reaches your Mac when you're back online." }
+        return mac.state.isAway ? "The change syncs through iCloud the next time your Mac is awake." : nil
+    }
+
+    private func holdNote(_ mac: MacPresenceView) -> LocalizedStringKey? {
+        guard !mac.state.isAway else { return nil }
+        return switch mac.holdRelease {
+        case .batteryLow: "Paused: the battery is at 30% or lower."
+        case .thermal: "Paused: your Mac is too hot."
+        case .lowPower: "Paused: Low Power Mode is on."
+        case .timeCap: "Paused: the time limit was reached."
+        case .helperUnavailable: mac.lidHelperReady ? "The closed-lid hold is not responding on your Mac." : nil
+        case nil: nil
+        }
+    }
+
+    private func curtainNote(_ mac: MacPresenceView) -> LocalizedStringKey? {
+        guard !mac.state.isAway else { return nil }
+        return switch mac.curtain {
+        case .engaged: "Screen curtained, Mac unlocked for Rick."
+        case .locked: "Locked, unlock at the Mac."
+        case .needsLidOpen: "Open the lid to continue."
+        case .unavailable: "Curtain unavailable. Check Input Monitoring on the Mac."
+        case .off: nil
+        }
+    }
+
+    private static func canReach(_ status: SyncStatus?) -> Bool {
+        if case .unavailable = status { false } else { true }
+    }
+
+    // MARK: facts
+
+    private var facts: some View {
+        let waiting = app.work.snapshot.tasks.count { $0.state == .requested }
+        return VStack(alignment: .leading, spacing: RickSpacing.md) {
+            LabeledContent("Last synced") {
+                if let date = app.sync.lastSynced { RelativeTimeText(date: date) } else { Text("Not yet") }
+            }
+            LabeledContent("Waiting for this Mac") {
+                if waiting == 0 { Text("Nothing") } else { Text("\(waiting) tasks") }
+            }
+        }
+        .font(.rickRow)
+        .foregroundStyle(Color.rickTextPrimary)
+        .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
+    }
+
+    // MARK: iCloud
+
+    @ViewBuilder
+    private var syncNote: some View {
+        switch app.sync.status {
+        case .unavailable(let reason):
+            VStack(alignment: .leading, spacing: RickSpacing.sm) {
+                Label("iCloud isn't available", systemImage: RickTone.warning.symbol).font(.rickRowEmphasis).foregroundStyle(Color.rickWarning)
+                Text(reason.explanation).font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
+                if reason == .noAccount, let url = URL(string: UIApplication.openSettingsURLString) {
+                    Button { openURL(url) } label: { Text("Open Settings").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget) }
+                        .buttonStyle(.rick(.secondary))
+                }
+            }
+            .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
+        case .offline:
+            Label("You're offline. Rick reaches your Mac again when you're back online.", systemImage: "wifi.slash")
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickTextSecondary)
+        case nil, .idle, .syncing, .error:
+            EmptyView()
+        }
+        if app.sync.localNetworkDenied {
+            Label("Allow Local Network for Rick in Settings to reach your Mac directly on this network.", systemImage: "network.slash")
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickTextSecondary)
+        }
+    }
+}
+
+private extension MacPresenceView.State {
+    var isAway: Bool {
+        switch self {
+        case .asleep, .notRunning, .unknown: true
+        case .online, .onBattery, .lowPower: false
+        }
+    }
+}

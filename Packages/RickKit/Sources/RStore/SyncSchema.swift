@@ -1,0 +1,105 @@
+import Foundation
+import GRDB
+
+/// The local side of iCloud sync: what is waiting to be sent, what CloudKit last said about each record, and the triggers that notice a change.
+/// Existing tables are only watched by triggers, except the two `routines` columns a phone-side "Run now" needs. A Mac that never signs in
+/// only pays one indexed upsert per chat write.
+public enum SyncSchema {
+    public static func install(in db: Database) throws {
+        for sql in tables { try db.execute(sql: sql) }
+        try db.execute(sql: "ALTER TABLE routines ADD COLUMN run_requested_at DATETIME")
+        try db.execute(sql: "ALTER TABLE routines ADD COLUMN run_handled_at DATETIME")
+        // Made here so a reader can never meet a database without one; it is never synced.
+        try db.execute(sql: "INSERT INTO sync_state (key, value) VALUES ('device_id', ?)", arguments: [Data(UUID().uuidString.utf8)])
+        for sql in triggers { try db.execute(sql: sql) }
+    }
+
+    private static let tables = [
+        // The CloudKit system fields (the change tag lives in them) and the per-field merge clocks of one synced record.
+        """
+        CREATE TABLE sync_record (
+            record_type TEXT NOT NULL, record_name TEXT NOT NULL,
+            system_fields BLOB,
+            clocks TEXT,
+            PRIMARY KEY (record_type, record_name)) WITHOUT ROWID
+        """,
+        // Must stay a rowid table: SQLite's update hook, which the coordinator's observation rides on, is silent for WITHOUT ROWID tables.
+        // One row per record, so a second edit replaces the first and the queue is bounded by the number of records.
+        """
+        CREATE TABLE sync_outbox (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_type TEXT NOT NULL, record_name TEXT NOT NULL,
+            op TEXT NOT NULL CHECK (op IN ('save', 'delete')),
+            queued_at DATETIME NOT NULL,
+            UNIQUE (record_type, record_name))
+        """,
+        "CREATE INDEX sync_outbox_type ON sync_outbox (record_type, seq)",
+        "CREATE TABLE sync_state (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID",
+        // 1 while a transaction applies what came from iCloud, so the triggers stay silent for it.
+        "CREATE TABLE sync_flag (applying INTEGER NOT NULL)",
+        "INSERT INTO sync_flag VALUES (0)",
+        """
+        CREATE TABLE sync_blob (
+            file TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('pending', 'uploaded', 'remote')),
+            bytes INTEGER NOT NULL DEFAULT 0, last_used REAL NOT NULL DEFAULT 0) WITHOUT ROWID
+        """,
+        "CREATE INDEX sync_blob_lru ON sync_blob (last_used) WHERE state = 'uploaded'",
+        "CREATE TABLE sync_file (path TEXT PRIMARY KEY, mtime REAL NOT NULL, size INTEGER NOT NULL, sha TEXT NOT NULL) WITHOUT ROWID",
+    ]
+
+    private static let quiet = "(SELECT applying FROM sync_flag) = 0"
+    private static let nowMs = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+
+    private static func enqueue(_ type: String, _ name: String, op: String = "save") -> String {
+        "INSERT OR REPLACE INTO sync_outbox (record_type, record_name, op, queued_at) VALUES ('\(type)', \(name), '\(op)', CURRENT_TIMESTAMP);"
+    }
+
+    private static func trigger(_ name: String, _ event: String, on table: String, also condition: String? = nil, _ body: String) -> String {
+        "CREATE TRIGGER \(name) AFTER \(event) ON \(table) WHEN \(quiet)\(condition.map { " AND " + $0 } ?? "") BEGIN \(body) END"
+    }
+
+    /// A streaming reply checkpoints about once a second; it is queued when it settles, not on every checkpoint.
+    private static let settled = "NEW.status <> 'streaming'"
+
+    /// Each trigger is one indexed upsert, O(log Q) for Q queued records, and scans no table.
+    private static var triggers: [String] {
+        let segmentName = "'seg-' || NEW.id", messageName = "'msg-' || NEW.id"
+        let routineName = "'rt-' || NEW.id"
+        let clockedFields = ["title", "summary", "pinned_facts", "archived", "memory", "fold_json"]
+        let clockKeys = ["title": "title", "summary": "summary", "pinned_facts": "pinnedFacts", "archived": "archived", "memory": "memory", "fold_json": "foldJson"]
+        // A field's clock moves only when its value did; the merge between devices takes the larger clock per field.
+        let clocks = clockedFields.map { column in
+            "'$.\(clockKeys[column]!)', CASE WHEN NEW.\(column) IS NOT OLD.\(column) THEN \(nowMs) ELSE COALESCE(json_extract(clocks, '$.\(clockKeys[column]!)'), 0) END"
+        }.joined(separator: ", ")
+        let routineColumns = ["name", "prompt", "schedule_json", "zone", "computed_zone", "missed", "check_json", "check_state", "enabled", "next_at", "grants_json",
+                              "action", "status", "timer", "notified_at", "completed_at", "chat_id", "task_id", "run_requested_at", "run_handled_at"]
+        // The routine definition has one clock, moved only by an edit to one of these, so a bookkeeping write to `updated_at`, `next_at` or `status` cannot make it lose a merge.
+        let definitionColumns = ["name", "prompt", "schedule_json", "zone", "missed", "check_json", "enabled", "grants_json", "action", "timer", "chat_id", "task_id"]
+        let definitionEdited = definitionColumns.map { "NEW.\($0) IS NOT OLD.\($0)" }.joined(separator: " OR ")
+        return [
+            trigger("sync_segment_ins", "INSERT", on: "segment", enqueue("Segment", segmentName)),
+            trigger("sync_segment_upd", "UPDATE OF \(clockedFields.joined(separator: ", "))", on: "segment", """
+                INSERT OR IGNORE INTO sync_record (record_type, record_name) VALUES ('Segment', \(segmentName));
+                UPDATE sync_record SET clocks = json_set(COALESCE(clocks, '{}'), \(clocks)) WHERE record_type = 'Segment' AND record_name = \(segmentName);
+                \(enqueue("Segment", segmentName))
+                """),
+            trigger("sync_segment_del", "DELETE", on: "segment", enqueue("Segment", "'seg-' || OLD.id", op: "delete")),
+            trigger("sync_message_ins", "INSERT", on: "message", also: settled, enqueue("Message", messageName)),
+            trigger("sync_message_upd", "UPDATE OF status, content_json, model, provider, input_tokens, output_tokens, context, active", on: "message", also: settled, enqueue("Message", messageName)),
+            trigger("sync_message_del", "DELETE", on: "message", enqueue("Message", "'msg-' || OLD.id", op: "delete")),
+            trigger("sync_message_via", "INSERT", on: "message_via", enqueue("Message", "'msg-' || NEW.message_id")),
+            trigger("sync_message_memory_ins", "INSERT", on: "message_memory", enqueue("Message", "'msg-' || NEW.message_id")),
+            trigger("sync_message_memory_upd", "UPDATE", on: "message_memory", enqueue("Message", "'msg-' || NEW.message_id")),
+            trigger("sync_routine_ins", "INSERT", on: "routines", enqueue("Routine", routineName)),
+            // Never `held_offline`, `meeting_id` or `updated_at` alone: they are device-local or follow a column listed here.
+            trigger("sync_routine_upd", "UPDATE OF \(routineColumns.joined(separator: ", "))", on: "routines", enqueue("Routine", routineName)),
+            trigger("sync_routine_definition", "UPDATE OF \(definitionColumns.joined(separator: ", "))", on: "routines", also: "(\(definitionEdited))", """
+                INSERT OR IGNORE INTO sync_record (record_type, record_name) VALUES ('Routine', \(routineName));
+                UPDATE sync_record SET clocks = json_set(COALESCE(clocks, '{}'), '$.definition', \(nowMs)) WHERE record_type = 'Routine' AND record_name = \(routineName);
+                """),
+            trigger("sync_routine_del", "DELETE", on: "routines", enqueue("Routine", "'rt-' || OLD.id", op: "delete")),
+            trigger("sync_routine_run_ins", "INSERT", on: "routine_runs", enqueue("RoutineRun", "'run-' || NEW.routine_id || '-' || strftime('%s', NEW.slot_at)")),
+            trigger("sync_attachment_ins", "INSERT", on: "attachment_ref", "INSERT OR IGNORE INTO sync_blob (file, state) VALUES (NEW.file, 'pending');"),
+        ]
+    }
+}

@@ -1,0 +1,3594 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ asleep" : {
+      "comment" : "Header status line: the Mac's name, then that it is asleep",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ asleep"
+          }
+        }
+      }
+    },
+    "%@ in low power mode" : {
+      "comment" : "Header status line: the Mac's name, then that it is in low power mode",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ in low power mode"
+          }
+        }
+      }
+    },
+    "%@ on battery" : {
+      "comment" : "Header status line: the Mac's name, then that it runs on battery",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ on battery"
+          }
+        }
+      }
+    },
+    "%@ online" : {
+      "comment" : "Header status line: the Mac's name, then that it is online",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ online"
+          }
+        }
+      }
+    },
+    "%lld earlier steps" : {
+      "comment" : "Mac work card: steps scrolled out of the short list",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld earlier step"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld earlier steps"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld needs you" : {
+      "comment" : "Header menu: how many routine items wait on the person",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld needs you"
+          }
+        }
+      }
+    },
+    "%lld tasks" : {
+      "comment" : "Your Mac sheet: how many tasks wait for the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld task"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld tasks"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Allow Local Network for Rick in Settings to reach your Mac directly on this network." : {
+      "comment" : "Your Mac sheet: shown when iOS has denied this app the local network",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Local Network for Rick in Settings to reach your Mac directly on this network."
+          }
+        }
+      }
+    },
+    "Allow once" : {
+      "comment" : "Approval sheet: allow button for a low risk request",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow once"
+          }
+        }
+      }
+    },
+    "Allowed once" : {
+      "comment" : "Resolved approval: the person allowed it one time",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowed once"
+          }
+        }
+      }
+    },
+    "Allowing from your iPhone covers this one action only. Rick asks again next time." : {
+      "comment" : "Approval sheet: scope of an allow from the phone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowing from your iPhone covers this one action only. Rick asks again next time."
+          }
+        }
+      }
+    },
+    "Answered on your Mac" : {
+      "comment" : "Resolved approval: the Mac answered it",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Answered on your Mac"
+          }
+        }
+      }
+    },
+    "Archive" : {
+      "comment" : "Sidebar: archive a chat",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archive"
+          }
+        }
+      }
+    },
+    "Archived" : {
+      "comment" : "Sidebar: section title for archived chats",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archived"
+          }
+        }
+      }
+    },
+    "Ask me anything." : {
+      "comment" : "Empty home thread: the line under Rick's mark",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask me anything."
+          }
+        }
+      }
+    },
+    "Asked on %@" : {
+      "comment" : "Approval sheet: where the request came from, with the device name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asked on %@"
+          }
+        }
+      }
+    },
+    "Asking you" : {
+      "comment" : "Mac work card: the task has a question for the person",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asking you"
+          }
+        }
+      }
+    },
+    "Blue" : {
+      "comment" : "Settings > Accent: a color name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blue"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "comment" : "Mac work card: button that cancels a queued task",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel"
+          }
+        }
+      }
+    },
+    "Checking iCloud…" : {
+      "comment" : "Sync status while the first status has not arrived yet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking iCloud…"
+          }
+        }
+      }
+    },
+    "Clear search" : {
+      "comment" : "Sidebar: VoiceOver label of the button that empties the search field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear search"
+          }
+        }
+      }
+    },
+    "Close" : {
+      "comment" : "Sheets: Close button in the title bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close"
+          }
+        }
+      }
+    },
+    "Close sidebar" : {
+      "comment" : "Sidebar: VoiceOver label of the button that closes the drawer, and of the dimmed area behind it",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close sidebar"
+          }
+        }
+      }
+    },
+    "Collapsed" : {
+      "comment" : "Sidebar: VoiceOver value of a closed section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapsed"
+          }
+        }
+      }
+    },
+    "Confirmed" : {
+      "comment" : "VoiceOver value of a hold to confirm control once the hold completed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmed"
+          }
+        }
+      }
+    },
+    "Copied" : {
+      "comment" : "VoiceOver label of the copy button right after copying",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied"
+          }
+        }
+      }
+    },
+    "Copy" : {
+      "comment" : "Message long-press menu item",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy"
+          }
+        }
+      }
+    },
+    "Copy code" : {
+      "comment" : "VoiceOver label of the copy button on a code block",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy code"
+          }
+        }
+      }
+    },
+    "Couldn't download" : {
+      "comment" : "File bubble: the download failed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't download"
+          }
+        }
+      }
+    },
+    "Couldn't sync with iCloud" : {
+      "comment" : "Sync state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't sync with iCloud"
+          }
+        }
+      }
+    },
+    "Curtain unavailable. Check Input Monitoring on the Mac." : {
+      "comment" : "Your Mac sheet: what the Mac's curtain is doing",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Curtain unavailable. Check Input Monitoring on the Mac."
+          }
+        }
+      }
+    },
+    "Dark" : {
+      "comment" : "Settings > Appearance: always dark",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dark"
+          }
+        }
+      }
+    },
+    "Denied" : {
+      "comment" : "Resolved approval: the person refused it",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denied"
+          }
+        }
+      }
+    },
+    "Deny" : {
+      "comment" : "Approval card: refuses the request",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deny"
+          }
+        }
+      }
+    },
+    "Disabled" : {
+      "comment" : "VoiceOver value of a hold to confirm control that cannot be used",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disabled"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "comment" : "Mac work card: the task finished",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Done"
+          }
+        }
+      }
+    },
+    "Done when" : {
+      "comment" : "Mac work sheet: heading of what counts as finished",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Done when"
+          }
+        }
+      }
+    },
+    "Downloads the file" : {
+      "comment" : "VoiceOver hint on a file that is in iCloud",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloads the file"
+          }
+        }
+      }
+    },
+    "Exact details" : {
+      "comment" : "Approval sheet: heading of the Mac's own words",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exact details"
+          }
+        }
+      }
+    },
+    "Expanded" : {
+      "comment" : "Sidebar: VoiceOver value of an open section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expanded"
+          }
+        }
+      }
+    },
+    "Expired" : {
+      "comment" : "Resolved approval: nobody answered in time",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expired"
+          }
+        }
+      }
+    },
+    "Failed" : {
+      "comment" : "Mac work card: the task failed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed"
+          }
+        }
+      }
+    },
+    "Green" : {
+      "comment" : "Settings > Accent: a color name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Green"
+          }
+        }
+      }
+    },
+    "High risk" : {
+      "comment" : "Approval card: mark on a request that can affect other people or cannot be undone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "High risk"
+          }
+        }
+      }
+    },
+    "Hold to allow once" : {
+      "comment" : "Approval sheet: label of the hold control",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold to allow once"
+          }
+        }
+      }
+    },
+    "Holding" : {
+      "comment" : "VoiceOver value of a hold to confirm control while it is held",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Holding"
+          }
+        }
+      }
+    },
+    "iCloud is restricted on this iPhone." : {
+      "comment" : "Why sync is unavailable: restricted",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is restricted on this iPhone."
+          }
+        }
+      }
+    },
+    "iCloud is temporarily unavailable. Try again in a moment." : {
+      "comment" : "Why sync is unavailable: temporary",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is temporarily unavailable. Try again in a moment."
+          }
+        }
+      }
+    },
+    "iCloud isn't available" : {
+      "comment" : "Your Mac sheet: heading of the iCloud problem card",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud isn't available"
+          }
+        }
+      }
+    },
+    "If you touch the Mac's keyboard or trackpad, Rick pauses and hands control back." : {
+      "comment" : "Mac work sheet: note",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you touch the Mac's keyboard or trackpad, Rick pauses and hands control back."
+          }
+        }
+      }
+    },
+    "Image" : {
+      "comment" : "Label of an image in Rick's reply that has not loaded yet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image"
+          }
+        }
+      }
+    },
+    "In progress" : {
+      "comment" : "Mac work sheet: VoiceOver value of the step running now",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In progress"
+          }
+        }
+      }
+    },
+    "Indigo" : {
+      "comment" : "Settings > Accent: a color name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indigo"
+          }
+        }
+      }
+    },
+    "It is too long to review here, so you can only deny it. You can approve it on your Mac." : {
+      "comment" : "Approval sheet: a truncated request cannot be allowed from the phone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It is too long to review here, so you can only deny it. You can approve it on your Mac."
+          }
+        }
+      }
+    },
+    "Keep awake with the lid closed" : {
+      "comment" : "Your Mac sheet: switch that changes a setting on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep awake with the lid closed"
+          }
+        }
+      }
+    },
+    "Last seen" : {
+      "comment" : "Mac work card: followed by how long ago, such as 22 min. ago",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last seen"
+          }
+        }
+      }
+    },
+    "Light" : {
+      "comment" : "Settings > Appearance: always light",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light"
+          }
+        }
+      }
+    },
+    "Locked, unlock at the Mac." : {
+      "comment" : "Your Mac sheet: what the Mac's curtain is doing",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Locked, unlock at the Mac."
+          }
+        }
+      }
+    },
+    "Mac work" : {
+      "comment" : "Mac work sheet: title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac work"
+          }
+        }
+      }
+    },
+    "Main chat" : {
+      "comment" : "Sidebar: the main chat's row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Main chat"
+          }
+        }
+      }
+    },
+    "Memory" : {
+      "comment" : "Header menu row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memory"
+          }
+        }
+      }
+    },
+    "Message Rick" : {
+      "comment" : "Placeholder in the message field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message Rick"
+          }
+        }
+      }
+    },
+    "Needs a one-time setup on your Mac." : {
+      "comment" : "Your Mac sheet: shown while the Mac's lid helper is not installed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs a one-time setup on your Mac."
+          }
+        }
+      }
+    },
+    "Needs approval" : {
+      "comment" : "Mac work card: the task waits for an OK",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs approval"
+          }
+        }
+      }
+    },
+    "Needs setup" : {
+      "comment" : "Header status line when the model or its key is missing; the thread says exactly what",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs setup"
+          }
+        }
+      }
+    },
+    "Needs you" : {
+      "comment" : "VoiceOver value of the header's menu button when something waits on the person",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs you"
+          }
+        }
+      }
+    },
+    "Needs your OK" : {
+      "comment" : "Approval card: banner above a request from the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your OK"
+          }
+        }
+      }
+    },
+    "New chat" : {
+      "comment" : "Sidebar: title of a side chat that has none yet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New chat"
+          }
+        }
+      }
+    },
+    "New side chat" : {
+      "comment" : "Header menu row that starts a side chat",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New side chat"
+          }
+        }
+      }
+    },
+    "No chats found." : {
+      "comment" : "Sidebar: search found nothing",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No chats found."
+          }
+        }
+      }
+    },
+    "No Mac yet" : {
+      "comment" : "Your Mac sheet: title when no Mac has ever appeared",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Mac yet"
+          }
+        }
+      }
+    },
+    "No side chats yet." : {
+      "comment" : "Sidebar: shown under Side chats when there are none",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No side chats yet."
+          }
+        }
+      }
+    },
+    "Nobody answered in time, so it was not allowed." : {
+      "comment" : "Approval sheet: an expired request",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nobody answered in time, so it was not allowed."
+          }
+        }
+      }
+    },
+    "Not synced yet" : {
+      "comment" : "Sidebar: sync line before the first sync",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not synced yet"
+          }
+        }
+      }
+    },
+    "Not yet" : {
+      "comment" : "Your Mac sheet: value of Last synced before the first sync",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not yet"
+          }
+        }
+      }
+    },
+    "Nothing" : {
+      "comment" : "Your Mac sheet: value of Waiting for this Mac when nothing waits",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing"
+          }
+        }
+      }
+    },
+    "notice.body" : {
+      "comment" : "Body of a lock-screen alert for a Mac notice, sent by CloudKit with the notice's title as the argument",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@"
+          }
+        }
+      }
+    },
+    "notice.failed.title" : {
+      "comment" : "Title of the alert when Mac work failed; the body is the task's name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick could not finish"
+          }
+        }
+      }
+    },
+    "notice.finished.title" : {
+      "comment" : "Title of the alert when Mac work is done; the body is the task's name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick finished"
+          }
+        }
+      }
+    },
+    "notice.needsYou.title" : {
+      "comment" : "Title of the alert when the Mac needs the person's approval",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your OK"
+          }
+        }
+      }
+    },
+    "notice.nudge.title" : {
+      "comment" : "Title of the alert for a nudge from the Mac; the body is the nudge",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick"
+          }
+        }
+      }
+    },
+    "notice.question.title" : {
+      "comment" : "Title of the alert when a Mac task asks the person a question; the body is the task's name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick has a question"
+          }
+        }
+      }
+    },
+    "Offline" : {
+      "comment" : "Status line in the header when the phone has no connection",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline"
+          }
+        }
+      }
+    },
+    "Offline. Syncs when you're back online." : {
+      "comment" : "Sidebar: sync line while offline",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline. Syncs when you're back online."
+          }
+        }
+      }
+    },
+    "On %@" : {
+      "comment" : "Mac work sheet: where it runs, with the Mac's name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On %@"
+          }
+        }
+      }
+    },
+    "On your Mac" : {
+      "comment" : "Mac work card: label above the task",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On your Mac"
+          }
+        }
+      }
+    },
+    "On your Mac, open Rick, go to Settings, Connections, iPhone, and turn on Take work from my iPhone. Use the same iCloud account on both." : {
+      "comment" : "Your Mac sheet: how to connect a first Mac. Names the Mac app's pane and switch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On your Mac, open Rick, go to Settings, Connections, iPhone, and turn on Take work from my iPhone. Use the same iCloud account on both."
+          }
+        }
+      }
+    },
+    "Online, plugged in" : {
+      "comment" : "Your Mac sheet: presence line",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online, plugged in"
+          }
+        }
+      }
+    },
+    "Open Settings" : {
+      "comment" : "Your Mac sheet: opens the iPhone's Settings app",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Settings"
+          }
+        }
+      }
+    },
+    "Open sidebar" : {
+      "comment" : "VoiceOver label of the header's sidebar button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open sidebar"
+          }
+        }
+      }
+    },
+    "Open the lid to continue." : {
+      "comment" : "Your Mac sheet: what the Mac's curtain is doing",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open the lid to continue."
+          }
+        }
+      }
+    },
+    "Opens the file" : {
+      "comment" : "VoiceOver hint on a file that is on this phone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the file"
+          }
+        }
+      }
+    },
+    "Opens the photo" : {
+      "comment" : "VoiceOver hint on a photo in a message",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the photo"
+          }
+        }
+      }
+    },
+    "Opens the request" : {
+      "comment" : "VoiceOver hint on a resolved approval",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the request"
+          }
+        }
+      }
+    },
+    "Opens the task" : {
+      "comment" : "VoiceOver hint on a Mac task title and on its finished line",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the task"
+          }
+        }
+      }
+    },
+    "Opens your Mac" : {
+      "comment" : "VoiceOver hint of the header's status capsule",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens your Mac"
+          }
+        }
+      }
+    },
+    "Orange" : {
+      "comment" : "Settings > Accent: a color name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Orange"
+          }
+        }
+      }
+    },
+    "Paused: Low Power Mode is on." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused: Low Power Mode is on."
+          }
+        }
+      }
+    },
+    "Paused: the battery is at 30% or lower." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused: the battery is at 30% or lower."
+          }
+        }
+      }
+    },
+    "Paused: the time limit was reached." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused: the time limit was reached."
+          }
+        }
+      }
+    },
+    "Paused: your Mac is too hot." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused: your Mac is too hot."
+          }
+        }
+      }
+    },
+    "Photo %lld of %lld" : {
+      "comment" : "VoiceOver label for one photo of a group: its place, then how many",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo %lld of %lld"
+          }
+        }
+      }
+    },
+    "Pink" : {
+      "comment" : "Settings > Accent: a color name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pink"
+          }
+        }
+      }
+    },
+    "Planned" : {
+      "comment" : "Mac work sheet: VoiceOver value of a step that has not started",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Planned"
+          }
+        }
+      }
+    },
+    "Queued" : {
+      "comment" : "Mac work card: the task has not started",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Queued"
+          }
+        }
+      }
+    },
+    "Refused" : {
+      "comment" : "Mac work sheet: VoiceOver value of a step the Mac refused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refused"
+          }
+        }
+      }
+    },
+    "Rename" : {
+      "comment" : "Sidebar: rename action",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename"
+          }
+        }
+      }
+    },
+    "Rename chat" : {
+      "comment" : "Sidebar: title of the rename alert",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename chat"
+          }
+        }
+      }
+    },
+    "Request" : {
+      "comment" : "Approval sheet: title of a request that is no longer waiting",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request"
+          }
+        }
+      }
+    },
+    "Review" : {
+      "comment" : "Approval card: opens the request to read it and allow it",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review"
+          }
+        }
+      }
+    },
+    "Rick" : {
+      "comment" : "Settings > Accent: the app's own accent color",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick"
+          }
+        }
+      }
+    },
+    "Rick couldn't check your iCloud account. Try again in a moment." : {
+      "comment" : "Why sync is unavailable: could not determine",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick couldn't check your iCloud account. Try again in a moment."
+          }
+        }
+      }
+    },
+    "Rick is closed on %@" : {
+      "comment" : "Header status line when Rick is not running on the Mac with this name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick is closed on %@"
+          }
+        }
+      }
+    },
+    "Rick isn't running" : {
+      "comment" : "Your Mac sheet: presence line when Rick is not open on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick isn't running"
+          }
+        }
+      }
+    },
+    "Rick menu" : {
+      "comment" : "VoiceOver label of the header's menu button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick menu"
+          }
+        }
+      }
+    },
+    "Right now" : {
+      "comment" : "Your Mac sheet: card with the task the Mac is working on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right now"
+          }
+        }
+      }
+    },
+    "Routines" : {
+      "comment" : "Header menu row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Routines"
+          }
+        }
+      }
+    },
+    "Screen curtained, Mac unlocked for Rick." : {
+      "comment" : "Your Mac sheet: what the Mac's curtain is doing",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen curtained, Mac unlocked for Rick."
+          }
+        }
+      }
+    },
+    "Search chats" : {
+      "comment" : "Sidebar: search field placeholder",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search chats"
+          }
+        }
+      }
+    },
+    "Sent from Mac" : {
+      "comment" : "Line under a message the person sent from their Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sent from Mac"
+          }
+        }
+      }
+    },
+    "Shows how long ago" : {
+      "comment" : "VoiceOver hint on a timestamp that is showing the exact time",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows how long ago"
+          }
+        }
+      }
+    },
+    "Shows the exact time" : {
+      "comment" : "VoiceOver hint on a timestamp that is showing how long ago",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the exact time"
+          }
+        }
+      }
+    },
+    "Side chats" : {
+      "comment" : "Sidebar: section title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Side chats"
+          }
+        }
+      }
+    },
+    "Sidebar" : {
+      "comment" : "Sidebar: VoiceOver name of the drawer panel",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sidebar"
+          }
+        }
+      }
+    },
+    "Sign in to iCloud in Settings to sync your chats and reach your Mac." : {
+      "comment" : "Why sync is unavailable: no iCloud account",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to iCloud in Settings to sync your chats and reach your Mac."
+          }
+        }
+      }
+    },
+    "Status unknown" : {
+      "comment" : "Your Mac sheet: presence line",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status unknown"
+          }
+        }
+      }
+    },
+    "Status unknown. Open Rick there to use it for desktop work." : {
+      "comment" : "First run: the Mac's row, presence unknown",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status unknown. Open Rick there to use it for desktop work."
+          }
+        }
+      }
+    },
+    "Stay reachable on power and battery" : {
+      "comment" : "Your Mac sheet: switch that changes a setting on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stay reachable on power and battery"
+          }
+        }
+      }
+    },
+    "Steps" : {
+      "comment" : "Mac work sheet: heading of the step list",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steps"
+          }
+        }
+      }
+    },
+    "Stop" : {
+      "comment" : "Button under a bubble that ends the running reply",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop"
+          }
+        }
+      }
+    },
+    "Stopped" : {
+      "comment" : "Mac work card: the person stopped the task",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped"
+          }
+        }
+      }
+    },
+    "Stopped at its limit" : {
+      "comment" : "Mac work card: the task used its budget",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped at its limit"
+          }
+        }
+      }
+    },
+    "Stopping" : {
+      "comment" : "Mac work card: a stop was asked for and the Mac has not answered yet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping"
+          }
+        }
+      }
+    },
+    "Stops Rick's reply" : {
+      "comment" : "VoiceOver hint of the Stop button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stops Rick's reply"
+          }
+        }
+      }
+    },
+    "Stops the download" : {
+      "comment" : "VoiceOver hint on a file that is downloading",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stops the download"
+          }
+        }
+      }
+    },
+    "Sync is turned off." : {
+      "comment" : "Why sync is unavailable: disabled",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync is turned off."
+          }
+        }
+      }
+    },
+    "Synced with iCloud" : {
+      "comment" : "Sidebar: sync line, followed by how long ago",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synced with iCloud"
+          }
+        }
+      }
+    },
+    "Syncing with iCloud" : {
+      "comment" : "Sidebar: sync line while syncing",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncing with iCloud"
+          }
+        }
+      }
+    },
+    "Syncs now" : {
+      "comment" : "Sidebar: VoiceOver hint of the sync line",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncs now"
+          }
+        }
+      }
+    },
+    "System" : {
+      "comment" : "Settings > Appearance: follow the system's light or dark setting",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System"
+          }
+        }
+      }
+    },
+    "Tap to try again." : {
+      "comment" : "Sidebar: after the sync error line",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap to try again."
+          }
+        }
+      }
+    },
+    "The change syncs through iCloud the next time your Mac is awake." : {
+      "comment" : "Your Mac sheet: under the switches while the Mac is asleep",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The change syncs through iCloud the next time your Mac is awake."
+          }
+        }
+      }
+    },
+    "The closed-lid hold is not responding on your Mac." : {
+      "comment" : "Your Mac sheet: the admin helper did not confirm the closed-lid hold",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The closed-lid hold is not responding on your Mac."
+          }
+        }
+      }
+    },
+    "The Mac sent no details." : {
+      "comment" : "Approval sheet: the details were empty",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac sent no details."
+          }
+        }
+      }
+    },
+    "This iPhone" : {
+      "comment" : "Approval card: the device asking, when the request comes from the phone itself",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This iPhone"
+          }
+        }
+      }
+    },
+    "Task: %@" : {
+      "comment" : "Approval card: the task the request belongs to",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task: %@"
+          }
+        }
+      }
+    },
+    "Thinking" : {
+      "comment" : "Status line in the header while Rick works on a reply",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thinking"
+          }
+        }
+      }
+    },
+    "This request is no longer available." : {
+      "comment" : "Approval sheet: the request was removed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This request is no longer available."
+          }
+        }
+      }
+    },
+    "This request was too long to show in full." : {
+      "comment" : "Approval card: the Mac's details were cut short",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This request was too long to show in full."
+          }
+        }
+      }
+    },
+    "This task is no longer available." : {
+      "comment" : "Mac work sheet: the task was removed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This task is no longer available."
+          }
+        }
+      }
+    },
+    "Title" : {
+      "comment" : "Sidebar: placeholder of the rename field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Title"
+          }
+        }
+      }
+    },
+    "Touch and hold to allow this once. With VoiceOver, double tap." : {
+      "comment" : "Approval sheet: VoiceOver hint of the hold control",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch and hold to allow this once. With VoiceOver, double tap."
+          }
+        }
+      }
+    },
+    "Touch and hold to confirm" : {
+      "comment" : "VoiceOver hint on a hold to confirm control",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch and hold to confirm"
+          }
+        }
+      }
+    },
+    "Try again" : {
+      "comment" : "Message long-press menu item that asks Rick to answer again",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try again"
+          }
+        }
+      }
+    },
+    "Unarchive" : {
+      "comment" : "Sidebar: bring an archived chat back",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unarchive"
+          }
+        }
+      }
+    },
+    "Waiting" : {
+      "comment" : "Mac work card: the task is paused until something changes",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting"
+          }
+        }
+      }
+    },
+    "Waiting for this Mac" : {
+      "comment" : "Your Mac sheet: fact row, the work queued for the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for this Mac"
+          }
+        }
+      }
+    },
+    "Waiting for your Mac." : {
+      "comment" : "Mac work card: a queued task while the Mac looks asleep",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for your Mac."
+          }
+        }
+      }
+    },
+    "Working" : {
+      "comment" : "Mac work card: the task is running",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Working"
+          }
+        }
+      }
+    },
+    "done" : {
+      "comment" : "Spoken with Rick's name in the header right after a turn or task finishes",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "done"
+          }
+        }
+      }
+    },
+    "just now" : {
+      "comment" : "A timestamp under a minute old",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "just now"
+          }
+        }
+      }
+    },
+    "needs your OK" : {
+      "comment" : "Spoken with Rick's name in the header while an approval or a question waits",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "needs your OK"
+          }
+        }
+      }
+    },
+    "problem" : {
+      "comment" : "Spoken with Rick's name in the header right after a turn fails",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "problem"
+          }
+        }
+      }
+    },
+    "working" : {
+      "comment" : "Spoken with Rick's name in the header while a turn or a Mac task runs, as in: Rick, working, exporting attachments",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "working"
+          }
+        }
+      }
+    },
+    "%@ key" : {
+      "comment" : "Settings row; the argument is the model company",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ key"
+          }
+        }
+      }
+    },
+    "%lld tokens" : {
+      "comment" : "Tokens used today",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld tokens"
+          }
+        }
+      }
+    },
+    "About" : {
+      "comment" : "Settings section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "About"
+          }
+        }
+      }
+    },
+    "About you" : {
+      "comment" : "Memory page: section of profile lines",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "About you"
+          }
+        }
+      }
+    },
+    "Accent" : {
+      "comment" : "Settings row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accent"
+          }
+        }
+      }
+    },
+    "Actions for this memory" : {
+      "comment" : "VoiceOver label of a row menu",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actions for this memory"
+          }
+        }
+      }
+    },
+    "Add key" : {
+      "comment" : "Button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add key"
+          }
+        }
+      }
+    },
+    "Add your %@ key" : {
+      "comment" : "Alert title; the argument is the model company",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add your %@ key"
+          }
+        }
+      }
+    },
+    "After Rick: %@" : {
+      "comment" : "A lesson: what Rick did that it corrects",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After Rick: %@"
+          }
+        }
+      }
+    },
+    "All" : {
+      "comment" : "Memory page: filter that shows every kind",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All"
+          }
+        }
+      }
+    },
+    "Appearance" : {
+      "comment" : "Settings section and control",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Appearance"
+          }
+        }
+      }
+    },
+    "Asked your Mac. It runs as soon as the Mac is awake." : {
+      "comment" : "Routine sheet: after Run now",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asked your Mac. It runs as soon as the Mac is awake."
+          }
+        }
+      }
+    },
+    "Asleep" : {
+      "comment" : "Mac state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asleep"
+          }
+        }
+      }
+    },
+    "Asleep. Work for it waits until it wakes." : {
+      "comment" : "First run: Mac row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asleep. Work for it waits until it wakes."
+          }
+        }
+      }
+    },
+    "Belongings" : {
+      "comment" : "Kind of memory",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Belongings"
+          }
+        }
+      }
+    },
+    "Cancel task" : {
+      "comment" : "Button in the cancel confirmation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel task"
+          }
+        }
+      }
+    },
+    "Cancel this task?" : {
+      "comment" : "Confirmation title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel this task?"
+          }
+        }
+      }
+    },
+    "Changes the model Rick answers with" : {
+      "comment" : "VoiceOver hint on the model menu",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changes the model Rick answers with"
+          }
+        }
+      }
+    },
+    "Chats, memory and routines sync through your own iCloud." : {
+      "comment" : "Settings privacy text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chats, memory and routines sync through your own iCloud."
+          }
+        }
+      }
+    },
+    "Chats, memory and routines sync through your own iCloud. Rick sends your messages to %@ to answer, and only with your OK." : {
+      "comment" : "Settings privacy text; the argument is the model company",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chats, memory and routines sync through your own iCloud. Rick sends your messages to %@ to answer, and only with your OK."
+          }
+        }
+      }
+    },
+    "Choose" : {
+      "comment" : "Model menu when none is picked",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose"
+          }
+        }
+      }
+    },
+    "Delete" : {
+      "comment" : "Routine sheet button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete"
+          }
+        }
+      }
+    },
+    "Delete routine" : {
+      "comment" : "Confirmation button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete routine"
+          }
+        }
+      }
+    },
+    "Delete this routine?" : {
+      "comment" : "Confirmation title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete this routine?"
+          }
+        }
+      }
+    },
+    "Devices and sync" : {
+      "comment" : "Settings section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices and sync"
+          }
+        }
+      }
+    },
+    "Due" : {
+      "comment" : "A routine or reminder whose time has come",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Due"
+          }
+        }
+      }
+    },
+    "Edit" : {
+      "comment" : "Row action",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit"
+          }
+        }
+      }
+    },
+    "Edit this line" : {
+      "comment" : "VoiceOver hint on a profile line",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit this line"
+          }
+        }
+      }
+    },
+    "Edited by you" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edited by you"
+          }
+        }
+      }
+    },
+    "Events" : {
+      "comment" : "Kind of memory",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Events"
+          }
+        }
+      }
+    },
+    "Facts" : {
+      "comment" : "Kind of memory",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Facts"
+          }
+        }
+      }
+    },
+    "For approvals and finished work." : {
+      "comment" : "First run: notifications row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For approvals and finished work."
+          }
+        }
+      }
+    },
+    "Forget" : {
+      "comment" : "Row action",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forget"
+          }
+        }
+      }
+    },
+    "Forget this?" : {
+      "comment" : "Confirmation title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forget this?"
+          }
+        }
+      }
+    },
+    "Found in iCloud Keychain. Nothing to paste." : {
+      "comment" : "First run: key row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Found in iCloud Keychain. Nothing to paste."
+          }
+        }
+      }
+    },
+    "iCloud" : {
+      "comment" : "First run row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud"
+          }
+        }
+      }
+    },
+    "iCloud is restricted on this iPhone. Rick still works here." : {
+      "comment" : "First run: iCloud row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is restricted on this iPhone. Rick still works here."
+          }
+        }
+      }
+    },
+    "In flight" : {
+      "comment" : "Routines page: section of running work",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In flight"
+          }
+        }
+      }
+    },
+    "It has not run yet." : {
+      "comment" : "Routine sheet: no runs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It has not run yet."
+          }
+        }
+      }
+    },
+    "It is removed on every device and cannot be undone." : {
+      "comment" : "Confirmation message for deleting or forgetting",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It is removed on every device and cannot be undone."
+          }
+        }
+      }
+    },
+    "It stays in your Keychain. Saving it also lets Rick send your messages to %@ to answer." : {
+      "comment" : "Alert message; the argument is the model company",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It stays in your Keychain. Saving it also lets Rick send your messages to %@ to answer."
+          }
+        }
+      }
+    },
+    "It was deleted on another device." : {
+      "comment" : "Routine sheet: why it is gone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It was deleted on another device."
+          }
+        }
+      }
+    },
+    "Keep going" : {
+      "comment" : "Button that keeps a task running",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep going"
+          }
+        }
+      }
+    },
+    "Keep it" : {
+      "comment" : "Button that cancels a deletion",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep it"
+          }
+        }
+      }
+    },
+    "Key" : {
+      "comment" : "Secure field placeholder",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key"
+          }
+        }
+      }
+    },
+    "Last synced" : {
+      "comment" : "Before how long ago sync finished",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last synced"
+          }
+        }
+      }
+    },
+    "Learned after a task" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Learned after a task"
+          }
+        }
+      }
+    },
+    "Learned from chat" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Learned from chat"
+          }
+        }
+      }
+    },
+    "Learned from how you write" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Learned from how you write"
+          }
+        }
+      }
+    },
+    "Lessons" : {
+      "comment" : "Memory page: entry and page title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lessons"
+          }
+        }
+      }
+    },
+    "Missed" : {
+      "comment" : "A run that did not happen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missed"
+          }
+        }
+      }
+    },
+    "Missed its last run." : {
+      "comment" : "Routine sheet notice",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missed its last run."
+          }
+        }
+      }
+    },
+    "Missed its last run. %@" : {
+      "comment" : "Routine sheet notice; the argument is why it was missed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missed its last run. %@"
+          }
+        }
+      }
+    },
+    "Model" : {
+      "comment" : "Settings section and row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model"
+          }
+        }
+      }
+    },
+    "Model key" : {
+      "comment" : "First run row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model key"
+          }
+        }
+      }
+    },
+    "Next" : {
+      "comment" : "Before the time of a routine's next run",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next"
+          }
+        }
+      }
+    },
+    "Next run" : {
+      "comment" : "Routine sheet row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next run"
+          }
+        }
+      }
+    },
+    "No key for %@ yet. Add one to chat from here." : {
+      "comment" : "First run: key row; the argument is the model company",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No key for %@ yet. Add one to chat from here."
+          }
+        }
+      }
+    },
+    "No lessons yet. Rick writes one when you correct it." : {
+      "comment" : "Lessons page: empty",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No lessons yet. Rick writes one when you correct it."
+          }
+        }
+      }
+    },
+    "No Mac nearby? Rick still chats, remembers and plans here." : {
+      "comment" : "First run note",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Mac nearby? Rick still chats, remembers and plans here."
+          }
+        }
+      }
+    },
+    "None coming" : {
+      "comment" : "Routine sheet: no next run",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None coming"
+          }
+        }
+      }
+    },
+    "None seen yet" : {
+      "comment" : "Settings: no Mac seen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None seen yet"
+          }
+        }
+      }
+    },
+    "None seen yet. Open Rick on your Mac and sign in to the same iCloud." : {
+      "comment" : "First run: Mac row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None seen yet. Open Rick on your Mac and sign in to the same iCloud."
+          }
+        }
+      }
+    },
+    "Not added" : {
+      "comment" : "API key state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not added"
+          }
+        }
+      }
+    },
+    "Not signed in. Sign in to iCloud in Settings to sync chats, memory and routines. Rick still works here." : {
+      "comment" : "First run: iCloud row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not signed in. Sign in to iCloud in Settings to sync chats, memory and routines. Rick still works here."
+          }
+        }
+      }
+    },
+    "Nothing here yet" : {
+      "comment" : "Routines page: empty state title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing here yet"
+          }
+        }
+      }
+    },
+    "Nothing new" : {
+      "comment" : "A run that found nothing to do",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing new"
+          }
+        }
+      }
+    },
+    "Nothing remembered yet. Rick saves what matters as you chat." : {
+      "comment" : "Memory page: empty",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing remembered yet. Rick saves what matters as you chat."
+          }
+        }
+      }
+    },
+    "Notifications" : {
+      "comment" : "First run row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifications"
+          }
+        }
+      }
+    },
+    "Off" : {
+      "comment" : "A routine that is switched off",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off"
+          }
+        }
+      }
+    },
+    "Off. Turn them on in Settings to hear about approvals and finished work." : {
+      "comment" : "First run: notifications row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off. Turn them on in Settings to hear about approvals and finished work."
+          }
+        }
+      }
+    },
+    "OK" : {
+      "comment" : "Alert button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        }
+      }
+    },
+    "On" : {
+      "comment" : "Routine sheet switch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On"
+          }
+        }
+      }
+    },
+    "On this iPhone" : {
+      "comment" : "Where a piece of work runs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On this iPhone"
+          }
+        }
+      }
+    },
+    "On. You will hear about approvals and finished work." : {
+      "comment" : "First run: notifications row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On. You will hear about approvals and finished work."
+          }
+        }
+      }
+    },
+    "Online" : {
+      "comment" : "Mac state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online"
+          }
+        }
+      }
+    },
+    "Online, in low power mode" : {
+      "comment" : "Mac state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online, in low power mode"
+          }
+        }
+      }
+    },
+    "Online, in low power mode. Rick can use it for desktop work." : {
+      "comment" : "First run: Mac row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online, in low power mode. Rick can use it for desktop work."
+          }
+        }
+      }
+    },
+    "Online, on battery" : {
+      "comment" : "Mac state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online, on battery"
+          }
+        }
+      }
+    },
+    "Online, on battery. Rick can use it for desktop work." : {
+      "comment" : "First run: Mac row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online, on battery. Rick can use it for desktop work."
+          }
+        }
+      }
+    },
+    "Online. Rick can use it for desktop work." : {
+      "comment" : "First run: Mac row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online. Rick can use it for desktop work."
+          }
+        }
+      }
+    },
+    "Open settings" : {
+      "comment" : "Button that opens iOS Settings or the app's Settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open settings"
+          }
+        }
+      }
+    },
+    "Opens the details" : {
+      "comment" : "VoiceOver hint on a work row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the details"
+          }
+        }
+      }
+    },
+    "Opens the routine" : {
+      "comment" : "VoiceOver hint on a routine row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the routine"
+          }
+        }
+      }
+    },
+    "Pick a model to add its key." : {
+      "comment" : "Settings footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pick a model to add its key."
+          }
+        }
+      }
+    },
+    "Pick a model, then add its key." : {
+      "comment" : "First run: key row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pick a model, then add its key."
+          }
+        }
+      }
+    },
+    "Plans" : {
+      "comment" : "Kind of memory",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plans"
+          }
+        }
+      }
+    },
+    "Preferences" : {
+      "comment" : "Kind of memory",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preferences"
+          }
+        }
+      }
+    },
+    "Privacy" : {
+      "comment" : "Settings section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy"
+          }
+        }
+      }
+    },
+    "Recent runs" : {
+      "comment" : "Routine sheet section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recent runs"
+          }
+        }
+      }
+    },
+    "Recently done" : {
+      "comment" : "Routines page: section of finished work",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recently done"
+          }
+        }
+      }
+    },
+    "Remembered" : {
+      "comment" : "Memory page: section of facts",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remembered"
+          }
+        }
+      }
+    },
+    "Replace key" : {
+      "comment" : "Button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace key"
+          }
+        }
+      }
+    },
+    "Rick could not forget that" : {
+      "comment" : "Alert title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick could not forget that"
+          }
+        }
+      }
+    },
+    "Rick has not learned about you yet." : {
+      "comment" : "Memory page: no profile",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick has not learned about you yet."
+          }
+        }
+      }
+    },
+    "Rick is not running on it. Open Rick there to use it for desktop work." : {
+      "comment" : "First run: Mac row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick is not running on it. Open Rick there to use it for desktop work."
+          }
+        }
+      }
+    },
+    "Rick is ready on this iPhone" : {
+      "comment" : "First run title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick is ready on this iPhone"
+          }
+        }
+      }
+    },
+    "Run now" : {
+      "comment" : "Routine sheet button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Run now"
+          }
+        }
+      }
+    },
+    "Runs on" : {
+      "comment" : "Routine sheet row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Runs on"
+          }
+        }
+      }
+    },
+    "said %lld times" : {
+      "comment" : "Appended to where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "said %lld times"
+          }
+        }
+      }
+    },
+    "Same Rick as on your Mac. Everything stays in your iCloud." : {
+      "comment" : "First run subtitle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same Rick as on your Mac. Everything stays in your iCloud."
+          }
+        }
+      }
+    },
+    "Save" : {
+      "comment" : "Button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save"
+          }
+        }
+      }
+    },
+    "Saved from chat" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved from chat"
+          }
+        }
+      }
+    },
+    "Saved on this iPhone only" : {
+      "comment" : "API key state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved on this iPhone only"
+          }
+        }
+      }
+    },
+    "Saved on this iPhone." : {
+      "comment" : "First run: key row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved on this iPhone."
+          }
+        }
+      }
+    },
+    "Saved, synced through iCloud Keychain" : {
+      "comment" : "API key state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved, synced through iCloud Keychain"
+          }
+        }
+      }
+    },
+    "Schedule" : {
+      "comment" : "Routine sheet row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schedule"
+          }
+        }
+      }
+    },
+    "Scheduled" : {
+      "comment" : "Routines page: section of routines",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled"
+          }
+        }
+      }
+    },
+    "Settings" : {
+      "comment" : "Page title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings"
+          }
+        }
+      }
+    },
+    "Signed in. Chats, memory and routines sync." : {
+      "comment" : "First run: iCloud row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signed in. Chats, memory and routines sync."
+          }
+        }
+      }
+    },
+    "Snoozed" : {
+      "comment" : "A reminder that was snoozed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Snoozed"
+          }
+        }
+      }
+    },
+    "Start chatting" : {
+      "comment" : "First run button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start chatting"
+          }
+        }
+      }
+    },
+    "Started" : {
+      "comment" : "Before how long ago work started",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Started"
+          }
+        }
+      }
+    },
+    "Stop task" : {
+      "comment" : "Button in the stop confirmation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop task"
+          }
+        }
+      }
+    },
+    "Stop this task?" : {
+      "comment" : "Confirmation title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop this task?"
+          }
+        }
+      }
+    },
+    "Sync now" : {
+      "comment" : "Settings button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync now"
+          }
+        }
+      }
+    },
+    "This device" : {
+      "comment" : "Settings row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device"
+          }
+        }
+      }
+    },
+    "This routine is gone" : {
+      "comment" : "Routine sheet: the routine was deleted elsewhere",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This routine is gone"
+          }
+        }
+      }
+    },
+    "Turn on" : {
+      "comment" : "Button that asks for notification permission",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on"
+          }
+        }
+      }
+    },
+    "Updated" : {
+      "comment" : "Before how long ago sync finished",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updated"
+          }
+        }
+      }
+    },
+    "Used today" : {
+      "comment" : "Settings row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Used today"
+          }
+        }
+      }
+    },
+    "Version" : {
+      "comment" : "Settings row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version"
+          }
+        }
+      }
+    },
+    "Waiting to reach iCloud. Rick still works here." : {
+      "comment" : "First run: iCloud row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting to reach iCloud. Rick still works here."
+          }
+        }
+      }
+    },
+    "What Rick learned from past work" : {
+      "comment" : "Memory page: lessons entry subtitle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What Rick learned from past work"
+          }
+        }
+      }
+    },
+    "What Rick remembers" : {
+      "comment" : "Field label in the edit sheet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What Rick remembers"
+          }
+        }
+      }
+    },
+    "Work you hand to Rick and the routines you set show up here." : {
+      "comment" : "Routines page: empty state message",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Work you hand to Rick and the routines you set show up here."
+          }
+        }
+      }
+    },
+    "Works on power and on battery. On battery it stops at 30%, when the Mac is hot, or after 2 hours." : {
+      "comment" : "Your Mac sheet: footnote about the awake hold limits",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Works on power and on battery. On battery it stops at 30%, when the Mac is hot, or after 2 hours."
+          }
+        }
+      }
+    },
+    "Written by hand" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Written by hand"
+          }
+        }
+      }
+    },
+    "You asked in chat" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You asked in chat"
+          }
+        }
+      }
+    },
+    "You asked on this iPhone" : {
+      "comment" : "Where a fact came from",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You asked on this iPhone"
+          }
+        }
+      }
+    },
+    "You're offline. Rick reaches your Mac again when you're back online." : {
+      "comment" : "Your Mac sheet: shown while offline",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're offline. Rick reaches your Mac again when you're back online."
+          }
+        }
+      }
+    },
+    "You're offline. The change reaches your Mac when you're back online." : {
+      "comment" : "Your Mac sheet: under the switches while offline",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're offline. The change reaches your Mac when you're back online."
+          }
+        }
+      }
+    },
+    "Your Mac" : {
+      "comment" : "Where a routine runs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.1"
+}

@@ -1,0 +1,365 @@
+// Rick CloudKit schema, private database only. Every field below is one a codec in Packages/RickKit/Sources/{RSync,RPhone} writes or reads;
+// change a codec and this file together. Import to Development only, by the owner: see the plan, section C10.
+// Zones: chat, memory, config and work are the CKSyncEngine zones rick-<name>; AttachmentBlob lives in the default zone.
+// rick-link holds LinkOffer and LinkAnswer, written with plain CKDatabase calls by RLink's LinkRendezvous and deleted by the phone within a minute; RSync skips records whose names it does not know.
+// Indexes: CKSyncEngine needs none. "___recordID" is queryable on every type (the dashboard and BlobTransfer.eraseRemote query it);
+// Notice.kind backs the CKQuerySubscriptions on Notice (one per kind, so each carries its own alert text and action category). Nothing else is queried.
+// Roles: a private database is readable only by its owner, so the owner's own role (_creator) holds every permission and no other role holds any.
+DEFINE SCHEMA
+
+    // zone: chat
+    RECORD TYPE Segment (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        sessionId STRING,
+        startedAt TIMESTAMP,
+        source STRING,
+        day STRING,
+        side INT64,
+        parentId STRING,
+        title STRING,
+        summary STRING,
+        pinnedFacts BYTES,
+        archived INT64,
+        memory STRING,
+        foldJson BYTES,
+        foldAsset ASSET,
+        clocks BYTES,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: chat
+    RECORD TYPE Message (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        segment REFERENCE,
+        seq INT64,
+        role STRING,
+        kind STRING,
+        status STRING,
+        content BYTES,
+        contentAsset ASSET,
+        contentSha BYTES,
+        context BYTES,
+        model STRING,
+        provider STRING,
+        inputTokens INT64,
+        outputTokens INT64,
+        createdAt TIMESTAMP,
+        active INT64,
+        activeAt TIMESTAMP,
+        via STRING,
+        memoryJson BYTES,
+        runId STRING,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: memory
+    RECORD TYPE MemoryItem (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        kind STRING,
+        body BYTES,
+        archived INT64,
+        written TIMESTAMP,
+        clocks BYTES,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: config
+    RECORD TYPE Settings (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        values BYTES,
+        clocks BYTES,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: config
+    RECORD TYPE Routine (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        name STRING,
+        prompt STRING,
+        scheduleJson BYTES,
+        zone STRING,
+        missed STRING,
+        checkJson BYTES,
+        enabled INT64,
+        grantsJson BYTES,
+        action STRING,
+        timer INT64,
+        chatId STRING,
+        taskId STRING,
+        computedZone STRING,
+        checkState BYTES,
+        nextAt TIMESTAMP,
+        runHandledAt TIMESTAMP,
+        status STRING,
+        notifiedAt TIMESTAMP,
+        completedAt TIMESTAMP,
+        createdAt TIMESTAMP,
+        updatedAt TIMESTAMP,
+        runRequestedAt TIMESTAMP,
+        clocks BYTES,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: config
+    RECORD TYPE RoutineRun (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        routine REFERENCE,
+        slotAt TIMESTAMP,
+        startedAt TIMESTAMP,
+        kind STRING,
+        note STRING,
+        taskId STRING,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE MacTask (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        origin STRING,
+        conversation STRING,
+        goal STRING,
+        doneWhen STRING,
+        title STRING,
+        createdAt TIMESTAMP,
+        cancelRequested INT64,
+        cancelRequestedAt TIMESTAMP,
+        state STRING,
+        claimedBy STRING,
+        engineTask STRING,
+        progress STRING,
+        report STRING,
+        outcome STRING,
+        stepCount INT64,
+        updatedAt TIMESTAMP,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE MacStep (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        task REFERENCE,
+        n INT64,
+        kind STRING,
+        title STRING,
+        detail STRING,
+        status STRING,
+        ms INT64,
+        at TIMESTAMP,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE ApprovalPrompt (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        task REFERENCE,
+        taskId STRING,
+        tool STRING,
+        action STRING,
+        summary STRING,
+        truncated INT64,
+        risk STRING,
+        shownRisk STRING,
+        device STRING,
+        deviceName STRING,
+        expiresAt TIMESTAMP,
+        createdAt TIMESTAMP,
+        state STRING,
+        decidedBy STRING,
+        decidedAt TIMESTAMP,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE ApprovalDecision (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        approvalId STRING,
+        decision STRING,
+        decidedAt TIMESTAMP,
+        device STRING,
+        holdMs INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE Presence (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        deviceId STRING,
+        name STRING,
+        platform STRING,
+        state STRING,
+        plugged INT64,
+        holding INT64,
+        lowPower INT64,
+        lidHelperReady INT64,
+        stayReachable INT64,
+        lidAwake INT64,
+        lidWanted INT64,
+        holdRelease STRING,
+        curtain STRING,
+        activeTask STRING,
+        heartbeatAt TIMESTAMP,
+        appVersion STRING,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE MacPreference (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        stayReachable INT64,
+        lidAwake INT64,
+        editedAt TIMESTAMP,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE Lease (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        segment STRING,
+        holder STRING,
+        token STRING,
+        acquiredAt TIMESTAMP,
+        expiresAt TIMESTAMP,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work
+    RECORD TYPE Notice (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        kind STRING QUERYABLE,
+        title STRING,
+        taskId STRING,
+        approvalId STRING,
+        createdAt TIMESTAMP QUERYABLE SORTABLE,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: rick-link
+    RECORD TYPE LinkOffer (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        macID STRING,
+        deviceID STRING,
+        createdAt TIMESTAMP,
+        expiresAt TIMESTAMP,
+        punch ENCRYPTED BYTES,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: rick-link
+    RECORD TYPE LinkAnswer (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        macID STRING,
+        deviceID STRING,
+        createdAt TIMESTAMP,
+        expiresAt TIMESTAMP,
+        punch ENCRYPTED BYTES,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: default zone
+    RECORD TYPE AttachmentBlob (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        file ASSET,
+        thumb BYTES,
+        width INT64,
+        height INT64,
+        bytes INT64,
+        mediaType STRING,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );

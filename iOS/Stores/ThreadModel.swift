@@ -1,0 +1,463 @@
+import Foundation
+import RChat
+import RCore
+import RPhone
+import RStore
+import SwiftChat
+
+/// The thread on screen: a window of at most 300 rows (or 4 MB) over the stored messages, the turn running in it and the person's unsent draft.
+/// Rows are replaced one at a time and keep their ids, so a streaming token changes one row and nothing else.
+@MainActor @Observable
+final class ThreadModel {
+    private(set) var rows: [ChatRow] = []
+    private(set) var status = ThreadStatus.idle
+    private(set) var hasOlder = false
+    private(set) var segmentID: String?
+    /// Why the newest reply could not be written because the model was not ready (no model, no key). The stored reply keeps only that it failed, so the reason lives here, with its row's id.
+    private(set) var notReady: (id: String, reason: String)?
+    /// The newest reply in the thread, which is the only one a setup problem can still be about.
+    var newestReplyID: String? { rows.dropLast(overlayCount).last(where: { $0.kind == .rick })?.id }
+
+    /// Kept out of observation: the input owns the text while the person types, and tracking it would rebuild the screen on every key. A change is saved after 400 ms of quiet.
+    var draft: String {
+        get { draftText }
+        set {
+            guard newValue != draftText else { return }
+            draftText = newValue
+            saveDraftSoon()
+        }
+    }
+
+    private struct Backing {
+        let sessions: SessionManager
+        let turns: PhoneTurnService
+    }
+
+    /// A page of stored messages as rows, with the `seq` of each, newest page first by `before`.
+    fileprivate struct Page: Sendable {
+        var rows: [ChatRow] = []
+        var seqs: [String: Int] = [:]
+        var fetched = 0
+    }
+
+    @ObservationIgnored private var draftText = ""
+    @ObservationIgnored private var draftSave: Task<Void, Never>?
+    @ObservationIgnored private var draftDirty = false
+    @ObservationIgnored private var backing: Backing?
+    @ObservationIgnored private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var startFailed = false
+    @ObservationIgnored private var seqs: [String: Int] = [:]
+    @ObservationIgnored private var overlayCount = 0
+    @ObservationIgnored private var streamingID: String?
+    /// The thread a turn is running in. Updates for it never touch the rows of another thread.
+    @ObservationIgnored private var turnSegment: String?
+    @ObservationIgnored private var paused = false
+    @ObservationIgnored private var loadingOlder = false
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var consumer: Task<Void, Never>?
+    @ObservationIgnored private var tailReload: Task<Void, Never>?
+    @ObservationIgnored private var tasks: [String: MacTaskView] = [:]
+    @ObservationIgnored private var approvals: [ApprovalView] = []
+    @ObservationIgnored private var previewing: [String: Int] = [:]
+
+    private static let firstPage = 60, olderPage = 50, tailPage = 6
+    private static let rowCap = 300, byteCap = 4_000_000, overlayCap = 5
+    private static let draftLimit = 8_000
+    private static let pendingPrefix = "pending-"
+
+    // MARK: attaching
+
+    /// The one consumer of the turn's updates. It is never cancelled (cancelling an `AsyncStream` iteration ends the stream), so a paused model drains and drops the per-token ones.
+    func attach(sessions: SessionManager, turns: PhoneTurnService) {
+        backing = Backing(sessions: sessions, turns: turns)
+        consumer = Task { [self] in for await update in turns.updates { await apply(update) } }
+        resumeWaiters()
+    }
+
+    /// The database would not open: sends say so instead of waiting for it.
+    func fail(_ message: String) {
+        startFailed = true
+        status = .failed(message)
+        resumeWaiters()
+    }
+
+    private func resumeWaiters() {
+        startWaiters.forEach { $0.resume() }
+        startWaiters = []
+    }
+
+    private func ready() async -> Backing? {
+        if backing == nil, !startFailed { await withCheckedContinuation { startWaiters.append($0) } }
+        return backing
+    }
+
+    // MARK: showing
+
+    /// The main chat's newest 60 rows. A fresh install has none, and the first send makes the chat.
+    func showMain() async {
+        guard let backing = await ready() else { return }
+        await load(await backing.sessions.mainChat()?.id, backing)
+    }
+
+    func show(segment id: String) async {
+        guard id != segmentID, let backing = await ready() else { return }
+        await load(id, backing)
+    }
+
+    private func load(_ id: String?, _ backing: Backing) async {
+        generation += 1
+        let mine = generation
+        let page = if let id { await Self.page(backing.sessions, segment: id, before: .max, limit: Self.firstPage) } else { Page() }
+        guard mine == generation else { return }
+        flushDraft()
+        segmentID = id
+        draftText = Self.savedDraft(for: id)
+        seqs = page.seqs
+        overlayCount = 0
+        hasOlder = page.fetched == Self.firstPage
+        rows = page.rows
+        LaunchSignpost.endRows()
+        refreshOverlay()
+    }
+
+    /// The newest `limit` active messages below `before` through `SessionManager.recentMessages`: O(log N + limit) on the unique `(segment_id, seq)` index.
+    /// The actor decodes the stored content, and the projection runs here, both off the main actor.
+    @concurrent fileprivate static func page(_ sessions: SessionManager, segment: String, before: Int, limit: Int) async -> Page {
+        var page = Page()
+        let stored = await sessions.recentMessages(inSegment: segment, before: before, limit: limit)
+        page.fetched = stored.count
+        for message in stored {
+            for row in ChatRow.rows(from: message) {
+                page.rows.append(row)
+                page.seqs[row.id] = message.seq
+            }
+        }
+        return page
+    }
+
+    func loadOlder() async -> Bool {
+        guard !loadingOlder, let backing, let segment = segmentID, let oldest = seqs.values.min() else { return hasOlder }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        let page = await Self.page(backing.sessions, segment: segment, before: oldest, limit: Self.olderPage)
+        guard segment == segmentID else { return hasOlder }
+        rows.insert(contentsOf: page.rows.filter { seqs[$0.id] == nil }, at: 0)
+        seqs.merge(page.seqs) { $1 }
+        hasOlder = page.fetched == Self.olderPage
+        refreshOverlay()
+        return hasOlder
+    }
+
+    /// Drops the rows swift-chat reports as off screen. O(rows + ids). They come back from `loadOlder`.
+    func evict(_ ids: [String]) {
+        let before = rows.count
+        let dropped = Set(ids).subtracting([streamingID].compactMap { $0 })
+        rows.removeAll { dropped.contains($0.id) && seqs[$0.id] != nil }
+        guard rows.count != before else { return }
+        dropped.forEach { seqs[$0] = nil }
+        hasOlder = true
+        refreshOverlay()
+    }
+
+    /// Keeps the newest page and lets the rest reload from the database.
+    func trimForMemory() {
+        dropOldest(rows.count - overlayCount - Self.firstPage)
+    }
+
+    private func dropOldest(_ count: Int) {
+        guard count > 0 else { return }
+        rows[..<count].forEach { seqs[$0.id] = nil }
+        rows.removeFirst(count)
+        hasOlder = true
+    }
+
+    /// Over 300 rows or 4 MB, the oldest go first. The newest two always stay, so one huge message is shown, not dropped.
+    private func trim() {
+        var bytes = rows.reduce(0) { $0 + $1.cost }
+        var count = 0
+        while rows.count - overlayCount - count > 2, rows.count - count > Self.rowCap || bytes > Self.byteCap {
+            bytes -= rows[count].cost
+            count += 1
+        }
+        dropOldest(count)
+    }
+
+    // MARK: sending
+
+    func send(_ text: String?, media: [MessageMedia]) async {
+        guard let backing = await ready() else { return }
+        let words = text ?? ""
+        let attachments = media.compactMap(Self.attachment)
+        guard !words.allSatisfy(\.isWhitespace) || !attachments.isEmpty else { return }
+        let pending = ChatRow(id: Self.pendingPrefix + UUID().uuidString, kind: .user, text: words, sentAt: .now, delivery: .sending, via: .phone)
+        draft = ""
+        flushDraft()
+        notReady = nil
+        append(pending)
+        do {
+            let segment = if let known = segmentID { known } else { try await backing.sessions.beginUserTurn(source: "phone").segmentID }
+            segmentID = segment
+            turnSegment = segment
+            try await backing.turns.send(text: words, attachments: attachments, in: segment)
+        } catch {
+            turnSegment = nil
+            update(pending.id) { $0.delivery = .failed(error.localizedDescription) }
+            return
+        }
+        await reloadTail(force: true)
+        if let sent = rows.last(where: { $0.kind == .user }) { update(sent.id) { $0.delivery = .sent } }
+    }
+
+    /// Asks again for the last reply: it is removed here and by the runner, and the new one streams in its place.
+    func retry() async {
+        guard let backing = await ready(), let segment = segmentID else { return }
+        if let newest = newestMessage, rows[newest].kind == .rick { dropNewest(newest) }
+        notReady = nil
+        turnSegment = segment
+        do { try await backing.turns.retry(in: segment) } catch {
+            turnSegment = nil
+            status = .failed(error.localizedDescription)
+            await reloadTail(force: true)
+        }
+    }
+
+    func stop() {
+        guard let turns = backing?.turns else { return }
+        Task { await turns.stop() }
+    }
+
+    /// The newest row that is a message, not an answered approval sitting among them or one waiting at the end.
+    private var newestMessage: Int? {
+        rows[..<(rows.count - overlayCount)].lastIndex { if case .approvalResolved = $0.kind { false } else { true } }
+    }
+
+    private func dropNewest(_ index: Int) {
+        seqs[rows[index].id] = nil
+        rows.remove(at: index)
+    }
+
+    private static func attachment(_ media: MessageMedia) -> PhoneAttachment? {
+        switch media {
+        case .image(let url, _, _, _) where url.isFileURL:
+            PhoneAttachment(kind: .image, name: url.lastPathComponent, url: url)
+        case .file(let url, let name, _, _) where url.isFileURL:
+            PhoneAttachment(kind: .file, name: name, url: url)
+        default: nil
+        }
+    }
+
+    // MARK: following the turn
+
+    private func apply(_ update: TurnUIUpdate) async {
+        switch update {
+        case .replyStarted(let id):
+            streamingID = id
+            guard showsTurn, index(of: id) == nil else { return }
+            append(ChatRow(id: id, kind: .rick, sentAt: .now))
+        case .reply(let id, let reply):
+            streamingID = id
+            guard !paused, showsTurn else { return }
+            if index(of: id) == nil { append(ChatRow(id: id, kind: .rick, sentAt: .now)) }
+            if let row = index(of: id) { rows[row].apply(reply) }
+        case .status(let next):
+            if next != status { status = next }
+        case .finished(let result):
+            streamingID = nil
+            turnSegment = nil
+            await reloadTail(force: true)
+            if case .unavailable(let reason) = result.end, let id = newestReplyID {
+                notReady = (id, reason)
+                self.update(id) { $0.reply = Reply(blocks: [], end: .unavailable(reason), provider: nil) }
+            }
+        }
+    }
+
+    func pause() {
+        paused = true
+        flushDraft()
+        tailReload?.cancel()
+    }
+
+    /// The scene is active again. The reply on screen may be behind the one the turn holds, so it reloads from the database until the next update replaces it.
+    func resume() {
+        guard paused else { return }
+        paused = false
+        streamingID = nil
+        Task { [self] in await reloadTail(force: true) }
+    }
+
+    /// A message of this thread changed on this phone or in iCloud. One reload for a burst, and none while a turn runs: its own updates are newer than the database.
+    func changed(segment id: String) {
+        guard id == segmentID, turnSegment == nil, !paused else { return }
+        tailReload?.cancel()
+        tailReload = Task { [self] in
+            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            await reloadTail()
+        }
+    }
+
+    /// Reads the newest six messages and merges them by id: O(log N + 6) in the database, O(6 x rows) here.
+    private func reloadTail(force: Bool = false) async {
+        guard let backing, let segment = segmentID, force || turnSegment == nil else { return }
+        let page = await Self.page(backing.sessions, segment: segment, before: .max, limit: Self.tailPage)
+        guard segment == segmentID else { return }
+        var addedUser = false
+        for stored in page.rows where stored.id != streamingID {
+            var row = stored
+            if row.id == notReady?.id, let reason = notReady?.reason { row.reply = Reply(blocks: [], end: .unavailable(reason), provider: nil) }
+            if let i = index(of: row.id) {
+                var next = row
+                next.contentVersion = rows[i].contentVersion
+                if next != rows[i] {
+                    next.contentVersion += 1
+                    rows[i] = next
+                }
+            } else {
+                var position = rows.count - overlayCount
+                while position > 0, seqs[rows[position - 1].id] == nil { position -= 1 }
+                rows.insert(row, at: position)
+                addedUser = addedUser || row.kind == .user
+            }
+            seqs[row.id] = page.seqs[row.id]
+        }
+        if addedUser { rows.removeAll { $0.id.hasPrefix(Self.pendingPrefix) && $0.delivery == .sending } }
+        trim()
+        refreshOverlay()
+    }
+
+    // MARK: rows
+
+    private var showsTurn: Bool { turnSegment != nil && turnSegment == segmentID }
+
+    private func index(of id: String) -> Int? { rows.lastIndex { $0.id == id } }
+
+    private func append(_ row: ChatRow) {
+        rows.insert(row, at: rows.count - overlayCount)
+        trim()
+    }
+
+    private func update(_ id: String, _ change: (inout ChatRow) -> Void) {
+        guard let i = index(of: id) else { return }
+        var row = rows[i]
+        change(&row)
+        guard row != rows[i] else { return }
+        row.contentVersion = rows[i].contentVersion + 1
+        rows[i] = row
+    }
+
+    // MARK: files on screen
+
+    /// A file Quick Look opened or closed. Counted, because the same file can sit in two rows.
+    func previewChanged(from old: URL?, to new: URL?) {
+        if let old { previewing[old.lastPathComponent, default: 1] -= 1 }
+        if let new { previewing[new.lastPathComponent, default: 0] += 1 }
+        previewing = previewing.filter { $0.value > 0 }
+    }
+
+    /// The attachments of the loaded rows and any open in Quick Look: what the attachment cache must keep. O(rows).
+    var shownFiles: Set<String> {
+        var files = Set(previewing.keys)
+        for row in rows {
+            for media in row.media {
+                switch media.source {
+                case .image(let file, _, _), .file(_, let file, _): if !file.isEmpty { files.insert(file) }
+                }
+            }
+        }
+        return files
+    }
+
+    // MARK: Mac work in the thread
+
+    /// Approvals waiting on the person sit at the end of the thread. Answered ones stay where they were asked, for as long as the snapshot holds them (its newest 50, which pruning keeps 30 days). O(rows + A) for the A approvals in the snapshot.
+    func applyWork(_ snapshot: MacWorkSnapshot) {
+        let before = tasks
+        tasks = Dictionary(snapshot.tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (id, task) in tasks where before[id] != task { cardChanged(id) }
+        approvals = snapshot.approvals
+        refreshOverlay()
+    }
+
+    /// A task card reads its own record, so its height changes without its row changing. A new version makes the transcript measure the row again instead of drawing the next row over it. O(rows).
+    func cardChanged(_ task: TaskID) {
+        for i in rows.indices {
+            guard case .macWork(let id) = rows[i].kind, id == task else { continue }
+            rows[i].contentVersion += 1
+        }
+    }
+
+    private func refreshOverlay() {
+        let previous = rows.suffix(overlayCount)
+        var next: [ChatRow] = []
+        for approval in approvals where approval.state == .pending && next.count < Self.overlayCap && belongs(approval) {
+            var row = ChatRow(id: "approval-" + approval.id, kind: .approval(approval.id), text: approval.summary, sentAt: approval.createdAt)
+            if let old = previous.first(where: { $0.id == row.id }) { row.contentVersion = old.contentVersion }
+            next.append(row)
+        }
+        placeAnswered()
+        guard Array(rows.suffix(overlayCount)) != next else { return }
+        rows.removeLast(overlayCount)
+        rows.append(contentsOf: next)
+        overlayCount = next.count
+    }
+
+    private func belongs(_ approval: ApprovalView) -> Bool {
+        approval.taskID.flatMap { tasks[$0]?.conversation }.map { $0 == segmentID } ?? true
+    }
+
+    /// Puts each answered approval of this thread among the loaded messages by the time it was asked. With older messages still unloaded, only those asked since the oldest loaded one belong.
+    private func placeAnswered() {
+        let end = rows.count - overlayCount
+        let known = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let messages = rows[..<end].filter { if case .approvalResolved = $0.kind { false } else { true } }
+        let since = hasOlder ? messages.first?.sentAt ?? .distantFuture : .distantPast
+        let answered = approvals.filter { $0.state != .pending && $0.createdAt >= since && belongs($0) }.sorted { $0.createdAt < $1.createdAt }
+        var merged: [ChatRow] = []
+        var next = answered.makeIterator()
+        var waiting = next.next()
+        func flush(before date: Date?) {
+            while let approval = waiting, date.map({ approval.createdAt <= $0 }) ?? true {
+                var row = ChatRow(id: "approval-" + approval.id, kind: .approvalResolved(approval.id), text: approval.summary, sentAt: approval.createdAt)
+                if let old = known[row.id] { row.contentVersion = old.contentVersion + (old.kind == row.kind ? 0 : 1) }
+                merged.append(row)
+                waiting = next.next()
+            }
+        }
+        for message in messages {
+            flush(before: message.sentAt)
+            merged.append(message)
+        }
+        flush(before: nil)
+        guard merged != Array(rows[..<end]) else { return }
+        rows.replaceSubrange(..<end, with: merged)
+    }
+
+    // MARK: draft
+
+    private static func draftKey(_ id: String?) -> String { "rick.draft." + (id ?? "main") }
+
+    private static func savedDraft(for id: String?) -> String {
+        UserDefaults.standard.string(forKey: draftKey(id)) ?? ""
+    }
+
+    private func saveDraftSoon() {
+        draftSave?.cancel()
+        draftDirty = true
+        draftSave = Task { [self] in
+            guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+            flushDraft()
+        }
+    }
+
+    /// Writes an unsaved change now: when the thread changes or the scene leaves the screen.
+    private func flushDraft() {
+        guard draftDirty else { return }
+        draftDirty = false
+        draftSave?.cancel()
+        Self.store(String(draftText.prefix(Self.draftLimit)), for: Self.draftKey(segmentID))
+    }
+
+    private static func store(_ text: String, for key: String) {
+        if text.isEmpty { UserDefaults.standard.removeObject(forKey: key) } else { UserDefaults.standard.set(text, forKey: key) }
+    }
+}

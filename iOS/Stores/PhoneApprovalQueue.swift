@@ -1,0 +1,41 @@
+import Foundation
+import RChat
+import RCore
+import RPhone
+
+/// The phone's own tools ask here. Each request waits for `answer(_:allow:holdMs:)`, for the asking task to be cancelled, or for the approver's timeout to cancel it.
+@MainActor @Observable
+final class PhoneApprovalQueue: ApprovalPresenter {
+    private(set) var pending: [ApprovalView] = []
+    @ObservationIgnored private var waiting: [String: CheckedContinuation<ApprovalDecision, Never>] = [:]
+
+    /// The approver's own default, so a card never outlives the question it shows.
+    private static let lifetime: TimeInterval = 600
+
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision {
+        let id = UUID().uuidString
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: .deny); return }
+                waiting[id] = continuation
+                let now = Date.now
+                pending.append(ApprovalView(id: id, taskID: request.taskID, taskTitle: request.taskLabel, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, shownRisk: request.shownRisk,
+                                            deviceName: String(localized: "This iPhone"), expiresAt: now.addingTimeInterval(Self.lifetime), createdAt: now, state: .pending))
+            }
+        } onCancel: {
+            Task { @MainActor in self.resolve(id, .deny) }
+        }
+    }
+
+    /// A phone approval is allowed once or denied. A high-stakes one stays pending until it is allowed after the full hold.
+    func answer(_ id: String, allow: Bool, holdMs: Int) {
+        guard let approval = pending.first(where: { $0.id == id }), !allow || !approval.requiresHold || holdMs >= WorkLimits.holdToAllowMs else { return }
+        resolve(id, allow ? .allowOnce : .deny)
+    }
+
+    private func resolve(_ id: String, _ decision: ApprovalDecision) {
+        guard let continuation = waiting.removeValue(forKey: id) else { return }
+        pending.removeAll { $0.id == id }
+        continuation.resume(returning: decision)
+    }
+}
