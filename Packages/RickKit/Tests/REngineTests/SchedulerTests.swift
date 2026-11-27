@@ -93,6 +93,25 @@ final class JobNotes: Sendable {
     await rig.stop()
 }
 
+@Test @MainActor func aRoutineDueWhileTheModelIsOfflineWaitsAndRunsWhenItReturnsEvenWithTheSkipPolicy() async throws {
+    let time = TestTime(start), offline = OSAllocatedUnfairLock(initialState: true)
+    let rig = try Rig(time: time, adjust: { host in host.modelOffline = { offline.withLock { $0 } } })
+    _ = await rig.engine.makeScheduler()
+    rig.script(routinePrefix, say("Done."))
+    let routine = try await add(rig, daily(missed: .skip))
+    time.advance(61 + 3600)
+    await rig.engine.tick()
+    #expect(try await routineTasks(rig).isEmpty)
+    let held = try await runs(rig, routine)
+    #expect(held.isEmpty, "deferred, not skipped: no run is recorded while offline")
+    offline.withLock { $0 = false }
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    let run = try #require(try await runs(rig, routine).first)
+    #expect(run.kind == .ran && run.note.hasPrefix("Ran late: it waited for the network"))
+    await rig.stop()
+}
+
 @Test @MainActor func aRunStartedWhileThePreviousIsStillGoingIsSkippedAndRecorded() async throws {
     let time = TestTime(start), rig = try await scheduled(time)
     rig.script(routinePrefix, partialThenHang)
@@ -581,6 +600,21 @@ private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendab
     #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
     #expect(try await routineTasks(rig).first?.report == "Nothing on today.")
     #expect(try await runs(rig, routine).first?.taskBlocked == nil)
+    await rig.stop()
+}
+
+@Test @MainActor func aRoutineThatHitsItsTokenLimitStopsSaysWhyAndNeverContinuesByItself() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix) { _, _, c in c.yield(.textSnapshot("Read half the calendar.")); c.yield(.turnStats(rounds: 3, limit: .tokens)); c.yield(.stop(.endTurn)) }
+    _ = try await add(rig, daily())
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status.isWorking) == false })
+    let report = try #require(try await routineTasks(rig).first?.report)
+    #expect(report.hasPrefix(Engine.tokenStop(.tokens)) && report.contains("Read half the calendar."))
+    #expect(Engine.tokenStop(.dailyTokens).contains("today's token limit"))
+    await rig.engine.tick()
+    #expect(try await routineTasks(rig).count == 1, "nothing starts it again on its own")
     await rig.stop()
 }
 

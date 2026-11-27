@@ -30,6 +30,8 @@ actor Scheduler {
     private var napping: Task<Void, Never>?
     private var nudged = false
     private var blockedNaps = 0
+    /// Routines held back while the model was offline, so the run they get when it returns is neither skipped as missed nor blamed on Rick being off. The store keeps the same mark across a relaunch; this saves writing it on every tick.
+    private var heldOffline: Set<String> = []
 
     init(host: EngineHost, launch: @escaping @Sendable (Routine) async throws -> TaskID, resume: @escaping @Sendable (TaskID, String) async -> Void, hasRoom: @escaping @Sendable () async -> Bool = { true }) {
         self.host = host; self.launch = launch; self.resume = resume; self.hasRoom = hasRoom
@@ -37,8 +39,8 @@ actor Scheduler {
 
     /// Leftovers of a process that quit mid-claim: runs that never got a task, and waits whose task ended.
     func recover() async {
-        do { try await host.routines?.reconcile(now: host.now()) } catch { RickLog.error("Could not reconcile routine runs: \(error.localizedDescription)") }
-        do { try await host.waits?.reconcile(now: host.now()) } catch { RickLog.error("Could not reconcile waits: \(error.localizedDescription)") }
+        do { try await host.routines?.reconcile(now: host.now()) } catch { RickLog.error("Could not reconcile routine runs: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
+        do { try await host.waits?.reconcile(now: host.now()) } catch { RickLog.error("Could not reconcile waits: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
     }
 
     func run() async {
@@ -71,7 +73,7 @@ actor Scheduler {
     func delayUntilNextDue() async -> Duration {
         let routine: Date?, wait: Date?
         do { (routine, wait) = (try await host.routines?.nextDue(), try await host.waits?.nextDue()) }
-        catch { RickLog.error("Could not read when the next routine or wait is due: \(error.localizedDescription)"); return backoff() }
+        catch { RickLog.error("Could not read when the next routine or wait is due: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]"); return backoff() }
         guard let next = [routine, wait].compactMap({ $0 }).min() else { blockedNaps = 0; return .seconds(Self.idleNap) }
         let until = next.timeIntervalSince(host.now())
         guard until <= 0 else { blockedNaps = 0; return .seconds(min(until, Self.longestNap)) }
@@ -96,10 +98,10 @@ actor Scheduler {
                 lastTick = now
                 await surfaceReminders(routines, now: now, zone: zone)
                 for routine in try await routines.due(now: now) { _ = await attempt(routine, routines, now: now, zone: zone) }
-            } catch { RickLog.error("Routine tick failed: \(error.localizedDescription)") }
+            } catch { RickLog.error("Routine tick failed: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         }
         if let waits = host.waits {
-            do { for wait in try await waits.due(now: now) { try await settle(wait, waits, now: now) } } catch { RickLog.error("Wait tick failed: \(error.localizedDescription)") }
+            do { for wait in try await waits.due(now: now) { try await settle(wait, waits, now: now) } } catch { RickLog.error("Wait tick failed: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         }
     }
 
@@ -116,26 +118,34 @@ actor Scheduler {
                 }
                 if failed || page.count < Self.reminderPage { break pages }
             }
-        } catch { RickLog.error("Could not read the reminders that are due: \(error.localizedDescription)") }
+        } catch { RickLog.error("Could not read the reminders that are due: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         if !surfaced.isEmpty { await host.fireReminders(surfaced, now) }
     }
 
     /// `fire`, with a failure logged and kept to this routine, so one bad row never stops the others. Nil when it failed.
     private func attempt(_ routine: Routine, _ store: RoutineStore, now: Date, zone: TimeZone) async -> Bool? {
         do { return try await fire(routine, store, now: now, zone: zone) }
-        catch { RickLog.error("Routine \(routine.id) could not fire: \(error.localizedDescription)"); return nil }
+        catch { RickLog.error("Routine \(routine.id, privacy: .public) could not fire: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]"); return nil }
     }
 
     /// Whether the routine was a reminder that is now to be shown.
     private func fire(_ routine: Routine, _ store: RoutineStore, now: Date, zone: TimeZone) async throws -> Bool {
         guard let slot = routine.nextAt else { return false }
+        // A run that needs the model stays due while the model is offline, as one waiting for a slot does, and runs on the nudge when the network returns. Activity lists it as due meanwhile. A reminder needs no model.
+        if routine.action != .remind, await host.modelOffline() {
+            if heldOffline.insert(routine.id).inserted { try await store.holdOffline(routine.id) }
+            return false
+        }
         let next = routine.schedule.next(after: now, slot: slot, in: routine.timeZone(system: zone))
         func claim(_ kind: RoutineRun.Kind, _ note: String, checkState: String? = nil) async throws -> Int64? {
-            try await store.settle(routine.id, slot: slot, next: next, kind: kind, note: note, checkState: checkState, now: now)
+            defer { heldOffline.remove(routine.id) }
+            return try await store.settle(routine.id, slot: slot, next: next, kind: kind, note: note, checkState: checkState, now: now)
         }
+        var held = heldOffline.contains(routine.id)
+        if !held { held = try await store.isHeldOffline(routine.id) }
         let late = now.timeIntervalSince(slot) > Routine.grace
         let clock = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: zone))
-        if late, routine.missed == .skip { _ = try await claim(.skipped, "Skipped: Rick was off or asleep at \(slot.formatted(clock))."); return false }
+        if late, !held, routine.missed == .skip { _ = try await claim(.skipped, "Skipped: Rick was off or asleep at \(slot.formatted(clock))."); return false }
         if routine.action == .remind { return try await claim(.ran, late ? "Late: Rick was off or asleep at \(slot.formatted(clock))." : "") != nil }
         if let task = routine.taskID { try await continueFollowUp(routine, task: task, claim: claim); return false }
         if try await store.isRunning(routine.id) { _ = try await claim(.skipped, "Skipped: the previous run was still going."); return false }
@@ -152,7 +162,8 @@ actor Scheduler {
             changed = seen
         }
         guard try await store.runningCount() < Self.maxConcurrent, await hasRoom() else { return false }
-        guard let run = try await claim(.ran, late ? "Ran late: Rick was off or asleep at \(slot.formatted(clock))." : "", checkState: changed) else { return false }
+        let lateNote = held ? "Ran late: it waited for the network, which was down at \(slot.formatted(clock))." : late ? "Ran late: Rick was off or asleep at \(slot.formatted(clock))." : ""
+        guard let run = try await claim(.ran, lateNote, checkState: changed) else { return false }
         let task: TaskID
         do { task = try await launch(routine) } catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)"); return false }
         try await store.attach(run, task: task)

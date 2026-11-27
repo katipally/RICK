@@ -34,8 +34,16 @@ public struct HTTPFailure: Error, LocalizedError, Equatable {
     public var errorDescription: String? { message.isEmpty ? "The model provider answered HTTP \(status)." : "The model provider answered HTTP \(status): \(message)" }
 }
 
+/// This Mac has no network path, so a request to a model over the internet fails at once instead of waiting out a timeout.
+public struct NetworkOffline: Error, LocalizedError, Equatable {
+    public init() {}
+    public var errorDescription: String? { String(localized: "This Mac is offline.", bundle: .module, comment: "Error when a request needs the internet and there is no connection") }
+}
+
 public enum ErrorClass: Hashable, Sendable {
     case contextOverflow, rateLimited, auth, billing, modelNotFound, retryable, guardrail, toolBadArgs, toolPermanent, userDenied, cancelled, fatal
+    /// No network path. Retrying cannot help until it returns, and nothing else is tried.
+    case offline
 
     /// Why a retry happens, for the line the person sees.
     var retryReason: String {
@@ -49,7 +57,6 @@ public enum ErrorClass: Hashable, Sendable {
 public enum Recovery: Equatable, Sendable {
     case retry(after: Duration)
     case compact
-    case reportToModel
     case stop
 }
 
@@ -64,6 +71,7 @@ public enum ErrorClassifier {
         switch cause {
         case is CancellationError: return .cancelled
         case is ModelStall: return .retryable
+        case is NetworkOffline: return .offline
         case let chat as ChatError:
             switch chat {
             case .invalidRequest: return .toolBadArgs
@@ -94,13 +102,15 @@ public enum ErrorClassifier {
             switch http.status {
             case 401, 403: return .auth
             case 429: return .rateLimited
-            case 408, 409, 500...599: return .retryable
+            // Only a timeout and a server failure may succeed unchanged; a 409 or any other 4xx would fail the same way again.
+            case 408, 500...599: return .retryable
             default: return .fatal
             }
         case let url as URLError:
             switch url.code {
             case .cancelled: return .cancelled
-            case .timedOut, .networkConnectionLost, .secureConnectionFailed, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return .retryable
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return .offline
+            case .timedOut, .networkConnectionLost, .secureConnectionFailed, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return .retryable
             default: return .fatal
             }
         default:
@@ -116,8 +126,7 @@ public enum ErrorClassifier {
         case .retryable: return retry(retryDelays, attempt, hint, jitter)
         case .rateLimited: return retry(rateLimitDelays, attempt, hint, jitter)
         case .contextOverflow: return attempt < compactions ? .compact : .stop
-        case .toolBadArgs, .toolPermanent, .userDenied: return .reportToModel
-        case .auth, .billing, .modelNotFound, .guardrail, .cancelled, .fatal: return .stop
+        case .toolBadArgs, .toolPermanent, .userDenied, .auth, .billing, .modelNotFound, .guardrail, .cancelled, .fatal, .offline: return .stop
         }
     }
 
@@ -192,6 +201,7 @@ extension ErrorClassifier {
             return ModelFailure(.contextOverflow, String(localized: "This chat no longer fits \(model)’s window, even after compacting.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [.retry])
         case .guardrail:
             return ModelFailure(.refused, String(localized: "\(model) declined this request.", bundle: .module, comment: "Chat error banner; the argument names a model"), actions: [])
+        case .offline: return offline(model: model)
         case .retryable:
             if let url = cause as? URLError, url.code != .timedOut { return offline(model: model) }
             if cause is URLError || cause is ModelStall { return stalled(model: model) }

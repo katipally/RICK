@@ -49,6 +49,20 @@ private func draft(_ name: String = "Morning", schedule: RoutineSchedule = .dail
     #expect(try await store.list().count == RoutineStore.maxRoutines)
 }
 
+@Test func aRoutineHeldForTheNetworkStaysHeldAcrossARelaunchUntilItsSlotIsClaimed() async throws {
+    let database = try RickDatabase.inMemory()
+    let before = RoutineStore(database: database)
+    let routine = try await before.add(draft(missed: .skip), now: noon, system: utc)
+    #expect(try await before.isHeldOffline(routine.id) == false)
+    try await before.holdOffline(routine.id)
+    let after = RoutineStore(database: database)
+    #expect(try await after.isHeldOffline(routine.id), "a relaunch while offline still knows it waited for the network")
+    let slot = routine.nextAt!
+    _ = try await after.settle(routine.id, slot: slot, next: slot.addingTimeInterval(86400), kind: .ran, note: "", now: slot.addingTimeInterval(3600))
+    #expect(try await after.isHeldOffline(routine.id) == false, "the run it waited for clears the mark")
+    #expect(try await after.isHeldOffline("r_missing") == false)
+}
+
 @Test func aSlotCanBeClaimedOnceNoMatterHowManyTimesItIsTried() async throws {
     let store = RoutineStore(database: try .inMemory())
     let routine = try await store.add(draft(), now: noon, system: utc)

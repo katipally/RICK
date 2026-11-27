@@ -210,6 +210,11 @@ public actor RoutineStore {
         try db.execute(sql: "CREATE INDEX routines_following_zone ON routines (computed_zone) WHERE \(followsZoneRows)")
     }
 
+    /// Set while a due routine waits for the network, so a relaunch before it runs neither skips it as missed nor blames Rick being off. Cleared when its slot is claimed.
+    static func addHeldOffline(in db: Database) throws {
+        try db.execute(sql: "ALTER TABLE routines ADD COLUMN held_offline INTEGER NOT NULL DEFAULT 0")
+    }
+
     /// Whether an id was made for a routine of Rick's own, as against an Apple Reminders identifier. Reminders and follow-ups made before routines took them in keep their `rm_` and `w_` ids.
     public static func owns(_ id: String) -> Bool { ["r_", "rm_", "w_"].contains { id.hasPrefix($0) } }
 
@@ -535,6 +540,15 @@ public actor RoutineStore {
         try await writer.shieldedRead { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tasks WHERE origin = ? AND status IN \(Self.active)", arguments: [Routine.origin])! }
     }
 
+    /// Marks a due routine as waiting for the network; see `addHeldOffline`.
+    public func holdOffline(_ id: String) async throws {
+        try await writer.shieldedWrite { db in try db.execute(sql: "UPDATE routines SET held_offline = 1 WHERE id = ?", arguments: [id]) }
+    }
+
+    public func isHeldOffline(_ id: String) async throws -> Bool {
+        try await writer.shieldedRead { db in try Bool.fetchOne(db, sql: "SELECT held_offline FROM routines WHERE id = ?", arguments: [id]) ?? false }
+    }
+
     public func checkState(_ id: String) async throws -> String? {
         try await writer.shieldedRead { db in try String.fetchOne(db, sql: "SELECT check_state FROM routines WHERE id = ?", arguments: [id]) }
     }
@@ -549,12 +563,12 @@ public actor RoutineStore {
             guard let stored = try Date.fetchOne(db, sql: "SELECT next_at FROM routines WHERE id = ? AND enabled = 1 AND status IN ('open', 'snoozed')", arguments: [id]), abs(stored.timeIntervalSince(slot)) < 0.5 else { return nil }
             try db.execute(sql: "INSERT OR IGNORE INTO routine_runs (routine_id, slot_at, started_at, kind, note) VALUES (?, ?, ?, ?, ?)", arguments: [id, slot, now, kind.rawValue, note])
             guard db.changesCount == 1 else {
-                try db.execute(sql: "UPDATE routines SET next_at = ?, updated_at = ? WHERE id = ?", arguments: [next, now, id])
+                try db.execute(sql: "UPDATE routines SET next_at = ?, updated_at = ?, held_offline = 0 WHERE id = ?", arguments: [next, now, id])
                 return nil
             }
             let run = db.lastInsertedRowID
             try db.execute(sql: """
-                UPDATE routines SET next_at = :next, check_state = COALESCE(:check, check_state), updated_at = :now,
+                UPDATE routines SET next_at = :next, check_state = COALESCE(:check, check_state), updated_at = :now, held_offline = 0,
                     notified_at = CASE WHEN action = 'remind' AND :surfaced THEN :now ELSE notified_at END,
                     status = CASE WHEN action = 'remind' AND :surfaced THEN 'open' WHEN :ends THEN 'done' ELSE status END,
                     completed_at = CASE WHEN :ends AND NOT (action = 'remind' AND :surfaced) THEN :now ELSE completed_at END

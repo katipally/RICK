@@ -29,18 +29,19 @@ final class Reachability: Sendable {
         var watchers: [UUID: AsyncStream<Bool>.Continuation] = [:]
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
+    /// `NWPathMonitor` is an `AsyncSequence` of paths (macOS 14 and later): iterating starts it and yields the current path first. It lives as long as the process.
     private init() {
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [state] path in
-            let online = path.status == .satisfied
-            let watchers = state.withLock { state -> [AsyncStream<Bool>.Continuation] in
-                guard state.online != online else { return [] }
-                state.online = online
-                return Array(state.watchers.values)
+        Task.detached(priority: .utility) { [state] in
+            for await path in NWPathMonitor() {
+                let online = path.status == .satisfied
+                let watchers = state.withLock { state -> [AsyncStream<Bool>.Continuation] in
+                    guard state.online != online else { return [] }
+                    state.online = online
+                    return Array(state.watchers.values)
+                }
+                for watcher in watchers { watcher.yield(online) }
             }
-            for watcher in watchers { watcher.yield(online) }
         }
-        monitor.start(queue: .global(qos: .utility))
     }
     var isOnline: Bool { state.withLock { $0.online } }
 
@@ -117,6 +118,9 @@ public struct ModelRouter: Sendable {
         self.selection = selection; self.consent = consent; self.baseURLs = baseURLs; self.keychain = keychain; self.session = session
         self.hasKey = hasKey ?? { (try? keychain.read($0.rawValue)) != nil }
     }
+
+    /// Whether this Mac has a network path now, then each change.
+    public static func networkChanges() -> AsyncStream<Bool> { Reachability.shared.changes() }
 
     /// Yields each time the network comes back after being down and has stayed up for `settle`. Starts with the network as it is now.
     public static func networkReturns(settle: Duration = .seconds(3)) -> AsyncStream<Void> { Reachability.returns(Reachability.shared.changes(), settle: settle) }
@@ -222,13 +226,14 @@ public struct ModelRouter: Sendable {
             backend.replyCeiling = RickLimits.Context.replyCeiling(window: backend.contextSize)
             if firstLineTimeout(provider) == CloudTransport.firstLineTimeout { backend.modelStall = Self.cloudKeepAliveStall }
             backend.provider = profile.company
+            backend.metered = true
             backend.modelName = selection?.name
             return backend
         }
     }
 
     /// Consent and the key are checked each time the transport is used, so a withdrawn consent or a replaced key applies at once. A provider that needs no key sends none.
-    private func transport(_ provider: CloudProvider) -> CloudTransport {
+    func transport(_ provider: CloudProvider) -> CloudTransport {
         CloudTransport(session: session, firstLineTimeout: firstLineTimeout(provider)) { [consent, keychain] in
             guard consent.granted(provider) else { throw CloudBlock.noConsent(provider) }
             if let key = try keychain.read(provider.rawValue), !key.isEmpty { return key }
@@ -335,7 +340,7 @@ struct RecordedExecutor<Base: LanguageModel>: LanguageModelExecutor {
     func prewarm(model: Model, transcript: Transcript) { inner.prewarm(model: model.base, transcript: transcript) }
 
     func respond(to request: LanguageModelExecutorGenerationRequest, model: Model, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
-        RickLog.info("model round on \(label), tools \(request.enabledToolDefinitions.count), mode \(request.generationOptions.toolCallingMode.map { "\($0)" } ?? "default")\(TurnTag.logSuffix)")
+        RickLog.info("model round on \(label, privacy: .public), tools \(request.enabledToolDefinitions.count), mode \(request.generationOptions.toolCallingMode.map { "\($0)" } ?? "default", privacy: .public)\(TurnTag.logSuffix, privacy: .public)")
         do { try await inner.respond(to: request, model: model.base, streamingInto: channel); box.record(nil); box.finishedRound(offeringTools: !request.enabledToolDefinitions.isEmpty && request.generationOptions.toolCallingMode != .disallowed) }
         catch { box.record(error); throw error }
     }

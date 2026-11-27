@@ -17,9 +17,6 @@ final class CloudTransport: Hashable, Sendable {
     static let firstLineTimeout = Duration.seconds(25)
     /// For a wire that sends nothing before its first chunk, at its quickest setting: a long prefill can outlast `firstLineTimeout` without the request being stuck.
     static let silentFirstLineTimeout = Duration.seconds(60)
-    static let retryDelay = Duration.milliseconds(400)
-    /// A provider asking for longer than this is left to the turn's own retry and fallback.
-    static let longestRetryWait = Duration.seconds(5)
 
     let session: URLSession
     /// Nil for a server that may need longer to load a model before it answers.
@@ -33,31 +30,16 @@ final class CloudTransport: Hashable, Sendable {
 
     /// Posts `request` and calls `handle` with the JSON of every `data:` line of the reply, a keep-alive ping included, so the caller
     /// each chunk is progress for `clock`, which the turn's stall watchdog reads. Lines are parsed as chunks arrive and none is kept after its line is handled, but the chunk stream itself is unbounded, so a handler slower than the network lets undelivered chunks queue.
-    /// A request that fails before `handle` has seen anything but an error event (no connection, no first line in time, 429 or a 5xx) is sent once more, so nothing is shown twice.
+    /// It sends once and never retries: the turn's loop owns every retry, with backoff, jitter and Retry-After (`ErrorClassifier.recovery`), so a failure is one send, not one per layer.
+    /// With no network path it throws `NetworkOffline` at once instead of waiting out a timeout, unless the server is on this Mac or its network.
     func stream(_ request: URLRequest, key: String, clock: TurnClockRef = TurnClockRef(nil), handle: ([String: Any]) async throws -> Void) async throws {
+        let local = request.url?.host().map(CloudProvider.isOnNetwork) == true
+        guard local || Reachability.shared.isOnline else { throw NetworkOffline() }
         // The default 60 seconds would fail a slow model load or a long prefill before the turn's own stall watchdog gives up.
         var request = request
         request.timeoutInterval = TimeInterval(ModelRouter.cloudModelStall.components.seconds)
-        var delivered = false
-        do { try await once(request, key: key, clock: clock) { event in if event["error"] == nil && event["type"] as? String != "error" { delivered = true }; try await handle(event) } }
-        catch where !delivered && !Task.isCancelled {
-            guard let wait = Self.retryWait(after: error) else { throw error }
-            try await Task.sleep(for: wait)
-            try await once(request, key: key, clock: clock, handle: handle)
-        }
-    }
-
-    /// Spreads simultaneous retries so many clients do not hit a recovering provider together.
-    private static func jittered(_ base: Duration) -> Duration { base * Double.random(in: 0.5...1.5) }
-
-    private static func retryWait(after error: Error) -> Duration? {
-        switch error {
-        case let http as HTTPFailure where http.status == 429 || (500...599).contains(http.status):
-            let wait = http.retryAfter ?? jittered(retryDelay)
-            return wait <= longestRetryWait ? wait : nil
-        case let url as URLError where [.timedOut, .networkConnectionLost, .secureConnectionFailed, .cannotConnectToHost, .dnsLookupFailed].contains(url.code): return jittered(retryDelay)
-        default: return nil
-        }
+        do { try await once(request, key: key, clock: clock, handle: handle) }
+        catch is URLError where !local && !Reachability.shared.isOnline { throw NetworkOffline() }
     }
 
     /// One request's task delegate. It hands the response head and each received chunk to `events`, and cancels the task when the first line is late,
