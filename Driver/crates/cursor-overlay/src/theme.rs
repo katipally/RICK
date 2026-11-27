@@ -9,11 +9,28 @@
 //! parse Lottie at runtime.
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub use cua_driver_contract::{
     CursorAction, CursorDelivery as DeliveryModifier, CursorPlayback as PlaybackKind,
     CursorReducedMotion as ReducedMotion, CursorTarget as TargetModifier,
 };
+
+static SYSTEM_REDUCES_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// Record the platform's Reduce Motion setting, which `Auto` follows.
+pub fn set_system_reduces_motion(reduce: bool) {
+    SYSTEM_REDUCES_MOTION.store(reduce, Ordering::Relaxed);
+}
+
+/// Whether `setting` stills the cursor now.
+pub fn reduces_motion(setting: ReducedMotion) -> bool {
+    match setting {
+        ReducedMotion::On => true,
+        ReducedMotion::Off => false,
+        ReducedMotion::Auto => SYSTEM_REDUCES_MOTION.load(Ordering::Relaxed),
+    }
+}
 
 pub const DEFAULT_THEME_ID: &str = "rick.default";
 pub const DEFAULT_THEME_VERSION: &str = "2.0.0";
@@ -22,12 +39,22 @@ pub const CANVAS_SIZE: f32 = 128.0;
 pub const DISPLAY_SIZE: f32 = 42.0;
 
 /// Rick's cursor ink: near-black, with the white outline the artwork carries.
+/// The artwork is authored in this colour; the fill below replaces it.
 pub const DEFAULT_CURSOR_FILL: [u8; 4] = [11, 11, 12, 255];
 
-/// The fill of every session's cursor. Rick is one brand, so the session id
-/// never changes the colour; the parameter keeps the per-session call sites.
+static HOST_FILL: AtomicU32 = AtomicU32::new(u32::from_be_bytes(DEFAULT_CURSOR_FILL));
+
+/// Record the fill the host's design tokens resolve to, so the cursor
+/// matches the app.
+pub fn set_host_fill(rgba: [u8; 4]) {
+    HOST_FILL.store(u32::from_be_bytes(rgba), Ordering::Relaxed);
+}
+
+/// The fill of every session's cursor: the host's, else Rick's near-black.
+/// Rick is one brand, so the session id never changes the colour; the
+/// parameter keeps the per-session call sites.
 pub fn session_fill_rgba(_session_id: &str) -> [u8; 4] {
-    DEFAULT_CURSOR_FILL
+    HOST_FILL.load(Ordering::Relaxed).to_be_bytes()
 }
 
 pub fn session_fill_hex(session_id: &str) -> String {

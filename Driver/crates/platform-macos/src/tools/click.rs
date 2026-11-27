@@ -19,6 +19,7 @@
 
 use async_trait::async_trait;
 use cua_driver_contract::ClickButton;
+use cua_driver_core::poison::RwLockUnpoisoned;
 use cua_driver_core::{
     protocol::ToolResult,
     tool::{Tool, ToolDef},
@@ -1199,7 +1200,7 @@ impl ClickTool {
                         // get_window_state (precedence: session override > global).
                         let max_dim = self.state.session_config.effective_max_image_dimension(
                             args.opt_str("_session_id").as_deref(),
-                            &self.state.config.read().unwrap(),
+                            &self.state.config.read_unpoisoned(),
                         );
                         let dbg_path_c = dbg_path.clone();
                         let dbg_result = tokio::task::spawn_blocking(move || {

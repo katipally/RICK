@@ -17,6 +17,7 @@ use core_foundation::{
     string::CFString,
 };
 use cua_driver_core::app_names::NameMiss;
+use cua_driver_core::poison::MutexUnpoisoned;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::c_void,
@@ -909,7 +910,7 @@ fn cached_installed_scan(
     key: Vec<Option<std::time::SystemTime>>,
     scan: impl FnOnce() -> Vec<AppInfo>,
 ) -> Vec<AppInfo> {
-    let mut guard = cache.lock().unwrap();
+    let mut guard = cache.lock_unpoisoned();
     if let Some(cached) = guard.as_ref() {
         if installed_cache_is_fresh(&cached.key, &key, cached.at.elapsed()) {
             return cached.apps.clone();

@@ -10,7 +10,7 @@ use cursor_overlay::CursorConfig;
 fn main() {
     let state_dir = std::env::temp_dir().join(format!("rick-dump-tools-{}", std::process::id()));
     let mut handle = rick_host::start(RickHostOptions {
-        host_bundle_id: "com.rick.dump-tools".into(),
+        host_bundle_id: "com.katipally.rick.dump-tools".into(),
         state_dir: state_dir.clone(),
         cursor: CursorConfig::default(),
     })

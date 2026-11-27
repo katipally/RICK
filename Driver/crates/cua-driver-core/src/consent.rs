@@ -10,6 +10,7 @@
 //! implementations must authenticate their private channel before adapting it
 //! to this interface.
 
+use crate::poison::MutexUnpoisoned;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -329,8 +330,7 @@ impl ProtectedResourceOwnershipStore {
         fingerprint: ProcessFingerprint,
     ) {
         self.processes_by_session
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .entry(session.to_owned())
             .or_default()
             .insert(fingerprint.pid, fingerprint);
@@ -352,8 +352,7 @@ impl ProtectedResourceOwnershipStore {
 
     pub fn is_driver_owned_pid(&self, session: &str, pid: i64) -> bool {
         self.processes_by_session
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .get(session)
             .is_some_and(|processes| processes.contains_key(&pid))
     }
@@ -365,7 +364,7 @@ impl ProtectedResourceOwnershipStore {
         session: &str,
         current: &ProcessFingerprint,
     ) -> bool {
-        let mut sessions = self.processes_by_session.lock().unwrap();
+        let mut sessions = self.processes_by_session.lock_unpoisoned();
         let Some(processes) = sessions.get_mut(session) else {
             return false;
         };
@@ -384,7 +383,7 @@ impl ProtectedResourceOwnershipStore {
     /// Forget one launched process instance. A later launch that reused its
     /// pid keeps its own record.
     pub fn remove_process(&self, session: &str, process: &ProcessFingerprint) {
-        let mut sessions = self.processes_by_session.lock().unwrap();
+        let mut sessions = self.processes_by_session.lock_unpoisoned();
         let Some(processes) = sessions.get_mut(session) else {
             return;
         };
@@ -397,7 +396,7 @@ impl ProtectedResourceOwnershipStore {
     }
 
     pub fn remove_session(&self, session: &str) {
-        self.processes_by_session.lock().unwrap().remove(session);
+        self.processes_by_session.lock_unpoisoned().remove(session);
     }
 }
 
@@ -517,7 +516,7 @@ impl ProtectedResourceGrants {
             idle_ttl,
             absolute_ttl,
         };
-        self.grants.lock().unwrap().insert(key, grant.clone());
+        self.grants.lock_unpoisoned().insert(key, grant.clone());
         Ok(Some(grant))
     }
 
@@ -527,7 +526,7 @@ impl ProtectedResourceGrants {
         context: &crate::session_authorization::EffectiveAuthorizationContext,
     ) -> Option<ResourceGrant> {
         let now = Instant::now();
-        let mut grants = self.grants.lock().unwrap();
+        let mut grants = self.grants.lock_unpoisoned();
         let grant = grants.get_mut(key)?;
         if grant.expired(now)
             || grant.mode != context.mode()
@@ -545,7 +544,7 @@ impl ProtectedResourceGrants {
 
     pub fn revoke_session(&self, session: &str) -> Vec<ProtectedGrant> {
         let mut removed = Vec::new();
-        self.grants.lock().unwrap().retain(|key, grant| {
+        self.grants.lock_unpoisoned().retain(|key, grant| {
             let keep = key.public_session != session && key.transport_session != session;
             if !keep {
                 grant.protected.revoke();
@@ -565,14 +564,14 @@ impl ProtectedResourceGrants {
     ) -> Option<ProtectedGrant> {
         let digest = digest_resource(adapter_id, resource);
         let key = resource_grant_key(context, lifecycle_session, adapter_id, &digest);
-        self.grants.lock().unwrap().remove(&key).map(|grant| {
+        self.grants.lock_unpoisoned().remove(&key).map(|grant| {
             grant.protected.revoke();
             grant.protected
         })
     }
 
     pub fn revoke_all(&self) -> Vec<ProtectedGrant> {
-        let mut grants = self.grants.lock().unwrap();
+        let mut grants = self.grants.lock_unpoisoned();
         let removed = grants
             .drain()
             .map(|(_, grant)| {

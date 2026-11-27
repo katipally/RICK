@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Cua AI, Inc.
 
 use async_trait::async_trait;
+use cua_driver_core::poison::RwLockUnpoisoned;
 use cua_driver_core::{
     protocol::{Content, ToolResult},
     tool::{Tool, ToolDef},
@@ -254,7 +255,7 @@ impl Tool for GetWindowStateTool {
         // daemon injects `_session_id` for named MCP sessions; absent => global.
         let session_id = args.opt_str("_session_id");
         let effective_max_dim = {
-            let cfg = self.state.config.read().unwrap();
+            let cfg = self.state.config.read_unpoisoned();
             self.state
                 .session_config
                 .effective_max_image_dimension(session_id.as_deref(), &cfg)

@@ -6,10 +6,11 @@ use crate::element_token::{
     parse_token, refusal, token_for, CurrentSnapshot, ResolvedElement, TokenOwner, LRU_CAP_PER_PID,
     STALE_TOKEN_ERROR,
 };
+use crate::poison::MutexUnpoisoned;
 use crate::protocol::ToolResult;
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// Reserved dispatch argument marking window-relative pixels as native
 /// window pixels. Dispatch strips every caller-supplied underscore argument,
@@ -503,6 +504,20 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         }
     }
 
+    /// A holder that panicked may have left lanes, reads and retired ids out
+    /// of step, so a poisoned store starts over empty, as `clear` leaves it:
+    /// callers re-observe instead of acting on a half-updated snapshot.
+    fn state(&self) -> MutexGuard<'_, SnapshotState<S>> {
+        let stale = match self.inner.lock() {
+            Ok(state) => return state,
+            Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), SnapshotState::new()),
+        };
+        self.inner.clear_poison();
+        // Payload drops release native handles, never under the storage lock.
+        drop(stale);
+        self.inner.lock_unpoisoned()
+    }
+
     pub fn publish(&self, pid: i32, window_id: u64, payload: S) -> u32 {
         self.publish_for_session(pid, window_id, payload, None, None)
             .expect("anonymous snapshot publication cannot be retired")
@@ -578,7 +593,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         screenshot_scale: f64,
         window_size: Option<(f64, f64)>,
     ) -> Option<u32> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.state();
         if session.is_some_and(crate::session::is_session_ended) {
             return None;
         }
@@ -623,7 +638,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         semantic: bool,
     ) -> Option<(u32, Vec<u32>)> {
         let (id, retired) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.state();
             if session.is_some_and(crate::session::is_session_ended) {
                 return None;
             }
@@ -705,7 +720,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         window_id: Option<u64>,
         session: Option<&str>,
     ) -> Result<ScreenshotContext, ToolResult> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         let lane = inner.session_lane(pid, session);
         match window_id {
             Some(window_id) => {
@@ -782,7 +797,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
                 .screenshot_context(pid, Some(window_id), session)
                 .map(|context| (pid, context));
         }
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         let mut matches = inner.lanes.iter().filter_map(|(pid, lane)| {
             let snapshot = lane
                 .iter()
@@ -805,7 +820,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         session: Option<&str>,
         zoom: ZoomContext,
     ) -> Result<(), ToolResult> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.state();
         let snapshot = inner
             .snapshot_mut(pid, zoom.screenshot.window_id, session)
             .filter(|snapshot| snapshot.screenshot(session) == Some(zoom.screenshot))
@@ -820,7 +835,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         window_id: Option<u64>,
         session: Option<&str>,
     ) -> Result<ZoomContext, ToolResult> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         let mut zooms = inner
             .lanes
             .get(&pid)
@@ -839,7 +854,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
 
     pub fn retire_session_screenshots(&self, session: &str) -> usize {
         let retired = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.state();
             let mut retired = Vec::new();
             let mut retired_ids: Vec<(i32, u32)> = Vec::new();
             for (pid, lane) in inner.lanes.iter_mut() {
@@ -862,9 +877,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
     }
 
     pub fn window_for_snapshot(&self, pid: i32, snapshot_id: u32) -> Option<u64> {
-        self.inner
-            .lock()
-            .unwrap()
+        self.state()
             .lanes
             .get(&pid)?
             .iter()
@@ -874,9 +887,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
 
     /// Whether this runtime has already published any snapshot for the window.
     pub fn contains_window(&self, pid: i32, window_id: u64) -> bool {
-        self.inner
-            .lock()
-            .unwrap()
+        self.state()
             .lanes
             .get(&pid)
             .is_some_and(|lane| lane.iter().any(|entry| entry.window_id == window_id))
@@ -885,9 +896,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
     /// Whether an accessibility/semantic snapshot has been published for the
     /// window. Screenshot-only previews deliberately do not satisfy this.
     pub fn contains_semantic_window(&self, pid: i32, window_id: u64) -> bool {
-        self.inner
-            .lock()
-            .unwrap()
+        self.state()
             .lanes
             .get(&pid)
             .is_some_and(|lane| {
@@ -904,7 +913,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
     pub fn pid_for_token(&self, args: &serde_json::Value) -> Option<i32> {
         let token = args.get("element_token")?.as_str()?;
         let (snapshot_id, index) = parse_token(token)?;
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         let (snapshot_id, _) = inner.follow(snapshot_id, index).ok()?;
         inner.pid_of_current(snapshot_id)
     }
@@ -914,7 +923,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
     pub fn window_for_token(&self, args: &serde_json::Value) -> Option<(i32, u64)> {
         let token = args.get("element_token")?.as_str()?;
         let (snapshot_id, index) = parse_token(token)?;
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         let (snapshot_id, _) = inner.follow(snapshot_id, index).ok()?;
         let pid = inner.pid_of_current(snapshot_id)?;
         let window_id = inner
@@ -942,7 +951,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         else {
             return TokenOwner::default();
         };
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         let Some(pid) = inner.pid_of(snapshot_id) else {
             return TokenOwner::default();
         };
@@ -967,7 +976,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         };
         let window_arg = args["window_id"].as_u64();
         let session = args.get("_session_id").and_then(serde_json::Value::as_str);
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         // The snapshots a refusal suggests: the caller's own, else any.
         let lane = match inner.session_lane(pid, session) {
             own if own.is_empty() => inner.lane(pid).iter().collect(),
@@ -1037,7 +1046,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
     /// Other sessions' snapshots of the window stay current.
     pub fn remove(&self, pid: i32, window_id: u64, session: Option<&str>) -> Option<u32> {
         let retired = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.state();
             let removed = inner.lanes.get_mut(&pid).and_then(|lane| {
                 let position = lane
                     .iter()
@@ -1055,7 +1064,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
 
     pub fn clear(&self) -> usize {
         let retired = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.state();
             let lanes = std::mem::take(&mut inner.lanes);
             inner.reads.clear();
             inner.retired.clear();
@@ -1069,7 +1078,7 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
 
 impl<S: SnapshotPayload> Drop for SnapshotStore<S> {
     fn drop(&mut self) {
-        let mut caches = runtime_stores().lock().unwrap();
+        let mut caches = runtime_stores().lock_unpoisoned();
         if caches
             .get(&self.runtime_scope)
             .is_some_and(|cache| std::ptr::addr_eq(cache.as_ptr(), self as *const Self))
@@ -1109,15 +1118,14 @@ fn current_runtime_scope() -> String {
 
 pub fn register_runtime_store<S: SnapshotPayload>(cache: &Arc<SnapshotStore<S>>) {
     let erased: Arc<dyn RuntimeStore> = cache.clone();
-    let mut caches = runtime_stores().lock().unwrap();
+    let mut caches = runtime_stores().lock_unpoisoned();
     caches.retain(|_, cache| cache.strong_count() > 0);
     caches.insert(cache.runtime_scope.clone(), Arc::downgrade(&erased));
 }
 
 pub fn current_runtime_store<S: SnapshotPayload>() -> Option<Arc<SnapshotStore<S>>> {
     let cache = runtime_stores()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .get(&current_runtime_scope())?
         .upgrade()?;
     let erased: Arc<dyn Any + Send + Sync> = cache;
@@ -1126,8 +1134,7 @@ pub fn current_runtime_store<S: SnapshotPayload>() -> Option<Arc<SnapshotStore<S
 
 pub fn retire_runtime_scope(runtime_scope: &str) -> usize {
     let cache = runtime_stores()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .remove(runtime_scope)
         .and_then(|cache| cache.upgrade());
     cache.map_or(0, |cache| cache.clear())
@@ -1150,6 +1157,23 @@ mod tests {
         assert_eq!(cache.pid_for_token(&serde_json::json!({})), None);
         let unknown = serde_json::json!({ "element_token": token_for(id + 1000, 0) });
         assert_eq!(cache.pid_for_token(&unknown), None);
+    }
+
+    #[test]
+    fn a_poisoned_store_starts_over_empty() {
+        let cache = SnapshotStore::new();
+        let stale = token_for(cache.publish(42, 7, Payload(vec![10])), 0);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = cache.inner.lock().unwrap();
+            panic!("holder panics");
+        }));
+        assert!(cache.inner.is_poisoned());
+        let stale = serde_json::json!({ "element_token": stale });
+        assert_eq!(cache.pid_for_token(&stale), None);
+        assert!(!cache.inner.is_poisoned());
+        let fresh = token_for(cache.publish(42, 7, Payload(vec![10])), 0);
+        let fresh = serde_json::json!({ "element_token": fresh });
+        assert_eq!(cache.pid_for_token(&fresh), Some(42));
     }
 
     #[test]

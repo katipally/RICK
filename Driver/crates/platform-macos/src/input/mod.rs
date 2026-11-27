@@ -31,3 +31,33 @@ pub use interactive::{
 };
 pub use keyboard::{hotkey, press_key, type_text};
 pub use mouse::click_at_xy;
+
+/// `kCGEventSourceUserData` on every CGEvent the driver posts, ASCII "RICK",
+/// so a listen-only event tap can tell the driver's input from the user's.
+/// Mirrored as `RICK_SYNTHETIC_EVENT_USER_DATA` in `rick_computer.h`.
+pub const SYNTHETIC_EVENT_USER_DATA: i64 = 0x5249_434B;
+
+/// Stamp `event` with [`SYNTHETIC_EVENT_USER_DATA`]. Every post path calls it.
+pub(crate) fn mark_synthetic(event: &core_graphics::event::CGEvent) {
+    event.set_integer_value_field(
+        core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+        SYNTHETIC_EVENT_USER_DATA,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use core_graphics::event::{CGEvent, EventField};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    #[test]
+    fn marked_events_carry_the_synthetic_user_data() {
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let event = CGEvent::new_keyboard_event(source, 0, true).unwrap();
+        super::mark_synthetic(&event);
+        assert_eq!(
+            event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
+            0x5249_434B
+        );
+    }
+}

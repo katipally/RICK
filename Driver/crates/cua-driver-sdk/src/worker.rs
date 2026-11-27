@@ -12,6 +12,7 @@ use crate::{
     ConfiguredDriverOptions, DriverError, DriverMetadata, EmbeddedEnvironmentVariable,
     TrustedSessionOptions,
 };
+use cua_driver_core::poison::MutexUnpoisoned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
@@ -124,7 +125,7 @@ struct WorkerProcess {
 impl WorkerProcess {
     fn stop_and_reap(&mut self) {
         self.stdin.take();
-        let mut child = self.child.lock().unwrap();
+        let mut child = self.child.lock_unpoisoned();
         match child.try_wait() {
             Ok(Some(_)) => {}
             Ok(None) | Err(_) => {
@@ -259,11 +260,11 @@ impl PrivateWorkerClient {
         if self.shutdown_started.load(Ordering::Acquire) {
             return false;
         }
-        let mut process = self.process.lock().unwrap();
+        let mut process = self.process.lock_unpoisoned();
         if process.stopped {
             return false;
         }
-        let status = process.child.lock().unwrap().try_wait();
+        let status = process.child.lock_unpoisoned().try_wait();
         match status {
             Ok(None) => true,
             Ok(Some(_)) | Err(_) => {
@@ -487,7 +488,7 @@ impl PrivateWorkerClient {
         };
         process.stdin.take();
         loop {
-            let status = self.child.lock().unwrap().try_wait();
+            let status = self.child.lock_unpoisoned().try_wait();
             if Instant::now() >= deadline || self.cleanup_started.load(Ordering::Acquire) {
                 self.schedule_cleanup()?;
                 return Err(Self::shutdown_deadline_error(true));
@@ -544,7 +545,7 @@ impl PrivateWorkerClient {
             return Err(DriverError::Shutdown);
         }
         let request_id = {
-            let mut process = self.process.lock().unwrap();
+            let mut process = self.process.lock_unpoisoned();
             let request_id = process.next_request_id;
             process.next_request_id = process.next_request_id.saturating_add(1);
             request_id
@@ -581,7 +582,7 @@ impl PrivateWorkerClient {
             self.lock_process_until(deadline)
                 .ok_or_else(|| Self::shutdown_deadline_error(false))?
         } else {
-            self.process.lock().unwrap()
+            self.process.lock_unpoisoned()
         };
         if shutdown.is_none() && self.shutdown_started.load(Ordering::Acquire) {
             return Err(DriverError::Shutdown);
@@ -595,8 +596,7 @@ impl PrivateWorkerClient {
         }
         if process
             .child
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .try_wait()
             .ok()
             .flatten()

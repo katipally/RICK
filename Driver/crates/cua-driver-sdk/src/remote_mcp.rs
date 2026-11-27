@@ -3,6 +3,7 @@
 
 //! Stateful typed MCP carrier. The host supplies only authenticated service bytes.
 
+use cua_driver_core::poison::MutexUnpoisoned;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -127,7 +128,7 @@ pub fn open_mcp_driver_channel(
 impl McpDriverChannel {
     pub async fn open(&self) -> Result<(), DriverError> {
         {
-            let mut state = self.inner.state.lock().unwrap();
+            let mut state = self.inner.state.lock_unpoisoned();
             if state.started || state.closed {
                 return Err(remote("MCP Driver carrier cannot reconnect".into()));
             }
@@ -140,10 +141,10 @@ impl McpDriverChannel {
         tokio::spawn(async move {
             let result = inner.initialize().await;
             if result.is_err() {
-                inner.state.lock().unwrap().closed = true;
+                inner.state.lock_unpoisoned().closed = true;
             }
             inner.opening.send_replace(false);
-            if inner.state.lock().unwrap().closed {
+            if inner.state.lock_unpoisoned().closed {
                 let _ = inner.close_owned().await;
             }
             let _ = tx.send(result);
@@ -159,7 +160,7 @@ impl McpDriverChannel {
     }
 
     pub fn public_session(&self) -> Result<String, DriverError> {
-        let state = self.inner.state.lock().unwrap();
+        let state = self.inner.state.lock_unpoisoned();
         if state.closed {
             return Err(remote("Driver connection is closed".into()));
         }
@@ -171,7 +172,7 @@ impl McpDriverChannel {
 
     pub fn driver(&self) -> Result<Arc<CuaDriver>, DriverError> {
         self.public_session()?;
-        let mut driver = self.driver.lock().unwrap();
+        let mut driver = self.driver.lock_unpoisoned();
         if let Some(driver) = driver.as_ref() {
             return Ok(driver.clone());
         }
@@ -189,7 +190,7 @@ struct CancelOnDrop(Option<Arc<Inner>>);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         if let Some(inner) = self.0.take() {
-            inner.state.lock().unwrap().closed = true;
+            inner.state.lock_unpoisoned().closed = true;
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move {
                     let _ = inner.close_owned().await;
@@ -233,7 +234,7 @@ impl Inner {
                 value: "application/json".into(),
             });
         }
-        if let Some(session) = self.state.lock().unwrap().session.clone() {
+        if let Some(session) = self.state.lock_unpoisoned().session.clone() {
             headers.push(DriverServiceHeader {
                 name: "Mcp-Session-Id".into(),
                 value: session,
@@ -253,7 +254,7 @@ impl Inner {
                 timeout_ms,
             })
             .await;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         let response = response.map_err(|_| {
             state.broken = true;
             "MCP Driver transport failed; completion is unknown".to_owned()
@@ -304,7 +305,7 @@ impl Inner {
         timeout_ms: u64,
         initializing: bool,
     ) -> Result<Value, String> {
-        if self.state.lock().unwrap().broken {
+        if self.state.lock_unpoisoned().broken {
             return Err("MCP Driver carrier is closed".into());
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -317,7 +318,7 @@ impl Inner {
             )
             .await?;
         decode_rpc(&response, &id).inspect_err(|_| {
-            self.state.lock().unwrap().broken = true;
+            self.state.lock_unpoisoned().broken = true;
         })
     }
 
@@ -329,10 +330,10 @@ impl Inner {
                 .and_then(Value::as_u64)
                 != Some(1)
         {
-            self.state.lock().unwrap().broken = true;
+            self.state.lock_unpoisoned().broken = true;
             return Err("MCP endpoint does not support typed Driver envelopes v1".into());
         }
-        if self.state.lock().unwrap().closed {
+        if self.state.lock_unpoisoned().closed {
             return Err("Driver connection was closed during initialization".into());
         }
         let ack = self
@@ -344,10 +345,10 @@ impl Inner {
             )
             .await?;
         if !matches!(ack.status, 202 | 204) || !ack.body.is_empty() {
-            self.state.lock().unwrap().broken = true;
+            self.state.lock_unpoisoned().broken = true;
             return Err("MCP Driver initialization acknowledgement is incompatible".into());
         }
-        if self.state.lock().unwrap().closed {
+        if self.state.lock_unpoisoned().closed {
             return Err("Driver connection was closed during initialization".into());
         }
         let result = self
@@ -365,7 +366,7 @@ impl Inner {
             .filter(|v| token(v))
             .ok_or(malformed)?;
         // Capture receiver ownership before validating the remaining negotiation.
-        self.state.lock().unwrap().connection = Some(connection.to_owned());
+        self.state.lock_unpoisoned().connection = Some(connection.to_owned());
         self.generation
             .set(generation.to_owned())
             .map_err(|_| malformed)?;
@@ -383,7 +384,7 @@ impl Inner {
             .and_then(Value::as_str)
             .filter(|v| !v.is_empty())
             .ok_or(malformed)?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         if state.closed {
             return Err("Driver connection was closed during initialization".into());
         }
@@ -393,7 +394,7 @@ impl Inner {
     }
 
     fn params(&self) -> Result<Value, String> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock_unpoisoned();
         Ok(
             json!({"connection_id":state.connection.as_ref().ok_or("Driver connection is not open")?, "generation": self.generation.get().ok_or("Driver connection is not open")?}),
         )
@@ -408,14 +409,14 @@ impl Inner {
             .rpc(&format!("cua/driver/v1/{operation}"), params, 2000, false)
             .await?;
         if result != json!({"ok":true}) {
-            self.state.lock().unwrap().broken = true;
+            self.state.lock_unpoisoned().broken = true;
             return Err("MCP Driver cleanup acknowledgement is malformed".into());
         }
         Ok(())
     }
 
     async fn close_owned(&self) -> Result<(), String> {
-        self.state.lock().unwrap().closed = true;
+        self.state.lock_unpoisoned().closed = true;
         let inner = self.this.upgrade().ok_or("Driver connection is closed")?;
         // Dropping a foreign close future must not drop the teardown operation.
         tokio::spawn(async move { inner.cleanup_run().await })
@@ -449,7 +450,7 @@ impl Inner {
             return result.clone();
         }
         let (pending, ids, has_connection, has_session) = {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock_unpoisoned();
             (
                 state.pending.values().cloned().collect::<Vec<_>>(),
                 state
@@ -549,7 +550,7 @@ impl Inner {
 #[async_trait]
 impl DriverEnvelopeChannel for Inner {
     async fn negotiate(&self) -> Result<DriverChannelCapabilities, String> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock_unpoisoned();
         if state.closed {
             return Err("Driver connection is closed".into());
         }
@@ -583,7 +584,7 @@ impl DriverEnvelopeChannel for Inner {
         }
         let (done, drained) = watch::channel(false);
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock_unpoisoned();
             if state.closed
                 || state.cancelled.contains(&request.request_id)
                 || state.pending.contains_key(&request.request_id)
@@ -599,13 +600,13 @@ impl DriverEnvelopeChannel for Inner {
             let result = inner
                 .rpc("cua/driver/v1/exchange", params, timeout + 4000, false)
                 .await;
-            inner.state.lock().unwrap().pending.remove(&id);
+            inner.state.lock_unpoisoned().pending.remove(&id);
             done.send_replace(true);
             result
         });
         let result = match tokio::time::timeout(Duration::from_millis(timeout), exchange).await {
             Ok(Ok(Ok(value))) => {
-                let state = self.state.lock().unwrap();
+                let state = self.state.lock_unpoisoned();
                 if state.closed || state.cancelled.contains(&request.request_id) {
                     Err("Driver response arrived after close or cancellation; completion is unknown".into())
                 } else {
@@ -620,8 +621,7 @@ impl DriverEnvelopeChannel for Inner {
             .map_or(true, |response| !response.completion_known)
         {
             self.state
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .cancelled
                 .insert(request.request_id);
             let _ = self.close_owned().await;
@@ -638,8 +638,7 @@ impl DriverEnvelopeChannel for Inner {
     }
     async fn cancel(&self, request_id: &str) -> Result<(), String> {
         self.state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .cancelled
             .insert(request_id.into());
         self.close_owned().await

@@ -7,6 +7,7 @@
 //! launcher responsibility. The manifest only narrows the built-in,
 //! managed, and user policy layers; it cannot introduce unreviewed tools.
 
+use crate::poison::MutexUnpoisoned;
 use std::collections::HashSet;
 #[cfg(feature = "yaml")]
 use std::path::Component;
@@ -428,7 +429,7 @@ impl SessionManifest {
         if self.is_idle_expired() {
             return Err("capability manifest idle timeout exceeded".to_owned());
         }
-        let last = self.last_authorized_dispatch.lock().unwrap();
+        let last = self.last_authorized_dispatch.lock_unpoisoned();
         if Instant::now().duration_since(*last) > idle_timeout {
             self.idle_expired.store(true, Ordering::Release);
             return Err("capability manifest idle timeout exceeded".to_owned());
@@ -445,7 +446,7 @@ impl SessionManifest {
             return Ok(());
         };
         let now = Instant::now();
-        let mut last = self.last_authorized_dispatch.lock().unwrap();
+        let mut last = self.last_authorized_dispatch.lock_unpoisoned();
         if now.duration_since(*last) > idle_timeout {
             self.idle_expired.store(true, Ordering::Release);
             return Err("capability manifest idle timeout exceeded".to_owned());

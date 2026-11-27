@@ -3,6 +3,7 @@
 
 //! Tool trait and registry.
 
+use crate::poison::MutexUnpoisoned;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1566,7 +1567,7 @@ impl ToolRegistry {
     /// Wire up the batch and script tools' weak self-reference.
     /// Call this once, immediately after `Arc::new(registry)`.
     pub fn init_self_weak(self: &Arc<Self>) {
-        *self.replay_registry.lock().unwrap() = Arc::downgrade(self);
+        *self.replay_registry.lock_unpoisoned() = Arc::downgrade(self);
     }
 
     /// Registered tools whose advertised input schema cannot admit a valid

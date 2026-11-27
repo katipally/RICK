@@ -471,6 +471,7 @@ impl NativeInputState {
             momentum_phase_value(momentum_phase),
         );
         unsafe { CGEventSetLocation(event.as_ptr().cast(), point.x, point.y) };
+        super::mark_synthetic(&event);
 
         if self.is_foreground() {
             event.post(CGEventTapLocation::HID);
@@ -511,6 +512,7 @@ impl NativeInputState {
     }
 
     fn post_keyboard(&self, event: &CGEvent) {
+        super::mark_synthetic(event);
         if self.is_foreground() {
             event.post(CGEventTapLocation::HID);
         } else {
@@ -525,6 +527,7 @@ impl NativeInputState {
         button: PointerButton,
         click: bool,
     ) {
+        super::mark_synthetic(event);
         if self.is_foreground() {
             event.post(CGEventTapLocation::HID);
         } else {

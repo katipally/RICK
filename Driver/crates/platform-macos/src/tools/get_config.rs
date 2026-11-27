@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Cua AI, Inc.
 
 use async_trait::async_trait;
+use cua_driver_core::poison::RwLockUnpoisoned;
 use cua_driver_core::{
     protocol::ToolResult,
     tool::{Tool, ToolDef},
@@ -48,7 +49,7 @@ impl Tool for GetConfigTool {
         // (absent `_session_id`) sees the raw global — today's behavior.
         let session_id = args.opt_str("_session_id");
         let max_image_dimension = {
-            let cfg = self.state.config.read().unwrap();
+            let cfg = self.state.config.read_unpoisoned();
             self.state
                 .session_config
                 .effective_max_image_dimension(session_id.as_deref(), &cfg)

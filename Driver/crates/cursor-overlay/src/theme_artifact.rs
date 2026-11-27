@@ -858,7 +858,7 @@ pub fn paint_compiled_theme_with_float(
                 anchor_x + float_dx * backing_scale,
                 anchor_y + float_dy * backing_scale,
             );
-    let reduced = visual.reduced_motion == crate::ReducedMotion::On;
+    let reduced = crate::reduces_motion(visual.reduced_motion);
     if let Some(animation) = theme.animation_for_action(visual.resolved_action) {
         draw_layer(
             target,

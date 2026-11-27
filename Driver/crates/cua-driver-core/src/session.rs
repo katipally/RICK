@@ -16,6 +16,7 @@
 //! and the daemon's `session_end` arm fans the disconnecting `session_id` out
 //! to all of them.
 
+use crate::poison::MutexUnpoisoned;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -223,8 +224,7 @@ pub fn set_session_observer(observer: Arc<dyn SessionObserver>) -> bool {
 pub fn set_cursor_outcome_reader(reader: CursorOutcomeReader) -> bool {
     CURSOR_OUTCOME_READERS
         .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .insert(0, reader);
     true
 }
@@ -235,8 +235,7 @@ pub fn register_scoped_cursor_outcome_reader(
     let id = NEXT_CURSOR_OUTCOME_READER_ID.fetch_add(1, Ordering::Relaxed);
     CURSOR_OUTCOME_READERS
         .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .insert(id, reader);
     CursorOutcomeReaderRegistration { id }
 }
@@ -248,7 +247,7 @@ pub struct CursorOutcomeReaderRegistration {
 impl Drop for CursorOutcomeReaderRegistration {
     fn drop(&mut self) {
         if let Some(readers) = CURSOR_OUTCOME_READERS.get() {
-            readers.lock().unwrap().remove(&self.id);
+            readers.lock_unpoisoned().remove(&self.id);
         }
     }
 }
@@ -257,7 +256,7 @@ pub fn cursor_visible(session_id: &str) -> bool {
     CURSOR_OUTCOME_READERS
         .get()
         .map(|readers| {
-            readers.lock().unwrap().values().any(|reader| {
+            readers.lock_unpoisoned().values().any(|reader| {
                 let outcome = reader(session_id);
                 outcome.visible
             })
@@ -376,7 +375,7 @@ pub struct SessionDispatchGuard {
 impl Drop for SessionDispatchGuard {
     fn drop(&mut self) {
         let pending = {
-            let mut records = lifecycle_records().lock().unwrap();
+            let mut records = lifecycle_records().lock_unpoisoned();
             let Some(record) = records.get_mut(&self.session_id) else {
                 return;
             };
@@ -472,8 +471,8 @@ fn begin_session_dispatch_inner(
         // section. Otherwise an end could land between the old pre-check and
         // insertion, leaving a tombstoned record that was silently recreated
         // by a racing first action.
-        let mut ended = ended_sessions().lock().unwrap();
-        let mut idle_ended = idle_ended_sessions().lock().unwrap();
+        let mut ended = ended_sessions().lock_unpoisoned();
+        let mut idle_ended = idle_ended_sessions().lock_unpoisoned();
         let recreated = ended.contains_key(session_id);
         if recreated
             && !(recreate
@@ -488,7 +487,7 @@ fn begin_session_dispatch_inner(
         if recreated && cleanup_pending(session_id) {
             return Err(DispatchRefusal::CleanupIncomplete);
         }
-        let mut records = lifecycle_records().lock().unwrap();
+        let mut records = lifecycle_records().lock_unpoisoned();
         let record = records
             .entry(session_id.to_owned())
             .or_insert_with(|| LifecycleRecord {
@@ -584,7 +583,7 @@ fn activate_session_inner(
 ) -> Result<(), &'static str> {
     let now = Instant::now();
     {
-        let mut records = lifecycle_records().lock().unwrap();
+        let mut records = lifecycle_records().lock_unpoisoned();
         if let Some(record) = records.get_mut(session_id) {
             if record.owner_transport != owner_transport {
                 return Err("session is not available to this transport");
@@ -640,7 +639,7 @@ pub fn activate_or_revive_session_for_owner(
     }
 
     let needs_cleanup = {
-        let ended = ended_sessions().lock().unwrap();
+        let ended = ended_sessions().lock_unpoisoned();
         match ended.get(session_id) {
             Some(Some(_)) if claim_refused(&ended, session_id, owner_transport) => {
                 return Err("session is not available to this transport");
@@ -658,7 +657,7 @@ pub fn activate_or_revive_session_for_owner(
 
     let now = Instant::now();
     let revived = {
-        let mut ended = ended_sessions().lock().unwrap();
+        let mut ended = ended_sessions().lock_unpoisoned();
         let revived = match ended.get(session_id) {
             Some(Some(_)) if claim_refused(&ended, session_id, owner_transport) => {
                 return Err("session is not available to this transport");
@@ -673,7 +672,7 @@ pub fn activate_or_revive_session_for_owner(
             return Err("session cleanup is incomplete; retry end_session before revival");
         }
 
-        let mut records = lifecycle_records().lock().unwrap();
+        let mut records = lifecycle_records().lock_unpoisoned();
         if let Some(record) = records.get_mut(session_id) {
             if record.owner_transport != owner_transport || record.pending_end.is_some() {
                 return Err("session is not available to this transport");
@@ -702,7 +701,7 @@ pub fn activate_or_revive_session_for_owner(
         }
         if revived {
             remove_tombstone(&mut ended, &records, session_id);
-            idle_ended_sessions().lock().unwrap().remove(session_id);
+            idle_ended_sessions().lock_unpoisoned().remove(session_id);
         }
         revived
     };
@@ -714,7 +713,7 @@ pub fn session_snapshot(
     owner_transport: &str,
     ttl: Duration,
 ) -> Option<LifecycleSessionSnapshot> {
-    let record = lifecycle_records().lock().unwrap().get(session_id)?.clone();
+    let record = lifecycle_records().lock_unpoisoned().get(session_id)?.clone();
     if record.owner_transport != owner_transport {
         return None;
     }
@@ -737,16 +736,14 @@ pub fn session_snapshot(
 
 fn session_owner_matches(session_id: &str, owner_transport: &str) -> bool {
     if lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .get(session_id)
         .is_some_and(|record| record.owner_transport == owner_transport)
     {
         return true;
     }
     ended_sessions()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .get(session_id)
         .is_some_and(|owner| owner.as_deref() == Some(owner_transport))
 }
@@ -798,8 +795,7 @@ pub fn list_session_snapshots(
     ttl: Duration,
 ) -> Vec<LifecycleSessionSnapshot> {
     let mut ids = lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .iter()
         .filter(|(_, record)| record.owner_transport == owner_transport)
         .map(|(id, record)| (record.started_at, id.clone()))
@@ -817,8 +813,7 @@ pub fn list_session_snapshots_with_prefix(
     ttl: Duration,
 ) -> Vec<LifecycleSessionSnapshot> {
     let mut records = lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .iter()
         .filter(|(id, _)| id.starts_with(runtime_prefix))
         .map(|(id, record)| (record.started_at, id.clone(), record.clone()))
@@ -854,8 +849,7 @@ pub fn list_session_snapshots_with_prefix(
 /// never explicit, whatever `reason` the transport reports.
 pub fn end_sessions_for_owner(owner_transport: &str, reason: SessionEndReason) -> usize {
     let mut ids = lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .iter()
         .filter(|(_, record)| record.owner_transport == owner_transport)
         .map(|(id, _)| id.clone())
@@ -870,12 +864,11 @@ pub fn end_sessions_for_owner(owner_transport: &str, reason: SessionEndReason) -
     // earlier, another transport could claim a label in between and the loop
     // would end that new episode.
     if is_trackable(owner_transport) {
-        let ended = ended_sessions().lock().unwrap();
-        let records = lifecycle_records().lock().unwrap();
+        let ended = ended_sessions().lock_unpoisoned();
+        let records = lifecycle_records().lock_unpoisoned();
         if names_labels_of(&ended, &records, owner_transport) {
             closed_transports()
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .insert(owner_transport.to_owned());
         }
     }
@@ -1098,7 +1091,7 @@ fn released_to(
     };
     owner != session_id
         && owner != owner_transport
-        && closed_transports().lock().unwrap().contains(owner)
+        && closed_transports().lock_unpoisoned().contains(owner)
 }
 
 /// Whether `owner_transport` may not claim the tombstoned `session_id`: the
@@ -1113,7 +1106,7 @@ fn claim_refused(
 ) -> bool {
     match ended.get(session_id) {
         Some(Some(owner)) if owner == owner_transport => {
-            closed_transports().lock().unwrap().contains(owner)
+            closed_transports().lock_unpoisoned().contains(owner)
         }
         Some(Some(_)) => !released_to(ended, session_id, owner_transport),
         _ => false,
@@ -1130,8 +1123,7 @@ fn released_to_next_call(
 ) -> bool {
     released_to(ended, session_id, owner_transport)
         && !explicitly_ended_sessions()
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .contains(session_id)
 }
 
@@ -1160,15 +1152,14 @@ fn remove_tombstone(
     session_id: &str,
 ) -> bool {
     explicitly_ended_sessions()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .remove(session_id);
     let Some(owner) = ended.remove(session_id) else {
         return false;
     };
     if let Some(owner) = owner {
         if !names_labels_of(ended, records, &owner) {
-            closed_transports().lock().unwrap().remove(&owner);
+            closed_transports().lock_unpoisoned().remove(&owner);
         }
     }
     true
@@ -1176,10 +1167,9 @@ fn remove_tombstone(
 
 /// Dormant session ids whose tombstone owner passes `keep`.
 fn dormant_sessions(keep: impl Fn(&str, Option<&str>) -> bool) -> Vec<String> {
-    let ended = ended_sessions().lock().unwrap();
+    let ended = ended_sessions().lock_unpoisoned();
     idle_ended_sessions()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .iter()
         .filter(|id| keep(id, ended.get(*id).and_then(Option::as_deref)))
         .cloned()
@@ -1191,7 +1181,7 @@ fn dormant_sessions(keep: impl Fn(&str, Option<&str>) -> bool) -> Vec<String> {
 /// cannot be overtaken by a revival whose new launches that cleanup would
 /// then erase.
 fn cleanup_pending(session_id: &str) -> bool {
-    cleanup_progress().lock().unwrap().contains_key(session_id)
+    cleanup_progress().lock_unpoisoned().contains_key(session_id)
 }
 
 fn suspended_runtime_scopes() -> &'static Mutex<HashSet<String>> {
@@ -1204,23 +1194,20 @@ fn suspended_runtime_scopes() -> &'static Mutex<HashSet<String>> {
 /// public tool argument.
 pub fn suspend_runtime_scope(runtime_scope: &str) -> bool {
     suspended_runtime_scopes()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .insert(runtime_scope.to_owned())
 }
 
 pub fn is_runtime_scope_suspended(runtime_scope: &str) -> bool {
     suspended_runtime_scopes()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .contains(runtime_scope)
 }
 
 /// Forget a suspend latch only when its owning runtime is being destroyed.
 pub fn forget_suspended_runtime_scope(runtime_scope: &str) -> bool {
     suspended_runtime_scopes()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .remove(runtime_scope)
 }
 
@@ -1267,7 +1254,7 @@ pub fn register_scoped_fallible_session_end_hook(
     hook: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
 ) -> SessionEndHookRegistration {
     let id = NEXT_SESSION_END_HOOK_ID.fetch_add(1, Ordering::Relaxed);
-    hooks().lock().unwrap().insert(
+    hooks().lock_unpoisoned().insert(
         id,
         RegisteredSessionEndHook {
             name: name.into(),
@@ -1283,7 +1270,7 @@ pub struct SessionEndHookRegistration {
 
 impl Drop for SessionEndHookRegistration {
     fn drop(&mut self) {
-        hooks().lock().unwrap().remove(&self.id);
+        hooks().lock_unpoisoned().remove(&self.id);
     }
 }
 
@@ -1293,7 +1280,7 @@ pub fn register_scoped_session_revive_hook(
     hook: impl Fn(&str) + Send + Sync + 'static,
 ) -> SessionReviveHookRegistration {
     let id = NEXT_SESSION_REVIVE_HOOK_ID.fetch_add(1, Ordering::Relaxed);
-    revive_hooks().lock().unwrap().insert(id, Arc::new(hook));
+    revive_hooks().lock_unpoisoned().insert(id, Arc::new(hook));
     SessionReviveHookRegistration { id }
 }
 
@@ -1303,7 +1290,7 @@ pub struct SessionReviveHookRegistration {
 
 impl Drop for SessionReviveHookRegistration {
     fn drop(&mut self) {
-        revive_hooks().lock().unwrap().remove(&self.id);
+        revive_hooks().lock_unpoisoned().remove(&self.id);
     }
 }
 
@@ -1312,16 +1299,14 @@ impl Drop for SessionReviveHookRegistration {
 /// late overlay resurrection.
 pub fn fire_session_revive_for_owner(session_id: &str, owner_transport: &str) -> bool {
     let registered = revive_hooks()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .values()
         .cloned()
         .collect::<Vec<_>>();
-    let ended = ended_sessions().lock().unwrap();
+    let ended = ended_sessions().lock_unpoisoned();
     if ended.contains_key(session_id)
         || !lifecycle_records()
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .get(session_id)
             .is_some_and(|record| {
                 record.owner_transport == owner_transport && record.pending_end.is_none()
@@ -1337,7 +1322,7 @@ pub fn fire_session_revive_for_owner(session_id: &str, owner_transport: &str) ->
 
 #[doc(hidden)]
 pub fn session_end_hook_count() -> usize {
-    hooks().lock().unwrap().len()
+    hooks().lock_unpoisoned().len()
 }
 
 /// Release process-global session storage after the standalone daemon has
@@ -1345,52 +1330,52 @@ pub fn session_end_hook_count() -> usize {
 #[doc(hidden)]
 pub fn release_process_state_for_shutdown() {
     if let Some(readers) = CURSOR_OUTCOME_READERS.get() {
-        let mut readers = readers.lock().unwrap();
+        let mut readers = readers.lock_unpoisoned();
         readers.clear();
         readers.shrink_to_fit();
     }
     if let Some(registered) = SESSION_END_HOOKS.get() {
-        let mut registered = registered.lock().unwrap();
+        let mut registered = registered.lock_unpoisoned();
         registered.clear();
         registered.shrink_to_fit();
     }
     if let Some(registered) = SESSION_REVIVE_HOOKS.get() {
-        let mut registered = registered.lock().unwrap();
+        let mut registered = registered.lock_unpoisoned();
         registered.clear();
         registered.shrink_to_fit();
     }
     if let Some(progress) = SESSION_CLEANUP_PROGRESS.get() {
-        let mut progress = progress.lock().unwrap();
+        let mut progress = progress.lock_unpoisoned();
         progress.clear();
         progress.shrink_to_fit();
     }
     if let Some(records) = LIFECYCLE_RECORDS.get() {
-        let mut records = records.lock().unwrap();
+        let mut records = records.lock_unpoisoned();
         records.clear();
         records.shrink_to_fit();
     }
     if let Some(ended) = ENDED_SESSIONS.get() {
-        let mut ended = ended.lock().unwrap();
+        let mut ended = ended.lock_unpoisoned();
         ended.clear();
         ended.shrink_to_fit();
         if let Some(idle_ended) = IDLE_ENDED_SESSIONS.get() {
-            let mut idle_ended = idle_ended.lock().unwrap();
+            let mut idle_ended = idle_ended.lock_unpoisoned();
             idle_ended.clear();
             idle_ended.shrink_to_fit();
         }
         if let Some(explicitly_ended) = EXPLICITLY_ENDED_SESSIONS.get() {
-            let mut explicitly_ended = explicitly_ended.lock().unwrap();
+            let mut explicitly_ended = explicitly_ended.lock_unpoisoned();
             explicitly_ended.clear();
             explicitly_ended.shrink_to_fit();
         }
         if let Some(closed) = CLOSED_TRANSPORTS.get() {
-            let mut closed = closed.lock().unwrap();
+            let mut closed = closed.lock_unpoisoned();
             closed.clear();
             closed.shrink_to_fit();
         }
     }
     if let Some(scopes) = SUSPENDED_RUNTIME_SCOPES.get() {
-        let mut scopes = scopes.lock().unwrap();
+        let mut scopes = scopes.lock_unpoisoned();
         scopes.clear();
         scopes.shrink_to_fit();
     }
@@ -1450,9 +1435,9 @@ fn mark_session_ended(
     bound_to: Option<&str>,
     idle: Option<IdleCheck>,
 ) -> EndTransition {
-    let mut ended = ended_sessions().lock().unwrap();
+    let mut ended = ended_sessions().lock_unpoisoned();
     let record = {
-        let mut records = lifecycle_records().lock().unwrap();
+        let mut records = lifecycle_records().lock_unpoisoned();
         // An end bound to an owner ends only an episode that owner still
         // holds, live or dormant.
         if let Some(bound) = bound_to {
@@ -1484,8 +1469,8 @@ fn mark_session_ended(
         }
         records.remove(session_id)
     };
-    let mut idle_ended = idle_ended_sessions().lock().unwrap();
-    let mut explicitly_ended = explicitly_ended_sessions().lock().unwrap();
+    let mut idle_ended = idle_ended_sessions().lock_unpoisoned();
+    let mut explicitly_ended = explicitly_ended_sessions().lock_unpoisoned();
     let transition = if ended.contains_key(session_id) {
         // A later end_session also keeps the label from being released.
         if explicit {
@@ -1529,13 +1514,12 @@ fn mark_session_ended(
 /// An idle run still in flight keeps `running` and picks up the rerun.
 fn initialize_session_cleanup(session_id: &str, reason: SessionEndReason) {
     let mut registered = hooks()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .iter()
         .map(|(id, hook)| (*id, hook.clone()))
         .collect::<Vec<_>>();
     registered.sort_by_key(|(id, _)| *id);
-    let mut all = cleanup_progress().lock().unwrap();
+    let mut all = cleanup_progress().lock_unpoisoned();
     let progress = all
         .entry(session_id.to_owned())
         .or_insert_with(|| SessionCleanupProgress {
@@ -1556,7 +1540,7 @@ fn initialize_session_cleanup(session_id: &str, reason: SessionEndReason) {
 /// explicit end can retry them instead of losing cleanup state.
 pub fn retry_session_cleanup(session_id: &str) -> SessionCleanupReport {
     let (mut reason, mut work) = {
-        let mut all = cleanup_progress().lock().unwrap();
+        let mut all = cleanup_progress().lock_unpoisoned();
         let Some(progress) = all.get_mut(session_id) else {
             return SessionCleanupReport {
                 complete: true,
@@ -1605,7 +1589,7 @@ pub fn retry_session_cleanup(session_id: &str) -> SessionCleanupReport {
                 }),
             }
         }
-        let all = cleanup_progress().lock().unwrap();
+        let all = cleanup_progress().lock_unpoisoned();
         match all.get(session_id) {
             // A terminal end arrived while these idle hooks ran: run its
             // hooks before anyone may revive the session.
@@ -1645,8 +1629,7 @@ pub fn retry_session_cleanup(session_id: &str) -> SessionCleanupReport {
 /// terminal end runs the hooks again with its own reason.
 pub fn session_end_reason(session_id: &str) -> Option<SessionEndReason> {
     cleanup_progress()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .get(session_id)
         .map(|progress| progress.reason)
 }
@@ -1657,7 +1640,7 @@ pub fn session_end_reason(session_id: &str) -> Option<SessionEndReason> {
 /// each unfinished hook at most once. A later explicit `end_session` call is
 /// the bounded retry boundary for hooks that failed.
 pub fn session_cleanup_status(session_id: &str) -> SessionCleanupReport {
-    let all = cleanup_progress().lock().unwrap();
+    let all = cleanup_progress().lock_unpoisoned();
     let Some(progress) = all.get(session_id) else {
         return SessionCleanupReport {
             complete: true,
@@ -1677,8 +1660,7 @@ pub fn session_cleanup_status(session_id: &str) -> SessionCleanupReport {
 /// revocation can only remove authority, never create it.
 pub fn revoke_all_sessions() -> usize {
     let mut sessions: Vec<String> = lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .keys()
         .cloned()
         .collect();
@@ -1692,8 +1674,7 @@ pub fn revoke_all_sessions() -> usize {
 /// Revoke only sessions owned by one runtime-private namespace.
 pub fn revoke_sessions_with_prefix(prefix: &str) -> usize {
     let mut sessions: Vec<String> = lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .keys()
         .filter(|session| session.starts_with(prefix))
         .cloned()
@@ -1711,26 +1692,22 @@ pub fn revoke_sessions_with_prefix(prefix: &str) -> usize {
 /// an operator revocation could be bypassed by reusing the same public session
 /// label on another transport.
 pub fn forget_ended_sessions_with_prefix(prefix: &str) -> usize {
-    let mut ended = ended_sessions().lock().unwrap();
+    let mut ended = ended_sessions().lock_unpoisoned();
     let before = ended.len();
     ended.retain(|session, _| !session.starts_with(prefix));
     let forgotten = before - ended.len();
     idle_ended_sessions()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .retain(|session| !session.starts_with(prefix));
     explicitly_ended_sessions()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .retain(|session| !session.starts_with(prefix));
     closed_transports()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .retain(|owner| !owner.starts_with(prefix));
     drop(ended);
     cleanup_progress()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .retain(|session, _| !session.starts_with(prefix));
     crate::capture_scope::clear_sessions_with_prefix(prefix);
     forgotten
@@ -1740,7 +1717,7 @@ pub fn forget_ended_sessions_with_prefix(prefix: &str) -> usize {
 /// daemon-side authority for "this session is permanently gone"; the macOS
 /// overlay keeps its own render-side tombstone keyed on the same id.
 pub fn is_session_ended(session_id: &str) -> bool {
-    ended_sessions().lock().unwrap().contains_key(session_id)
+    ended_sessions().lock_unpoisoned().contains_key(session_id)
 }
 
 /// Whether `owner_transport`'s next session-requiring call recreates the
@@ -1752,14 +1729,14 @@ pub fn is_session_ended(session_id: &str) -> bool {
 /// ended with `end_session` (only `start_session` claims it) and every call
 /// from the closed transport itself.
 pub fn recreates_on_next_call(session_id: &str, owner_transport: &str) -> bool {
-    let ended = ended_sessions().lock().unwrap();
+    let ended = ended_sessions().lock_unpoisoned();
     if released_to_next_call(&ended, session_id, owner_transport) {
         return true;
     }
     ended
         .get(session_id)
         .is_some_and(|owner| owner.as_deref() == Some(owner_transport))
-        && idle_ended_sessions().lock().unwrap().contains(session_id)
+        && idle_ended_sessions().lock_unpoisoned().contains(session_id)
 }
 
 /// Whether termination has been requested for a runtime-private lifecycle.
@@ -1771,11 +1748,10 @@ pub fn recreates_on_next_call(session_id: &str, owner_transport: &str) -> bool {
 pub fn is_session_ending(session_id: &str) -> bool {
     // Match admission/termination lock order and observe pending termination
     // and completed termination in one read-side critical section.
-    let ended = ended_sessions().lock().unwrap();
+    let ended = ended_sessions().lock_unpoisoned();
     ended.contains_key(session_id)
         || lifecycle_records()
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .get(session_id)
             .is_some_and(|record| record.pending_end.is_some())
 }
@@ -1799,12 +1775,12 @@ pub fn revive_session(session_id: &str) -> bool {
     if !retry_session_cleanup(session_id).complete {
         return false;
     }
-    let mut ended = ended_sessions().lock().unwrap();
+    let mut ended = ended_sessions().lock_unpoisoned();
     if cleanup_pending(session_id) {
         return false;
     }
-    idle_ended_sessions().lock().unwrap().remove(session_id);
-    remove_tombstone(&mut ended, &lifecycle_records().lock().unwrap(), session_id)
+    idle_ended_sessions().lock_unpoisoned().remove(session_id);
+    remove_tombstone(&mut ended, &lifecycle_records().lock_unpoisoned(), session_id)
 }
 
 /// Owner-checked revival used by the public `start_session` tool. A public
@@ -1824,7 +1800,7 @@ pub fn revive_session_for_owner(
     // merely guesses another transport's public label must not be able to
     // trigger work for that lifecycle episode.
     {
-        let ended = ended_sessions().lock().unwrap();
+        let ended = ended_sessions().lock_unpoisoned();
         let Some(ended_owner) = ended.get(session_id) else {
             return Ok(false);
         };
@@ -1848,7 +1824,7 @@ pub fn revive_session_for_owner(
 
     // Recheck after cleanup because another thread may have completed the
     // revival while callbacks were running.
-    let mut ended = ended_sessions().lock().unwrap();
+    let mut ended = ended_sessions().lock_unpoisoned();
     let Some(ended_owner) = ended.get(session_id) else {
         return Ok(false);
     };
@@ -1861,8 +1837,8 @@ pub fn revive_session_for_owner(
             Err("session cleanup is incomplete; retry end_session before revival")
         }
         _ => {
-            remove_tombstone(&mut ended, &lifecycle_records().lock().unwrap(), session_id);
-            idle_ended_sessions().lock().unwrap().remove(session_id);
+            remove_tombstone(&mut ended, &lifecycle_records().lock_unpoisoned(), session_id);
+            idle_ended_sessions().lock_unpoisoned().remove(session_id);
             Ok(true)
         }
     }
@@ -1870,14 +1846,13 @@ pub fn revive_session_for_owner(
 
 #[doc(hidden)]
 pub fn has_session_activity(session_id: &str) -> bool {
-    lifecycle_records().lock().unwrap().contains_key(session_id)
+    lifecycle_records().lock_unpoisoned().contains_key(session_id)
 }
 
 #[doc(hidden)]
 pub fn session_idle_duration(session_id: &str) -> Option<Duration> {
     lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .get(session_id)
         .map(|record| record.last_activity.elapsed())
 }
@@ -1902,7 +1877,7 @@ fn end_session_with_reason(
         return;
     }
     let defer = {
-        let mut records = lifecycle_records().lock().unwrap();
+        let mut records = lifecycle_records().lock_unpoisoned();
         match records.get_mut(session_id) {
             Some(record) if bound_to.is_some_and(|bound| bound != record.owner_transport) => {
                 return;
@@ -1942,8 +1917,7 @@ fn finish_session_end(
         .get()
         .map(|readers| {
             readers
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .iter()
                 .map(|(id, reader)| (*id, reader.clone()))
                 .collect::<Vec<_>>()
@@ -2011,8 +1985,7 @@ fn evict_idle_matching(ttl: Duration, keep: impl Fn(&str) -> bool) -> Vec<String
         default_ttl: ttl,
     };
     let candidates = lifecycle_records()
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .iter()
         .filter(|(id, record)| is_trackable(id) && keep(id) && idle.expired(record))
         .map(|(id, _)| id.clone())
@@ -2028,7 +2001,7 @@ fn evict_idle_matching(ttl: Duration, keep: impl Fn(&str) -> bool) -> Vec<String
 
 /// Number of live lifecycle sessions. Diagnostics only.
 pub fn active_session_count() -> usize {
-    lifecycle_records().lock().unwrap().len()
+    lifecycle_records().lock_unpoisoned().len()
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use crate::remote::{
 };
 use crate::{CuaDriver, CuaDriverSession, DriverError, TrustedSessionOptions};
 use async_trait::async_trait;
+use cua_driver_core::poison::MutexUnpoisoned;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -143,7 +144,7 @@ impl DriverEnvelopeReceiver {
             return refusal(&request, "invalid_request", reason, true);
         }
         let mut cancelled = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock_unpoisoned();
             if state.closed {
                 return refusal(
                     &request,
@@ -187,7 +188,7 @@ impl DriverEnvelopeReceiver {
             }
             guard = self.serial.lock() => guard,
         };
-        if *cancelled.borrow() || self.state.lock().unwrap().closed {
+        if *cancelled.borrow() || self.state.lock_unpoisoned().closed {
             return refusal(
                 &request,
                 "request_cancelled",
@@ -278,7 +279,7 @@ impl DriverEnvelopeReceiver {
         if !valid_id(request_id) {
             return Err("invalid request identity".into());
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         if state.closed {
             return Ok(());
         }
@@ -295,7 +296,7 @@ impl DriverEnvelopeReceiver {
     }
 
     pub fn close(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         if state.closed {
             return;
         }

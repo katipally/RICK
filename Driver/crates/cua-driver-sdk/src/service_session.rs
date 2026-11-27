@@ -7,6 +7,7 @@
 //! is never returned as a bearer value and cannot move to another connection.
 
 use crate::{DriverError, TrustedSessionOptions};
+use cua_driver_core::poison::MutexUnpoisoned;
 #[cfg(unix)]
 use cua_driver_core::daemon::REPLY_DEADLINE;
 use cua_driver_core::daemon::{DaemonClientKind, DaemonRequest, DaemonResponse};
@@ -83,7 +84,7 @@ impl ServiceSessionClient {
             .ok_or_else(|| DriverError::Protocol {
                 reason: "trusted service bind omitted resume credential".into(),
             })?;
-        client.connection.lock().unwrap().resume_credential = resume_credential.to_owned();
+        client.connection.lock_unpoisoned().resume_credential = resume_credential.to_owned();
         Ok(client)
     }
 
@@ -111,7 +112,7 @@ impl ServiceSessionClient {
     }
 
     pub(crate) fn close(&self) {
-        let mut connection = self.connection.lock().unwrap();
+        let mut connection = self.connection.lock_unpoisoned();
         if connection.closed && self.resume_connection(&mut connection).is_err() {
             return;
         }
@@ -135,7 +136,7 @@ impl ServiceSessionClient {
     }
 
     fn request(&self, request: DaemonRequest) -> Result<Value, DriverError> {
-        let mut connection = self.connection.lock().unwrap();
+        let mut connection = self.connection.lock_unpoisoned();
         if connection.closed {
             self.resume_connection(&mut connection)?;
         }
@@ -611,8 +612,7 @@ mod tests {
         .unwrap();
         client
             .connection
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .reader
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(20)))

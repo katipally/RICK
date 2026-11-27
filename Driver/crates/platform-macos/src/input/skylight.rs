@@ -19,6 +19,7 @@
 //! If anything fails to resolve the functions return `false` and callers
 //! fall back to the public `CGEvent::post_to_pid`.
 
+use cua_driver_core::poison::MutexUnpoisoned;
 use libc::pid_t;
 use std::ffi::{c_void, CStr};
 use std::os::raw::{c_char, c_int, c_uint};
@@ -1364,7 +1365,8 @@ impl Drop for ForegroundTurn {
 /// Whether some thread holds a foreground turn right now (the driver is
 /// deliberately fronting a target).
 pub fn foreground_turn_active() -> bool {
-    FOREGROUND_LOCK.try_lock().is_err()
+    // A holder that panicked left it poisoned, not held.
+    FOREGROUND_LOCK.try_lock_unpoisoned().is_none()
 }
 
 fn foreground_turn() -> ForegroundTurn {

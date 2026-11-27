@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Cua AI, Inc.
 
 use async_trait::async_trait;
+use cua_driver_core::poison::RwLockUnpoisoned;
 use cua_driver_core::{
     protocol::ToolResult,
     tool::{Tool, ToolDef},
@@ -137,10 +138,10 @@ impl Tool for SetConfigTool {
             );
             self.state
                 .session_config
-                .effective_max_image_dimension(Some(sid), &self.state.config.read().unwrap())
+                .effective_max_image_dimension(Some(sid), &self.state.config.read_unpoisoned())
         } else {
             // Anonymous/global session: write the shared global + persist.
-            let mut cfg = self.state.config.write().unwrap();
+            let mut cfg = self.state.config.write_unpoisoned();
             if let Some(dim32) = max_dim {
                 cfg.max_image_dimension = dim32;
                 if let Err(e) = write_driver_config_key(

@@ -110,6 +110,7 @@ pub mod key_pacing;
 pub mod launch_guard;
 pub mod mcp_result;
 pub mod pointer_shape;
+pub mod poison;
 pub mod policy;
 pub mod post_action_wait;
 pub mod protocol;

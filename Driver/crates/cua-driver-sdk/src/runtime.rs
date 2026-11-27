@@ -8,6 +8,7 @@
 //! adapters are downstream consumers of `CuaDriver`.
 
 use crate::{DriverActivityEvent, DriverActivityKind, DriverActivityObserver};
+use cua_driver_core::poison::MutexUnpoisoned;
 use cua_driver_core::{
     authorization::PermissionMode,
     protocol::ToolResult as CoreToolResult,
@@ -251,7 +252,7 @@ impl DriverRuntime {
             lifecycle_maintenance: Mutex::new(None),
             activity_observer: options.activity_observer.clone(),
         });
-        *runtime.lifecycle_maintenance.lock().unwrap() =
+        *runtime.lifecycle_maintenance.lock_unpoisoned() =
             Some(spawn_lifecycle_maintenance(&runtime));
         Ok(runtime)
     }
@@ -312,7 +313,7 @@ impl DriverRuntime {
     }
 
     fn stop_lifecycle_maintenance(&self) {
-        if let Some(maintenance) = self.lifecycle_maintenance.lock().unwrap().take() {
+        if let Some(maintenance) = self.lifecycle_maintenance.lock_unpoisoned().take() {
             let _ = maintenance.shutdown.send(());
             if maintenance.thread.thread().id() != std::thread::current().id() {
                 let _ = maintenance.thread.join();

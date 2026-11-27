@@ -39,6 +39,14 @@ typedef enum RickStatus {
   RICK_STATUS_NO_OVERLAY = 10,
 } RickStatus;
 
+/*
+ * kCGEventSourceUserData (CGEventField 42) on every CGEvent the driver posts:
+ * ASCII "RICK". A listen-only event tap compares the field with this value to
+ * tell the driver's input from the user's. Mirrors
+ * platform-macos input::SYNTHETIC_EVENT_USER_DATA.
+ */
+#define RICK_SYNTHETIC_EVENT_USER_DATA 0x5249434BLL
+
 /* Caller-owned bytes (UTF-8 JSON, or an error message). Not NUL-terminated. */
 typedef struct RickBuffer {
   uint8_t *data;
@@ -64,7 +72,8 @@ typedef void (*RickCompletion)(void *context, int32_t status, RickBuffer result,
  *     "cursor": {
  *       "enabled": false,
  *       "theme_id": "<installed theme id>",
- *       "reduced_motion": "auto" | "on" | "off"
+ *       "reduced_motion": "auto" | "on" | "off",
+ *       "fill": [r, g, b]      sRGB 0-255, the host's cursor color; default near-black
  *     }
  *   }
  * Unknown keys are rejected. After rick_computer_stop it returns

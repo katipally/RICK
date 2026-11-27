@@ -58,6 +58,7 @@
 //! background `NSOperationQueue` sidesteps that — the block runs on the
 //! queue's own thread regardless of run-loop state.
 
+use cua_driver_core::poison::MutexUnpoisoned;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -336,7 +337,7 @@ impl Dispatcher {
             origin,
         };
         {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock_unpoisoned();
             guard.insert(id, entry);
         }
         // Always kick — idempotent if the task is already running.
@@ -351,7 +352,7 @@ impl Dispatcher {
     /// to stop until the next add.
     fn remove(&self, handle: SuppressionHandle) {
         let now_empty = {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock_unpoisoned();
             guard.remove(&handle.0);
             guard.is_empty()
         };
@@ -369,7 +370,7 @@ impl Dispatcher {
         activated_pid: i32,
         may_undo: impl Fn(&UndoWatch) -> bool,
     ) -> Vec<i32> {
-        let mut guard = self.entries.lock().unwrap();
+        let mut guard = self.entries.lock_unpoisoned();
         // Reap expired entries first — keeps the dispatcher honest even
         // if the janitor hasn't ticked yet.
         let now = Instant::now();
@@ -395,12 +396,12 @@ impl Dispatcher {
 
     /// Number of entries (for tests).
     fn len(&self) -> usize {
-        self.entries.lock().unwrap().len()
+        self.entries.lock_unpoisoned().len()
     }
 
     /// Reap entries whose deadline is past. Returns the number reaped.
     fn reap_expired(&self) -> usize {
-        let mut guard = self.entries.lock().unwrap();
+        let mut guard = self.entries.lock_unpoisoned();
         let now = Instant::now();
         let before = guard.len();
         guard.retain(|_, e| e.deadline > now);
@@ -423,7 +424,7 @@ impl Dispatcher {
     /// un-spawned and deadline-reaping would degrade to the
     /// `snapshot_matches` reap fallback (only runs on an activation).
     fn kick_janitor(self: &Arc<Self>) {
-        let mut started = self.janitor_started.lock().unwrap();
+        let mut started = self.janitor_started.lock_unpoisoned();
         if *started {
             return;
         }
@@ -513,7 +514,10 @@ fn install_observer(dispatcher: &Arc<Dispatcher>) {
         // SAFETY: AppKit gives us a borrowed NSNotification for the
         // duration of the block. We don't escape the reference.
         let note = unsafe { note_ptr.as_ref() };
-        handle_activation(&dispatcher_clone, note);
+        // A panic must not unwind into the notification center.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle_activation(&dispatcher_clone, note)
+        }));
     });
 
     let token = unsafe {

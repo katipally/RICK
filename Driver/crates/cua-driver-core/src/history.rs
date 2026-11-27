@@ -8,6 +8,7 @@
 //! event bytes reach disk.  The action path uses `try_send`; storage failure or
 //! backpressure can never fail the computer action that produced the event.
 
+use crate::poison::MutexUnpoisoned;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Cursor, Read, Write},
@@ -599,19 +600,19 @@ impl HistoryManager {
         if manager.enabled.load(Ordering::Acquire) {
             match manager.start_writer(None) {
                 Ok(()) => {
-                    *manager.health.lock().unwrap() = if manager.paused.load(Ordering::Acquire) {
+                    *manager.health.lock_unpoisoned() = if manager.paused.load(Ordering::Acquire) {
                         HistoryHealthCategory::Paused
                     } else {
                         HistoryHealthCategory::Ready
                     };
                 }
                 Err(error) => {
-                    *manager.health.lock().unwrap() = error.category;
+                    *manager.health.lock_unpoisoned() = error.category;
                     manager.enabled.store(false, Ordering::Release);
                 }
             }
         } else if !manager.config.admitted && persisted.enabled {
-            *manager.health.lock().unwrap() = HistoryHealthCategory::NotAdmitted;
+            *manager.health.lock_unpoisoned() = HistoryHealthCategory::NotAdmitted;
         }
         manager
     }
@@ -628,12 +629,12 @@ impl HistoryManager {
             quota_bytes: self.config.quota_bytes,
             bytes_used: directory_bytes(&self.config.root),
             dropped_events: self.dropped_events.load(Ordering::Relaxed),
-            health: *self.health.lock().unwrap(),
+            health: *self.health.lock_unpoisoned(),
         }
     }
 
     pub fn enable(&self) -> Result<HistoryStatus, HistoryError> {
-        let _control = self.control.lock().unwrap();
+        let _control = self.control.lock_unpoisoned();
         if !self.config.admitted {
             return Err(HistoryError::new(HistoryHealthCategory::NotAdmitted));
         }
@@ -645,16 +646,16 @@ impl HistoryManager {
         self.start_writer(Some(event))?;
         if let Err(error) = self.persist_state_values(true, false) {
             self.stop_writer();
-            *self.health.lock().unwrap() = error.category;
+            *self.health.lock_unpoisoned() = error.category;
             return Err(error);
         }
         self.enabled.store(true, Ordering::Release);
-        *self.health.lock().unwrap() = HistoryHealthCategory::Ready;
+        *self.health.lock_unpoisoned() = HistoryHealthCategory::Ready;
         Ok(self.status())
     }
 
     pub fn disable(&self) -> Result<HistoryStatus, HistoryError> {
-        let _control = self.control.lock().unwrap();
+        let _control = self.control.lock_unpoisoned();
         if self.enabled.load(Ordering::Acquire) {
             // Close the producer gate before persistence or writer shutdown.
             self.enabled.store(false, Ordering::Release);
@@ -673,12 +674,12 @@ impl HistoryManager {
         }
         self.enabled.store(false, Ordering::Release);
         self.paused.store(false, Ordering::Release);
-        *self.health.lock().unwrap() = HistoryHealthCategory::Disabled;
+        *self.health.lock_unpoisoned() = HistoryHealthCategory::Disabled;
         Ok(self.status())
     }
 
     pub fn pause(&self) -> Result<HistoryStatus, HistoryError> {
-        let _control = self.control.lock().unwrap();
+        let _control = self.control.lock_unpoisoned();
         self.require_enabled()?;
         self.persist_state_values(true, true)?;
         self.paused.store(true, Ordering::Release);
@@ -688,12 +689,12 @@ impl HistoryManager {
             let _ = self.persist_state_values(true, false);
             return Err(error);
         }
-        *self.health.lock().unwrap() = HistoryHealthCategory::Paused;
+        *self.health.lock_unpoisoned() = HistoryHealthCategory::Paused;
         Ok(self.status())
     }
 
     pub fn resume(&self) -> Result<HistoryStatus, HistoryError> {
-        let _control = self.control.lock().unwrap();
+        let _control = self.control.lock_unpoisoned();
         self.require_enabled()?;
         self.persist_state_values(true, false)?;
         if let Err(error) = self.send_and_flush(self.control_event(HistoryControlOperation::Resume))
@@ -703,19 +704,19 @@ impl HistoryManager {
         }
         // Keep producers gated until the lossless resume marker is durable.
         self.paused.store(false, Ordering::Release);
-        *self.health.lock().unwrap() = HistoryHealthCategory::Ready;
+        *self.health.lock_unpoisoned() = HistoryHealthCategory::Ready;
         Ok(self.status())
     }
 
     pub fn flush(&self) -> Result<HistoryStatus, HistoryError> {
-        let _control = self.control.lock().unwrap();
+        let _control = self.control.lock_unpoisoned();
         self.require_enabled()?;
         self.send_and_flush(self.control_event(HistoryControlOperation::Flush))?;
         Ok(self.status())
     }
 
     pub fn delete_all(&self) -> Result<HistoryStatus, HistoryError> {
-        let _control = self.control.lock().unwrap();
+        let _control = self.control.lock_unpoisoned();
         if self.enabled.load(Ordering::Acquire) {
             self.enabled.store(false, Ordering::Release);
             self.paused.store(false, Ordering::Release);
@@ -739,7 +740,7 @@ impl HistoryManager {
                 .key_provider
                 .destroy(&self.config.namespace, &reference)
             {
-                *self.health.lock().unwrap() = error.category;
+                *self.health.lock_unpoisoned() = error.category;
                 return Err(error);
             }
         }
@@ -749,16 +750,16 @@ impl HistoryManager {
             .is_empty()
         {
             let error = HistoryError::new(HistoryHealthCategory::KeyDestroyFailed);
-            *self.health.lock().unwrap() = error.category;
+            *self.health.lock_unpoisoned() = error.category;
             return Err(error);
         }
-        *self.session_id_key.lock().unwrap() = None;
+        *self.session_id_key.lock_unpoisoned() = None;
         if let Err(error) = remove_history_files(&self.config.root) {
-            *self.health.lock().unwrap() = error.category;
+            *self.health.lock_unpoisoned() = error.category;
             return Err(error);
         }
         self.next_sequence.store(1, Ordering::Release);
-        *self.health.lock().unwrap() = HistoryHealthCategory::Disabled;
+        *self.health.lock_unpoisoned() = HistoryHealthCategory::Disabled;
         Ok(self.status())
     }
 
@@ -767,13 +768,13 @@ impl HistoryManager {
         query: HistoryQuery,
         audit_operation: HistoryAccessOperation,
     ) -> Result<Vec<HistoryEvent>, HistoryError> {
-        let _control = self.control.lock().unwrap();
+        let _control = self.control.lock_unpoisoned();
         self.require_admitted()?;
         // The active writer performs the checkpoint and read as one queued
         // operation, so it cannot append a partial item while scanning. Keep
         // the handle lock while waiting; producers use try_lock and drop rather
         // than blocking behind the query.
-        let writer_guard = self.writer.lock().unwrap();
+        let writer_guard = self.writer.lock_unpoisoned();
         let writer_active = writer_guard.is_some();
         let (mut events, one_shot_lease) = if let Some(writer) = writer_guard.as_ref() {
             (
@@ -1011,7 +1012,7 @@ impl HistoryManager {
     }
 
     fn start_writer(&self, first_event: Option<HistoryEvent>) -> Result<(), HistoryError> {
-        let mut slot = self.writer.lock().unwrap();
+        let mut slot = self.writer.lock_unpoisoned();
         if slot.is_some() {
             return Ok(());
         }
@@ -1084,14 +1085,14 @@ impl HistoryManager {
     }
 
     fn stop_writer(&self) {
-        if let Some(writer) = self.writer.lock().unwrap().take() {
+        if let Some(writer) = self.writer.lock_unpoisoned().take() {
             writer.shutdown();
         }
     }
 
     fn send_lossless(&self, mut event: HistoryEvent) -> Result<(), HistoryError> {
         validate_event(&event)?;
-        let writer = self.writer.lock().unwrap();
+        let writer = self.writer.lock_unpoisoned();
         let tx = writer
             .as_ref()
             .map(|writer| &writer.tx)
@@ -1108,8 +1109,7 @@ impl HistoryManager {
     fn flush_writer(&self) -> Result<(), HistoryError> {
         let sender = self
             .writer
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .as_ref()
             .map(|writer| writer.tx.clone())
             .ok_or_else(|| HistoryError::new(HistoryHealthCategory::WriterStopped))?;
@@ -1135,7 +1135,7 @@ impl HistoryManager {
             self.record_drop();
             return;
         }
-        let Ok(writer) = self.writer.try_lock() else {
+        let Some(writer) = self.writer.try_lock_unpoisoned() else {
             self.record_drop();
             return;
         };
@@ -1190,7 +1190,7 @@ impl HistoryManager {
     }
 
     fn ensure_session_id_key(&self) -> Result<(), HistoryError> {
-        let mut cached = self.session_id_key.lock().unwrap();
+        let mut cached = self.session_id_key.lock_unpoisoned();
         if cached.is_none() {
             let namespace_key = self.key_provider.load_or_create(&self.config.namespace)?;
             if namespace_key.bytes.len() != 32 {
@@ -1207,7 +1207,7 @@ impl HistoryManager {
 
     fn session_id(&self, value: &str) -> Result<String, HistoryError> {
         self.ensure_session_id_key()?;
-        let key = self.session_id_key.lock().unwrap();
+        let key = self.session_id_key.lock_unpoisoned();
         let key = key
             .as_ref()
             .ok_or_else(|| HistoryError::new(HistoryHealthCategory::KeyUnavailable))?;
@@ -1429,7 +1429,7 @@ fn writer_loop(
                 if terminal_error.is_none() {
                     if let Err(error) = store.checkpoint_retention(retention_days) {
                         terminal_error = Some(error.category);
-                        *health.lock().unwrap() = error.category;
+                        *health.lock_unpoisoned() = error.category;
                     }
                     last_maintenance = Instant::now();
                 }
@@ -1452,7 +1452,7 @@ fn writer_loop(
                             dropped_events.fetch_add(1, Ordering::Relaxed);
                             pending_dropped_events.fetch_add(1, Ordering::Relaxed);
                             terminal_error = Some(error.category);
-                            *health.lock().unwrap() = error.category;
+                            *health.lock_unpoisoned() = error.category;
                             continue;
                         }
                     }
@@ -1469,7 +1469,7 @@ fn writer_loop(
                         dropped_events.fetch_add(1, Ordering::Relaxed);
                         pending_dropped_events.fetch_add(1, Ordering::Relaxed);
                         terminal_error = Some(error.category);
-                        *health.lock().unwrap() = error.category;
+                        *health.lock_unpoisoned() = error.category;
                     }
                 } else {
                     dropped_events.fetch_add(1, Ordering::Relaxed);

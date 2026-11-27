@@ -9,6 +9,7 @@
 //! live calls resolve to a process-owned legacy context and delegated session
 //! creation remains disabled.
 
+use crate::poison::MutexUnpoisoned;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -279,7 +280,7 @@ impl EffectiveAuthorizationContext {
         if expired.load(Ordering::Acquire) {
             return true;
         }
-        if Instant::now().duration_since(*last.lock().unwrap()) >= idle_ttl {
+        if Instant::now().duration_since(*last.lock_unpoisoned()) >= idle_ttl {
             expired.store(true, Ordering::Release);
             return true;
         }
@@ -301,7 +302,7 @@ impl EffectiveAuthorizationContext {
             return Err("authorization context idle timeout exceeded".to_owned());
         }
         let now = Instant::now();
-        let mut previous = last.lock().unwrap();
+        let mut previous = last.lock_unpoisoned();
         if now.duration_since(*previous) > idle_ttl {
             expired.store(true, Ordering::Release);
             return Err("authorization context idle timeout exceeded".to_owned());
@@ -602,7 +603,7 @@ impl SessionAuthorizationRegistry {
         {
             return Err(SessionAuthorizationError::InvalidManifest);
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         state.by_connection.retain(|_, context| {
             let retain = !context.is_expired();
             if !retain {
@@ -649,7 +650,7 @@ impl SessionAuthorizationRegistry {
         if connection.daemon_generation != self.daemon_generation {
             return Err(SessionAuthorizationError::GenerationMismatch);
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         let context = state
             .by_connection
             .get(&connection.id)
@@ -675,8 +676,7 @@ impl SessionAuthorizationRegistry {
             return false;
         }
         self.state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .by_connection
             .remove(&connection.id)
             .is_some_and(|context| {
@@ -689,7 +689,7 @@ impl SessionAuthorizationRegistry {
         if host.daemon_generation != self.daemon_generation {
             return 0;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         let before = state.by_connection.len();
         state.by_connection.retain(|_, context| {
             let retain = context.host_lease != Some(host.id);
@@ -707,7 +707,7 @@ impl SessionAuthorizationRegistry {
     /// outstanding bound action surface fails closed even if a language
     /// binding retains it after the runtime object is shut down.
     pub fn revoke_all(&self) -> usize {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         let count = state.by_connection.len();
         for context in state.by_connection.values() {
             context.revoked.store(true, Ordering::Release);
@@ -717,7 +717,7 @@ impl SessionAuthorizationRegistry {
     }
 
     pub fn status_json(&self) -> serde_json::Value {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock_unpoisoned();
         let mut standard = 0_u64;
         let mut bounded = 0_u64;
         let mut unrestricted = 0_u64;
@@ -786,8 +786,7 @@ static CONFIGURED_REGISTRY: OnceLock<Mutex<Option<ConfiguredRegistry>>> = OnceLo
 pub fn configured_registry() -> Result<Arc<SessionAuthorizationRegistry>, String> {
     CONFIGURED_REGISTRY
         .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .get_or_insert_with(|| SessionAuthorizationRegistry::process().map(Arc::new))
         .clone()
 }
@@ -795,7 +794,7 @@ pub fn configured_registry() -> Result<Arc<SessionAuthorizationRegistry>, String
 #[doc(hidden)]
 pub fn release_configured_registry_for_shutdown() {
     if let Some(registry) = CONFIGURED_REGISTRY.get() {
-        *registry.lock().unwrap() = None;
+        *registry.lock_unpoisoned() = None;
     }
 }
 

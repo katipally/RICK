@@ -56,9 +56,9 @@ pub use session_badge::{
 };
 pub use surface_fit::{SurfaceFit, SurfaceGeometry, SURFACE_REFIT_INTERVAL};
 pub use theme::{
-    session_fill_hex, session_fill_rgba, CursorAction, CursorVisualState, DeliveryModifier,
-    PlaybackKind, ReducedMotion, TargetModifier, DEFAULT_CURSOR_FILL, DEFAULT_THEME_ID,
-    DEFAULT_THEME_VERSION, THEME_PROFILE,
+    reduces_motion, session_fill_hex, session_fill_rgba, set_system_reduces_motion, CursorAction,
+    CursorVisualState, DeliveryModifier, PlaybackKind, ReducedMotion, TargetModifier,
+    DEFAULT_CURSOR_FILL, DEFAULT_THEME_ID, DEFAULT_THEME_VERSION, THEME_PROFILE,
 };
 pub use theme_artifact::{
     decode_theme, embedded_default_theme, inspect_artifact, list_installed_themes,
@@ -182,6 +182,7 @@ impl CursorConfig {
 
 // ── Shared cursor instance registry ──────────────────────────────────────────
 
+use cua_driver_core::poison::MutexUnpoisoned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -236,7 +237,7 @@ impl CursorRegistry {
     }
 
     pub fn get_or_create(&self, cursor_id: &str) -> CursorInstanceState {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         inner
             .entry(cursor_id.to_owned())
             .or_insert_with(|| CursorInstanceState {
@@ -252,11 +253,11 @@ impl CursorRegistry {
 
     /// Read one cursor without materializing a new registry entry.
     pub fn get(&self, cursor_id: &str) -> Option<CursorInstanceState> {
-        self.inner.lock().unwrap().get(cursor_id).cloned()
+        self.inner.lock_unpoisoned().get(cursor_id).cloned()
     }
 
     pub fn update_position(&self, cursor_id: &str, x: f64, y: f64) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         let state = inner
             .entry(cursor_id.to_owned())
             .or_insert_with(|| CursorInstanceState {
@@ -272,7 +273,7 @@ impl CursorRegistry {
     }
 
     pub fn set_enabled(&self, cursor_id: &str, enabled: bool) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         let state = inner
             .entry(cursor_id.to_owned())
             .or_insert_with(|| CursorInstanceState {
@@ -287,7 +288,7 @@ impl CursorRegistry {
     }
 
     pub fn update_config(&self, cursor_id: &str, f: impl FnOnce(&mut CursorInstanceConfig)) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         let state = inner
             .entry(cursor_id.to_owned())
             .or_insert_with(|| CursorInstanceState {
@@ -302,7 +303,7 @@ impl CursorRegistry {
     }
 
     pub fn all_states(&self) -> Vec<CursorInstanceState> {
-        self.inner.lock().unwrap().values().cloned().collect()
+        self.inner.lock_unpoisoned().values().cloned().collect()
     }
 
     /// Drop a session's cursor metadata entry (fired from the `session_end`
@@ -312,7 +313,7 @@ impl CursorRegistry {
         if cursor_id.is_empty() || cursor_id == "default" {
             return;
         }
-        self.inner.lock().unwrap().remove(cursor_id);
+        self.inner.lock_unpoisoned().remove(cursor_id);
     }
 }
 

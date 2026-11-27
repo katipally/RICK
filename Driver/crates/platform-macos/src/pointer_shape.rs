@@ -271,6 +271,7 @@ impl PointerShapeBackend for MacPointerShapes {
         ) else {
             return false;
         };
+        crate::input::mark_synthetic(&event);
         event.post(CGEventTapLocation::HID);
         unsafe { CGAssociateMouseAndMouseCursorPosition(true) };
         true

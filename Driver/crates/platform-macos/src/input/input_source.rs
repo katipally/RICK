@@ -167,7 +167,9 @@ where
     }
     match rx.recv_timeout(timeout) {
         Ok(value) => Some(value),
-        Err(_) => {
+        // The job ran and panicked, so the queue is not stalled.
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             MAIN_QUEUE_STALLED.store(true, Ordering::Release);
             None
         }
@@ -177,7 +179,10 @@ where
 unsafe extern "C" fn run_job(context: *mut c_void) {
     // SAFETY: `context` is the `Box<Box<dyn FnOnce()>>` leaked in `run`.
     let job = unsafe { Box::from_raw(context.cast::<Box<dyn FnOnce() + Send>>()) };
-    job();
+    // A panic must not unwind into libdispatch; the waiter sees the dropped sender.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    // The main queue ran the job, so it is not stalled even when the job panicked.
+    MAIN_QUEUE_STALLED.store(false, Ordering::Release);
 }
 
 /// Register for input-source change notifications. Main thread only: the

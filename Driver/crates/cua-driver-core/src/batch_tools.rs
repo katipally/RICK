@@ -11,6 +11,7 @@
 //! and a batch cannot reach any tool or argument that a single call could
 //! not. The batch itself is only a thin ordered loop plus up-front validation.
 
+use crate::poison::MutexUnpoisoned;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -287,7 +288,7 @@ impl Tool for RunStepsTool {
     }
 
     async fn invoke(&self, args: Value) -> ToolResult {
-        let registry = match self.registry.lock().unwrap().upgrade() {
+        let registry = match self.registry.lock_unpoisoned().upgrade() {
             Some(registry) => registry,
             None => {
                 return ToolResult::error(

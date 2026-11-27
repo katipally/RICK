@@ -46,6 +46,8 @@ struct CursorOptions {
     enabled: bool,
     theme_id: Option<String>,
     reduced_motion: ReducedMotion,
+    /// sRGB, from the host's design tokens.
+    fill: Option<[u8; 3]>,
 }
 
 enum Lifecycle {
@@ -104,7 +106,7 @@ fn init_logging(path: &std::path::Path) {
 /// `options_json` is a NUL-terminated UTF-8 object:
 /// `{"host_bundle_id": str, "state_dir": abs path, "log_path"?: abs path,
 ///   "cursor"?: {"enabled"?: bool, "theme_id"?: str,
-///               "reduced_motion"?: "auto"|"on"|"off"}}`.
+///               "reduced_motion"?: "auto"|"on"|"off", "fill"?: [r, g, b]}}`.
 #[no_mangle]
 pub unsafe extern "C" fn rick_computer_start(options_json: *const c_char) -> i32 {
     guarded(|| {
@@ -136,6 +138,9 @@ pub unsafe extern "C" fn rick_computer_start(options_json: *const c_char) -> i32
         };
         if let Some(theme_id) = options.cursor.theme_id {
             cursor.theme_id = theme_id;
+        }
+        if let Some([r, g, b]) = options.cursor.fill {
+            cursor_overlay::theme::set_host_fill([r, g, b, 255]);
         }
         match rick_host::start(RickHostOptions {
             host_bundle_id: options.host_bundle_id,
@@ -172,7 +177,11 @@ pub unsafe extern "C" fn rick_computer_call(
             return status(CuaDriverStatus::NullPointer);
         };
         let args = c_str(args_json).map_or(&b"{}"[..], CStr::to_bytes);
-        let handle = match *lifecycle() {
+        // Held until the invoke returns: `stop` frees the handle under this
+        // lock. The invoke only spawns, and its callback runs on another
+        // thread, so a callback that calls back in cannot deadlock.
+        let state = lifecycle();
+        let handle = match *state {
             Lifecycle::Running(handle) => handle,
             Lifecycle::Idle => return status(CuaDriverStatus::RuntimeUnavailable),
             Lifecycle::Stopped => return status(CuaDriverStatus::Shutdown),
@@ -349,7 +358,7 @@ mod tests {
     fn runs_tools_in_process_with_mcp_shaped_results() {
         let dir = std::env::temp_dir().join(format!("rick-computer-test-{}", std::process::id()));
         let options = serde_json::json!({
-            "host_bundle_id": "com.rick.test",
+            "host_bundle_id": "com.katipally.rick.test",
             "state_dir": dir,
             "cursor": {"enabled": true, "reduced_motion": "on"},
         });
@@ -400,6 +409,28 @@ mod tests {
         };
         assert_eq!(code, status(CuaDriverStatus::InvalidArgument));
 
+        // Calls racing `stop` reach a live handle (a null callback is refused
+        // after the handle is read) or see `Shutdown`, never a freed handle.
+        let racer = std::thread::spawn(|| {
+            let name = CString::new("list_apps").unwrap();
+            let mut op = std::ptr::null_mut();
+            loop {
+                let code = unsafe {
+                    rick_computer_call(
+                        name.as_ptr(),
+                        std::ptr::null(),
+                        None,
+                        std::ptr::null_mut(),
+                        &mut op,
+                    )
+                };
+                if code == status(CuaDriverStatus::Shutdown) {
+                    break;
+                }
+                assert_eq!(code, status(CuaDriverStatus::NullPointer));
+                std::thread::yield_now();
+            }
+        });
         let (sender, receiver) = mpsc::channel::<Completion>();
         let mut op = std::ptr::null_mut();
         let code = unsafe {
@@ -412,6 +443,12 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(receiver.recv_timeout(Duration::from_secs(30)).unwrap().0, 0);
         unsafe { rick_computer_release(op) };
+        racer.join().unwrap();
+        // A second stop is refused before it touches the freed handle.
+        assert_eq!(
+            unsafe { rick_computer_stop(None, std::ptr::null_mut(), &mut op) },
+            status(CuaDriverStatus::Shutdown)
+        );
         let name = CString::new("list_apps").unwrap();
         let code = unsafe {
             rick_computer_call(

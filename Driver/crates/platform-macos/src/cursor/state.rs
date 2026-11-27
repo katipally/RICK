@@ -3,6 +3,7 @@
 
 //! Cursor configuration and runtime state.
 
+use cua_driver_core::poison::MutexUnpoisoned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -64,7 +65,7 @@ impl CursorRegistry {
     }
 
     pub fn get_or_create(&self, cursor_id: &str) -> CursorState {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         // Write-boundary resurrection guard: a per-session cursor keys on the
         // session_id, so an in-flight call that lands AFTER session_end (a slow
         // AX click that passed the dispatch gate, then the proxy died and the
@@ -103,7 +104,7 @@ impl CursorRegistry {
     /// has no entry (used by get_agent_cursor_state to scope its result to the
     /// caller's session without materialising a phantom cursor).
     pub fn get(&self, cursor_id: &str) -> Option<CursorState> {
-        self.inner.lock().unwrap().get(cursor_id).cloned()
+        self.inner.lock_unpoisoned().get(cursor_id).cloned()
     }
 
     pub fn update_config(&self, config: CursorConfig) {
@@ -115,7 +116,7 @@ impl CursorRegistry {
         {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         let entry = inner
             .entry(config.cursor_id.clone())
             .or_insert_with(|| CursorState {
@@ -132,7 +133,7 @@ impl CursorRegistry {
         if cursor_id.is_empty() || cua_driver_core::session::is_session_ended(cursor_id) {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         // Get-or-create so a per-session cursor that moves before any explicit
         // enable/style call still shows up in get_agent_cursor_state.
         let state = inner
@@ -198,7 +199,7 @@ impl CursorRegistry {
         if cursor_id.is_empty() || cua_driver_core::session::is_session_ended(cursor_id) {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         let state = inner
             .entry(cursor_id.to_owned())
             .or_insert_with(|| CursorState {
@@ -212,7 +213,7 @@ impl CursorRegistry {
     }
 
     pub fn all_states(&self) -> Vec<CursorState> {
-        self.inner.lock().unwrap().values().cloned().collect()
+        self.inner.lock_unpoisoned().values().cloned().collect()
     }
 
     /// Remove a cursor instance's metadata (fired from the `session_end` hook
@@ -223,7 +224,7 @@ impl CursorRegistry {
         if cursor_id == "default" {
             return;
         }
-        self.inner.lock().unwrap().remove(cursor_id);
+        self.inner.lock_unpoisoned().remove(cursor_id);
     }
 }
 

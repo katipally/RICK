@@ -353,13 +353,29 @@ pub(super) fn with_global_modifier_keys<T>(
         key_gap_sleep();
     }
 
-    let result = gesture(active_flags);
-    release_global_modifiers(&source, &pressed, active_flags);
-    result
+    // Released on unwind too: a panic in the gesture is caught further up, and
+    // the process would live on with the keys held system-wide.
+    struct Release<'a> {
+        source: &'a CGEventSource,
+        pressed: Vec<(u16, CGEventFlags)>,
+        flags: CGEventFlags,
+    }
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            release_global_modifiers(self.source, &self.pressed, self.flags);
+        }
+    }
+    let _release = Release {
+        source: &source,
+        pressed,
+        flags: active_flags,
+    };
+    gesture(active_flags)
 }
 
 /// Hand one key event to the global HID queue.
 fn post_hid_key(event: &CGEvent) {
+    super::mark_synthetic(event);
     #[cfg(test)]
     if hid_sink::record() {
         return;
@@ -764,6 +780,7 @@ fn physical_key_for_char(ch: char) -> Option<(u16, bool)> {
 /// Post a keyboard event to `pid` via SLEventPostToPid (with auth message for
 /// Chromium/Electron support) or fall back to CGEvent::post_to_pid.
 pub(super) fn post_keyboard_event(pid: i32, event: &CGEvent) {
+    super::mark_synthetic(event);
     let event_ptr = event.as_ptr() as *mut std::ffi::c_void;
     // attachAuthMessage = true: required for Chromium keyboard on macOS 14+.
     if !crate::input::skylight::post_to_pid(pid as libc::pid_t, event_ptr, true) {
@@ -795,6 +812,7 @@ fn post_key_no_auth(
     let event = CGEvent::new_keyboard_event(source, key_code, key_down)
         .map_err(|_| anyhow::anyhow!("CGEvent::new_keyboard_event failed"))?;
     event.set_flags(flags);
+    super::mark_synthetic(&event);
     let event_ptr = event.as_ptr() as *mut std::ffi::c_void;
     // attach_auth_message = false → IOHIDPostEvent path → NSMenu fires
     if !crate::input::skylight::post_to_pid(pid as libc::pid_t, event_ptr, false) {
@@ -1230,6 +1248,18 @@ mod tests {
             primitive(PromptInput::Allow).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(capture.posted() > 0, "{name} sent nothing when allowed");
         }
+    }
+
+    #[test]
+    fn a_panicking_gesture_still_releases_its_modifiers() {
+        let capture = hid_sink::Capture::start();
+        let unwound = std::panic::catch_unwind(|| {
+            with_global_modifier_keys(&["cmd", "shift"], |_| -> anyhow::Result<()> {
+                panic!("gesture failed")
+            })
+        });
+        assert!(unwound.is_err());
+        assert_eq!(capture.posted(), 4, "two keys down, then both up");
     }
 
     #[test]

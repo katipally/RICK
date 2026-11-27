@@ -41,6 +41,29 @@ jobs:
           restore-keys: swiftpm-package-${{ runner.os }}-
       - run: swift test --package-path Packages/RickKit
 
+  driver-tests:
+    if: github.event_name != 'schedule'
+    # The computer driver Rick links (scripts/build-driver.sh): same toolchain file, same deployment target, the crates that end up in librick_computer.a.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "27.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Driver/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Driver/Cargo.lock', 'Driver/rust-toolchain.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - run: cd Driver && rustup toolchain install
+      - run: |
+          cd Driver && cargo test --locked -p rick-computer -p cua-driver-sdk -p cua-driver-core -p platform-macos \
+            -p cursor-overlay -p cua-cursor-motion -p cua-driver-contract
+
   app-tests:
     if: github.event_name != 'schedule'
     runs-on: xcode-27

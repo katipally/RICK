@@ -349,7 +349,7 @@ impl RenderStateCore {
     }
 
     fn reduced_motion(&self) -> bool {
-        self.visual.reduced_motion == crate::ReducedMotion::On
+        crate::reduces_motion(self.visual.reduced_motion)
     }
 
     /// Geometry of the motion effects to paint this frame.
@@ -406,7 +406,7 @@ impl RenderStateCore {
         if !self.is_revealed()
             || self.motion.idle_hide_ms <= 0.0
             || self.pinned_target_off_workspace
-            || self.visual.reduced_motion == crate::ReducedMotion::On
+            || self.reduced_motion()
         {
             return false;
         }

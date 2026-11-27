@@ -14,6 +14,7 @@
 //! had read them off the full-size capture. `capture_id` actions are left
 //! alone: their capture binding already maps the exact published image.
 
+use crate::poison::MutexUnpoisoned;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -47,7 +48,7 @@ pub fn record_desktop_state(args: &Value, structured: Option<&Value>) {
             axis("screenshot_height", "screenshot_original_height")?,
         ))
     });
-    let mut scales = scales().lock().unwrap();
+    let mut scales = scales().lock_unpoisoned();
     match factor {
         Some(factor) if factor != (1.0, 1.0) => {
             scales.insert(key.to_owned(), factor);
@@ -60,7 +61,7 @@ pub fn record_desktop_state(args: &Value, structured: Option<&Value>) {
 
 /// Forget a session's cap (the session ended).
 pub fn forget_session(session: &str) {
-    scales().lock().unwrap().remove(session);
+    scales().lock_unpoisoned().remove(session);
 }
 
 const X_KEYS: [&str; 3] = ["x", "from_x", "to_x"];
@@ -78,7 +79,7 @@ pub fn map_desktop_args(args: &mut Value) {
     let Some(key) = session_key(args) else {
         return;
     };
-    let Some((fx, fy)) = scales().lock().unwrap().get(key).copied() else {
+    let Some((fx, fy)) = scales().lock_unpoisoned().get(key).copied() else {
         return;
     };
     for (keys, factor) in [(X_KEYS, fx), (Y_KEYS, fy)] {

@@ -15,6 +15,7 @@
 
 use async_trait::async_trait;
 use cua_driver_contract::GetDesktopStateInput;
+use cua_driver_core::poison::RwLockUnpoisoned;
 use cua_driver_core::{
     protocol::{Content, ToolResult},
     tool::{Tool, ToolDef},
@@ -78,7 +79,7 @@ impl Tool for GetDesktopStateTool {
         let max_image_dimension = input.max_image_dimension.or_else(|| {
             use cua_driver_core::tool_args::ArgsExt;
             let session_id = capture_args.opt_str("_session_id");
-            let cfg = self.state.config.read().unwrap();
+            let cfg = self.state.config.read_unpoisoned();
             Some(
                 self.state
                     .session_config

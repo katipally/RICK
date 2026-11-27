@@ -268,6 +268,11 @@ fn post_appkit_event(pid: i32, window_id: u32, subtype: i16) {
             }
             let cg: *mut std::ffi::c_void = msg_send![event, CGEvent];
             if !cg.is_null() {
+                CGEventSetIntegerValueField(
+                    cg,
+                    EVENT_SOURCE_USER_DATA,
+                    super::SYNTHETIC_EVENT_USER_DATA,
+                );
                 CGEventPostToPid(pid, cg);
             }
         });
@@ -424,6 +429,11 @@ fn post_ns_mouse_event(
             crate::input::skylight::set_window_location(cg, event.local.0, event.local.1);
             CGEventSetIntegerValueField(cg, WINDOW_UNDER_POINTER, window_id as i64);
             CGEventSetIntegerValueField(cg, WINDOW_UNDER_POINTER_THAT_CAN_HANDLE, window_id as i64);
+            CGEventSetIntegerValueField(
+                cg,
+                EVENT_SOURCE_USER_DATA,
+                super::SYNTHETIC_EVENT_USER_DATA,
+            );
             CGEventPostToPid(pid, cg);
             true
         })
@@ -439,6 +449,8 @@ fn post_ns_mouse_event(
 const WINDOW_UNDER_POINTER: u32 = 91;
 /// `kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent`.
 const WINDOW_UNDER_POINTER_THAT_CAN_HANDLE: u32 = 92;
+/// `kCGEventSourceUserData`.
+const EVENT_SOURCE_USER_DATA: u32 = 42;
 
 #[cfg(target_os = "macos")]
 extern "C" {

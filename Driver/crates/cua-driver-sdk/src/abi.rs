@@ -10,6 +10,7 @@
 
 use crate::runtime::{DriverRuntime, RuntimeCreateError, RuntimeOptions, RuntimeSession};
 use crate::{DriverError, DriverMetadata};
+use cua_driver_core::poison::MutexUnpoisoned;
 use cua_driver_core::{
     authorization::{
         PermissionMode, DANGEROUS_BYPASS_ENV, DISABLE_UNRESTRICTED_ENV, PERMISSION_MODE_ENV,
@@ -1368,7 +1369,7 @@ impl NativeAbiDriver {
     }
 
     fn raw_handle(&self) -> *mut ffi::Handle {
-        *self.handle.lock().unwrap()
+        *self.handle.lock_unpoisoned()
     }
 
     pub(crate) fn runtime_scope_key(&self) -> &str {
@@ -1526,7 +1527,7 @@ impl NativeAbiDriver {
         arguments: Value,
     ) -> Result<Value, DriverError> {
         let runtime = {
-            let handle = *self.handle.lock().unwrap();
+            let handle = *self.handle.lock_unpoisoned();
             if handle.is_null() {
                 return Err(DriverError::Shutdown);
             }
@@ -1555,7 +1556,7 @@ impl NativeAbiDriver {
     /// them as possibly lost). In-process callers skip that hop.
     pub(crate) async fn shutdown(&self) -> Result<(), DriverError> {
         let runtime = {
-            let handle = *self.handle.lock().unwrap();
+            let handle = *self.handle.lock_unpoisoned();
             if handle.is_null() {
                 return Err(DriverError::Shutdown);
             }
@@ -1585,7 +1586,7 @@ unsafe impl Sync for NativeAbiSession {}
 
 impl NativeAbiSession {
     pub(crate) fn close(&self) {
-        let mut handle = self.handle.lock().unwrap();
+        let mut handle = self.handle.lock_unpoisoned();
         unsafe { ffi::session_destroy(&mut *handle) };
     }
 
@@ -1599,7 +1600,7 @@ impl NativeAbiSession {
             // run concurrently from another thread/finalizer; reading the
             // pointer and then dropping the lock would let close free it
             // before `session_invoke` has retained the underlying session.
-            let handle = self.handle.lock().unwrap();
+            let handle = self.handle.lock_unpoisoned();
             if handle.is_null() {
                 return Err(DriverError::Shutdown);
             }

@@ -8,6 +8,7 @@
 //! policy state: doing so would let an anonymous proxy connection bypass the
 //! per-session contract.
 
+use crate::poison::MutexUnpoisoned;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -75,7 +76,7 @@ pub fn bind_session(
     session: &str,
     requested: Option<CaptureScopePolicy>,
 ) -> Result<(SessionCaptureScope, bool), BindError> {
-    let mut registry = scopes().lock().unwrap();
+    let mut registry = scopes().lock_unpoisoned();
     if crate::session::is_session_ended(session) {
         return Err(BindError::Ended);
     }
@@ -96,15 +97,15 @@ pub fn bind_session(
 }
 
 pub fn get_session(session: &str) -> Option<SessionCaptureScope> {
-    scopes().lock().unwrap().get(session).cloned()
+    scopes().lock_unpoisoned().get(session).cloned()
 }
 
 pub fn clear_session(session: &str) {
-    scopes().lock().unwrap().remove(session);
+    scopes().lock_unpoisoned().remove(session);
 }
 
 pub fn clear_sessions_with_prefix(prefix: &str) -> usize {
-    let mut registry = scopes().lock().unwrap();
+    let mut registry = scopes().lock_unpoisoned();
     let before = registry.len();
     registry.retain(|session, _| !session.starts_with(prefix));
     before - registry.len()

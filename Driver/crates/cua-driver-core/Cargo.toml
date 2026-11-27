@@ -10,9 +10,10 @@ default = ["yaml", "rego", "script"]
 yaml = ["dep:regex"]
 rego = ["dep:regorus"]
 # `run_script` tool: an embedded QuickJS engine (rquickjs and quickjs-ng,
-# both MIT). Compiled in by default on every platform, and the tool is
-# offered unless the operator turns it off at runtime. Without this feature
-# the tool is not offered at all.
+# both MIT). A default feature of this crate, but Rick's crates
+# (rick-computer, platform-macos) turn default features off, so Rick does not
+# compile QuickJS. When compiled in, the tool is offered unless the operator
+# turns it off at runtime. Without this feature the tool is not offered at all.
 script = ["dep:rquickjs"]
 # OS credential-store history key provider (Linux Secret Service, Windows Credential Manager).
 keyring = ["dep:keyring"]

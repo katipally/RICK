@@ -49,7 +49,11 @@ where
     if request.cancelled.load(Ordering::Acquire) {
         return;
     }
-    let _ = request.tx.send((request.work)());
+    // A panic must not unwind into libdispatch. The waiter sees the dropped
+    // sender as an error, as it does a timeout.
+    if let Ok(value) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(request.work)) {
+        let _ = request.tx.send(value);
+    }
 }
 
 /// Run the AX mutation `work` against `pid` with the thread affinity it

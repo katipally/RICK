@@ -23,6 +23,7 @@
 //! the script stops when the request is cancelled (the tool future is
 //! dropped).
 
+use crate::poison::MutexUnpoisoned;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, OnceLock,
@@ -228,7 +229,7 @@ impl Tool for RunScriptTool {
     }
 
     async fn invoke(&self, args: Value) -> ToolResult {
-        let registry = match self.registry.lock().unwrap().upgrade() {
+        let registry = match self.registry.lock_unpoisoned().upgrade() {
             Some(registry) => registry,
             None => {
                 return ToolResult::error(

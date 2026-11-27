@@ -32,6 +32,7 @@
 //! variants of MoveTo / ClickPulse — see the wrapper around
 //! `apply_command_base` below.
 
+use cua_driver_core::poison::MutexUnpoisoned;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,7 +54,7 @@ static ARRIVAL_TX: Mutex<Option<HashMap<CursorKey, tokio::sync::oneshot::Sender<
     Mutex::new(None);
 
 fn arrival_register(key: CursorKey, tx: tokio::sync::oneshot::Sender<()>) {
-    let mut guard = ARRIVAL_TX.lock().unwrap();
+    let mut guard = ARRIVAL_TX.lock_unpoisoned();
     let map = guard.get_or_insert_with(HashMap::new);
     // Cancel only the same key's previous waiter (superseded by new animation).
     if let Some(old_tx) = map.insert(key, tx) {
@@ -251,12 +252,12 @@ fn overlay_stacking(
 }
 
 pub(crate) fn is_overlay_window(window_id: u32) -> bool {
-    window_id != 0 && OVERLAY_WINDOW_IDS.lock().unwrap().contains(&window_id)
+    window_id != 0 && OVERLAY_WINDOW_IDS.lock_unpoisoned().contains(&window_id)
 }
 
 /// Main-display overlay, for the main-display capture exclusion filter.
 pub(crate) fn overlay_window_id() -> Option<u32> {
-    OVERLAY_WINDOW_IDS.lock().unwrap().first().copied()
+    OVERLAY_WINDOW_IDS.lock_unpoisoned().first().copied()
 }
 
 /// Whether the last composed frame could hold visible pixels, and when that
@@ -494,9 +495,9 @@ pub fn init(cfg: CursorConfig) {
         CMD_TX
             .set(tx)
             .expect("cursor overlay sender is initialized exactly once");
-        *CMD_RX_CELL.lock().unwrap() = Some(rx);
-        *ARRIVAL_TX.lock().unwrap() = Some(HashMap::new());
-        *RENDER.lock().unwrap() = Some(RenderMap::new(
+        *CMD_RX_CELL.lock_unpoisoned() = Some(rx);
+        *ARRIVAL_TX.lock_unpoisoned() = Some(HashMap::new());
+        *RENDER.lock_unpoisoned() = Some(RenderMap::new(
             cfg,
             MacScreen {
                 win_w: 0.0,
@@ -563,8 +564,15 @@ pub fn send_command(key: CursorKey, cmd: OverlayCommand) {
         return;
     }
     if let Some(tx) = CMD_TX.get() {
+        cursor_overlay::set_system_reduces_motion(system_reduces_motion());
         let _ = tx.try_send(OverlayMsg::Cmd(KeyedOverlayCommand { key, cmd }));
     }
+}
+
+/// Read per command, so an `Auto` cursor follows a change made while Rick runs.
+fn system_reduces_motion() -> bool {
+    let workspace = unsafe { objc2_app_kit::NSWorkspace::sharedWorkspace() };
+    unsafe { objc2::msg_send![&*workspace, accessibilityDisplayShouldReduceMotion] }
 }
 
 /// Convenience for callsites not yet threaded with a session key: drives the
@@ -619,7 +627,7 @@ pub fn revive_cursor(key: CursorKey) {
 /// `"default"` cursor's motion when that key has no own entry yet (e.g. a
 /// session whose first motion call precedes any move/enable).
 pub fn current_motion(key: &str) -> MotionConfig {
-    let guard = RENDER.lock().unwrap();
+    let guard = RENDER.lock_unpoisoned();
     let Some(map) = guard.as_ref() else {
         return MotionConfig::default();
     };
@@ -638,7 +646,7 @@ pub fn current_theme_state(
     Option<String>,
     cursor_overlay::CursorVisualState,
 )> {
-    let guard = RENDER.lock().unwrap();
+    let guard = RENDER.lock_unpoisoned();
     let map = guard.as_ref()?;
     let state = map.cursor_or_default(key)?;
     let (id, version, profile, fallback) = state.core.active_theme_metadata();
@@ -658,15 +666,14 @@ pub fn current_theme_state(
 /// Returns true if a seed was applied (i.e. the cursor was at the sentinel and
 /// is now primed to glide).
 fn seed_start_if_unplaced(key: &CursorKey, target_x: f64, target_y: f64) -> bool {
-    let mut guard = RENDER.lock().unwrap();
+    let mut guard = RENDER.lock_unpoisoned();
     let Some(map) = guard.as_mut() else {
         return false;
     };
     // `win_w/h` are 0 until the AppKit window is up; the shared seed then only
     // keeps the start point off negative coordinates.
     let frame = DISPLAY_LAYOUT
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .as_ref()
         .and_then(|layout| layout.display_at(target_x, target_y))
         .map(|d| ScreenFrame::new(d.x, d.y, d.width, d.height));
@@ -677,8 +684,7 @@ fn seed_start_if_unplaced(key: &CursorKey, target_x: f64, target_y: f64) -> bool
 /// so a missing layout never blocks a glide.
 pub(crate) fn on_a_display(x: f64, y: f64) -> bool {
     DISPLAY_LAYOUT
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .as_ref()
         .map_or(true, |layout| layout.display_at(x, y).is_some())
 }
@@ -712,7 +718,7 @@ pub async fn animate_cursor_to_target(key: CursorKey, x: f64, y: f64, target: Op
 
     // An absent cursor (seed found nothing to prime) is skipped.
     let should_animate = {
-        let guard = RENDER.lock().unwrap();
+        let guard = RENDER.lock_unpoisoned();
         guard
             .as_ref()
             .and_then(|m| m.cursors.get(&key))
@@ -821,8 +827,7 @@ pub fn attach_to_host_app() -> Result<(), HostOverlayError> {
     use HostOverlayError::*;
     objc2_foundation::MainThreadMarker::new().ok_or(NotMainThread)?;
     let enabled = RENDER
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .as_ref()
         .map(|map| map.template.enabled)
         .ok_or(NotInitialized)?;
@@ -832,9 +837,9 @@ pub fn attach_to_host_app() -> Result<(), HostOverlayError> {
     if !crate::session::has_graphic_access() {
         return Err(NoGraphicAccess);
     }
-    let rx = CMD_RX_CELL.lock().unwrap().take().ok_or(AlreadyAttached)?;
+    let rx = CMD_RX_CELL.lock_unpoisoned().take().ok_or(AlreadyAttached)?;
     let Ok(layout) = super::display_layout::active_layout(0) else {
-        *CMD_RX_CELL.lock().unwrap() = Some(rx);
+        *CMD_RX_CELL.lock_unpoisoned() = Some(rx);
         return Err(NoDisplay);
     };
     STOP.store(false, Ordering::Release);
@@ -842,7 +847,7 @@ pub fn attach_to_host_app() -> Result<(), HostOverlayError> {
     let surfaces = unsafe { rebuild_surfaces(&layout, Vec::new()) };
     unsafe { CGDisplayRegisterReconfigurationCallback(display_reconfigured, std::ptr::null_mut()) };
     let (exit_tx, exit_rx) = std::sync::mpsc::channel();
-    *HOST_LOOP.lock().unwrap() = Some(exit_rx);
+    *HOST_LOOP.lock_unpoisoned() = Some(exit_rx);
     RENDER_LOOP_RUNNING.store(true, Ordering::Release);
     std::thread::spawn(move || {
         contained("render loop", || {
@@ -858,7 +863,7 @@ pub fn attach_to_host_app() -> Result<(), HostOverlayError> {
 pub fn detach_from_host_app() -> Result<(), HostOverlayError> {
     use HostOverlayError::*;
     objc2_foundation::MainThreadMarker::new().ok_or(NotMainThread)?;
-    let exit_rx = HOST_LOOP.lock().unwrap().take().ok_or(NotAttached)?;
+    let exit_rx = HOST_LOOP.lock_unpoisoned().take().ok_or(NotAttached)?;
     STOP.store(true, Ordering::Release);
     if let Some(tx) = CMD_TX.get() {
         let _ = tx.try_send(OverlayMsg::Wake);
@@ -869,7 +874,7 @@ pub fn detach_from_host_app() -> Result<(), HostOverlayError> {
             Ok(exit) => break Some(exit),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => break None,
             Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() >= deadline => {
-                *HOST_LOOP.lock().unwrap() = Some(exit_rx);
+                *HOST_LOOP.lock_unpoisoned() = Some(exit_rx);
                 return Err(DetachTimedOut);
             }
             // The loop may be waiting on the main queue for a display rebuild.
@@ -883,9 +888,9 @@ pub fn detach_from_host_app() -> Result<(), HostOverlayError> {
         }
     };
     unsafe { CGDisplayRemoveReconfigurationCallback(display_reconfigured, std::ptr::null_mut()) };
-    OVERLAY_WINDOW_IDS.lock().unwrap().clear();
+    OVERLAY_WINDOW_IDS.lock_unpoisoned().clear();
     if let Some((surfaces, rx)) = exit {
-        *CMD_RX_CELL.lock().unwrap() = Some(rx);
+        *CMD_RX_CELL.lock_unpoisoned() = Some(rx);
         // Queued after the layer updates the loop already sent, which still hold these layers.
         on_appkit_later(move || {
             for surface in surfaces {
@@ -1152,8 +1157,8 @@ unsafe fn rebuild_surfaces(
     for surface in old {
         dispose_surface(surface);
     }
-    *OVERLAY_WINDOW_IDS.lock().unwrap() = surfaces.iter().map(|s| s.window_id).collect();
-    *DISPLAY_LAYOUT.lock().unwrap() = Some(layout.clone());
+    *OVERLAY_WINDOW_IDS.lock_unpoisoned() = surfaces.iter().map(|s| s.window_id).collect();
+    *DISPLAY_LAYOUT.lock_unpoisoned() = Some(layout.clone());
     surfaces
 }
 
@@ -1219,7 +1224,7 @@ fn render_loop(
             if let Ok(reading) = super::display_layout::active_layout(layout.generation) {
                 if surfaces.is_empty() || reading != layout {
                     surfaces = on_appkit(move || unsafe { rebuild_surfaces(&reading, surfaces) });
-                    if let Some(applied) = DISPLAY_LAYOUT.lock().unwrap().clone() {
+                    if let Some(applied) = DISPLAY_LAYOUT.lock_unpoisoned().clone() {
                         layout = applied;
                     }
                     refit = true;
@@ -1240,7 +1245,7 @@ fn render_loop(
             next_frame_tick_needed,
             next_hover_poll_needed,
         ) = {
-            let mut guard = RENDER.lock().unwrap();
+            let mut guard = RENDER.lock_unpoisoned();
             match guard.as_mut() {
                 Some(map) => {
                     // Drain via get-or-create; track the last-touched key so we
@@ -1357,7 +1362,7 @@ fn render_loop(
         // the layer is left in the completed/cleared state before blocking.
         if had_msg || refit || hover_changed || frame_tick_needed || next_frame_tick_needed {
             let (tiles, painted) = {
-                let guard = RENDER.lock().unwrap();
+                let guard = RENDER.lock_unpoisoned();
                 let Some(map) = guard.as_ref() else {
                     break;
                 };

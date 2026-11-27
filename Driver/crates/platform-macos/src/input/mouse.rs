@@ -66,6 +66,7 @@ fn skylight_available() -> bool {
 
 /// Hand one stamped event to its transport.
 fn dispatch_mouse_event(route: PostRoute, pid: i32, event: &CGEvent) {
+    super::mark_synthetic(event);
     #[cfg(test)]
     if post_sink::record(route, event) {
         return;
@@ -1889,6 +1890,7 @@ pub fn scroll_wheel_at_xy(
 
         // Belt+suspenders post: SkyLight reaches backgrounded Chromium/Catalyst;
         // the public path lands on AppKit/WKWebView. Mouse-class → no auth envelope.
+        super::mark_synthetic(&event);
         crate::input::skylight::post_to_pid(pid as libc::pid_t, event_ptr, false);
         event.post_to_pid(pid as libc::pid_t);
 

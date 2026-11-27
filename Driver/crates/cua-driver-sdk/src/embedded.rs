@@ -14,6 +14,7 @@ use cua_driver_core::input_pacing::{
     CLICK_GAP_ENV, MOUSE_PRIMER_ENV, MULTI_CLICK_GAP_ENV, WEBKIT_SETTLE_ENV,
 };
 use cua_driver_core::key_pacing::KEY_GAP_ENV;
+use cua_driver_core::poison::MutexUnpoisoned;
 use cua_driver_core::step_pacing::BATCH_PACING_ENV;
 use cua_driver_core::window_observation::{WINDOW_CHANGE_POLL_ENV, WINDOW_CHANGE_TIMEOUT_ENV};
 use std::collections::BTreeMap;
@@ -251,7 +252,7 @@ impl StderrPump {
             finish_stderr_task(self.reader.take()),
             finish_stderr_task(self.tee.take())
         );
-        self.diagnostics.lock().unwrap().exit_code = exit_code;
+        self.diagnostics.lock_unpoisoned().exit_code = exit_code;
     }
 }
 
@@ -374,7 +375,7 @@ impl Drop for StopTransitionGuard {
         // Drop the kill-on-drop child before waking a concurrent starter.
         drop(running);
 
-        let mut inner = self.host.inner.lock().unwrap();
+        let mut inner = self.host.inner.lock_unpoisoned();
         if matches!(
             &inner.phase,
             HostPhase::Stopping { generation: current } if current == &generation
@@ -397,7 +398,7 @@ impl Drop for StartupTransitionGuard {
         if !self.armed {
             return;
         }
-        let mut inner = self.host.inner.lock().unwrap();
+        let mut inner = self.host.inner.lock_unpoisoned();
         if matches!(
             &inner.phase,
             HostPhase::Starting { generation, .. } if generation == &self.generation
@@ -451,7 +452,7 @@ impl EmbeddedCuaDriverHost {
     }
 
     pub fn state(&self) -> EmbeddedDriverHostState {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         self.refresh_exit_locked(&mut inner);
         match inner.phase {
             HostPhase::Stopped => EmbeddedDriverHostState::Stopped,
@@ -462,7 +463,7 @@ impl EmbeddedCuaDriverHost {
     }
 
     pub fn connection(&self) -> Option<EmbeddedDriverConnection> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         self.refresh_exit_locked(&mut inner);
         match &inner.phase {
             HostPhase::Ready(running) => Some(running.connection.clone()),
@@ -471,8 +472,8 @@ impl EmbeddedCuaDriverHost {
     }
 
     pub fn last_diagnostics(&self) -> Option<EmbeddedDriverDiagnostics> {
-        let diagnostics = self.diagnostics.lock().unwrap().clone()?;
-        let snapshot = diagnostics.lock().unwrap().snapshot();
+        let diagnostics = self.diagnostics.lock_unpoisoned().clone()?;
+        let snapshot = diagnostics.lock_unpoisoned().snapshot();
         Some(snapshot)
     }
 
@@ -480,7 +481,7 @@ impl EmbeddedCuaDriverHost {
         loop {
             let notified = self.changed.notified();
             let transition = {
-                let mut inner = self.inner.lock().unwrap();
+                let mut inner = self.inner.lock_unpoisoned();
                 self.refresh_exit_locked(&mut inner);
                 match &inner.phase {
                     HostPhase::Ready(running) => return Ok(running.connection.clone()),
@@ -490,7 +491,7 @@ impl EmbeddedCuaDriverHost {
                             .options
                             .capture_stderr
                             .then(|| Arc::new(Mutex::new(DiagnosticCapture::new())));
-                        *self.diagnostics.lock().unwrap() = diagnostics.clone();
+                        *self.diagnostics.lock_unpoisoned() = diagnostics.clone();
                         let cancel = Arc::new(AtomicBool::new(false));
                         inner.phase = HostPhase::Starting {
                             generation: generation.clone(),
@@ -520,7 +521,7 @@ impl EmbeddedCuaDriverHost {
                 Stop(Box<RunningProcess>),
             }
             let action = {
-                let mut inner = self.inner.lock().unwrap();
+                let mut inner = self.inner.lock_unpoisoned();
                 self.refresh_exit_locked(&mut inner);
                 match &mut inner.phase {
                     HostPhase::Stopped => Action::Done,
@@ -593,7 +594,7 @@ impl EmbeddedCuaDriverHost {
         &self,
         generation: &str,
     ) -> Option<Result<EmbeddedDriverExit, EmbeddedDriverError>> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         self.refresh_exit_locked(&mut inner);
         if let Some(exit) = &inner.last_exit {
             if exit.generation == generation {
@@ -789,7 +790,7 @@ impl EmbeddedCuaDriverHost {
             endpoint_identity,
         });
         let still_starting = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_unpoisoned();
             let still_starting = matches!(
                 &inner.phase,
                 HostPhase::Starting { generation: current, .. } if current == &generation
@@ -808,7 +809,7 @@ impl EmbeddedCuaDriverHost {
         }
         transition_guard.disarm();
         if let Some(diagnostics) = diagnostics {
-            let mut current = self.diagnostics.lock().unwrap();
+            let mut current = self.diagnostics.lock_unpoisoned();
             if current
                 .as_ref()
                 .is_some_and(|capture| Arc::ptr_eq(capture, &diagnostics))
@@ -833,7 +834,7 @@ impl EmbeddedCuaDriverHost {
         let running = transition_guard.disarm();
         cleanup_owned_endpoint(&running.connection.socket_path, &running.endpoint_identity);
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_unpoisoned();
             inner.phase = HostPhase::Stopped;
             if let Ok(status) = &status {
                 inner.last_exit = Some(EmbeddedDriverExit {
@@ -922,7 +923,7 @@ impl EmbeddedCuaDriverHost {
 
 impl Drop for EmbeddedCuaDriverHost {
     fn drop(&mut self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_unpoisoned();
         let phase = std::mem::replace(&mut inner.phase, HostPhase::Stopped);
         match phase {
             HostPhase::Starting { cancel, .. } => cancel.store(true, Ordering::Release),
@@ -1401,7 +1402,7 @@ fn capture_and_queue_stderr(
     bytes: &[u8],
     tee_sender: Option<&mpsc::Sender<Vec<u8>>>,
 ) {
-    diagnostics.lock().unwrap().append(bytes);
+    diagnostics.lock_unpoisoned().append(bytes);
     if let Some(sender) = tee_sender {
         // Diagnostics must keep draining even if inherited stderr is blocked.
         // The bounded tee is intentionally best effort.

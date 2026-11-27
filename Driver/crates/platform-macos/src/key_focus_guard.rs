@@ -564,6 +564,15 @@ extern "C" fn tap_callback(
     event: *mut c_void,
     _user_info: *mut c_void,
 ) -> *mut c_void {
+    passing_on_panic(event, || tap_notice(event_type, event))
+}
+
+/// A panic must not unwind into the event tap: the notice passes instead.
+fn passing_on_panic(event: *mut c_void, filter: impl FnOnce() -> *mut c_void) -> *mut c_void {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(filter)).unwrap_or(event)
+}
+
+fn tap_notice(event_type: u32, event: *mut c_void) -> *mut c_void {
     if event_type == TAP_DISABLED_BY_TIMEOUT || event_type == TAP_DISABLED_BY_USER_INPUT {
         if let Some(port) = lock().tap.as_ref().map(|tap| tap.port) {
             unsafe { CGEventTapEnable(port as *mut c_void, true) };
@@ -668,6 +677,10 @@ extern "C" fn target_tap_callback(
     event: *mut c_void,
     _user_info: *mut c_void,
 ) -> *mut c_void {
+    passing_on_panic(event, || target_tap_notice(event_type, event))
+}
+
+fn target_tap_notice(event_type: u32, event: *mut c_void) -> *mut c_void {
     if event_type == TAP_DISABLED_BY_TIMEOUT || event_type == TAP_DISABLED_BY_USER_INPUT {
         let st = lock();
         for tap in st.target_taps.values() {
