@@ -41,10 +41,13 @@ extension ToolStep {
     public static let cardActionPrefix = "card-action:"
     public var isCardAction: Bool { id.hasPrefix(Self.cardActionPrefix) }
 
-    /// Tools whose output holds nothing a web page, sender or server wrote. A tool missing here, including one added later, counts as outside content.
-    private static let ownContentTools: Set<String> = ["memory", "apps", "read_skill", "notify"]
-    /// Tools that are the person's own content for these actions only. Any other action, or none, counts as outside content.
-    private static let ownContentActions: [String: Set<String>] = ["shortcuts": ["list"], "reminders": ["create"]]
+    /// Tools whose output Rick itself writes, holding nothing a web page, sender, server, app or program wrote. A tool missing here, including one added later, counts as outside content.
+    /// A result that says "untrusted" counts as outside whatever its tool, so a plan check that quotes screen text still does.
+    private static let ownContentTools: Set<String> = ["memory", "memory_edit", "apps", "read_skill", "notify", "update_plan", "system", "settings", "models", "card", "board", "wait_until", "ask_user", "agents", "generate_image"]
+    /// Tools that are the person's own content for these actions only. Any other action, or none, counts as outside content: a routine's runs and a task's status and result carry what that work read.
+    private static let ownContentActions: [String: Set<String>] = ["shortcuts": ["list"], "reminders": ["create"],
+                                                                   "schedule": ["add", "list", "cancel", "enable", "disable", "edit"],
+                                                                   "task": ["start", "crew", "steer", "stop", "track", "update", "finish"]]
     private static let readingActions: Set<String> = ["read", "list", "search"]
 
     /// Whether the model saw text this step took from outside: a page, a sender, a shared list, a program's output or a file beyond `Rick/`.
@@ -107,6 +110,8 @@ public struct Reply: Sendable, Equatable {
     /// The model's reasoning, shown apart from the answer.
     public private(set) var thinking = ""
     public private(set) var end: ReplyEnd?
+    /// The budget limit that ended the turn, while the reply is live. A reply read back from the store has none.
+    public private(set) var limit: TurnLimit?
     /// What the model was sent for this reply, kept so the next turn repeats it byte for byte. Only a reply that ran to its end has one.
     public private(set) var replay: Replay?
     /// The provider a message row records for the model that answered, such as `apple-local` or `anthropic`. Nil until known, and on rows saved before it was recorded.
@@ -276,6 +281,7 @@ public struct Reply: Sendable, Equatable {
             if step.status == .done, status == .blocked { (step.status, step.result) = (.denied, Self.blockedWords) }
             parts[index] = .tool(step)
         case .cutOff: if end == nil { finish(.cutOff) }
+        case .turnStats(_, let reached, _): limit = reached
         case .failed(let message): if end == nil { finish(.failed(message)) }
         case .turnEnded(_, let outcome):
             guard end == nil else { return }

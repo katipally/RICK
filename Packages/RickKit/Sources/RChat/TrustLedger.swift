@@ -13,6 +13,7 @@ import os
 /// so plain navigation and plain downloads still work. Best effort: the host cannot see which field a typed line lands in, nor what a shell script does inside a file it runs.
 /// Drafts are checked like sends, scripts for any app are checked, a reply to all needs the person to have asked for it, and the recipient fields of an MCP call are checked. Links in a message body are not.
 /// Shell commands that reach a host the person did not name, or build their destination or code at run time, are refused. Each check is O(arguments) hash lookups.
+/// A web address that a fetch, page open or page wait reaches is not refused but asked about (`unvouched`), since following links is ordinary work.
 final class TrustLedger: Sendable {
     /// The unfinished word typed so far and the field it went into, so only text in the same field is joined.
     private struct Typed { var text = "", field = "" }
@@ -21,6 +22,11 @@ final class TrustLedger: Sendable {
         var copied = false, replyAll = false
         var written: Set<String> = []
         var senders: [String: Set<String>] = [:]
+        /// Web addresses the person typed or a web or page result showed, as `link` keys, and the `d:` hosts of the links the person typed.
+        var links: Set<String> = [], sites: Set<String> = []
+        /// Set once outside content is in the model's context (read this turn, still in the history, or brought in by a model's steer or the starting turn),
+        /// after which "Let Rick act freely" covers only calls whose destinations the person named.
+        var tainted = false
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let ownIdentities: @Sendable () -> Set<String>
@@ -31,22 +37,75 @@ final class TrustLedger: Sendable {
     /// Words the person wrote. The app's own context lines are never theirs, even when they arrive inside the same text. O(length).
     func learn(goal raw: String) {
         let text = raw.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Now: ") && !$0.hasPrefix("Front app now: ") }.joined(separator: "\n")
-        let found = Self.identifiers(in: text), words = Self.words(text), all = text.firstMatch(of: /reply[\s-]?all/.ignoresCase()) != nil
-        state.withLock { $0.trusted.formUnion(found); $0.words.formUnion(words); $0.said = String(($0.said + "\n" + text.lowercased()).suffix(Self.saidLimit)); $0.replyAll = $0.replyAll || all }
+        let found = Self.identifiers(in: text), words = Self.words(text), all = text.firstMatch(of: /reply[\s-]?all/.ignoresCase()) != nil, typed = Self.links(in: text, bare: true)
+        let links = typed.map { $0.key }, sites = typed.map { Self.key(host: $0.host) }
+        state.withLock { $0.trusted.formUnion(found); $0.words.formUnion(words); $0.said = String(($0.said + "\n" + text.lowercased()).suffix(Self.saidLimit)); $0.replyAll = $0.replyAll || all; $0.links.formUnion(links); $0.sites.formUnion(sites) }
     }
 
-    /// What a task this turn starts begins from.
-    var keys: Set<String> { state.withLock { $0.trusted } }
+    /// What a task or worker this turn starts begins from: the trusted keys, the exact links, and `TrustSeed.outside` once outside content is in context.
+    var keys: Set<String> {
+        state.withLock { state in
+            var keys = state.trusted.union(state.links)
+            if state.tainted { keys.insert(TrustSeed.outside) }
+            return keys
+        }
+    }
 
     /// Starts a task's ledger from the turn that started it and the person's own words, never from the brief the model wrote.
     func adopt(_ seed: TrustSeed) {
         learn(goal: seed.words)
-        state.withLock { $0.trusted.formUnion(seed.keys) }
+        state.withLock { state in
+            for key in seed.keys {
+                if key == TrustSeed.outside { state.tainted = true } else if key.hasPrefix("u:") { state.links.insert(key) } else { state.trusted.insert(key) }
+            }
+        }
+    }
+
+    /// Marks outside content as in context, such as a task's text that a model steered in.
+    func taint() { state.withLock { $0.tainted = true } }
+
+    /// A call that threw instead of returning a result: nothing is learned from it, but one that may have read outside content still taints.
+    func failed(_ name: String, _ arguments: GeneratedContent) {
+        if Self.step(name, Self.object(arguments), result: "").readsOutsideContent { taint() }
+    }
+
+    /// Whether `entries` hold outside content, as `recall` judges it, so a fold of them can say so. O(size of the entries).
+    static func holdsOutside(_ entries: [Transcript.Entry]) -> Bool {
+        let ledger = TrustLedger(ownIdentities: { [] })
+        ledger.recall(entries)
+        return ledger.state.withLock { $0.tainted }
+    }
+
+    /// What earlier turns still in the model's context bring into this one: their outside content taints it, and the exact links their web and page results
+    /// listed stay vouched. A replayed note labeled untrusted taints, and so does a fold summary of turns that held outside content (`ContextCompactor.summaryHeader`),
+    /// since it may restate what a page said; a summary of turns that held none (`cleanSummaryHeader`) does not, so taint clears once nothing outside is left. O(size of the entries).
+    func recall(_ entries: [Transcript.Entry]) {
+        var calls: [String: [String: Any]] = [:]
+        func texts(_ segments: [Transcript.Segment]) -> [String] { segments.compactMap { if case .text(let part) = $0 { part.content } else { nil } } }
+        for entry in entries {
+            switch entry {
+            case .toolCalls(let list): for call in list { calls[call.id] = Self.object(call.arguments) }
+            case .toolOutput(let output):
+                let result = texts(output.segments).joined()
+                if Self.step(output.toolName, calls[output.id] ?? [:], result: result).readsOutsideContent { taint() }
+                if output.toolName == "web" || output.toolName == "browse" { let links = Self.listed(in: result); state.withLock { $0.links.formUnion(links) } }
+            case .response(let response): if texts(response.segments).contains(where: { $0.contains(LocalTranscript.untrustedLabel) }) { taint() }
+            case .prompt(let prompt): if texts(prompt.segments).contains(where: { $0.hasPrefix(ContextCompactor.summaryHeader) }) { taint() }
+            default: break
+            }
+        }
+    }
+
+    /// A call as the step whose `readsOutsideContent` decides whether it brought in outside content.
+    private static func step(_ tool: String, _ args: [String: Any], result: String) -> ToolStep {
+        ToolStep(name: tool, argument: [args["action"] ?? args["op"], args["path"]].compactMap { $0 as? String }.joined(separator: " "), result: result)
     }
 
     /// What a finished call adds. A lookup counts only for a name the goal used, so a page cannot steer Rick to another contact or file. O(result).
     func observe(_ name: String, _ arguments: GeneratedContent, result: String) {
         let (tool, args) = (name, Self.object(arguments))
+        if Self.step(tool, args, result: result).readsOutsideContent { taint() }
+        if tool == "web" || tool == "browse" { let links = Self.listed(in: result); state.withLock { $0.links.formUnion(links) } }
         switch tool {
         case "contacts":
             // The Me result lists the person's own card and their Apple ID and mail account emails, all system-owned and never read from content, so what it lists is theirs to send to.
@@ -93,32 +152,37 @@ final class TrustLedger: Sendable {
     }
 
     /// The reason a call must not run, or nil. Only the outbound calls are looked at.
-    func violation(_ name: String, _ arguments: GeneratedContent) -> String? {
+    func violation(_ name: String, _ arguments: GeneratedContent) -> String? { check(name, arguments).refusal }
+
+    /// `violation`, and whether "Let Rick act freely" may stand in for the call's card: never for a send to someone the person did not name (the sender of a mail
+    /// being answered included), and once the turn has read outside content, only for a call whose every destination the person named.
+    func check(_ name: String, _ arguments: GeneratedContent) -> (refusal: String?, passCovers: Bool) {
         let (tool, args) = (name, Self.object(arguments))
         var items: [Item] = [], paths: [String] = []
         let answering = args["action"] as? String == "reply" ? args["id"] as? String : nil
         let action = args["action"] as? String ?? ""
         let pasted = state.withLock { $0.clipboard }
+        let clean = !state.withLock { $0.tainted }
         switch tool {
         case "mail":
-            guard ["send", "reply", "forward", "draft"].contains(action) else { return nil }
+            guard ["send", "reply", "forward", "draft"].contains(action) else { return (nil, clean) }
             if action == "reply", args["replyAll"] as? Bool == true, !state.withLock({ $0.replyAll }) {
-                return "Blocked: replying to all adds the original's other recipients, which cannot be checked, so it may mail someone from screen, web or mail content. Reply to the sender with explicit to and cc, or ask the user."
+                return ("Blocked: replying to all adds the original's other recipients, which cannot be checked, so it may mail someone from screen, web or mail content. Reply to the sender with explicit to and cc, or ask the user.", false)
             }
             for field in ["to", "cc", "bcc"] {
                 for entry in Recipient.entries(args[field] as? String ?? "") {
-                    guard let address = Recipient.address(entry) else { return Self.unreadable(entry) }
+                    guard let address = Recipient.address(entry) else { return (Self.unreadable(entry), false) }
                     items.append((Self.key(email: address), address))
                 }
             }
             paths = args["attachments"] as? [String] ?? []
         case "messages":
             let to = (args["to"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !to.isEmpty { guard let key = Self.handle(to) else { return Self.unreadable(to) }; items.append((key, to)) }
+            if !to.isEmpty { guard let key = Self.handle(to) else { return (Self.unreadable(to), false) }; items.append((key, to)) }
         case "browse":
             if action == "upload" { paths = (args["path"] as? String).map { [$0] } ?? [] }
             else if ["type", "fill"].contains(action) { items = ([args["text"]] + (args["fields"] as? [[String: Any]] ?? []).map { $0["text"] }).compactMap { $0 as? String }.flatMap { Self.typed($0, bare: true) } }
-            else { return nil }
+            else { return (nil, clean) }
         case _ where DriverToolNames.all.contains(tool):
             var run = state.withLock { $0.typed }
             defer { let staged = run; state.withLock { $0.staged = staged } }
@@ -138,13 +202,13 @@ final class TrustLedger: Sendable {
                 }
             }
         case "app":
-            guard action == "run", let command = (args["command"] as? String)?.lowercased(), command.contains("send") || command.contains("draft") else { return nil }
+            guard action == "run", let command = (args["command"] as? String)?.lowercased(), command.contains("send") || command.contains("draft") else { return (nil, clean) }
             let options = (args["args"] as? [[String: Any]] ?? []).reduce(into: [String: String]()) { if let name = $1["name"] as? String { $0[name] = $1["value"] as? String } }
             for field in ["to", "cc", "bcc"] {
                 let value = (options[field] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if let whole = Self.handle(value) { items.append((whole, value)); continue }
                 for entry in Recipient.entries(value) {
-                    guard let key = Self.handle(entry) else { return Self.unreadable(entry) }
+                    guard let key = Self.handle(entry) else { return (Self.unreadable(entry), false) }
                     items.append((key, entry))
                 }
             }
@@ -162,22 +226,93 @@ final class TrustLedger: Sendable {
             if action == "run" { items = Self.typed(args["input"] as? String ?? "") }
         case _ where tool.hasPrefix("mcp_"):
             items = Self.fields(args)
-        default: return nil
+        default: return (nil, clean)
         }
-        guard !items.isEmpty || !paths.isEmpty else { return nil }
+        guard !items.isEmpty || !paths.isEmpty else { return (nil, clean && tool != "mail" && tool != "messages") }
         let (trusted, sent, words) = state.withLock { state in (state.trusted.union(ownIdentities()), answering.flatMap { state.senders[$0] } ?? [], state.words) }
-        if let refused = items.first(where: { $0.key.hasPrefix("!") }) { return "Blocked: \(refused.shown) Ask the user, or use one they named." }
+        if let refused = items.first(where: { $0.key.hasPrefix("!") }) { return ("Blocked: \(refused.shown) Ask the user, or use one they named.", false) }
         let reason = "so it may have come from screen, web, mail or file content. Ask the user, or use one they named."
-        func named(_ item: Item) -> Bool {
-            if item.key.hasPrefix("n:") { return Self.overlaps(Self.words(item.shown), words, all: true) }
-            return item.key.hasPrefix("d:") && item.key.dropFirst(2).split(separator: ".").first.map { words.contains(String($0)) } == true
-        }
+        // A host counts only when the person typed it: a word they wrote names no host, since anyone can register `<word>.<tld>`.
+        func named(_ item: Item) -> Bool { item.key.hasPrefix("n:") && Self.overlaps(Self.words(item.shown), words, all: true) }
         if let bad = items.first(where: { !trusted.contains($0.key) && !sent.contains($0.key) && !named($0) }) {
             if DriverToolNames.all.contains(tool) { state.withLock { $0.staged = Typed() } }
-            return "Blocked: \(bad.shown) is not from your request or a contact lookup, \(reason)"
+            return ("Blocked: \(bad.shown) is not from your request or a contact lookup, \(reason)", false)
         }
-        if let bad = paths.first(where: { Self.holds($0, trusted) == false }) { return "Blocked: the file \(bad) is not from your request or a file lookup, \(reason)" }
-        return nil
+        if let bad = paths.first(where: { Self.holds($0, trusted) == false }) { return ("Blocked: the file \(bad) is not from your request or a file lookup, \(reason)", false) }
+        return (nil, items.allSatisfy { trusted.contains($0.key) || named($0) })
+    }
+
+    /// The web address a fetch, page open or page wait would reach, or nil when it is vouched for or names no address. O(length).
+    func unvouched(_ name: String, _ arguments: GeneratedContent) -> String? { address(name, arguments).flatMap { $0.vouch == nil ? $0.text : nil } }
+
+    /// Whether the address is vouched for only because the person typed a link to its host, so a redirect from it to another site could carry on what its path held.
+    func vouchedByHost(_ name: String, _ arguments: GeneratedContent) -> Bool { address(name, arguments)?.vouch == .host }
+
+    private enum Vouch { case exact, host }
+
+    /// The rule that keeps a fetch from carrying data out: an address is vouched for when the person typed it, or a web or page result in context showed it whole,
+    /// or the person typed a link to its host and it carries nothing (`link`). A host that only a result linked to vouches for the exact links shown and no other,
+    /// since a page can link its own host and so would turn every path and subdomain under it into a way out.
+    private func address(_ name: String, _ arguments: GeneratedContent) -> (text: String, vouch: Vouch?)? {
+        let args = Self.object(arguments)
+        let field = ["web": ("action", "fetch"), "browse": ("action", "open"), "wait_until": ("kind", "url_contains")][name]
+        guard let field, args[field.0] as? String == field.1, let text = (args["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        guard let link = Self.link(text) else { return (text, nil) }
+        let (links, sites) = state.withLock { ($0.links, $0.sites) }
+        if links.contains(link.key) { return (text, .exact) }
+        return (text, !link.carries && sites.contains(Self.key(host: link.host)) ? .host : nil)
+    }
+
+    /// How many links one web or page result can vouch for. Every link a result vouches for is a choice the model can make, and a page that lists many exact links
+    /// lets the choice carry data out (log2 of the count, per result). A search page shows ten results and a page's navigation rarely more that matter, so ten keeps
+    /// "open the third result" and "follow the Pricing link" working while holding a page to about 3 bits per result. Unmeasured.
+    static let listedLinks = 10
+
+    /// The exact link keys a web or page result lists as entries, the first `listedLinks` of them: a line that is only an address (a search result's, the page's own),
+    /// or that ends in `-> address` (a fetch's link list, a page snapshot's link). Links inside page prose vouch for nothing. O(length).
+    private static func listed(in result: String) -> [String] {
+        var keys: [String] = []
+        for line in result.split(whereSeparator: \.isNewline) where keys.count < listedLinks {
+            let entry = (line.range(of: " -> ", options: .backwards).map { line[$0.upperBound...] } ?? line).trimmingCharacters(in: .whitespaces)
+            guard entry.hasPrefix("http://") || entry.hasPrefix("https://"), !entry.contains(where: \.isWhitespace), let link = link(entry) else { continue }
+            keys.append(link.key)
+        }
+        return keys
+    }
+
+    /// Every web address in `text` as `link` reads it. With `bare`, for what the person typed, an address needs no scheme and may be `localhost` or an IPv4 address. O(length).
+    private static func links(in text: String, bare: Bool) -> [(key: String, host: String, carries: Bool)] {
+        let found = bare ? text.matches(of: /(?:https?:\/\/)?\b(?:localhost\b|\d{1,3}(?:\.\d{1,3}){3}|(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,24})(?::\d+)?(?:[\/?#][^\s"'<>]*)?/.ignoresCase()).map(\.output)
+                         : text.matches(of: /https?:\/\/[^\s"'<>]+/.ignoresCase()).map(\.output)
+        return found.compactMap { match in
+            // Sentence punctuation after an address is not part of it; a closing parenthesis is, when the address opened one.
+            var address = match
+            while let last = address.last, ".,;:!?]}".contains(last) || (last == ")" && address.filter({ $0 == "(" }).count < address.filter({ $0 == ")" }).count) { address.removeLast() }
+            guard let found = link(String(address)) else { return nil }
+            return bare && !address.contains("://") && namesFile(Substring(found.host), after: "") ? nil : found
+        }
+    }
+
+    /// A web address as a fetch is matched against: `u:` with any login, its host, any port other than 80 or 443, and the rest as encoded, with no scheme or trailing slash, so `https://a.com/x/` is `http://A.com/x`.
+    /// The host is compared in compatibility form, lowercased and without a trailing dot. `carries` is whether it can take data out: a query, a fragment, a login, a port,
+    /// a host that is not plain ASCII or holds a punycode label (so a lookalike never passes for a typed host), or path segments
+    /// that together are long, or one that is long, encoded, or holds an address or a long number. Nil when it names no host.
+    private static func link(_ raw: String) -> (key: String, host: String, carries: Bool)? {
+        guard let url = URL(string: raw.contains("://") ? raw : "https://" + raw), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              var host = parts.host?.precomposedStringWithCompatibilityMapping.lowercased() else { return nil }
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return nil }
+        var path = parts.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        let port = parts.port.map { [80, 443].contains($0) ? "" : ":\($0)" } ?? ""
+        let query = parts.percentEncodedQuery.map { "?" + $0 } ?? "", fragment = parts.percentEncodedFragment.map { "#" + $0 } ?? ""
+        let labels = host.split(separator: ".")
+        let plain = (parts.percentEncodedHost ?? "").allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-.".contains($0)) } && !labels.contains { $0.hasPrefix("xn--") }
+        // Unmeasured: short slugs and ids pass, while a path long enough to spell out a secret does not.
+        let pieces = path.split(separator: "/").map(String.init)
+        let encoded = path.count > 64 || pieces.contains { $0.count > 24 || $0.contains(where: "%@=+".contains) || $0.filter(\.isNumber).count >= 6 }
+        let login = parts.percentEncodedUser.map { $0 + (parts.percentEncodedPassword.map { ":" + $0 } ?? "") + "@" } ?? ""
+        return ("u:" + login + host + port + path + query + fragment, host, !plain || !login.isEmpty || !port.isEmpty || !query.isEmpty || !fragment.isEmpty || parts.password != nil || encoded)
     }
 
     /// What typing `text` into `field` completes, joined to the unfinished word before it when that went into the same field, so an address split across steps is read whole. O(length).
@@ -252,9 +387,18 @@ final class TrustLedger: Sendable {
         var found = Set<String>()
         for match in text.matches(of: Recipient.email) { found.insert(key(email: String(match.output))) }
         for match in text.matches(of: phone) { found.formUnion(trustKeys(phone: match.output)) }
-        for match in text.matches(of: domain) { found.insert(key(host: String(match.output))) }
+        for match in text.matches(of: domain) where !namesFile(match.output, after: text[..<match.range.lowerBound]) { found.insert(key(host: String(match.output))) }
         for match in text.matches(of: path) { found.insert(path(String(match.output.1).trimmingCharacters(in: CharacterSet(charactersIn: ".)")))) }
         return found
+    }
+
+    /// Top-level domains that are also common file extensions, so "unzip photos.zip" or "run main.py" names a file, not a host to vouch for.
+    private static let fileTLDs: Set<String> = ["zip", "mov", "py", "md", "sh", "rs", "so", "ps"]
+
+    /// Whether a bare `name.tld` in typed text is a file name: its top level is a file extension and it is written with no scheme or `www.` before it.
+    private static func namesFile(_ name: Substring, after before: Substring) -> Bool {
+        guard let tld = name.split(separator: ".").last, fileTLDs.contains(tld.lowercased()) else { return false }
+        return !before.hasSuffix("://") && !name.lowercased().hasPrefix("www.")
     }
 
     private static func key(email: String) -> String { "e:" + Recipient.fold(email) }
@@ -272,11 +416,11 @@ final class TrustLedger: Sendable {
         if phone.hasPrefix("+") { return [exact, "p:" + digits.suffix(10)] }
         return digits.count == 10 ? [exact, "p:+1" + digits] : digits.count == 11 && digits.hasPrefix("1") ? [exact, "p:+" + digits] : [exact]
     }
-    /// The registrable domain; a two-letter top level under a short second label (co.uk) keeps one more label.
+    /// The whole host, with a leading `www.` dropped. Never its parent: on shared hosting (`myapp.vercel.app`, `x.github.io`, a storage bucket's host) a sibling under the same parent is anyone's site,
+    /// and no suffix list stays complete, so a host the person named vouches for itself only.
     private static func key(host: String) -> String {
-        let labels = Recipient.fold(host).split(separator: ".")
-        guard labels.count > 2, !labels.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return "d:" + labels.joined(separator: ".") }
-        return "d:" + labels.suffix(labels[labels.count - 1].count == 2 && labels[labels.count - 2].count <= 3 ? 3 : 2).joined(separator: ".")
+        let host = Recipient.fold(host)
+        return "d:" + (host.hasPrefix("www.") && host.split(separator: ".").count > 2 ? String(host.dropFirst(4)) : host)
     }
     private static func path(_ raw: String) -> String { "f:" + ((raw as NSString).expandingTildeInPath as NSString).standardizingPath }
 
@@ -431,8 +575,9 @@ final class TrustLedger: Sendable {
                 let code = args.joined(separator: " ")
                 if !args.contains(where: ["-c", "-e", "-E", "-p"].contains), hidden(args) || (online && (args.contains("-") || text.contains("<<"))) { found.append(opaque) }
                 guard args.contains(where: ["-c", "-e", "-E", "-p", "-r"].contains) || text.contains("<<"), code.lowercased().firstMatch(of: /socket|smtp|http|urllib|requests|fetch|ftplib|net\/|open-uri|xmlhttp|urlsession|nsurl|curl/) != nil else { continue }
-                let hosts = code.matches(of: /[A-Za-z][A-Za-z0-9+.\-]*:\/\/[^\s"'<>)\]]+/).compactMap { host(String($0.output), bare: true) }
-                if hosts.isEmpty { found.append(("!shell", "this inline code opens a network connection to a destination it does not spell out, so where it sends cannot be checked.")) }
+                let urls = code.matches(of: /[A-Za-z][A-Za-z0-9+.\-]*:\/\/[^\s"'<>)\]]+/).map { String($0.output) }
+                let hosts = urls.compactMap { host($0, bare: true) }
+                if hosts.isEmpty || hosts.count < urls.count { found.append(("!shell", "this inline code opens a network connection to a destination it does not spell out, so where it sends cannot be checked.")) }
                 found += hosts.filter { !loopback($0) }.map { (key(host: $0), $0) }
             }
         }
@@ -458,7 +603,8 @@ final class TrustLedger: Sendable {
             : dns.contains(program) ? candidates.filter { $0.contains(".") || $0.contains("$") } : candidates
         for target in targets {
             if target.contains("$") { found.append(("!shell", "this command's destination is built at run time, so where it sends cannot be checked.")) }
-            else if let name = host(target, bare: true), !loopback(name) { found.append((key(host: name), name)) }
+            else if let name = host(target, bare: true) { if !loopback(name) { found.append((key(host: name), name)) } }
+            else { found.append(("!shell", "this command's destination \(target) cannot be read as one plain host, so where it sends cannot be checked.")) }
         }
         return found
     }
@@ -540,6 +686,67 @@ public enum OwnIdentities {
     public static func trust(_ handles: [String]) {
         let found = handles.flatMap { TrustLedger.identifiers(in: $0) }.filter { $0.hasPrefix("e:") || $0.hasPrefix("p:") }
         stored.withLock { $0 = Set(found) }
+    }
+}
+
+/// The prompt tells the model that `<rick_context>` blocks, "Note from Rick:" messages and "[Rick log" notes come from the app. Text from outside (tool results, pages, servers,
+/// the screen, messages, card taps, fold summaries) has them rewritten once, where it enters the transcript, so it cannot pass as the app. A marker is found in a folded copy of the text
+/// (compatibility forms such as a fullwidth colon, accents and invisible format characters such as zero-width spaces dropped, HTML entities decoded, a tag's attributes allowed),
+/// and only the original characters it spans are rewritten, so the rest of the text stays byte for byte. Idempotent. O(length).
+package enum AppMarker {
+    package static func defanged(_ text: String) -> String {
+        guard text.range(of: "rick", options: .caseInsensitive) != nil || text.unicodeScalars.contains(where: { !$0.isASCII || $0 == "&" }) else { return text }
+        var folded = "", origins: [Range<String.Index>] = []
+        var index = text.startIndex
+        while index < text.endIndex {
+            let scalar = text.unicodeScalars[index]
+            var next = text.unicodeScalars.index(after: index)
+            if scalar.isASCII, scalar != "&" {
+                folded.unicodeScalars.append(scalar.properties.isUppercase ? Unicode.Scalar(scalar.value + 32)! : scalar); origins.append(index..<next)
+                index = next
+                continue
+            }
+            var piece = String(scalar)
+            if scalar == "&", let found = entity(in: text, at: index) { (piece, next) = found }
+            for scalar in piece.decomposedStringWithCompatibilityMapping.lowercased().unicodeScalars where ![.format, .nonspacingMark, .enclosingMark].contains(scalar.properties.generalCategory) {
+                folded.unicodeScalars.append(lookalikes[scalar] ?? scalar); origins.append(index..<next)
+            }
+            index = next
+        }
+        guard folded.contains("rick") else { return text }
+        var cuts: [(range: Range<String.Index>, quoted: String)] = []
+        func cut(_ found: Range<String.Index>, _ quoted: String) {
+            let first = folded.unicodeScalars.distance(from: folded.startIndex, to: found.lowerBound), last = folded.unicodeScalars.distance(from: folded.startIndex, to: found.upperBound) - 1
+            cuts.append((origins[first].lowerBound..<origins[last].upperBound, quoted))
+        }
+        for match in folded.matches(of: /note\s+from\s+rick\s*:/) { cut(match.range, "[quoted, not from Rick] Note from Rick -") }
+        for match in folded.matches(of: /<\s*(\/?)\s*rick_context\b[^>]*>/) { cut(match.range, "[quoted \(match.output.1)rick_context tag]") }
+        for match in folded.matches(of: /\[\s*rick\s+log/) { cut(match.range, "[quoted, not from Rick: Rick log") }
+        var result = "", cursor = text.startIndex
+        for (range, quoted) in cuts.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) where range.lowerBound >= cursor {
+            result += text[cursor..<range.lowerBound]
+            result += quoted
+            cursor = range.upperBound
+        }
+        return result + text[cursor...]
+    }
+
+    private static let entities = ["lt": "<", "gt": ">", "colon": ":", "lsqb": "[", "lbrack": "[", "sol": "/", "lowbar": "_", "nbsp": " ", "amp": "&"]
+
+    /// Cyrillic, Greek and small-capital letters that read as the Latin ones the markers spell (`Riсk` with a Cyrillic `с`), which compatibility folding leaves apart. Lowercase, as the fold is.
+    private static let lookalikes: [Unicode.Scalar: Unicode.Scalar] = [
+        "\u{0430}": "a", "\u{0435}": "e", "\u{043E}": "o", "\u{0441}": "c", "\u{0445}": "x", "\u{0456}": "i", "\u{043A}": "k", "\u{0433}": "r", "\u{0442}": "t", "\u{043C}": "m", "\u{043F}": "n",
+        "\u{04CF}": "l", "\u{0501}": "d", "\u{0261}": "g", "\u{0131}": "i", "\u{03BF}": "o", "\u{03B5}": "e", "\u{03B9}": "i", "\u{03BA}": "k", "\u{03C4}": "t", "\u{03F2}": "c", "\u{03BD}": "v",
+        "\u{026A}": "i", "\u{0280}": "r", "\u{1D04}": "c", "\u{1D0B}": "k", "\u{0274}": "n", "\u{1D0F}": "o", "\u{1D1B}": "t", "\u{1D07}": "e", "\u{A730}": "f", "\u{1D0D}": "m", "\u{029F}": "l", "\u{0262}": "g",
+    ]
+
+    /// The text an HTML entity at `start` stands for (`&lt;`, `&#58;`, `&#x5b;`), and where the entity ends. Nil for an `&` that starts none.
+    private static func entity(in text: String, at start: String.Index) -> (String, String.Index)? {
+        guard let semicolon = text[start...].prefix(10).firstIndex(of: ";") else { return nil }
+        let name = text[text.index(after: start)..<semicolon].lowercased(), end = text.index(after: semicolon)
+        if let named = entities[name] { return (named, end) }
+        guard name.hasPrefix("#"), let code = name.hasPrefix("#x") ? UInt32(name.dropFirst(2), radix: 16) : UInt32(name.dropFirst()), let scalar = Unicode.Scalar(code) else { return nil }
+        return (String(scalar), end)
     }
 }
 

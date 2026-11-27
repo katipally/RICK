@@ -38,8 +38,8 @@ public struct CardActions: Sendable {
         }
     }
 
-    /// Runs `action` and says how it went. Never throws: a refusal, a decline and a failure come back as a step that is not `.done`, with the words the person reads.
-    public func run(_ action: WidgetAction) async -> Result {
+    /// Runs `action`, which came in as `origin`, and says how it went. Never throws: a refusal, a decline and a failure come back as a step that is not `.done`, with the words the person reads.
+    public func run(_ action: WidgetAction, origin: CallOrigin) async -> Result {
         let json = action.json
         let call = ToolStep.Call(name: action.tool, arguments: Redaction.redact(json), result: "")
         var step = ToolStep(id: ToolStep.cardActionPrefix + UUID().uuidString, name: action.tool, argument: Redaction.redact(action.summary), call: call)
@@ -53,7 +53,7 @@ public struct CardActions: Sendable {
             guard !WidgetAction.refused.contains(action.tool), let tool = await tools(trace).first(where: { $0.name == action.tool }) else {
                 throw ChatError.invalidRequest("Rick has no tool named \(action.tool) for this button.")
             }
-            text = try await SubAgentContext.$tapped.withValue(true) { try await Self.call(tool, action) }
+            text = try await SubAgentContext.$tapped.withValue(true) { try await Self.call(tool, action, origin: origin) }
             step.status = capture.step?.status ?? .done
         } catch is CancellationError {
             (text, step.status) = (String(localized: "Stopped", comment: "Result of a card button whose action was stopped"), .failed)
@@ -63,14 +63,15 @@ public struct CardActions: Sendable {
         let seconds = ContinuousClock.now - clock
         step.duration = Double(seconds.components.seconds) + Double(seconds.components.attoseconds) / 1e18
         step.result = Redaction.redact(capture.step?.result.nonEmpty ?? text)
-        step.call?.result = String(Redaction.redact(text).prefix(4_096))
+        step.call?.result = String(AppMarker.defanged(Redaction.redact(text)).prefix(4_096))
         return Result(step: step, card: capture.card)
     }
 
-    private static func call<T: Tool>(_ tool: T, _ action: WidgetAction) async throws -> String {
+    private static func call<T: Tool>(_ tool: T, _ action: WidgetAction, origin: CallOrigin) async throws -> String {
+        var json = action.json
         let arguments: T.Arguments
-        do { arguments = try T.Arguments(GeneratedContent(json: action.json)) } catch { arguments = try T.Arguments(GeneratedContent(json: action.textJSON)) }
-        let output = try await tool.call(arguments: arguments)
+        do { arguments = try T.Arguments(GeneratedContent(json: json)) } catch { json = action.textJSON; arguments = try T.Arguments(GeneratedContent(json: json)) }
+        let output = try await OutsideCall.run(tool.name, try GeneratedContent(json: json), origin: origin) { try await tool.call(arguments: arguments) }
         return (output as? String) ?? (output as? any ToolResultText)?.resultText ?? ""
     }
 }

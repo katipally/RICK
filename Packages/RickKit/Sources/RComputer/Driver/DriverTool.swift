@@ -69,6 +69,7 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         } catch {
             let status: ToolStep.Status = if case ChatError.declined = error { .denied } else if error is CancellationError { .cancelled } else { .failed }
             trace.end(step, status, error.localizedDescription)
+            if status == .failed { NotificationCenter.default.post(name: ComputerPermissions.stepFailed, object: nil) }
             throw error
         }
         let verdict = DriverRender.fields(of: result)
@@ -76,7 +77,9 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
             trace.end(step, .failed, line)
             return DriverRender.verdict(effect: verdict["effect"]?.string ?? "failed", summary: line, code: "screen_locked")
         }
-        trace.end(step, ["failed", "refused"].contains(verdict["effect"]?.string) ? .failed : .done, verdict["summary"]?.string ?? "")
+        let failed = ["failed", "refused"].contains(verdict["effect"]?.string)
+        if failed { NotificationCenter.default.post(name: ComputerPermissions.stepFailed, object: nil) }
+        trace.end(step, failed ? .failed : .done, verdict["summary"]?.string ?? "")
         return DriverRender.picture(result)
     }
 
@@ -96,8 +99,8 @@ public struct DriverTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         let gated = try await gate(tool, asked)
         var sent = gated.object ?? asked.object ?? [:]
         if takesSession, !session.isEmpty { sent["session"] = .string(session) }
-        let result: JSONValue
-        do { result = try await host.call(name: tool, arguments: .object(sent)) }
+        let result: JSONValue, arguments = JSONValue.object(sent)
+        do { result = try await Takeover.shared.watching(tool) { try await host.call(name: tool, arguments: arguments) } }
         catch { await after(tool, asked, nil); throw error }
         await after(tool, asked, result)
         return (gated, result)

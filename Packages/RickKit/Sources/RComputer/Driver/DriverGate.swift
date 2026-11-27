@@ -17,9 +17,27 @@ final class DriverTurnGate {
 
     /// Reads that say nothing about an app or a screen, so they need no audit row.
     private static let unaudited: Set<String> = ["get_cursor_position"]
-    /// Apps whose composer sends on Return.
-    private static let chatApps: Set<String> = ["com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "ru.keepcoder.telegram", "org.telegram.desktop", "net.whatsapp.whatsapp",
-                                                "desktop.whatsapp", "com.microsoft.teams2", "com.microsoft.teams", "org.whispersystems.signal-desktop", "com.facebook.archon"]
+    /// Chords that send or submit, by lowercased bundle id, each as its keys folded by `chordKeys`; a lookup is O(1) for the app and O(keys) for the chord. Chat apps send on Return
+    /// wherever focus is. A shortcut that ends in Return (Command-Return in Mail, Outlook, Slack or a browser) needs no entry: `risksChord` asks for it in every app.
+    private static let sendChords: [String: Set<Set<String>>] = {
+        var chords = Dictionary(uniqueKeysWithValues: KnownApps.chat.map { ($0, Set<Set<String>>([["RETURN"]])) })
+        for id in ["com.apple.mail", "com.mimestream.mimestream", "it.bloop.airmail2"] { chords[id, default: []].insert(["CMD", "SHIFT", "D"]) }
+        return chords
+    }()
+    /// Mail clients and browsers, where Return in a text input can send or submit what is in it: a web composer, a form, a search.
+    private static let submitApps: Set<String> = KnownApps.browsers.union(KnownApps.mail)
+    /// Apps where typed text can be sent or submitted by a button: chat, mail and browsers.
+    private static let composeApps = Set(sendChords.keys).union(submitApps)
+    /// Labels of a button that posts what was typed, beside the send and submit words `ComputerSafety.isDestructive` already asks about. Whole words, lowercased.
+    private static let postLabels: Set<String> = ["post", "publish", "tweet", "reply", "comment"]
+    /// Keys that move the focus to a control the turn cannot name, after which Return or Space may press a Send or Delete button.
+    private static let focusKeys: Set<String> = ["TAB", "UP", "DOWN", "LEFT", "RIGHT"]
+    /// Roles without their `AX` prefix, lowercased, as `role(_:)` folds them.
+    private static let lineRoles: Set<String> = ["textfield", "searchfield", "combobox"]
+    private static let textRoles: Set<String> = lineRoles.union(["textarea"])
+    static let keyNames = ["COMMAND": "CMD", "SUPER": "CMD", "META": "CMD", "WIN": "CMD", "OPTION": "OPT", "ALT": "OPT", "CONTROL": "CTRL",
+                                   "ENTER": "RETURN", "KPENTER": "RETURN", "NUMPADENTER": "RETURN", "BKSP": "BACKSPACE", "DEL": "FORWARDDELETE", "FWDDELETE": "FORWARDDELETE", "DELETEFORWARD": "FORWARDDELETE",
+                                   "ARROWUP": "UP", "UPARROW": "UP", "ARROWDOWN": "DOWN", "DOWNARROW": "DOWN", "ARROWLEFT": "LEFT", "LEFTARROW": "LEFT", "ARROWRIGHT": "RIGHT", "RIGHTARROW": "RIGHT"]
     private static let rememberedRows = 4000
     /// The acts the driver itself waits on after (its `post_action_wait` tools). A `run_steps` batch counts by its steps.
     private static let settling: Set<String> = ["click", "double_click", "right_click", "drag", "scroll", "type_text", "press_key", "hotkey", "set_value"]
@@ -54,13 +72,25 @@ final class DriverTurnGate {
     private var open: [JSONValue: [[Open]]] = [:]
     /// Whether any driver call has been made this turn, so an element token can already mean something.
     private(set) var used = false
+    /// The turn's last act was a Tab or arrow key, so the focus may sit on a control it cannot name.
+    private var focusMoved = false
+    /// Chat, mail and browser apps this turn typed text into that no asked act has sent yet, so a click or press there whose target the turn cannot name may be Send.
+    private var typedIn: Set<pid_t> = []
+    private let takeover: Takeover
+    private let drive = UUID()
+    /// `takeover.generation` when this turn last read the screen. A takeover since then means what the turn holds of the screen may be stale.
+    private var looked: Int
 
     init(consent: AppConsent, budget: ComputerBudget, audit: @escaping Audit, status: ComputerUseStatus, awake: DisplayAwake, readOnly: Bool, taskID: TaskID?, controlOn: @escaping @MainActor () -> Bool,
          running: @escaping Running = DriverTurnGate.runningApp, panes: @escaping @Sendable (pid_t) async -> [String] = DriverTurnGate.sidebarPanes,
-         seesImages: @escaping @Sendable () async -> Bool = { true }, settle: ActSettle = ActSettle()) {
+         seesImages: @escaping @Sendable () async -> Bool = { true }, settle: ActSettle = ActSettle(), takeover: Takeover = .shared) {
         self.consent = consent; self.budget = budget; self.audit = audit; self.status = status; self.awake = awake; self.readOnly = readOnly; self.taskID = taskID
         self.controlOn = controlOn; self.running = running; self.panes = panes; self.seesImages = seesImages; self.settle = settle
+        self.takeover = takeover; looked = takeover.generation
     }
+
+    /// The turn ended: its takeover watch goes, and the tap with the last one.
+    func finish() { takeover.end(drive) }
 
     /// The gate, the closing hook, the result refiner and the call's wording, in the shapes `DriverToolCatalog.tools` takes.
     var hooks: (gate: DriverGate, after: DriverAfter, refine: DriverRefine, describe: DriverDescribe, locate: DriverLocate) {
@@ -95,6 +125,8 @@ final class DriverTurnGate {
         let calls = DriverToolNames.calls(tool, arguments)
         if readOnly { try refuseChanges(calls) }
         let pins = try refuseBlind(calls)
+        let acts = calls.contains { !DriverToolNames.observation.contains($0.tool) }
+        if acts, takeover.generation != looked { throw Self.stale }
         var opened: [Open] = []
         do {
             for call in calls {
@@ -104,18 +136,20 @@ final class DriverTurnGate {
                 }
                 try budget.spend()
                 let app = resolve(call)
-                if let app {
-                    try await authorize(call, app)
-                    status.start(app: app.name)
-                } else {
-                    try requireControl()
-                }
+                if let app { try await authorize(call, app) } else { try requireControl() }
+                focusMoved = movesFocus(call)
+                if let app, let pid = app.pid, Self.composeApps.contains(app.bundleID.lowercased()), Self.entersText(call) { typedIn.insert(pid) }
+                let foreground = (call.arguments["delivery_mode"] ?? arguments["delivery_mode"])?.string == "foreground"
+                let pausable = takeover.drive(drive, holder: TaskControl.shared.holdKey(TaskControl.task), pid: app?.pid, foreground: foreground)
+                if let app { status.start(app: app.name, pausable: pausable) }
                 opened.append(Open(close: try await audit(Self.verb(call.tool), summary(call, app), .system), began: .now))
             }
             if tool == "run_steps", arguments["observe"] != nil {
                 let call = (tool: tool, arguments: arguments.object ?? [:])
                 opened.append(Open(close: try await audit("observe", summary(call, resolve(call)), .read), began: .now))
             }
+            // The person may have taken over while an approval card waited.
+            if acts, takeover.generation != looked { throw Self.stale }
         } catch {
             for item in opened { await item.close("refused before it ran") }
             throw error
@@ -141,6 +175,8 @@ final class DriverTurnGate {
         return arguments
     }
 
+    private static let stale = DriverRefusal(code: "observe_first", message: "No input was sent: the user took control of the Mac since this turn last read the screen, so what it remembers may be stale. Read the window again with get_window_state, then act on what it shows.")
+
     private func refuseChanges(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
         let boundary = DriverRefusal(code: "read_only_boundary", message: "No input was dispatched. This request forbids editing. Use list_apps, list_windows or get_window_state to read, launch_app with a url or bring_to_front or scroll to navigate, then return the requested draft in chat.")
         for call in calls where !DriverToolNames.observation.contains(call.tool) && !DriverToolNames.navigates(call.tool, call.arguments) { throw boundary }
@@ -151,7 +187,7 @@ final class DriverTurnGate {
     private func refuseBlind(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws -> [Int: pid_t] {
         var pins: [Int: pid_t] = [:]
         for (index, call) in calls.enumerated() {
-            if call.arguments["window_id"]?.int == 0 { throw DriverRefusal(code: "invalid_window_id", message: "window_id 0 is not a window. Take window_id from list_windows for the app's pid.") }
+            if Self.integer(call.arguments["window_id"]) == 0 { throw DriverRefusal(code: "invalid_window_id", message: "window_id 0 is not a window. Take window_id from list_windows for the app's pid.") }
             switch call.tool {
             case "press_key", "hotkey", "type_text": pins[index] = try keystrokePid(call)
             case "click", "double_click", "right_click": try refuseUnread(call); try refuseBlindPress(call)
@@ -165,7 +201,7 @@ final class DriverTurnGate {
     /// The one process a keystroke goes to, from its pid, its element token or its app name, which must all agree. Keys sent without a pid land in the frontmost app, which may be the user's terminal.
     private func keystrokePid(_ call: (tool: String, arguments: [String: JSONValue])) throws -> pid_t {
         let arguments = call.arguments
-        let given = arguments["pid"]?.int.map(pid_t.init).flatMap { $0 > 0 ? $0 : nil }
+        let given = Self.integer(arguments["pid"]).flatMap { pid_t(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
         let owner = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
         let name = arguments["app"]?.string, named = name.flatMap(Self.pid(named:))
         guard let pid = given ?? owner ?? named else {
@@ -245,8 +281,11 @@ final class DriverTurnGate {
         let arguments = call.arguments
         let token = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
         let named = arguments["app"]?.string.flatMap(Self.pid(named:))
-        return arguments["pid"]?.int.map(pid_t.init) ?? token ?? named ?? target
+        return Self.integer(arguments["pid"]).flatMap { pid_t(exactly: $0) } ?? token ?? named ?? target
     }
+
+    /// A whole number as the driver reads it, which also takes one written as a string (`coerce_string_scalars`), so `"pid": "123"` names the app it acts in.
+    private static func integer(_ value: JSONValue?) -> Int? { value?.int ?? value?.string.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } }
 
     /// The app's name as `resolve` would find it, without making it the turn's target.
     private func appName(of call: (tool: String, arguments: [String: JSONValue])) -> String? {
@@ -255,14 +294,22 @@ final class DriverTurnGate {
     }
 
     private func authorize(_ call: (tool: String, arguments: [String: JSONValue]), _ app: (bundleID: String, name: String, pid: pid_t?)) async throws {
+        // Reaching a card, or a notification's Allow, moves the hand; counted as a takeover, Allow would then be refused as stale and the same card asked again.
+        takeover.asking(drive, true)
+        defer { takeover.asking(drive, false) }
         let label = call.arguments["element_token"]?.string.flatMap { known($0) }
         let intent = Self.intent(call, label: label?.label, app: app.name)
         try await consent.authorizeApp(bundleID: app.bundleID, appName: app.name, action: intent)
         if SensitiveAppList.isSettings(app.bundleID), let pid = app.pid {
             try await consent.authorizePane(bundleID: app.bundleID, appName: app.name, windowTitle: "", sidebarIDs: await panes(pid), action: intent)
         }
-        let facts = try Self.risk(call, label: label, bundleID: app.bundleID)
+        var facts = try Self.risk(call, label: label, bundleID: app.bundleID)
+        if facts.risk == nil, focusMoved, Self.pressesFocus(call) { facts.risk = "Return or Space on a control a Tab or arrow key focused, which may be a Send or Delete button" }
+        let typed = app.pid.map(typedIn.contains) == true
+        if facts.risk == nil, typed, Self.maySend(call, label: label) { facts.risk = "a click after typing in \(app.name) on a control this turn cannot name, or one that posts, which may send what was typed" }
         if let risk = facts.risk { try await consent.authorize(bundleID: app.bundleID, appName: app.name, action: intent, destructiveTarget: risk, detail: facts.detail, payment: facts.payment, quits: facts.quits) }
+        // Once a card covered a click or key in the app, what was typed there is decided; the next typing arms the rule again.
+        if typed, facts.risk != nil, call.tool != "type_text", call.tool != "set_value", let pid = app.pid { typedIn.remove(pid) }
         try Task.checkCancellation()
     }
 
@@ -284,6 +331,7 @@ final class DriverTurnGate {
         let closing = open[key]?.first
         open[key] = open[key].flatMap { $0.count > 1 ? Array($0.dropFirst()) : nil }
         if let result {
+            if ["get_window_state", "get_desktop_state"].contains(tool), DriverRender.succeeded(result) { looked = takeover.generation }
             remember(result)
             frames.record(result, arguments: arguments)
             if let observed = result["structuredContent"]?["observation"]?["state"] { frames.record(.object(["structuredContent": observed]), arguments: arguments) }
@@ -423,10 +471,12 @@ final class DriverTurnGate {
             if ComputerSafety.isDestructive(texts) { facts.risk = label?.label }
             if let label, ComputerSafety.isPasswordLike(text: label.label) { facts.risk = "\(label.label) (\(text.count) characters)" }
             if shell, call.tool == "set_value" { facts.risk = facts.risk ?? "text typed into a terminal"; facts.detail = "Keys sent to a terminal can run commands. Exact text:\n\(text)" }
+            // The driver presses Return for a newline, and for a final one in a one-line field it sends the line and then Return on purpose.
+            if call.tool == "type_text", text.contains(where: \.isNewline), returnSubmits(bundleID, role: label?.role, typed: true) { facts.risk = facts.risk ?? "Return in the typed text, which can send or submit it" }
         case "press_key", "hotkey":
             let chord = DriverToolNames.chord(call.tool, arguments)
-            facts.quits = facts.quits || ComputerSafety.isQuitChord(chord)
-            if risksChord(chord, armed: texts, bundleID: bundleID) { facts.risk = "shortcut \(chord.uppercased())" }
+            facts.quits = facts.quits || ComputerSafety.isQuitChord(chordKeys(chord, tool: call.tool).joined(separator: "+"))
+            if risksChord(chord, tool: call.tool, armed: texts, role: label?.role, bundleID: bundleID) { facts.risk = "shortcut \(chord.uppercased())" }
         case "invoke_menu":
             let path = arguments["path"]?.array?.compactMap(\.string) ?? []
             if ComputerSafety.isDestructive(path) || shell { facts.risk = "menu \(path.joined(separator: " > "))" }
@@ -437,14 +487,81 @@ final class DriverTurnGate {
         return facts
     }
 
-    /// Whether a chord does more than edit: it quits, deletes by shortcut, or presses Return where Return sends or the focused control is destructive.
-    private static func risksChord(_ chord: String, armed: [String], bundleID: String) -> Bool {
-        if ComputerSafety.isQuitChord(chord) { return true }
-        let parts = Set(chord.uppercased().split(separator: "+").map(String.init))
-        if !parts.isDisjoint(with: ["DELETE", "BACKSPACE", "FORWARDDELETE"]) { return ComputerSafety.isShortcut(chord) }
-        guard ComputerSafety.activatesFocus(chord) else { return false }
-        return ComputerSafety.isDestructive(armed) || (!parts.isDisjoint(with: ["RETURN", "ENTER"]) && (ComputerSafety.isShortcut(chord) || chatApps.contains(bundleID.lowercased())))
+    /// Whether a chord does more than edit: it quits, is the app's send shortcut, deletes by shortcut, or presses Return where Return sends or the focused control is destructive.
+    /// `role` is the control the call names; nil when it names none this turn read. O(keys).
+    private static func risksChord(_ chord: String, tool: String, armed: [String], role: String?, bundleID: String) -> Bool {
+        let parts = chordKeys(chord, tool: tool), held = !parts.isDisjoint(with: ["CMD", "CTRL"])
+        if ComputerSafety.isQuitChord(parts.joined(separator: "+")) { return true }
+        // A send chord with another modifier held (Fn, Option) may still send.
+        if sendChords[bundleID.lowercased()]?.contains(where: { $0.isSubset(of: parts) }) == true { return true }
+        if !parts.isDisjoint(with: ["DELETE", "BACKSPACE", "FORWARDDELETE"]) { return held }
+        guard !parts.isDisjoint(with: ["RETURN", "SPACE"]) else { return false }
+        return ComputerSafety.isDestructive(armed) || (parts.contains("RETURN") && (held || returnSubmits(bundleID, role: role, typed: false)))
     }
+
+    /// Whether a call is a Tab or an arrow key with nothing but Shift held. An arrow aimed at a text input this turn read moves its caret, not the focus. O(keys).
+    private func movesFocus(_ call: (tool: String, arguments: [String: JSONValue])) -> Bool {
+        guard ["press_key", "hotkey"].contains(call.tool) else { return false }
+        let parts = Self.chordKeys(DriverToolNames.chord(call.tool, call.arguments), tool: call.tool).subtracting(["SHIFT"])
+        guard parts.count == 1, let key = parts.first, Self.focusKeys.contains(key) else { return false }
+        return key == "TAB" || call.arguments["element_token"]?.string.flatMap({ known($0) }).map({ Self.textRoles.contains(Self.role($0.role)) }) != true
+    }
+
+    /// Whether a call puts text into the app: typing or setting a value, or a paste by chord or menu, which can put in text the turn never typed.
+    private static func entersText(_ call: (tool: String, arguments: [String: JSONValue])) -> Bool {
+        switch call.tool {
+        case "type_text", "set_value": (call.arguments["text"] ?? call.arguments["value"])?.string?.isEmpty == false
+        case "press_key", "hotkey": chordKeys(DriverToolNames.chord(call.tool, call.arguments), tool: call.tool).isSuperset(of: ["CMD", "V"])
+        case "invoke_menu": call.arguments["path"]?.array?.contains { $0.string?.lowercased().contains("paste") == true } == true
+        default: false
+        }
+    }
+
+    /// Whether a click may press Send: one on a control this turn never read (a pixel, an unknown token), or that has no label or a posting label. Return after typing already asks
+    /// where it sends (`returnSubmits`), and Space after typing types a space. O(label).
+    private static func maySend(_ call: (tool: String, arguments: [String: JSONValue]), label: (role: String, label: String)?) -> Bool {
+        guard ["click", "double_click", "right_click"].contains(call.tool) else { return false }
+        guard let label else { return true }
+        let words = Set(label.label.lowercased().split { !$0.isLetter }.map(String.init))
+        return words.isEmpty || !words.isDisjoint(with: postLabels)
+    }
+
+    /// Whether a key call presses whatever control has the focus: Return or Space with nothing but Shift held, aimed at no element. O(keys).
+    private static func pressesFocus(_ call: (tool: String, arguments: [String: JSONValue])) -> Bool {
+        guard ["press_key", "hotkey"].contains(call.tool), call.arguments["element_token"] == nil else { return false }
+        let parts = chordKeys(DriverToolNames.chord(call.tool, call.arguments), tool: call.tool).subtracting(["SHIFT"])
+        return parts == ["RETURN"] || parts == ["SPACE"]
+    }
+
+    /// Whether Return sends or submits where it lands: anywhere in an app whose composer sends on Return, and in a text input, or a control this turn never read, of a mail client or browser.
+    /// Return `typed` as part of text also submits in a one-line field, or a control never read, of any app. O(1).
+    private static func returnSubmits(_ bundleID: String, role: String?, typed: Bool) -> Bool {
+        let id = bundleID.lowercased(), kind = role.map(Self.role)
+        if sendChords[id]?.contains(["RETURN"]) == true { return true }
+        if typed, kind.map(lineRoles.contains) ?? true { return true }
+        return submitApps.contains(id) && (kind.map(textRoles.contains) ?? true)
+    }
+
+    /// A role as both a JSON read (`AXTextField`) and a markdown read name it, lowercased and without the `AX` prefix.
+    private static func role(_ role: String) -> String {
+        let folded = role.lowercased()
+        return folded.hasPrefix("ax") ? String(folded.dropFirst(2)) : folded
+    }
+
+    /// A chord's keys upper-cased, with the names the driver also takes folded to one: Command, Option, Control, Return (keypad Enter included) and the deletes. Order does not count.
+    /// Spaces, `_` and `-` inside a name go first, as the driver's `canonical_key_name` drops them, so `KP_Enter` is Return.
+    /// press_key presses its last key with only the modifiers the driver knows (`modifier_flags`) and skips any other name, so for it a stray one is dropped and cannot hide the chord sent.
+    static func chordKeys(_ chord: String, tool: String = "hotkey") -> Set<String> {
+        let keys = chord.uppercased().split(separator: "+").map { key in
+            let key = key.trimmingCharacters(in: .whitespaces)
+            let name = key.count < 2 ? key : key.filter { !" _-".contains($0) }
+            return keyNames[name] ?? name
+        }
+        guard tool == "press_key" else { return Set(keys) }
+        return Set(keys.indices.filter { $0 == keys.count - 1 || modifierKeys.contains(keys[$0]) }.map { keys[$0] })
+    }
+
+    static let modifierKeys: Set<String> = ["CMD", "SHIFT", "OPT", "CTRL", "FN"]
 
     // MARK: System
 

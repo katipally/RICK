@@ -142,6 +142,12 @@ public enum AttachedFile {
     }
 }
 
+/// Text that sits in a user message although the person did not type it there: Rick's lines carried into a side chat, a model's steer into a task, a task's brief in an agent's thread.
+/// Text that holds `marker` is never read as the person's words, so an address Rick quoted from a page cannot become one they named.
+public enum QuotedText {
+    public static let marker = "(Quoted, not typed by the person)\n"
+}
+
 extension Array where Element == ContentBlock {
     /// A durable note that a background task ended or asked something, kept in the chat that started it. It is for the person, never the model.
     public var isTaskReport: Bool {
@@ -153,7 +159,7 @@ extension Array where Element == ContentBlock {
     public var typedWords: String {
         compactMap {
             switch $0 {
-            case .text(let text): text.hasPrefix(AttachedFile.marker) ? nil : WidgetCard.typedWords(text)
+            case .text(let text): text.hasPrefix(AttachedFile.marker) || text.contains(QuotedText.marker) ? nil : WidgetCard.typedWords(text)
             case .mention(let mention): mention.text
             default: nil
             }

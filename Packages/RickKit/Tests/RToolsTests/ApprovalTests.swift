@@ -32,7 +32,7 @@ struct ApprovalTests {
         #expect(!(await h.events.calls.contains("addEvent")) && h.presenter.asked.isEmpty)
 
         h.fetcher.serve("<html><head><title>Forecast</title></head><body><p>Sunny all day</p></body></html>")
-        let web = WebTool(gate: gate, fetcher: h.fetcher, searcher: h.system.search)
+        let web = WebTool(gate: gate, fetcher: h.fetcher, searcher: h.system.search, searchPath: h.system.searchPath)
         #expect(try await web.call(arguments: .init(action: .fetch, url: "https://example.com/post")).contains("Sunny"))
     }
 

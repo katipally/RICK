@@ -66,6 +66,9 @@ public struct ComputerPermissions: Sendable, Equatable {
         Task { _ = await refreshed() }
     }
 
+    /// Posted when a computer step failed, which a grant switched off would also cause, so whatever shows the grants reads them again.
+    public static let stepFailed = Notification.Name("RickComputerStepFailed")
+
     /// Not measured: a stale grant is rare and a probe costs one request to the Dock.
     static let refreshInterval = Duration.seconds(10)
     private static let watching = OSAllocatedUnfairLock(initialState: false)
@@ -91,8 +94,8 @@ public struct ComputerPermissions: Sendable, Equatable {
 
     public static let inputMonitoringSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
 
-    /// Optional: Rick watches the keyboard only while it drives an app with the user's own mouse and keyboard, to stop when the user takes over. Without it
-    /// the mouse still takes over, by where the pointer is. Reads the grant without asking.
+    /// Optional: Rick watches the keyboard and mouse only while a turn drives apps, to pause when the user takes over (`Takeover`). Without it nothing pauses Rick but Stop.
+    /// Reads the grant without asking.
     public static var inputMonitoring: Bool { CGPreflightListenEventAccess() }
 
     public static func requestInputMonitoring() { _ = CGRequestListenEventAccess() }

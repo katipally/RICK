@@ -217,7 +217,8 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
         let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true),
                                  approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true), controlOn: { controlOn })
         gate = DriverTurnGate(consent: consent, budget: ComputerBudget(calls: calls), audit: rows.audit, status: ComputerUseStatus(), awake: DisplayAwake(), readOnly: readOnly, taskID: nil, controlOn: { controlOn },
-                              running: { apps[$0] }, panes: { _ in [] }, seesImages: { sees }, settle: ActSettle(sources: script.sources, timing: quick))
+                              running: { apps[$0] }, panes: { _ in [] }, seesImages: { sees }, settle: ActSettle(sources: script.sources, timing: quick),
+                              takeover: Takeover(control: TaskControl(), host: DriverHost(), listens: { false }))
     }
 
     /// The gate, the driver's reply and the refiner, in the order a tool runs them. Returns the arguments the driver would get and the result the model would read.

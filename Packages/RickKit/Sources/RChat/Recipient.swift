@@ -32,7 +32,7 @@ public enum Recipient {
 
 /// What a task started by a turn may send to, carried from the turn that started it. A brief is the model's text, so it never adds to this.
 public struct TrustSeed: Codable, Sendable {
-    /// The ledger keys the starting turn trusted.
+    /// The ledger keys the starting turn trusted, the exact links it vouched for, and `outside` when outside content was in its context.
     public var keys: Set<String>
     /// The person's own words, which the task learns as it would from a message.
     public var words: String
@@ -40,6 +40,13 @@ public struct TrustSeed: Codable, Sendable {
 
     /// The keys of the turn whose tool call is running, so a task or crew it starts can begin from them.
     @TaskLocal public static var current: Set<String> = []
+
+    /// The key that carries the starting turn's taint, so a task it starts cannot act on what a page said under "Let Rick act freely".
+    /// It rides in `keys` so every path that hands keys on (tasks, crews, restarts from the notice line) carries it with no change of its own.
+    static let outside = "t:outside"
+
+    /// Whether the turn running this tool call has outside content in its context (`current` holds `outside`).
+    public static var isOutsideInContext: Bool { current.contains(outside) }
 
     static let notice = "Trusted at start: "
     /// The task's notice, which a restart reads back.

@@ -122,46 +122,55 @@ struct AppControlGateTests {
     }
 
     @Test func theSessionPassCoversDestructiveButNotAPasswordManagerAndTheSwitchStillRefuses() async throws {
-        let file = try settings()
-        let presenter = AnsweringPresenter(.allowOnce)
-        let approver = Approver(settings: file, presenter: presenter)
-        try await earnPass(approver)
-        let cards = presenter.asked.count
-        #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && approver.sessionPass == .granted)
-        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
-        #expect(presenter.asked.count == cards)
-        try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "x", approver: approver)
-        #expect(presenter.asked.count == cards + 1)
-        try file.update { $0.appControl = false }
-        await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .read, summary: "x", approver: approver) }
-        #expect(presenter.asked.count == cards + 1)
+        // Only a call a turn's trust ledger checked rides the pass.
+        try await ApprovalScope.$turnChecked.withValue(true) {
+            let file = try settings()
+            let presenter = AnsweringPresenter(.allowOnce)
+            let approver = Approver(settings: file, presenter: presenter)
+            try await earnPass(approver)
+            let cards = presenter.asked.count
+            #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && approver.sessionPass == .granted)
+            try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
+            #expect(presenter.asked.count == cards)
+            try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "x", approver: approver)
+            #expect(presenter.asked.count == cards + 1)
+            try file.update { $0.appControl = false }
+            await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .read, summary: "x", approver: approver) }
+            #expect(presenter.asked.count == cards + 1)
+        }
     }
 
     @Test func gatesOverOneApproverShareOneSessionPassCard() async throws {
-        let presenter = SlowPresenter()
-        let approver = Approver(settings: try settings(), presenter: presenter, timeout: .seconds(20))
-        for index in 0..<Approver.passOfferAfter { try await approver.authorize(ApprovalRequest(tool: "mail", action: "send\(index)", summary: "x", risk: .externalEffect)) }
-        async let a = approver.authorize(ApprovalRequest(tool: "mail", action: "a", summary: "a", risk: .externalEffect))
-        async let b = approver.authorize(ApprovalRequest(tool: "mail", action: "b", summary: "b", risk: .externalEffect, caller: "task"))
-        for _ in 0..<1000 where presenter.passCards == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        presenter.release()
-        _ = try await (a, b)
-        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "a", approver: approver)
-        #expect(presenter.passCards == 1 && approver.sessionPass == .granted)
+        // Only a call a turn's trust ledger checked rides the pass.
+        try await ApprovalScope.$turnChecked.withValue(true) {
+            let presenter = SlowPresenter()
+            let approver = Approver(settings: try settings(), presenter: presenter, timeout: .seconds(20))
+            for index in 0..<Approver.passOfferAfter { try await approver.authorize(ApprovalRequest(tool: "mail", action: "send\(index)", summary: "x", risk: .externalEffect)) }
+            async let a = approver.authorize(ApprovalRequest(tool: "mail", action: "a", summary: "a", risk: .externalEffect))
+            async let b = approver.authorize(ApprovalRequest(tool: "mail", action: "b", summary: "b", risk: .externalEffect, caller: "task"))
+            for _ in 0..<1000 where presenter.passCards == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            presenter.release()
+            _ = try await (a, b)
+            try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "a", approver: approver)
+            #expect(presenter.passCards == 1 && approver.sessionPass == .granted)
+        }
     }
 
     @Test func anUnattendedRunIsDeclinedWithoutThePassAndAllowedWithIt() async throws {
-        let presenter = AnsweringPresenter(.allowOnce)
-        let approver = Approver(settings: try settings(), presenter: presenter)
-        let unattendedTask = TaskID()
-        approver.setUnattended(unattendedTask, true)
-        await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver, taskID: unattendedTask) }
-        #expect(presenter.asked.isEmpty && approver.sessionPass == .notAsked)
-        try await earnPass(approver)
-        let cards = presenter.asked.count
-        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
-        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver, taskID: unattendedTask)
-        #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && presenter.asked.count == cards)
+        // Only a call a turn's trust ledger checked rides the pass.
+        try await ApprovalScope.$turnChecked.withValue(true) {
+            let presenter = AnsweringPresenter(.allowOnce)
+            let approver = Approver(settings: try settings(), presenter: presenter)
+            let unattendedTask = TaskID()
+            approver.setUnattended(unattendedTask, true)
+            await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver, taskID: unattendedTask) }
+            #expect(presenter.asked.isEmpty && approver.sessionPass == .notAsked)
+            try await earnPass(approver)
+            let cards = presenter.asked.count
+            try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
+            try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver, taskID: unattendedTask)
+            #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && presenter.asked.count == cards)
+        }
     }
 }
 

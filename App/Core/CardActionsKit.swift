@@ -1,5 +1,6 @@
 import RChat
 import REngine
+import RModels
 import RStore
 import RTools
 
@@ -14,6 +15,7 @@ extension RickCore {
     var cardActions: CardActions {
         var system = toolSystem
         system.selfControl = RickSelfControl(core: self)
+        system.searchPath = { [weak self] in await self?.router().searchPath(key: TavilySearch.stored()) ?? .unavailable(reason: "") }
         let (reachable, approver, schedule) = (system, approver, scheduleService(waits: waitStore, taskID: nil))
         return CardActions { trace in
             RickTools.make(reachable, approver: approver, trace: trace, caller: "chat") + RickTools.automation(reachable, approver: approver, trace: trace, caller: "chat")

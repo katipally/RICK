@@ -90,18 +90,6 @@ enum ComputerSafety {
         return parts.contains("Q") && (parts.contains("CMD") || parts.contains("COMMAND"))
     }
 
-    /// A chord held with Command or Control is a shortcut and types nothing into a field. Paste is the exception: it puts the clipboard into the focus.
-    static func isShortcut(_ chord: String) -> Bool {
-        let parts = chord.uppercased().split(separator: "+").map(String.init)
-        return !Set(parts).isDisjoint(with: ["CMD", "COMMAND", "CTRL", "CONTROL"]) && parts.last != "V"
-    }
-
-    /// Return, Enter and Space activate the focused or default button.
-    static func activatesFocus(_ chord: String) -> Bool {
-        let key = chord.uppercased().split(separator: "+").last.map(String.init)
-        return key == "RETURN" || key == "ENTER" || key == "SPACE"
-    }
-
     /// Text typed into these runs as a command once Return follows, so it needs the shell tool's approval.
     static func isShellApp(_ bundleID: String) -> Bool {
         let id = bundleID.lowercased()

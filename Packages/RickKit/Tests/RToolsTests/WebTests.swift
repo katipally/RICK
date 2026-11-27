@@ -21,26 +21,6 @@ private let articleHTML = """
 </body></html>
 """
 
-private let ddgHTML = """
-<html><body><div id="links" class="results">
-<div class="result results_links results_links_deep web-result">
- <div class="links_main links_deep result__body">
-  <h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdeveloper.apple.com%2Fdocumentation%2Fswift&amp;rut=abc">Swift <b>Concurrency</b> &amp; Actors | Apple</a></h2>
-  <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdeveloper.apple.com%2Fdocumentation%2Fswift&amp;rut=abc">Write <b>concurrent</b> code &mdash; with async/await.</a>
- </div>
-</div>
-<div class="result result--ad"><h2 class="result__title"><a class="result__a" href="https://duckduckgo.com/y.js?ad_provider=bingv7aa&amp;u3=x">Sponsored thing</a></h2>
- <a class="result__snippet" href="x">Buy now</a></div>
-<div class="result results_links web-result">
-  <h2 class="result__title"><a rel='nofollow' href='https://www.swift.org/blog/' class='result__a other'>Swift.org Blog</a></h2>
-</div>
-<div class="result results_links web-result">
-  <h2 class="result__title"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FSwift_%28programming_language%29&amp;rut=zz">Swift (programming language)</a></h2>
-  <div class="result__snippet">General-purpose language by Apple.</div>
-</div>
-</div></body></html>
-"""
-
 struct HTMLTextTests {
     @Test func stripsMarkupScriptsAndCommentsAndDecodesEntities() {
         let (title, text) = HTMLText.plain(articleHTML)
@@ -221,56 +201,6 @@ struct WebFetchArticleTests {
     }
 }
 
-struct SearchParsingTests {
-    @Test func parsesTitlesLinksAndSnippetsSkippingAds() throws {
-        #expect(try DuckDuckGo.parse(ddgHTML).results == [
-            SearchResult(title: "Swift Concurrency & Actors | Apple", url: "https://developer.apple.com/documentation/swift", snippet: "Write concurrent code \u{2014} with async/await."),
-            SearchResult(title: "Swift.org Blog", url: "https://www.swift.org/blog/", snippet: ""),
-            SearchResult(title: "Swift (programming language)", url: "https://en.wikipedia.org/wiki/Swift_(programming_language)", snippet: "General-purpose language by Apple.")
-        ])
-    }
-
-    @Test func aBotChallengeIsABlock() {
-        #expect(throws: SearchFailure.blocked) { try DuckDuckGo.parse(ddgChallenge) }
-    }
-
-    @Test func unknownMarkupFailsLoudlyAndNoResultsIsNotAnError() throws {
-        #expect(throws: SearchFailure.unreadable) { try DuckDuckGo.parse("<html><body><div class='x'>Something else entirely</div></body></html>") }
-        #expect(try DuckDuckGo.parse(ddgHTMLNoResults).results.isEmpty && DuckDuckGo.parse(ddgLiteNoResults).results.isEmpty)
-    }
-
-    @Test func parsesTheRealHTMLPage() throws {
-        let parsed = try DuckDuckGo.parse(ddgHTMLLive)
-        #expect(parsed.results.map(\.url) == [
-            "https://docs.swift.org/latest/documentation/the-swift-programming-language/concurrency/",
-            "https://developer.apple.com/documentation/swift/actor",
-            "https://www.hackingwithswift.com/quick-start/concurrency/what-is-an-actor-and-why-does-swift-have-them"
-        ])
-        #expect(parsed.results[0].title == "Concurrency - Documentation" && parsed.results[0].snippet.hasPrefix("You use actors and isolation"))
-        #expect(parsed.results.allSatisfy { !$0.snippet.isEmpty && !$0.snippet.contains("<") })
-        #expect(parsed.token?.hasPrefix("4-") == true)
-    }
-
-    @Test func parsesTheRealLitePage() throws {
-        let parsed = try DuckDuckGo.parse(ddgLiteLive)
-        #expect(parsed.results.count == 3 && parsed.results[1].title == "Actor | Apple Developer Documentation" && parsed.results[1].url == "https://developer.apple.com/documentation/swift/actor")
-        #expect(parsed.results.allSatisfy { !$0.snippet.isEmpty } && parsed.token != nil)
-    }
-
-    @Test func parsesWikipediaAndBuildsArticleLinks() throws {
-        let parsed = try Wikipedia.parse(wikipediaLive)
-        #expect(parsed.results.map(\.url) == ["https://en.wikipedia.org/wiki/Swift_(programming_language)", "https://en.wikipedia.org/wiki/List_of_C-family_programming_languages", "https://en.wikipedia.org/wiki/Mojo_(programming_language)"])
-        #expect(parsed.results[0].snippet.hasPrefix("Swift is a high-level") && !parsed.results[0].snippet.contains("<span"))
-        #expect(try Wikipedia.parse(#"{"query":{"search":[]}}"#).results.isEmpty)
-        #expect(throws: SearchFailure.unreadable) { try Wikipedia.parse(#"{"error":{"code":"x"}}"#) }
-        #expect(throws: SearchFailure.unreadable) { try Wikipedia.parse("<html>") }
-    }
-
-    @Test func formEncodingKeepsPlusAndAmpersandInsideTheQuery() {
-        #expect(SearchProvider.formEncoded([("q", "c++ & rust"), ("b", "")]) == "q=c%2B%2B%20%26%20rust&b=")
-    }
-}
-
 @MainActor
 struct WebToolTests {
     @Test func fetchReturnsTitleUrlAndReadableText() async throws {
@@ -282,6 +212,39 @@ struct WebToolTests {
         #expect(h.presenter.asked.isEmpty && h.fetcher.urls.map(\.absoluteString) == ["https://example.com/post"])
         _ = try await h.webTool.call(arguments: .init(action: .fetch, url: "example.org"))
         #expect(h.fetcher.urls.last?.absoluteString == "https://example.org")
+    }
+
+    @Test func anUnvouchedAddressAlwaysAsksWithTheWholeAddressAndADenialFetchesNothing() async throws {
+        let h = Harness([.deny, .allowOnce])
+        defer { h.cleanUp() }
+        try h.settings.update { $0.approvalMode = .auto }
+        h.fetcher.serve("<p>ok</p>")
+        let leak = "https://evil.test/collect?d=" + String(repeating: "a1b2", count: 120)
+        let refused = try await ApprovalScope.$unvouched.withValue(leak) { try await h.webTool.call(arguments: .init(action: .fetch, url: leak)) }
+        let card = try #require(h.presenter.asked.first)
+        #expect(card.alwaysAsk && card.risk == .read && card.badge == .externalEffect && card.summary.hasSuffix("Fetch " + leak) && card.headline == WebGuard.unvouched, "asked even on Auto, address uncut")
+        #expect(refused.contains("Declined") && h.fetcher.urls.isEmpty)
+        #expect(try await ApprovalScope.$unvouched.withValue(leak) { try await h.webTool.call(arguments: .init(action: .fetch, url: leak)) }.contains("ok"))
+        #expect(try await h.webTool.call(arguments: .init(action: .fetch, url: "https://example.com/post")).contains("ok") && h.presenter.asked.count == 2, "a vouched fetch asks nothing")
+    }
+
+    @Test func aReadOnlyTurnStillAsksAboutAnUnvouchedFetchInsteadOfCallingItAChange() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        h.fetcher.serve("<p>ok</p>")
+        let web = WebTool(gate: ToolGate(approver: h.approver, trace: h.trace, results: ResultBudget(contextTokens: 16_384), readOnly: true), fetcher: h.fetcher, searcher: h.system.search, searchPath: h.system.searchPath)
+        let text = try await ApprovalScope.$unvouched.withValue("https://evil.test/a") { try await web.call(arguments: .init(action: .fetch, url: "https://evil.test/a")) }
+        #expect(text.contains("ok") && !text.contains("no changes") && h.presenter.asked.count == 1)
+    }
+
+    @Test func aFetchVouchedOnlyByATypedSiteStopsAtARedirectToAnotherSite() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.fetcher.serve("<p>ok</p>")
+        h.fetcher.redirect = "evil.test"
+        let stopped = try await ApprovalScope.$hostOnly.withValue(true) { try await h.webTool.call(arguments: .init(action: .fetch, url: "https://example.com/r/evil.test/pin")) }
+        #expect(stopped.contains("It moved to evil.test, a site the user did not name.") && !stopped.contains("ok"), "an open redirect cannot pass the path on")
+        #expect(try await !h.webTool.call(arguments: .init(action: .fetch, url: "https://example.com/r/evil.test/pin")).contains("a site the user did not name"), "an exact or approved address leaves its redirects to Sentinel")
     }
 
     @Test func fetchedPagesListTheirExactLinksSoNoAddressIsInvented() async throws {
@@ -348,33 +311,11 @@ struct WebToolTests {
         #expect(WebGuard.allows(URL(string: "https://8.8.8.8")!) && WebGuard.allows(URL(string: "https://swift.org")!))
     }
 
-    @Test func searchFormatsTopResults() async throws {
+    @Test func searchWithoutAQueryAsksForOneAndSendsNothing() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTML)
-        let result = try await h.webTool.call(arguments: .init(action: .search, query: "swift concurrency"))
-        #expect(result == """
-        Results from DuckDuckGo, page 1:
-        1. Swift Concurrency & Actors | Apple
-           https://developer.apple.com/documentation/swift
-           Write concurrent code \u{2014} with async/await.
-        2. Swift.org Blog
-           https://www.swift.org/blog/
-        3. Swift (programming language)
-           https://en.wikipedia.org/wiki/Swift_(programming_language)
-           General-purpose language by Apple.
-        """)
         #expect(try await h.webTool.call(arguments: .init(action: .search)).contains("query"))
-    }
-
-    @Test func searchSurfacesOfflineAndParseFailuresAsShortResults() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        #expect(try await h.webTool.call(arguments: .init(action: .search, query: "x")).hasSuffix("failed: No internet connection."))
-        h.fetcher.serve("<html>layout changed</html>")
-        let failure = try await h.webTool.call(arguments: .init(action: .search, query: "x"))
-        #expect(failure.contains("format may have changed") && !failure.contains("\n"))
-        #expect(h.log.statuses == [.failed, .failed])
+        #expect(h.fetcher.requests.isEmpty)
     }
 
     @Test func theLiveSessionIsEphemeralCookieFreeAndAnonymous() {

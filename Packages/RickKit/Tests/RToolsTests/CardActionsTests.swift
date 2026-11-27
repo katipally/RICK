@@ -62,7 +62,7 @@ struct CardActionsTests {
     @Test func aTapRunsTheToolAndReturnsTheStepAndTheCardTheToolAttached() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        let result = await actions(h, level: true).run(WidgetAction(tool: "level", args: ["level": 40]))
+        let result = await actions(h, level: true).run(WidgetAction(tool: "level", args: ["level": 40]), origin: .cardTap)
         #expect(result.step.status == .done && result.step.name == "level" && result.step.argument == "level level=40")
         #expect(result.step.call?.arguments == #"{"level":40}"# && result.step.call?.result.hasPrefix("Level set to 40.") == true)
         #expect(result.card?.tree.root.text == "Level 40" && result.card?.fallback == "The level is 40.")
@@ -73,7 +73,7 @@ struct CardActionsTests {
         let h = Harness()
         defer { h.cleanUp() }
         try Data("hi".utf8).write(to: h.home.appending(path: "note.txt"))
-        let result = await actions(h).run(WidgetAction(tool: "files", args: ["action": "list", "path": "~"]))
+        let result = await actions(h).run(WidgetAction(tool: "files", args: ["action": "list", "path": "~"]), origin: .cardTap)
         #expect(result.step.status == .done && result.step.call?.result.contains("note.txt") == true && h.presenter.asked.isEmpty && result.card == nil)
     }
 
@@ -83,25 +83,25 @@ struct CardActionsTests {
         let file = h.home.appending(path: "old.txt")
         try Data("x".utf8).write(to: file)
         let trash = WidgetAction(tool: "files", args: ["action": "trash", "path": "old.txt"])
-        let denied = await actions(h).run(trash)
+        let denied = await actions(h).run(trash, origin: .cardTap)
         #expect(denied.step.status == .denied && h.workspace.trashed.isEmpty && h.presenter.asked.count == 1)
         #expect(h.presenter.asked.first?.caller == "chat" && h.presenter.asked.first?.risk != Risk.read)
-        let allowed = await actions(h).run(trash)
+        let allowed = await actions(h).run(trash, origin: .cardTap)
         #expect(allowed.step.status == .done && h.workspace.trashed == [file] && h.presenter.asked.count == 2)
     }
 
     @Test func theHardlineAndAskEveryTimeHoldForATap() async throws {
         let h = Harness([.allowOnce])
         defer { h.cleanUp() }
-        let bomb = await actions(h).run(WidgetAction(tool: "shell", args: ["command": "sudo rm -rf /"]))
+        let bomb = await actions(h).run(WidgetAction(tool: "shell", args: ["command": "sudo rm -rf /"]), origin: .cardTap)
         #expect(bomb.step.status == .denied && bomb.step.result.contains("Blocked") && h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
 
     @Test func aTapCannotMakeCardsOrReachAToolThatIsNotThere() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        let card = await actions(h).run(WidgetAction(tool: "card", args: ["op": "show"]))
-        let missing = await actions(h).run(WidgetAction(tool: "nope"))
+        let card = await actions(h).run(WidgetAction(tool: "card", args: ["op": "show"]), origin: .cardTap)
+        let missing = await actions(h).run(WidgetAction(tool: "nope"), origin: .cardTap)
         #expect(card.step.status == .failed && missing.step.status == .failed && missing.step.result.contains("no tool named nope"))
         #expect(h.presenter.asked.isEmpty && widgets(h).isEmpty)
     }
@@ -109,7 +109,7 @@ struct CardActionsTests {
     @Test func anArgumentTheToolCannotReadIsAFailureNotACrash() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        let result = await actions(h, level: true).run(WidgetAction(tool: "level", args: ["level": "high"]))
+        let result = await actions(h, level: true).run(WidgetAction(tool: "level", args: ["level": "high"]), origin: .cardTap)
         #expect(result.step.status == .failed && !result.step.result.isEmpty)
     }
 
@@ -117,14 +117,14 @@ struct CardActionsTests {
         let h = Harness()
         defer { h.cleanUp() }
         let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"
-        let result = await actions(h).run(WidgetAction(tool: "files", args: ["action": "read", "path": .text(key)]))
+        let result = await actions(h).run(WidgetAction(tool: "files", args: ["action": "read", "path": .text(key)]), origin: .cardTap)
         #expect(!result.step.argument.contains(key) && result.step.call?.arguments.contains(key) == false)
     }
 
     @Test func theRecordedStepRoundTripsThroughHistory() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        let result = await actions(h, level: true).run(WidgetAction(tool: "level", args: ["level": 40]))
+        let result = await actions(h, level: true).run(WidgetAction(tool: "level", args: ["level": 40]), origin: .cardTap)
         let blocks: [ContentBlock] = [.tool(result.step), .widget(try #require(result.card)), .text("Level 40")]
         let back = try JSONDecoder().decode([ContentBlock].self, from: JSONEncoder().encode(blocks))
         #expect(back == blocks)
@@ -136,7 +136,7 @@ struct CardActionsHardeningTests {
     @Test func anActionWhoseValuesCannotBeEncodedIsRefusedNotRunWithNoArguments() async throws {
         let h = Harness(); defer { h.cleanUp() }
         let (system, approver) = (h.system, h.approver)
-        let result = await CardActions(tools: { RickTools.make(system, approver: approver, trace: $0) }).run(WidgetAction(tool: "clipboard", args: ["action": "read", "n": .number(.nan)]))
+        let result = await CardActions(tools: { RickTools.make(system, approver: approver, trace: $0) }).run(WidgetAction(tool: "clipboard", args: ["action": "read", "n": .number(.nan)]), origin: .cardTap)
         #expect(result.step.status == .failed && result.step.result.contains("cannot be sent"))
     }
 }

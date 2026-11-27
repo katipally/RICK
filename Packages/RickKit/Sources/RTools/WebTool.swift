@@ -22,12 +22,14 @@ public struct WebTool: Tool, ConcurrentRead, ReadOnlyCall {
     let gate: ToolGate
     let fetcher: any Fetching
     let searcher: WebSearch
+    let searchPath: @Sendable () async -> SearchPath
     private let cache = OSAllocatedUnfairLock<(url: URL, text: String)?>(initialState: nil)
 
-    init(gate: ToolGate, fetcher: any Fetching, searcher: WebSearch) { self.gate = gate; self.fetcher = fetcher; self.searcher = searcher }
+    init(gate: ToolGate, fetcher: any Fetching, searcher: WebSearch, searchPath: @escaping @Sendable () async -> SearchPath) { self.gate = gate; self.fetcher = fetcher; self.searcher = searcher; self.searchPath = searchPath }
 
     public func call(arguments a: WebArguments) async throws -> String {
-        try await gate.run(name, a.action.rawValue, a.url ?? a.query ?? "", ask: { nil }) {
+        // A fetch only reads, so a read-only turn may still ask about one; the card shows what it can send out.
+        try await gate.run(name, a.action.rawValue, a.url ?? a.query ?? "", ask: { ApprovalScope.unvouched.map { Ask("Fetch \($0)", .read, shownRisk: .externalEffect, alwaysAsk: WebGuard.unvouched) } }) {
             switch a.action {
             case .fetch: try await fetch(a)
             case .search: try await search(a)
@@ -46,7 +48,8 @@ public struct WebTool: Tool, ConcurrentRead, ReadOnlyCall {
         }
         try await gate.sentinel(url.absoluteString, via: name)
         if let cached = cache.withLock({ $0 }), cached.url == url { return Page.prose(cached.text, offset: a.offset, limit: gate.window) }
-        let page = try await LiveFetcher.$judgeRedirect.withValue({ [gate] in await gate.sentinelRefusal($0) }) { try await fetcher.fetch(url, maxBytes: Self.pageBytes) }
+        let hostOnly = ApprovalScope.hostOnly
+        let page = try await LiveFetcher.$judgeRedirect.withValue({ [gate] in hostOnly ? WebGuard.leftTypedSite($0) : await gate.sentinelRefusal($0) }) { try await fetcher.fetch(url, maxBytes: Self.pageBytes) }
         guard page.status < 300 else {
             throw ChatError.invalidRequest(page.status < 400 ? "The site redirected somewhere Rick will not open." : "The site answered HTTP \(page.status).")
         }
@@ -65,7 +68,7 @@ public struct WebTool: Tool, ConcurrentRead, ReadOnlyCall {
 
     private func search(_ a: WebArguments) async throws -> String {
         guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query.") }
-        return try await searcher.search(query, page: min(max(a.page ?? 1, 1), 10), characters: gate.window, using: fetcher)
+        return try await searcher.search(query, page: min(max(a.page ?? 1, 1), 10), characters: gate.window, path: await searchPath())
     }
 
     /// "Links:" and one `text -> exact address` line each, cut before `linkCharacters`. Addresses are never shortened.
@@ -106,6 +109,12 @@ extension Page {
 }
 
 enum WebGuard {
+    /// Why a card asks about an address the turn's trust ledger cannot vouch for (`ApprovalScope.unvouched`), even on Auto and under "Let Rick act freely": the address itself may carry the person's data.
+    static var unvouched: String { String(localized: "This address did not come from you or a page Rick read, and it may send your data to that site", comment: "Why an approval card is shown even on Auto") }
+
+    /// Why a fetch vouched for only by a site the person typed (`ApprovalScope.hostOnly`) stops at a redirect to another site, which the model reads.
+    static func leftTypedSite(_ host: String) -> String { "It moved to \(host), a site the user did not name. Fetch an address there only if the user wants it." }
+
     /// Public web only: a prompt-injected page must not reach the router, a local server or a LAN device.
     /// Numeric hosts are judged by what the system resolver makes of them (`127.1`, `0x7f.1` and `2130706433` are all loopback).
     static func allows(_ url: URL) -> Bool {

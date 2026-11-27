@@ -33,7 +33,7 @@ public struct WaitTool: Tool, RepeatTolerant {
     }
 
     public func call(arguments a: WaitArguments) async throws -> String {
-        try await gate.run(name, a.kind.rawValue, a.path ?? a.url ?? a.pid.map(String.init) ?? "", ask: { nil }) {
+        try await gate.run(name, a.kind.rawValue, a.path ?? a.url ?? a.pid.map(String.init) ?? "", ask: { ApprovalScope.unvouched.map { Ask("Check \($0) until it contains \"\(a.text ?? "")\"", .externalEffect, alwaysAsk: WebGuard.unvouched) } }) {
             let hours = min(max(a.hours ?? Self.defaultHours, 1), Self.maxHours)
             var spec: WaitSpec, summary: String
             switch a.kind {

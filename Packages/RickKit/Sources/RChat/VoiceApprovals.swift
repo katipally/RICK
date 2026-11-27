@@ -226,6 +226,8 @@ public final class SpokenReplies {
 
     /// True from the moment something is queued until it was all said or cut off.
     public var isSpeaking: Bool { consumer != nil }
+    /// `isSpeaking`, or a spoken run is going whose reply may still be said.
+    public var isUnderWay: Bool { voiceRun != nil || consumer != nil }
     /// A reply, not an announcement or a progress note, was queued since the last cut or spoken message.
     public private(set) var replied = false
     /// A task's question that waits for an answer was queued since the last cut or spoken message.
@@ -435,7 +437,8 @@ public final class SpokenReplies {
         guard let firstToken else { return }
         self.firstToken = nil
         Self.signposter.endInterval("firstSentence", firstToken.interval)
-        if queued { RickLog.info("Spoken reply: first sentence queued \(Int((now() - firstToken.at) / .milliseconds(1))) ms after the first token\(TurnTag(turn: turn()).suffix)") }
+        // The tag holds only a task id; `evals/latency.py` joins the line to its model round by it.
+        if queued { RickLog.info("Spoken reply: first sentence queued \(Int((now() - firstToken.at) / .milliseconds(1))) ms after the first token\(TurnTag(turn: turn()).suffix, privacy: .public)") }
     }
 
     /// Waits until the output has said everything queued. A line queued while it was finishing keeps the wait going.

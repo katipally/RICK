@@ -31,27 +31,44 @@ public enum DriverToolNames {
 }
 
 extension DriverToolNames {
-    /// Names the driver maps onto press_key or type_text inside a batch.
-    private static let keyAliases: Set = ["press", "key", "keypress", "return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+    /// Key names the driver runs as a press_key of that key when a step names one as its tool (`{"tool": "return"}`), unless the step gives its own `key`.
+    static let keySteps: Set = ["return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+    /// Other step names the driver runs as a tool of its own (batch_tools.rs `TOOL_ALIASES` and `rewrite_step`).
+    static let stepAliases = ["press": "press_key", "key": "press_key", "keypress": "press_key", "type": "type_text", "set": "set_value", "hover": "move_cursor", "mouse_move": "move_cursor",
+                                      "triple_click": "click"]
+    /// Fields that make a `press` step with no `key` a press of that element, which the driver runs as a click (batch_tools.rs `parse_action`).
+    private static let pressTargets = ["element_token", "element_index", "role", "name", "label", "x"]
+    private static let stepFields: Set = ["tool", "args", "wait_for", "expect", "timeout_ms"]
 
     /// One step of a `run_steps` call, whichever of the three forms the model wrote ({tool, args}, {tool, fields beside it} or {<tool>: args}): the name as written, the tool it runs as, and its own arguments.
-    /// Nil for a step that is only a wait or a check.
+    /// The {<tool>: args} form is named by its one other field, as the driver reads it, so an alias step such as `{"return": {}}` is a call too. Nil for a step that is only a wait or a check.
     public static func step(_ raw: JSONValue) -> (name: String, tool: String, args: [String: JSONValue])? {
-        guard let step = raw.object, let name = step["tool"]?.string ?? step.keys.first(where: all.contains) else { return nil }
-        let args = step["args"]?.object ?? step[name]?.object ?? step.filter { !["tool", "wait_for", "expect", "timeout_ms"].contains($0.key) }
-        return (name, keyAliases.contains(name) ? "press_key" : name == "type" ? "type_text" : name, args)
+        guard let step = raw.object, let name = step["tool"]?.string ?? step.first(where: { !stepFields.contains($0.key) && $0.value != .null })?.key else { return nil }
+        // A flat step's null or empty fields say nothing to the driver (`parse_step`), so `{"tool": "press", "key": null, "element_token": ...}` is a click there and here.
+        let args = step["args"]?.object ?? step[name]?.object ?? step.filter { !stepFields.contains($0.key) && $0.value != .null && $0.value != .object([:]) }
+        let pressed = name == "press" && args["key"] == nil && pressTargets.contains { args[$0] != nil }
+        return (name, pressed ? "click" : keySteps.contains(name) ? "press_key" : stepAliases[name] ?? name, args)
     }
 
     /// The calls one tool call makes: itself, or for `run_steps` each of its steps. A step that names no window takes the batch's `pid`, `window_id`, `app` and `window`. A step that is only a wait or a check makes no call.
     public static func calls(_ tool: String, _ arguments: JSONValue) -> [(tool: String, arguments: [String: JSONValue])] {
         guard tool == "run_steps" else { return [(tool, arguments.object ?? [:])] }
         let shared = ["pid", "window_id", "app", "window"].compactMap { key in arguments[key].map { (key, $0) } }
-        return (arguments["steps"]?.array ?? []).compactMap(step).map { (tool: $0.tool, arguments: Dictionary(uniqueKeysWithValues: shared).merging($0.args) { $1 }) }
+        return (arguments["steps"]?.array ?? []).compactMap(step).map { step in
+            let key: [String: JSONValue] = keySteps.contains(step.name) && step.args["key"] == nil ? ["key": .string(step.name)] : [:]
+            var args = Dictionary(uniqueKeysWithValues: shared).merging(step.args) { $1 }.merging(key) { $1 }
+            // A step's hotkey of one key runs as a press_key of it (`rewrite_step`), which presses only the modifiers it knows, so `["hyper+return"]` is a Return.
+            guard step.tool == "hotkey", let keys = args["keys"]?.array, keys.count == 1, let only = keys[0].string else { return (tool: step.tool, arguments: args) }
+            args["keys"] = nil
+            args["key"] = .string(only)
+            return (tool: "press_key", arguments: args)
+        }
     }
 
-    /// The keys a press_key or hotkey call sends, modifiers first.
+    /// The keys a press_key or hotkey call sends, modifiers first. A batch step's hotkey may give `keys` as one string, which the driver presses as a single key.
     static func keys(_ tool: String, _ arguments: [String: JSONValue]) -> [String] {
-        tool == "hotkey" ? arguments["keys"]?.array?.compactMap(\.string) ?? [] : (arguments["modifiers"]?.array?.compactMap(\.string) ?? []) + [arguments["key"]?.string].compactMap { $0 }
+        guard tool == "hotkey" else { return (arguments["modifiers"]?.array?.compactMap(\.string) ?? []) + [arguments["key"]?.string].compactMap { $0 } }
+        return arguments["keys"]?.array?.compactMap(\.string) ?? arguments["keys"]?.string.map { $0.split(separator: "+").map(String.init) } ?? []
     }
 
     /// The keys a press_key or hotkey call sends, as `cmd+shift+v`.

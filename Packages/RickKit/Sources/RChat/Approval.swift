@@ -78,6 +78,14 @@ public enum ApprovalScope {
     @TaskLocal public static var current: String?
     /// Set around a closure-style approval that must ask even on Auto, which `Approver.approval` reads.
     @TaskLocal public static var alwaysAsk = false
+    /// Set by the turn around a call "Let Rick act freely" must not stand in for: a send to someone the person did not name, or, after the turn read outside content, a call whose destination they did not name.
+    @TaskLocal static var outsidePass = false
+    /// Set by the turn around a call that reaches a web address its trust ledger cannot vouch for, to the whole address, which the tool's card must show and always ask about.
+    @TaskLocal public static var unvouched: String?
+    /// Set by the turn around a fetch vouched for only by a host the person typed: a redirect from it to another site is stopped, since an open redirect would pass on what the path held.
+    @TaskLocal public static var hostOnly = false
+    /// Set only by `TurnLoop.invoke`, around a call its trust ledger checked. "Let Rick act freely" covers nothing else (`OutsideCall`).
+    @TaskLocal static var turnChecked = false
 }
 
 /// Shows a request and returns the user's answer. The app supplies one; swap it to change how approvals look.
@@ -117,7 +125,7 @@ public final class Approver {
         let helpers: [Task<Void, Never>]
     }
     let settings: ConfigFile<RickSettings>
-    /// In memory only. `authorize` offers it once the person has approved `passOfferAfter` cards this launch, never on a card that asks every time or is destructive, and lets everything through once it is granted.
+    /// In memory only. `authorize` offers it once the person has approved `passOfferAfter` cards this launch, never on a card that asks every time, is destructive or that the pass would not cover, and once granted lets through what `passCovers` allows.
     public private(set) var sessionPass = SessionPass.notAsked
     public static let passOfferAfter = 3
     private var approvedCards = 0
@@ -336,8 +344,9 @@ public final class Approver {
     /// The tools that change how Rick itself runs: settings, models, connections, routines, memory and delegation.
     private static let selfConfigTools: Set<String> = ["settings", "models", "connections", "schedule", "memory", "memory_edit", "task", "agents"]
 
-    /// The session pass covers every card but an `alwaysAsk` one and an ask-every-time one that edits Rick itself.
-    private func passCovers(_ request: ApprovalRequest) -> Bool { sessionPass == .granted && !request.alwaysAsk && !(request.askEveryTime && Self.selfConfigTools.contains(request.tool)) }
+    /// The session pass covers every card but an `alwaysAsk` one, an ask-every-time one that edits Rick itself, one the turn's trust ledger keeps outside it (`ApprovalScope.outsidePass`),
+    /// and one that no turn's ledger checked (`ApprovalScope.turnChecked`, see `OutsideCall`).
+    private func passCovers(_ request: ApprovalRequest) -> Bool { sessionPass == .granted && !request.alwaysAsk && !(request.askEveryTime && Self.selfConfigTools.contains(request.tool)) && ApprovalScope.turnChecked && !ApprovalScope.outsidePass }
 
     private func allowsWithoutCard(_ request: ApprovalRequest, unattended: Bool) -> Bool {
         !request.alwaysAsk && ((request.risk == .reversibleWrite && request.inWorkspace) || isAuto(request) || (!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) || grantAllows(request))
@@ -354,7 +363,7 @@ public final class Approver {
     private func askSessionPass(for taskID: TaskID?) async throws {
         if let shared = passQuestion.current { return try await shared.task.value }
         let asked = SubAgentContext.detached { Task<Void, any Error> { @MainActor in
-            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting and sending, until you quit Rick. Payments, password managers, banks, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines, delegation and memory still ask. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
+            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for what it does, including deleting and sending, until you quit Rick. It still asks before sending to anyone you did not name, and once it has read a web page, mail or other outside content, for as long as that content is in the conversation, it asks before every action except one that reaches only people and places you named. Payments, password managers, banks, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines, delegation and memory still ask. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
         } }
         let id = UUID()
         passQuestion.current = (id, asked)
@@ -383,7 +392,7 @@ public final class Approver {
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
         }
-        if sessionPass == .notAsked, !nobodyHere, request.tool != Self.passTool, approvedCards >= Self.passOfferAfter, !request.askEveryTime, request.risk != .destructive { try await askSessionPass(for: request.taskID) }
+        if sessionPass == .notAsked, !nobodyHere, request.tool != Self.passTool, approvedCards >= Self.passOfferAfter, !request.askEveryTime, request.risk != .destructive, ApprovalScope.turnChecked, !ApprovalScope.outsidePass { try await askSessionPass(for: request.taskID) }
         if request.tool != Self.passTool, passCovers(request) {
             try await holdForCancel(request, nobodyHere: nobodyHere)
             let ref = try await record(request, .allowed, by: .sessionPass)
@@ -406,7 +415,7 @@ public final class Approver {
             }
             throw ChatError.declined("No one is here to answer, because this run is unattended, so it was declined. Nothing was changed. Do not retry unless asked.")
         }
-        RickLog.info("Approval \(id) is waiting for \(request.key) from \(request.caller) and expires in \(timeout.components.seconds) s")
+        RickLog.info("Approval \(id, privacy: .public) is waiting for \(request.tool, privacy: .public).\(request.action, privacy: .public) from \(request.caller, privacy: .public) and expires in \(timeout.components.seconds) s")
         let clock = TurnClock.current
         clock?.pause()
         var announced: Task<Void, Never>?
@@ -446,7 +455,7 @@ public final class Approver {
         await remember(decision, for: request)
         if decision == .alwaysAllow {
             do { try settings.update { if !$0.alwaysAllow.contains(request.key) { $0.alwaysAllow.append(request.key) } } }
-            catch { RickLog.error("Could not save always-allow for \(request.key): \(error.localizedDescription)") }
+            catch { RickLog.error("Could not save always-allow for \(request.tool, privacy: .public).\(request.action, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         }
         return Authorization(request: request, ref: ref)
     }
@@ -472,7 +481,7 @@ public final class Approver {
         var row = Self.row(authorization.request, .allowed, by: noted(authorization.request))
         row.phase = .finished; row.ref = authorization.ref; row.undo = undo
         row.result = result.map { String($0.prefix(200)) } ?? error.map { "error: " + String($0.prefix(200)) } ?? "ok"
-        do { try await audit.append(row) } catch { RickLog.fault("Audit could not record the result of \(authorization.request.key): \(error.localizedDescription)") }
+        do { try await audit.append(row) } catch { RickLog.fault("Audit could not record the result of \(authorization.request.tool, privacy: .public).\(authorization.request.action, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
     }
 
     /// Adapts a tool that still asks with a plain summary and a yes/no answer.
@@ -497,7 +506,7 @@ public final class Approver {
         guard let audit else { return nil }
         do { return try await audit.append(Self.row(request, decision, by: surface)) }
         catch {
-            RickLog.error("Audit write failed for \(request.key): \(error.localizedDescription)")
+            RickLog.error("Audit write failed for \(request.tool, privacy: .public).\(request.action, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             throw ChatError.unavailable("Rick could not write its audit log, so it did not act. Check free disk space.")
         }
     }
@@ -505,7 +514,7 @@ public final class Approver {
     /// For decisions that stop the action anyway, so a failed write changes nothing for the action. The missing row is logged.
     func log(_ request: ApprovalRequest, _ decision: AuditEntry.Decision, by surface: Surface) async {
         do { _ = try await record(request, decision, by: surface) }
-        catch { RickLog.fault("The \(decision) of \(request.key) is missing from the audit log. The action was stopped anyway: \(error.localizedDescription)") }
+        catch { RickLog.fault("The \(decision, privacy: .public) of \(request.tool, privacy: .public).\(request.action, privacy: .public) is missing from the audit log. The action was stopped anyway: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
     }
 
     /// Written before the action runs, so a crash inside it is never rerun. Fails closed like the audit log.
@@ -517,7 +526,7 @@ public final class Approver {
                 return []
             }
         } catch {
-            RickLog.error("Could not mark \(request.key) as outward: \(error.localizedDescription)")
+            RickLog.error("Could not mark \(request.tool, privacy: .public).\(request.action, privacy: .public) as outward: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             throw ChatError.unavailable("Rick could not record this action on its task, so it did not act. Check free disk space.")
         }
     }
@@ -525,7 +534,7 @@ public final class Approver {
     /// `status` moves a task that is working to `needsApproval` while an approval is open, and back to `running` when none is left.
     private func emit(_ request: ApprovalRequest, _ event: RickEvent, status: TaskStatus? = nil) async {
         guard let id = request.taskID, let tasks else {
-            RickLog.info("An approval event for \(request.key) has no task to go to (\(request.taskID == nil ? "no task id" : "no task store")). The card is still listed by `rick approvals`.")
+            RickLog.info("An approval event for \(request.tool, privacy: .public).\(request.action, privacy: .public) has no task to go to (\(request.taskID == nil ? "no task id" : "no task store", privacy: .public)). The card is still listed by `rick approvals`.")
             return
         }
         do {
@@ -536,7 +545,7 @@ public final class Approver {
             }
             // A helper's card is also shown on the task the person follows, since the CLI and the eval runner subscribe to that one only.
             if let parent = request.parentTaskID, parent != id { _ = try await tasks.update(parent) { _ in [event] } }
-        } catch { RickLog.error("Could not publish an approval event for \(request.key): \(error.localizedDescription). The card is still listed by `rick approvals`.") }
+        } catch { RickLog.error("Could not publish an approval event for \(request.tool, privacy: .public).\(request.action, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]. The card is still listed by `rick approvals`.") }
     }
 }
 

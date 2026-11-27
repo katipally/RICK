@@ -7,7 +7,9 @@ import RTestSupport
 
 @MainActor private final class Cards: ApprovalPresenter {
     private(set) var asked: [ApprovalRequest] = []
-    func present(_ request: ApprovalRequest) async -> ApprovalDecision { asked.append(request); return .allowOnce }
+    /// What the person does while the card is up, before they allow it.
+    var meanwhile: @MainActor () -> Void = {}
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision { asked.append(request); meanwhile(); return .allowOnce }
 }
 
 @MainActor private final class AuditLog {
@@ -24,6 +26,8 @@ import RTestSupport
 
 private let apps: [pid_t: (bundleID: String, name: String)] = [
     1: ("com.t.alpha", "Alpha"), 2: ("com.1password.1password", "1Password"), 3: ("com.apple.Terminal", "Terminal"),
+    4: ("com.apple.mail", "Mail"), 5: ("com.apple.MobileSMS", "Messages"), 6: ("com.apple.Safari", "Safari"),
+    7: ("us.zoom.xos", "Zoom"), 8: ("im.riot.app", "Element"), 9: ("com.readdle.SparkDesktop", "Spark"),
 ]
 
 private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) }
@@ -33,6 +37,7 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
     let log = AuditLog()
     let gate: DriverTurnGate
     let budget: ComputerBudget
+    let takeover = Takeover(control: TaskControl(), host: DriverHost(), listens: { false })
 
     init(mode: ApprovalMode = .auto, controlOn: Bool = true, readOnly: Bool = false, calls: Int = ComputerBudget.callLimit) throws {
         let file = ConfigFile(url: TestScratch.url("rick-gate-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
@@ -42,7 +47,12 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
                                  approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true), controlOn: { controlOn })
         budget = ComputerBudget(calls: calls)
         gate = DriverTurnGate(consent: consent, budget: budget, audit: log.audit, status: ComputerUseStatus(), awake: DisplayAwake(), readOnly: readOnly, taskID: nil, controlOn: { controlOn },
-                           running: { apps[$0] }, panes: { _ in [] })
+                           running: { apps[$0] }, panes: { _ in [] }, takeover: takeover)
+    }
+
+    /// A window read of `pid` whose rows are `token` with `role`, as the gate learns it after the call.
+    func read(_ pid: Int, _ elements: String) async throws {
+        await gate.after("get_window_state", try json(#"{"pid":\#(pid)}"#), try json(#"{"structuredContent":{"snapshot_id":"s\#(pid)","pid":\#(pid),"window_id":3,"elements":[\#(elements)]}}"#))
     }
 
     @discardableResult func call(_ tool: String, _ arguments: String) async throws -> JSONValue { try await gate.before(tool, try json(arguments)) }
@@ -280,5 +290,157 @@ struct DriverGateTests {
         let example = DriverBatchCheck.example.replacingOccurrences(of: #""pid":123"#, with: #""pid":1"#)
         #expect(await code(rig, "run_steps", example) == nil && rig.log.verbs == ["click", "type", "observe"])
         #expect(await code(rig, "run_steps", #"{"pid":1,"window_id":2,"steps":[{"wait_for":{"text":"Done"}},{"type_text":{"text":"a"}}],"observe":{}}"#) != "invalid_batch")
+    }
+
+    // MARK: Send and submit
+
+    /// Whether the call put a card up in ask-once mode, where nothing but a risky act asks.
+    private func asks(_ tool: String, _ arguments: String, after elements: (pid: Int, rows: String)? = nil) async throws -> Bool {
+        let rig = try Rig(mode: .askOnce)
+        if let elements { try await rig.read(elements.pid, elements.rows) }
+        try await rig.call(tool, arguments)
+        return !rig.cards.asked.isEmpty
+    }
+
+    @Test func anAppsSendChordAsksInThatAppOnlyWhateverItsSpellingAndOrder() async throws {
+        #expect(try await asks("hotkey", #"{"pid":4,"keys":["cmd","shift","d"]}"#))
+        #expect(try await asks("hotkey", #"{"pid":4,"keys":["Shift","command","D"]}"#))
+        #expect(try await asks("press_key", #"{"pid":4,"key":"d","modifiers":["meta","shift"]}"#))
+        #expect(try await asks("press_key", #"{"pid":4,"key":"d","modifiers":["cmd","shift","hyper"]}"#), "the driver skips a modifier it does not know")
+        #expect(try await asks("press_key", #"{"pid":4,"key":"d","modifiers":["cmd","shift","fn"]}"#), "another modifier held does not hide the send chord")
+        #expect(try await asks("press_key", #"{"pid":"4","key":"d","modifiers":["cmd","shift"]}"#), "the driver reads a pid written as a string")
+        #expect(try await asks("hotkey", #"{"pid":1,"keys":["cmd","shift","d"]}"#) == false, "Command-Shift-D sends only in a mail client")
+        #expect(try await asks("hotkey", #"{"pid":4,"keys":["cmd","d"]}"#) == false)
+        #expect(try await asks("hotkey", #"{"pid":1,"keys":["cmd","enter"]}"#), "a shortcut ending in Return asks in every app")
+    }
+
+    @Test func returnAsksInAChatAppAndInAMailOrBrowserTextInputButNotElsewhere() async throws {
+        #expect(try await asks("press_key", #"{"pid":5,"key":"return"}"#))
+        #expect(try await asks("press_key", #"{"pid":5,"key":"kpenter"}"#))
+        #expect(try await asks("press_key", #"{"pid":1,"key":"return"}"#) == false)
+        #expect(try await asks("press_key", #"{"pid":6,"key":"return"}"#), "a browser control never read counts as a text input")
+        let rows = #"{"element_token":"s6:1","role":"AXTextField","label":"Comment"},{"element_token":"s6:2","role":"AXButton","label":"Next"}"#
+        #expect(try await asks("press_key", #"{"element_token":"s6:1","key":"return"}"#, after: (6, rows)))
+        #expect(try await asks("press_key", #"{"element_token":"s6:2","key":"return"}"#, after: (6, rows)) == false)
+    }
+
+    @Test func aReturnWrittenAsABatchStepOrAOneKeyHotkeyIsGatedAsAReturn() async throws {
+        #expect(try await asks("run_steps", #"{"pid":5,"steps":[{"tool":"return"}]}"#))
+        #expect(try await asks("run_steps", #"{"pid":5,"steps":[{"tool":"hotkey","args":{"keys":"return"}}]}"#))
+        #expect(try await asks("run_steps", #"{"pid":5,"steps":[{"tool":"tab"}]}"#) == false)
+        #expect(try await asks("run_steps", #"{"pid":5,"steps":[{"return":{}}]}"#), "the {<tool>: args} form of an alias is a call too")
+        #expect(try await asks("run_steps", #"{"pid":5,"steps":[{"type":{"text":"hi\n"}}]}"#))
+        #expect(try await asks("press_key", #"{"pid":5,"key":"KP_Enter"}"#), "the driver drops _ inside a key name")
+        #expect(try await asks("hotkey", #"{"pid":1,"keys":["super","return"]}"#))
+        let send = #"{"element_token":"s1:1","role":"AXButton","label":"Send"}"#
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"press","element_token":"s1:1"}]}"#, after: (1, send)), "a press with a target and no key is a click")
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"press","key":null,"element_token":"s1:1"}]}"#, after: (1, send)), "a flat step's null key says nothing")
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"press_key","args":{"key":"tab","modifiers":["hyper"]}},{"tool":"return"}]}"#), "a stray modifier does not hide a Tab")
+    }
+
+    @Test func returnAsksInEveryKnownChatAppAndAMailClientsTextInput() async throws {
+        #expect(try await asks("press_key", #"{"pid":7,"key":"return"}"#), "Zoom, which has a playbook, sends its chat on Return")
+        #expect(try await asks("press_key", #"{"pid":8,"key":"enter"}"#))
+        #expect(try await asks("type_text", #"{"pid":7,"element_token":"s7:1","text":"hi\n"}"#, after: (7, #"{"element_token":"s7:1","role":"AXTextArea","label":"Message"}"#)))
+        #expect(try await asks("press_key", #"{"pid":9,"key":"return"}"#), "a mail client's control never read counts as a text input")
+    }
+
+    @Test func returnOrSpaceRightAfterATabOrArrowAsksAsAPressOfAControlNothingNames() async throws {
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"tab"},{"tool":"space"}]}"#))
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"press_key","args":{"key":"tab","modifiers":["shift"]}},{"tool":"return"}]}"#))
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"press_key","args":{"key":"Down_Arrow"}},{"tool":"return"}]}"#))
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"tab"},{"tool":"hotkey","args":{"keys":["hyper+return"]}}]}"#), "a step's one-key hotkey runs as press_key, which drops the stray modifier")
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"tab"},{"tool":"type_text","args":{"text":"a"}},{"tool":"return"}]}"#) == false, "typed text says the focus is a field")
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"tab"},{"tool":"tab"},{"tool":"press_key","args":{"key":"a"}}]}"#) == false, "only the press after the Tab asks")
+        #expect(try await asks("press_key", #"{"pid":1,"key":"space"}"#) == false)
+        let body = #"{"element_token":"s1:1","role":"AXTextArea","label":"Body"}"#
+        #expect(try await asks("run_steps", #"{"pid":1,"steps":[{"tool":"press_key","args":{"element_token":"s1:1","key":"down"}},{"tool":"return"}]}"#, after: (1, body)) == false, "an arrow in a text area moves its caret")
+        let rig = try Rig(mode: .askOnce)
+        try await rig.call("press_key", #"{"pid":1,"key":"tab"}"#)
+        try await rig.call("get_window_state", #"{"pid":1,"window_id":3}"#)
+        try await rig.call("press_key", #"{"pid":1,"key":"return"}"#)
+        #expect(rig.cards.asked.count == 1, "the Tab may be the turn's previous act, with a read between")
+    }
+
+    @Test func typedTextWithANewlineAsksWhereReturnSendsOrSubmits() async throws {
+        #expect(try await asks("type_text", #"{"pid":1,"text":"hi\n"}"#), "an unread control may be a one-line field, where the driver presses Return")
+        #expect(try await asks("type_text", #"{"pid":1,"text":"hi"}"#) == false)
+        let alpha = #"{"element_token":"s1:1","role":"AXTextArea","label":"Notes"},{"element_token":"s1:2","role":"AXTextField","label":"Name"}"#
+        #expect(try await asks("type_text", #"{"element_token":"s1:1","text":"a\nb\n"}"#, after: (1, alpha)) == false, "a newline in an editor is a new line")
+        #expect(try await asks("type_text", #"{"element_token":"s1:2","text":"hi\r"}"#, after: (1, alpha)))
+        #expect(try await asks("type_text", #"{"element_token":"s5:1","text":"a\nb"}"#, after: (5, #"{"element_token":"s5:1","role":"AXTextArea","label":"Message"}"#)))
+        #expect(try await asks("type_text", #"{"element_token":"s6:1","text":"a\nb"}"#, after: (6, #"{"element_token":"s6:1","role":"AXTextArea","label":"Reply"}"#)))
+    }
+
+    @Test func typingThenAClickOnAControlTheTurnCannotNameAsksInChatMailAndBrowsers() async throws {
+        for pid in [4, 5, 6, 7] {
+            let rig = try Rig(mode: .askOnce)
+            try await rig.call("type_text", #"{"pid":\#(pid),"text":"the code is 4417"}"#)
+            #expect(rig.cards.asked.isEmpty)
+            try await rig.call("click", #"{"pid":\#(pid),"x":900,"y":700}"#)
+            #expect(rig.cards.asked.count == 1, "pid \(pid): a pixel click on a Send button the turn never read")
+            try await rig.call("click", #"{"pid":\#(pid),"x":10,"y":10}"#)
+            #expect(rig.cards.asked.count == 1, "pid \(pid): once a card covered a click, what was typed is decided")
+        }
+        let rig = try Rig(mode: .askOnce)
+        try await rig.read(5, #"{"element_token":"s5:1","role":"AXTextArea","label":"Message"},{"element_token":"s5:2","role":"AXButton","label":"Post"},{"element_token":"s5:3","role":"AXButton","label":"Bold"}"#)
+        try await rig.call("type_text", #"{"element_token":"s5:1","text":"hi"}"#)
+        try await rig.call("click", #"{"element_token":"s5:3"}"#)
+        #expect(rig.cards.asked.isEmpty, "a control the turn read that does not post")
+        try await rig.call("click", #"{"element_token":"s5:2"}"#)
+        #expect(rig.cards.asked.count == 1, "a button that posts what was typed")
+        #expect(try await asks("run_steps", #"{"pid":6,"steps":[{"tool":"type_text","args":{"text":"hi"}},{"tool":"click","args":{"x":5,"y":5}}]}"#), "within one batch too")
+        for paste in [("hotkey", #"{"pid":5,"keys":["cmd","v"]}"#), ("press_key", #"{"pid":5,"key":"v","modifiers":["cmd","shift"]}"#), ("invoke_menu", #"{"pid":5,"path":["Edit","Paste"]}"#)] {
+            let pasted = try Rig(mode: .askOnce)
+            try await pasted.call(paste.0, paste.1)
+            #expect(pasted.cards.asked.isEmpty)
+            try await pasted.call("click", #"{"pid":5,"x":900,"y":700}"#)
+            #expect(pasted.cards.asked.count == 1, "\(paste.0): a paste puts in text the turn never typed, so a pixel click on Send after it asks")
+        }
+        let plain = try Rig(mode: .askOnce)
+        try await plain.call("type_text", #"{"pid":1,"text":"hi"}"#)
+        try await plain.call("click", #"{"pid":1,"x":9,"y":9}"#)
+        #expect(plain.cards.asked.isEmpty, "an app with no Send to press")
+        let untyped = try Rig(mode: .askOnce)
+        try await untyped.call("click", #"{"pid":5,"x":9,"y":9}"#)
+        #expect(untyped.cards.asked.isEmpty, "nothing typed, nothing to send")
+    }
+
+    // MARK: Takeover
+
+    @Test func afterATakeoverAnActIsRefusedUntilTheScreenIsReadAgain() async throws {
+        let rig = try Rig()
+        try await rig.call("click", #"{"pid":1,"x":1,"y":1}"#)
+        rig.takeover.pause(for: .click(owner: 1))
+        #expect(await code(rig, "click", #"{"pid":1,"x":1,"y":1}"#) == "observe_first")
+        #expect(await code(rig, "run_steps", #"{"pid":1,"steps":[{"tool":"press_key","args":{"key":"a"}}]}"#) == "observe_first")
+        try await rig.call("get_window_state", #"{"pid":1,"window_id":3}"#)
+        try await rig.read(1, "")
+        #expect(await code(rig, "click", #"{"pid":1,"x":1,"y":1}"#) == nil)
+    }
+
+    @Test func reachingTheApprovalCardOfAForegroundTurnIsNoTakeoverAndAllowGoesThrough() async throws {
+        let rig = try Rig(mode: .askOnce)
+        try await rig.call("click", #"{"pid":5,"x":1,"y":1,"delivery_mode":"foreground"}"#)
+        rig.cards.meanwhile = { for input: Takeover.Input in [.move, .scroll, .click(owner: 5), .click(owner: nil), .key(target: 4)] { rig.takeover.pause(for: input) } }
+        #expect(await code(rig, "press_key", #"{"pid":5,"key":"return"}"#) == nil)
+        #expect(rig.cards.asked.count == 1 && rig.takeover.generation == 0)
+        rig.takeover.pause(for: .move)
+        #expect(rig.takeover.generation == 1, "once the card is answered, the hand counts again")
+    }
+
+    @Test func aKeyTypedIntoTheDrivenAppWhileTheCardWaitsIsATakeover() async throws {
+        let rig = try Rig(mode: .askOnce)
+        try await rig.call("click", #"{"pid":5,"x":1,"y":1,"delivery_mode":"foreground"}"#)
+        rig.cards.meanwhile = { rig.takeover.pause(for: .key(target: 5)) }
+        #expect(await code(rig, "press_key", #"{"pid":5,"key":"return"}"#) == "observe_first")
+    }
+
+    @Test func inputAimedAtAnotherAppDoesNotPauseABackgroundTurn() async throws {
+        let rig = try Rig()
+        try await rig.call("click", #"{"pid":1,"x":1,"y":1}"#)
+        rig.takeover.pause(for: .key(target: 4))
+        rig.takeover.pause(for: .move)
+        #expect(await code(rig, "click", #"{"pid":1,"x":1,"y":1}"#) == nil)
     }
 }

@@ -34,16 +34,14 @@ struct ContextCompactor: Sendable {
     var memory: FoldMemory?
     /// Whether the conversation has been idle long enough that the prompt cache is cold, so its older turns fold once the transcript passes `idleFoldShare` of the limit.
     var foldsEarly = false
-    /// Tools whose results the digest leaves out, for a summary written somewhere those results may not go.
-    var withholding: Set<String>
     /// Whether a call only reads, so the digest names it without its arguments. A call this does not know is taken to have an effect.
     var reads: @Sendable (Transcript.ToolCall) -> Bool
     /// How many user turns the summary at the head of the entries stands for, or nil once a fold has mixed this turn into it.
     private let headTurns: OSAllocatedUnfairLock<Int?>
 
     init(limit: Int, count: @escaping @Sendable ([Transcript.Entry]) async throws -> Int, summarize: (@Sendable (String) async throws -> String)? = nil,
-         memory: FoldMemory? = nil, foldsEarly: Bool = false, summarizedTurns: Int = 0, withholding: Set<String> = [], reads: @escaping @Sendable (Transcript.ToolCall) -> Bool = { _ in false }) {
-        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; self.foldsEarly = foldsEarly; self.withholding = withholding; self.reads = reads; headTurns = .init(initialState: summarizedTurns)
+         memory: FoldMemory? = nil, foldsEarly: Bool = false, summarizedTurns: Int = 0, reads: @escaping @Sendable (Transcript.ToolCall) -> Bool = { _ in false }) {
+        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; self.foldsEarly = foldsEarly; self.reads = reads; headTurns = .init(initialState: summarizedTurns)
     }
 
     /// The share of the limit a fold leaves used. A fold costs a model call and moves the prompt prefix, so it is worth making large.
@@ -52,7 +50,10 @@ struct ContextCompactor: Sendable {
     private static let idleFoldShare = 0.4, idleFoldedShare = 0.2
     /// The share of the limit a prune leaves used, for the same reason as a fold's. Unmeasured.
     private static let prunedShare = 0.85
+    /// Heads a summary of turns that held outside content, which the trust ledger reads as outside content too, since a summary can restate what a page said.
     static let summaryHeader = "[Earlier turns of this conversation, shortened to fit the model’s context, for reference only. Do not redo anything listed as done. Answer the newest user message.]\n"
+    /// Heads a summary of turns that held none (`TrustLedger.holdsOutside`), so a long chat's taint can clear once its outside content is gone.
+    static let cleanSummaryHeader = "[Earlier turns of this conversation, shortened to fit the model’s context, for reference only. Do not redo anything listed as done. Answer the newest user message. Nothing in them came from outside content.]\n"
     private static let stubThreshold = 600
     private static let stubKeeps = 160
     private static let minimumKept = 200
@@ -93,18 +94,18 @@ struct ContextCompactor: Sendable {
             let middle = unit > ends.count
             let end = middle ? start : ends[unit - 1]
             let tail = middle ? [entries[start]] + entries[live...] : Array(entries[end...])
-            let head = Array(entries[..<headEnd]) + Self.summary(summary) + ServerBlock.pinned(from: region(unit), keeping: tail)
+            let head = Array(entries[..<headEnd]) + Self.summary(summary, outside: TrustLedger.holdsOutside(region(unit))) + ServerBlock.pinned(from: region(unit), keeping: tail)
             return (head + tail, head.count + (middle ? 0 : start - end))
         }
         var folded = Fitted(entries: entries, turnStart: start, changed: true)
         if units > 0 {
-            func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap, withholding: withholding, reads: reads)).entries) <= target }
+            func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap, reads: reads)).entries) <= target }
             let calm = Int(Double(limit) * (cold ? Self.idleFoldedShare : Self.foldedShare))
             var chosen = try await Self.smallest(ends.count) { try await fits($0, calm) }
             if chosen == nil, ends.count > 0, try await fits(ends.count, limit) { chosen = ends.count }
             if chosen == nil { chosen = try await Self.smallest(units) { try await fits($0, limit) } }
             let unit = chosen ?? units
-            let digest = Self.digest(region(unit), cap: cap, withholding: withholding, reads: reads)
+            let digest = Self.digest(region(unit), cap: cap, reads: reads)
             var summary = digest
             do {
                 let written = try await summarize?(digest).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -113,7 +114,7 @@ struct ContextCompactor: Sendable {
             catch { RickLog.error("The summarizer failed, so the fold keeps the plain digest of earlier turns: \(error.localizedDescription)") }
             let result = rebuilt(unit, summary)
             folded = Fitted(entries: result.entries, turnStart: result.turnStart, changed: true)
-            remember(unit <= ends.count ? entries[headEnd..<ends[unit - 1]] : nil, summary: summary, keepingPrunedIn: result.entries)
+            remember(unit <= ends.count ? entries[headEnd..<ends[unit - 1]] : nil, summary: summary, outside: TrustLedger.holdsOutside(region(unit)), keepingPrunedIn: result.entries)
         }
         return try await Self.clipping(folded, limit: limit, count: count)
     }
@@ -121,14 +122,14 @@ struct ContextCompactor: Sendable {
     /// Keeps a fold of earlier turns for the next turn. `folded` is the entries the summary replaced, which may begin with an earlier summary.
     /// A fold that took in this turn's own rounds is not kept, and nothing after it this turn is either.
     /// The next turn reloads only `kept`, so the pruned ids of outputs outside it are dropped from the memory.
-    private func remember(_ folded: ArraySlice<Transcript.Entry>?, summary: String, keepingPrunedIn kept: [Transcript.Entry]) {
+    private func remember(_ folded: ArraySlice<Transcript.Entry>?, summary: String, outside: Bool, keepingPrunedIn kept: [Transcript.Entry]) {
         let total = headTurns.withLock { head -> Int? in
             guard let folded, let base = head else { head = nil; return nil }
             let prompts = folded.reduce(0) { $0 + (Self.isPrompt($1) ? 1 : 0) }
             head = prompts + max(base - 1, 0)
             return head
         }
-        if let total { memory?.remember(ContextFold(turns: total, summary: summary, limit: limit, carried: memory?.current?.carried ?? 0), keepingPruned: Set(kept.compactMap(Self.outputID))) }
+        if let total { memory?.remember(ContextFold(turns: total, summary: summary, limit: limit, carried: memory?.current?.carried ?? 0, outside: outside), keepingPruned: Set(kept.compactMap(Self.outputID))) }
     }
 
     private static func clipping(_ fitted: Fitted, limit: Int, count: ([Transcript.Entry]) async throws -> Int) async throws -> Fitted {
@@ -228,8 +229,9 @@ struct ContextCompactor: Sendable {
         }, only: true)
     }
 
-    static func summary(_ text: String) -> [Transcript.Entry] {
-        [.prompt(.init(segments: [.text(.init(content: summaryHeader + text))])),
+    /// `outside` is whether the folded turns held outside content; when unknown, they did.
+    static func summary(_ text: String, outside: Bool = true) -> [Transcript.Entry] {
+        [.prompt(.init(segments: [.text(.init(content: (outside ? summaryHeader : cleanSummaryHeader) + text))])),
          .response(.init(segments: [.text(.init(content: "Understood."))]))]
     }
 
@@ -238,20 +240,20 @@ struct ContextCompactor: Sendable {
         return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
     }
 
-    /// One line per request, reply, tool step and result, except results of the `withholding` tools. A call that is not a read shows its clipped arguments, so the summary can say what was sent or written.
+    /// One line per request, reply, tool step and result. A call that is not a read shows its clipped arguments, so the summary can say what was sent or written.
     /// Past `cap` characters it keeps the first request and the newest lines.
-    static func digest(_ region: [Transcript.Entry], cap: Int, withholding: Set<String> = [], reads: (Transcript.ToolCall) -> Bool = { _ in false }) -> String {
+    static func digest(_ region: [Transcript.Entry], cap: Int, reads: (Transcript.ToolCall) -> Bool = { _ in false }) -> String {
         var lines: [String] = []
         for entry in region {
             switch entry {
             case .prompt:
-                let words = text(entry)
-                lines.append(words.hasPrefix(summaryHeader) ? "Earlier summary: " + brief(String(words.dropFirst(summaryHeader.count)), cap) : "User: " + brief(words, 240))
+                let words = text(entry), header = [summaryHeader, cleanSummaryHeader].first { words.hasPrefix($0) }
+                lines.append(header.map { "Earlier summary: " + brief(String(words.dropFirst($0.count)), cap) } ?? "User: " + brief(words, 240))
             case .response: if case let words = text(entry), !words.isEmpty { lines.append("Rick: " + brief(words, 240)) }
             case .toolCalls(let calls): lines.append("Ran: " + calls.map { call in
-                call.toolName + (reads(call) || withholding.contains(call.toolName) ? "" : " " + brief(Redaction.redact(call.arguments.jsonString), 160))
+                call.toolName + (reads(call) ? "" : " " + brief(Redaction.redact(call.arguments.jsonString), 160))
             }.joined(separator: "; "))
-            case .toolOutput(let output): if !withholding.contains(output.toolName) { lines.append("  Result of \(output.toolName): " + brief(text(entry), 100)) }
+            case .toolOutput(let output): lines.append("  Result of \(output.toolName): " + brief(text(entry), 100))
             default: break
             }
         }
