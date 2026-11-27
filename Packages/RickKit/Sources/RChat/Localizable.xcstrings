@@ -170,6 +170,9 @@
     "Let Rick act freely until you quit Rick?\nRick won't ask again for what it does, including deleting and sending, until you quit Rick. It still asks before sending to anyone you did not name, and once it has read a web page, mail or other outside content, for as long as that content is in the conversation, it asks before every action except one that reaches only people and places you named. Payments, password managers, banks, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines, delegation and memory still ask. You can end this anytime from the menu bar." : {
       "comment" : "Approval card asking once per launch whether Rick may stop asking"
     },
+"Let Rick act freely until you quit Rick?\nRick won't ask again for what it does, including deleting and sending, until you quit Rick. It still asks before sending to anyone you did not name, and once it has read a web page, mail or other outside content, for as long as that content is in the conversation, it asks before every action except one that reaches only people and places you named. Payments, password managers, banks, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines and delegation still ask, and so do memory changes while outside content is in the conversation. You can end this anytime from the menu bar." : {
+      "comment" : "Approval card asking once per launch whether Rick may stop asking"
+    },
     "Looking around" : {
       "comment" : "Status while Rick lists apps or windows"
     },

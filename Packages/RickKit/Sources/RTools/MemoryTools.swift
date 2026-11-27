@@ -32,7 +32,12 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
     /// An agent's memory namespace: it reads that and the shared memory, and saves and deletes only in it.
     var namespace: String?
     private static let askedToRemember = ["remember", "forget", "keep in mind", "note that", "memorize", "memorise"]
-    static let outsideReason = "This chat holds a web page, mail or other outside content, so Rick asks before remembering anything."
+    static let outsideReason = "This chat holds a web page, mail, file, screen text or other outside content, so Rick asks before changing what it remembers."
+
+    /// Whether a memory write may skip its card: the person asked for it in this message, the new text rests on their words, and it is not sensitive.
+    static func skipsCard(for text: String, words: String, asked: [String]) -> Bool {
+        asked.contains { words.localizedCaseInsensitiveContains($0) } && MemorySuggestions.isGrounded(text, in: words) && !MemorySuggestions.isSensitive(text)
+    }
 
     public func call(arguments a: MemoryArguments) async throws -> String {
         switch a.action {
@@ -66,9 +71,8 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
                 old = found
             }
             // A page or mail in context can tell the model what to save, so only the person's own ask, for a fact in their words and not sensitive, skips the card, and never once outside content is in the chat.
-            let tainted = TrustSeed.isOutsideInContext
-            let requested = Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) }
-            let skips = requested && MemorySuggestions.isGrounded(fact, in: userWords) && !MemorySuggestions.isSensitive(fact)
+            let tainted = TrustSeed.isAnyOutsideInContext
+            let skips = Self.skipsCard(for: fact, words: userWords, asked: Self.askedToRemember)
             return Ask("Remember: \(fact)" + (a.until.nonEmpty.map { " (until \($0))" } ?? "") + (old.map { "\nReplaces: \($0.text)" } ?? "") + "\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: skips && !tainted, alwaysAsk: tainted ? Self.outsideReason : nil)
         }) {
             let saved = try await store.remember(text, source: userWords, origin: namespace ?? "chat", kind: kind, until: a.until.nonEmpty, replacing: a.replaces.nonEmpty, writer: .turn(.tool))
@@ -80,8 +84,8 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
     private func profile(_ text: String) async throws -> String {
         try await gate.run(name, "profile", Page.clip(text, 60), ask: {
             guard text.contains(":") else { throw MemoryError.profileLine }
-            let tainted = TrustSeed.isOutsideInContext
-            return Ask("Update your profile: \(Page.clip(text, 200))", .reversibleWrite, workspace: !tainted && Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) }, alwaysAsk: tainted ? Self.outsideReason : nil)
+            let tainted = TrustSeed.isAnyOutsideInContext
+            return Ask("Update your profile: \(Page.clip(text, 200))", .reversibleWrite, workspace: !tainted && Self.skipsCard(for: text, words: userWords, asked: Self.askedToRemember), alwaysAsk: tainted ? Self.outsideReason : nil)
         }) {
             try await store.updateProfile(text)
             if let change = await store.lastChange(of: MemoryStore.profileID) { await gate.keepUndo(name, "Profile: \(Page.clip(text, 80))", .revertMemory(entry: change.id)) }
@@ -106,7 +110,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
                 throw ChatError.invalidRequest("Several saved facts match. Nothing was deleted. Ask the user which, call delete again with one id, or use memory_edit delete_all if they meant every one:\n" + matches.map { "\($0.id): \($0.text)" }.joined(separator: "\n"))
             }
             target = only
-            return Ask("Forget: \(only.text)", .destructive)
+            return Ask("Forget: \(only.text)", .destructive, alwaysAsk: TrustSeed.isAnyOutsideInContext ? Self.outsideReason : nil)
         }) {
             guard let target else { return "Nothing was deleted." }
             try await store.forget(id: target.id)
@@ -168,8 +172,8 @@ public struct MemoryEditTool: Tool, ReadOnlyCall {
         try await gate.run(name, "revise", Page.clip(text, 60), ask: {
             let old = try await ownFact(id)
             let (fact, _) = try MemoryStore.checked(fact: text, source: old.source.isEmpty ? text : old.source)
-            let tainted = TrustSeed.isOutsideInContext
-            return Ask("Change: \(old.text)\nTo: \(fact)", .reversibleWrite, workspace: !tainted && Self.askedToChange.contains { userWords.localizedCaseInsensitiveContains($0) }, alwaysAsk: tainted ? MemoryTool.outsideReason : nil)
+            let tainted = TrustSeed.isAnyOutsideInContext
+            return Ask("Change: \(old.text)\nTo: \(fact)", .reversibleWrite, workspace: !tainted && MemoryTool.skipsCard(for: fact, words: userWords, asked: Self.askedToChange), alwaysAsk: tainted ? MemoryTool.outsideReason : nil)
         }) {
             let saved = try await store.revise(id: try await ownFact(id).id, text: text, writer: .turn(.tool))
             if let change = await store.lastChange(of: saved.id) { await gate.keepUndo(name, "Revise: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
@@ -182,7 +186,8 @@ public struct MemoryEditTool: Tool, ReadOnlyCall {
     private func undo(_ id: String?) async throws -> String {
         try await gate.run(name, "undo", id ?? "", ask: {
             _ = try await target(id)
-            return Ask("Undo a memory change", .reversibleWrite, workspace: Self.askedToChange.contains { userWords.localizedCaseInsensitiveContains($0) })
+            let tainted = TrustSeed.isAnyOutsideInContext
+            return Ask("Undo a memory change", .reversibleWrite, workspace: !tainted && Self.askedToChange.contains { userWords.localizedCaseInsensitiveContains($0) }, alwaysAsk: tainted ? MemoryTool.outsideReason : nil)
         }) {
             let (id, journaled) = try await target(id)
             guard journaled, let undo = gate.undo else { try await store.undo(id); return "Reverted the memory change." }
