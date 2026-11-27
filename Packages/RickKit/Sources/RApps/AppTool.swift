@@ -30,7 +30,7 @@ public struct AppToolHooks: Sendable {
 public struct AppTool: Tool, ReadOnlyCall {
     public let name = "app"
     public let description: String
-    private static let summary = "App CLIs: list installed ones, help for one app or command, run a command (a quiet, fast shortcut when a map has it; never required, the driver tools work on any app), discover apps on this Mac that could help but are not connected, connect one after the user agrees. Call help with the app, or list, before run unless you know the exact command names; never guess them. Commands run without a card; connect asks. effect automation_not_granted: use computer on that app."
+    private static let summary = "App CLIs: list installed ones, help for one app or command, run a command (a quiet, fast shortcut when a map has it; never required, the driver tools work on any app), discover apps on this Mac that could help but are not connected, connect one the user wants. Call help with the app, or list, before run unless you know the exact command names; never guess them. Launching, quitting and opening links is apps. effect automation_not_granted: use the driver tools on that app."
     let gate: ToolGate
     let store: AppMapStore
     var execute: @Sendable (AppCommand, [String: String], AppMap) async throws -> AppCommandResult

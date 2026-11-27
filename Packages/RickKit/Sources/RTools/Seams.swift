@@ -42,8 +42,10 @@ public struct FetchedPage: Sendable, Equatable {
     public var contentType: String
     public var data: Data
     public var truncated: Bool
-    public init(status: Int = 200, contentType: String = "text/html", data: Data, truncated: Bool = false) {
-        self.status = status; self.contentType = contentType; self.data = data; self.truncated = truncated
+    /// The wait a 429 or 503 asked for in its Retry-After header.
+    public var retryAfter: Duration?
+    public init(status: Int = 200, contentType: String = "text/html", data: Data, truncated: Bool = false, retryAfter: Duration? = nil) {
+        self.status = status; self.contentType = contentType; self.data = data; self.truncated = truncated; self.retryAfter = retryAfter
     }
 }
 

@@ -6,7 +6,7 @@ words: mail, email, emails, inbox, unread, draft, reply
 Routes, in order: the mail tool (send, reply, forward, draft, inbox, read), then the automation tool on com.apple.mail, then the driver tools with Mail's menus and keys.
 Goals:
 - Send an email: mail send with to, subject, body, attachments. The reply says it went out; add no done_when.
-- Check unread: mail inbox with query to narrow; read by the id on a row.
+- Check unread: mail inbox with query to narrow; read by the id on a row. The inbox covers the latest 40 messages; older mail is personal with source mail.
 - Reply or forward: mail reply or forward with the id; replyAll for everyone. Use draft to let the user review first; the draft stays open in Mail.
 - Unread count: automation script `get unread count of inbox`.
 - Mark or flag: script `set read status of (first message of inbox whose subject is "X") to true`; flagged status works the same way.

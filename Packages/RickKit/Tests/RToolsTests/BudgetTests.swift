@@ -52,6 +52,7 @@ struct SchemaBudgetTests {
         for tool in h.tools {
             #expect(tool.description.count <= 330, "\(tool.name) description is \(tool.description.count) characters")
             #expect(!tool.description.contains("\u{2014}"))
+            for claim in ["without a card", "needs no card", "asks first", "ask first"] { #expect(!tool.description.contains(claim), "\(tool.name): the host decides when to ask, so a description never says") }
         }
     }
 

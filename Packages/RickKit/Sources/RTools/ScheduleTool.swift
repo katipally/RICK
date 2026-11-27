@@ -109,7 +109,7 @@ extension Scheduling {
 @Generable public enum ScheduleRepeat: String, Sendable { case once, daily, weekdays, weekly, interval }
 
 @Generable public struct ScheduleArguments: Sendable {
-    @Guide(description: "add for any new timer, follow-up or routine, even in 10 minutes. The others need an id from list") public var action: ScheduleAction
+    @Guide(description: "add for any new notice, follow-up or routine, even in 10 minutes. The others need an id from list") public var action: ScheduleAction
     @Guide(description: "add: remind is the default; run does the note as a task each time; follow_up continues this chat once") public var does: ScheduleDoes?
     @Guide(description: "add: a reminder's text, or a run's name. edit: the new name") public var title: String?
     @Guide(description: "add: in 10 minutes, tomorrow 9am or 2026-11-07T15:00. edit: the new first time") public var when: String?
@@ -127,7 +127,7 @@ extension Scheduling {
 /// and can be undone; one that runs a prompt does so by itself later, so it shows its whole card every time.
 public struct ScheduleTool: Tool, ReadOnlyCall {
     public let name = "schedule"
-    public let description = "Timers, follow-ups and Rick's own jobs; 'remind me to X' is reminders, not here. add makes one; the rest need an id from list."
+    public let description = "Rick's notices, follow-ups and jobs at a time; 'remind me to X' is reminders, a timer is system. add makes one; others need an id."
     /// What a person says when they ask for a reminder, matched as whole words: a message about their "reminders" or their "schedule" is not a request to set one.
     private static let asked = ["remind", "check back", "ping me", "nudge", "notify me", "alert me", "tell me when", "let me know when"].map(words)
 

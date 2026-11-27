@@ -15,7 +15,7 @@ import RHome
 /// Rick's own settings, driven by `SettingsSchema`. A change that can be undone applies at once and keeps its old value for `undo`; one that governs safety or data leaving this Mac is not offered, and a risky one shows a card.
 public struct SettingsTool: Tool, ReadOnlyCall {
     public let name = "settings"
-    public let description = "Rick's own settings and switches, such as front context, voice, notifications, quiet hours, retention, always-allow approvals: search, get, set, undo. Safe changes apply at once and can be undone; risky ones ask. Never keys or secrets."
+    public let description = "Rick's own settings and switches, such as front context, voice, notifications, quiet hours, retention, always-allow approvals: search, get, set, undo. Only on the user's own request; a change can be undone with the id it gives. Never keys or secrets."
     static let listLimit = 12
     let gate: ToolGate
     let control: any SelfControlling

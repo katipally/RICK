@@ -16,7 +16,7 @@ import RHome
 /// Which AI model Rick uses. The selection decides where the person's words travel, so changing it shows a card; the thinking level only changes effort, so it applies at once. Keys never appear here.
 public struct ModelsTool: Tool, ReadOnlyCall {
     public let name = "models"
-    public let description = "Which AI model Rick uses: show the selected model, providers and thinking level; set the one model or the thinking effort; undo. Changing the model asks first. Never keys."
+    public let description = "Which AI model Rick uses: show the selected model, providers and thinking level; set the one model or the thinking effort; undo. Only on the user's own request. Never keys."
     let gate: ToolGate
     let control: any SelfControlling
     let log: SelfUndoLog

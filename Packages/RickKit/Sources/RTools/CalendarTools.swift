@@ -11,9 +11,9 @@ import RChat
 @Generable public struct CalendarArguments: Sendable {
     public var action: CalendarAction
     @Guide(description: "ISO 8601 or today, tomorrow, this week, fri 3pm. list/search/free: range start (free never starts before now)") public var start: String?
-    @Guide(description: "End time or range end") public var end: String?
+    @Guide(description: "End time or range end, same formats. create: default an hour after start") public var end: String?
     @Guide(description: "Search text") public var query: String?
-    @Guide(description: "Event id from list") public var id: String?
+    @Guide(description: "update, delete: the event id from list or search") public var id: String?
     public var title: String?
     public var location: String?
     public var notes: String?
@@ -25,7 +25,7 @@ import RChat
 
 public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "calendar"
-    public let description = "Read and edit Calendar events. free lists open slots (no end: next 7 days); propose only from it. Create, update and delete run without a card."
+    public let description = "Calendar events: list a range, search, create, update, delete, and free for open slots (no end: next 7 days); propose times only from free. Reminders and to-dos are reminders."
     let gate: ToolGate
     let store: any EventStoring
     let calendar: Calendar
@@ -188,7 +188,7 @@ public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
     @Guide(description: "ISO 8601 or today, tomorrow, 6pm, fri 9am. create/update: due. list: range start; omit for all open") public var due: String?
     @Guide(description: "list: range end") public var end: String?
     @Guide(description: "Search text") public var query: String?
-    @Guide(description: "Reminder id from list") public var id: String?
+    @Guide(description: "update, delete: the reminder id from list or search") public var id: String?
     @Guide(description: "create: one reminder") public var title: String?
     @Guide(description: "create: one reminder per entry", .maximumCount(RemindersTool.maxBatch)) public var titles: [String]?
     public var notes: String?
@@ -200,7 +200,7 @@ public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
 
 public struct RemindersTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "reminders"
-    public let description = "The Reminders app: 'remind me to X' and lists, repeating ones too (repeats). A list is one reminder per item (titles) in a named list. Create, update and delete run without a card."
+    public let description = "The Reminders app: 'remind me to X' and lists, repeating ones too (repeats). A list is one reminder per item (titles) in a named list. Countdown timers are system; events are calendar."
     let gate: ToolGate
     let store: any EventStoring
     let calendar: Calendar

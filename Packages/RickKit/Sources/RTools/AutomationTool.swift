@@ -18,7 +18,7 @@ import RHome
 /// Reaches an app through its scripting verbs or URL scheme, with no UI and no focus change.
 public struct AutomationTool: Tool, ReadOnlyCall {
     public let name = "automation"
-    public let description = "An optional shortcut, never required: script runs AppleScript in an app, dictionary lists its verbs, openURL opens its URL scheme. Asks unless read-only. effect automation_not_granted: use the driver tools on that app."
+    public let description = "An optional shortcut, never required: script runs AppleScript in an app, dictionary lists its verbs, openURL opens its URL scheme. Read dictionary before writing a script for an app you have not scripted. effect automation_not_granted: use the driver tools on that app."
     let gate: ToolGate
     let process: any ProcessRunning
     var locate: @Sendable (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }

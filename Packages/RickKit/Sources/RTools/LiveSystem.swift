@@ -147,7 +147,7 @@ public struct LiveFetcher: Fetching {
                 data.append(byte)
             }
             let http = response as? HTTPURLResponse
-            return FetchedPage(status: http?.statusCode ?? 200, contentType: http?.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType ?? "", data: data, truncated: truncated)
+            return FetchedPage(status: http?.statusCode ?? 200, contentType: http?.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType ?? "", data: data, truncated: truncated, retryAfter: HTTPFailure.retryAfter(in: http))
         } catch let error as URLError {
             switch error.code {
             case .notConnectedToInternet, .dataNotAllowed: throw ChatError.unavailable("No internet connection.")

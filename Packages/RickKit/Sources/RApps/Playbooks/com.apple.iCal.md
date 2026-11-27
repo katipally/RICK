@@ -17,7 +17,7 @@ Goals:
 - Check a day: calendar list with start and end.
 - Add an alarm, invitee or repeat: calendar create, then the script above on the new id.
 Pitfalls:
-- Invitees receive real invitations when the event is saved; confirm the list with the user first.
+- Invitees receive real invitations when the event is saved; invite only people the user named.
 - A calendar with `writable` false cannot take events; pick another.
 - Scripts that loop every event are slow; always filter with whose.
 - automation_not_granted: use the driver tools, never ask for the grant.

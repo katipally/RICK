@@ -163,6 +163,7 @@ private let routes: [(words: String, tool: String)] = [
         defer { h.cleanUp() }
         let tool = tool(h, Recorder(), PersonalAccess(readable: [.browser]))
         #expect(try await tool.call(arguments: .init(query: "x", source: "email")).contains("source is one of: browser, messages, mail"))
+        #expect(try await tool.call(arguments: .init(query: "x", source: "Health")).contains("source is one of: browser, messages, mail"))
         #expect(try await tool.call(arguments: .init(query: "x", source: "mail")).contains("not available here"))
     }
 

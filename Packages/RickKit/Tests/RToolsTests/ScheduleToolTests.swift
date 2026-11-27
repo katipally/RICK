@@ -448,11 +448,11 @@ struct ScheduleToolTests {
         _ = try await tool(h, service).call(arguments: args(.add, does: .remind, title: "Call the vet", when: "tomorrow 3pm"))
         let card = try #require(cards(h).first)
         let pick = try #require(card.run("repeats", value: "daily"))
-        let picked = await actions.run(pick.action)
+        let picked = await actions.run(pick.action, origin: .cardTap)
         #expect(picked.step.status == .done && service.changes == [ScheduleEdit(repeats: "daily")] && picked.card?.tree.root.text == "Updated: Call the vet")
-        let off = await actions.run(try #require(card.run("power")).action)
+        let off = await actions.run(try #require(card.run("power")).action, origin: .cardTap)
         #expect(off.step.status == .done && service.switched == ["rm_1 false"] && off.card.flatMap { node($0, "power") }?.text == "Switch on")
-        let undone = await actions.run(try #require(card.run("undo")).action)
+        let undone = await actions.run(try #require(card.run("undo")).action, origin: .cardTap)
         #expect(undone.step.status == .done && service.cancelled == ["rm_1"] && undone.card?.tree.root.text == "Cancelled: Call the vet")
         #expect(h.presenter.asked.isEmpty, "the person's own taps on a reminder they can undo raise no card")
     }
@@ -464,7 +464,7 @@ struct ScheduleToolTests {
         service.entries = [ScheduleEntry(id: "r_1", kind: .routine, title: "Digest", summary: "", next: []), ScheduleEntry(id: "rm_1", kind: .remind, title: "Call", summary: "", next: []), ScheduleEntry(id: "rm_2", kind: .remind, title: "Stretch", summary: "", next: [])]
         let (system, approver, undo) = (h.system, h.approver, h.undo)
         let actions = CardActions { trace in [ScheduleTool(service: service, approver: approver, trace: trace, calendar: system.calendar, now: system.now, userWords: "", undo: undo, taskID: nil, caller: "chat")] }
-        func tap(_ call: [String: WidgetAction.Value]) async -> CardActions.Result { await actions.run(WidgetAction(tool: "schedule", args: call)) }
+        func tap(_ call: [String: WidgetAction.Value]) async -> CardActions.Result { await actions.run(WidgetAction(tool: "schedule", args: call), origin: .cardTap) }
         #expect(await tap(["action": .text("edit"), "id": .text("r_1"), "title": .text("Digest 2")]).step.status == .done)
         #expect(await tap(["action": .text("cancel"), "id": .text("r_1")]).step.status == .done)
         #expect(h.presenter.asked.map(\.risk) == [.system, .destructive], "a routine runs a prompt later, so a tap on it shows the whole card")

@@ -10,7 +10,7 @@ Goals:
 - Edit a file: files tool or shell, not typing into the editor. done_when file with the path.
 - Run a task or the terminal pane: invoke_menu on Terminal and Run items, then get_window_state.
 - Find in files or a symbol: invoke_menu on the item, type the query, then read the results.
-- Extensions and settings: invoke_menu, then get_window_state; they sync across the user's account, so ask before changes.
+- Extensions and settings: invoke_menu, then get_window_state; they sync across the user's account, so change them only when the user asked.
 Pitfalls:
 - Typing into the editor auto-indents, auto-closes brackets and triggers suggestions; text can come out altered. Write files directly instead.
 - Unsaved editor buffers differ from disk; check saved before reading the file.

@@ -8,7 +8,7 @@ import os
 @Generable public struct FilesArguments: Sendable {
     public var action: FileAction
     @Guide(description: "File or folder. ~ and relative paths start at home. search: optional folder to search in") public var path: String?
-    @Guide(description: "move: destination") public var dest: String?
+    @Guide(description: "move: destination folder or new path") public var dest: String?
     @Guide(description: "write: full file text") public var text: String?
     @Guide(description: "patch: the text to replace, copied from a read; it must match one place") public var old_text: String?
     @Guide(description: "patch: the replacement text") public var new_text: String?
@@ -119,7 +119,7 @@ struct FilePaths: Sendable {
 
 public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "files"
-    public let description = "Find, read and manage files; use it, not shell, for file work. patch for small edits to a file you read, write for new or whole files. write, patch, move and trash run without a card. Trash never deletes."
+    public let description = "Find, read and manage files; use it, not shell, for file work. Search before listing folders. patch for small edits to a file you read, write for new or whole files. Trash never deletes."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning

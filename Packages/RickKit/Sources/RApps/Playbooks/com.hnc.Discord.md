@@ -13,7 +13,7 @@ Goals:
 - Mute or deafen: find the control with get_window_state, click, read again.
 Pitfalls:
 - Messages in servers are public; check the channel name before sending.
-- Voice channels and screen share go live on click; ask first.
+- Voice channels and screen share go live on click; join or share only when the user asked.
 - Never post invite links, tokens or personal data the user did not give.
 - Servers share one window; check the sidebar.
 - Return sends; use the app's own newline key for multi-line text.

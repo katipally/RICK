@@ -87,7 +87,7 @@ struct SmallToolTests {
     }
 
     func appsTool(_ h: Harness) -> AppsTool {
-        h.workspace.apps = [AppInfo(name: "Safari", bundleID: "com.apple.Safari", pid: 50), AppInfo(name: "Rick", bundleID: "com.rick.app", pid: 1), AppInfo(name: "Notes", bundleID: "com.apple.Notes", pid: 70)]
+        h.workspace.apps = [AppInfo(name: "Safari", bundleID: "com.apple.Safari", pid: 50), AppInfo(name: "Rick", bundleID: "com.katipally.rick", pid: 1), AppInfo(name: "Notes", bundleID: "com.apple.Notes", pid: 70)]
         return AppsTool(gate: h.gate, workspace: h.workspace, paths: h.paths, ownPID: 1)
     }
 
@@ -100,7 +100,7 @@ struct SmallToolTests {
     @Test func appsListsWithoutAsking() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        #expect(try await appsTool(h).call(arguments: .init(action: .list)) == "Notes | com.apple.Notes\nRick | com.rick.app\nSafari | com.apple.Safari")
+        #expect(try await appsTool(h).call(arguments: .init(action: .list)) == "Notes | com.apple.Notes\nRick | com.katipally.rick\nSafari | com.apple.Safari")
         #expect(h.presenter.asked.isEmpty)
     }
 

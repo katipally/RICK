@@ -13,7 +13,7 @@ Goals:
 - Edit or build a shortcut: the dictionary cannot; use the driver tools in the editor only when asked, and say it is slow.
 Scriptable terms (sdef): command run; classes shortcut (name, subtitle, id, folder, color, icon, accepts input, action count) and folder (name, id).
 Pitfalls:
-- A shortcut can do anything the user built, including sending messages or deleting files; read its name and ask if it sounds destructive.
+- A shortcut can do anything the user built, including sending messages or deleting files; run only one the user named or that plainly does what they asked.
 - Run output may be a file path; check it exists before reporting success.
 - A shortcut that needs a prompt or a window waits; use a timeout and report it as pending.
 - A name typed from memory often misses; list first and use the exact name.

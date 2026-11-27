@@ -23,7 +23,7 @@ import RComputer
 /// Teaches by showing: it points at the real control, says each step, and moves on only when the user did it. It has no way to click, type or press a key.
 public struct WalkthroughTool: Tool {
     public let name = "walkthrough"
-    public let description = "Teach the user how to do something in an app, step by step, when they ask how or want to be shown. Rick points at each control on screen and says the step; the user does it themselves and Rick moves on when it is done. Rick never clicks or types here. Plan 1 to 15 steps from what is on screen (get_window_state first), one step for every control the user must use in order, none skipped and a control used twice listed twice, then start. When the user says next or stop, call next or stop. Use the computer tools (click, type_text, invoke_menu) instead when the user wants it done for them."
+    public let description = "Teach the user how to do something in an app, step by step, when they ask how or want to be shown. Rick points at each control on screen and says the step; the user does it themselves and Rick moves on when it is done. Rick never clicks or types here. Plan 1 to 15 steps from what is on screen (get_window_state first), one step for every control the user must use in order, none skipped and a control used twice listed twice, then start. When the user says next or stop, call next or stop. Use the driver tools (run_steps, invoke_menu) instead when the user wants it done for them."
     static let limit = 15
     let gate: ToolGate
     let say: (@MainActor @Sendable (String) async -> Void)?

@@ -94,7 +94,7 @@ final class WidgetBoard: Sendable {
 
 public struct CardTool: Tool {
     public let name = "card"
-    public let description = "show puts a card in the chat for a schedule, list, table, chart, stat, choice, form or buttons; most answers need none. A button press comes back as the user's message. update changes a card shown this turn."
+    public let description = "show puts a card in the chat for a schedule, list, table, chart, stat, choice, form or buttons; most answers need none. A button press comes back as the user's message. update changes a card shown this turn. Text to paste into another app goes on the screen with board."
     let gate: ToolGate
     let board: WidgetBoard
 

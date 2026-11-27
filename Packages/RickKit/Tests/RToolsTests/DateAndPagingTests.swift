@@ -109,7 +109,7 @@ struct DateAndPagingTests {
     }
 
     @Test func searchResultsShrinkTogetherInsteadOfDroppingTheLastOnes() {
-        let results = (1...10).map { SearchResult(title: String(repeating: "t", count: 180), url: "https://example.com/\($0)", snippet: String(repeating: "s", count: 150)) }
+        let results = (1...20).map { SearchResult(title: String(repeating: "t", count: 180), url: "https://example.com/\($0)", snippet: String(repeating: "s", count: 150)) }
         let roomy = WebSearch.format(results, provider: "x", page: 1)
         let tight = WebSearch.format(results, provider: "x", page: 1, characters: 1_600)
         #expect(roomy.count > 3_000 && tight.count <= 1_600)

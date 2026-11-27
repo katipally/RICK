@@ -15,7 +15,7 @@ import RHome
 /// What Rick reaches out to and the person can switch: MCP servers, skills, personal sources and app commands. Switching one on lets Rick use something new, so it asks; switching one off applies at once and can be undone.
 public struct ConnectionsTool: Tool, ReadOnlyCall {
     public let name = "connections"
-    public let description = "Rick's connections: MCP servers, skills, personal sources and app commands. list, enable, disable, undo. Turning one on asks; turning one off applies at once and can be undone."
+    public let description = "Rick's connections: MCP servers, skills, personal sources and app commands. list, enable, disable, undo. Only on the user's own request; a change can be undone with the id it gives."
     static let listLimit = 40
     let gate: ToolGate
     let control: any SelfControlling

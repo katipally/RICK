@@ -24,7 +24,7 @@ import RComputer
 
 public struct BoardTool: Tool {
     public let name = "board"
-    public let description = "Hand the user a card on screen, or clear the board. A panel holds text with Copy and Insert; an image card shows a saved picture. Cards stay until the user presses the Clear pill or clear removes them; show with the same id to change one. Cards do not appear in screenshots, so never verify by looking. The result gives each card's position in screen points and its display (from 1, primary first). A panel hands text to the user: they press Copy or Insert, and you do not type it into the app unless they asked you to edit in place. Pointing and drawing on the screen are done with reply tags, not this tool. Give anything the result reports as not visible in chat."
+    public let description = "Hand the user a card on screen, or clear the board. A panel holds text with Copy and Insert; an image card shows a saved picture. Cards stay until the user presses the Clear pill or clear removes them; show with the same id to change one. Cards do not appear in screenshots, so never verify by looking. The result gives each card's position in screen points and its display (from 1, primary first). A panel hands text to the user: they press Copy or Insert, and you do not type it into the app unless they asked you to edit in place. Pointing and drawing on the screen are done with reply tags, not this tool. Give anything the result reports as not visible in chat. Lists, tables and buttons inside the chat are card."
     static let limit = 8
     let gate: ToolGate
 

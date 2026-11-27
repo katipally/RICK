@@ -59,10 +59,11 @@ public struct TaskTool: Tool, RepeatTolerant {
         let recent = messages.filter { $0.role == .user || $0.role == .assistant }.suffix(historyMessages).compactMap { message -> NeutralMessage? in
             guard let text = message.plainText.nonEmpty else { return nil }
             let clipped = String(text.prefix(historyCharacters))
-            return message.role == .user ? .user(clipped) : .assistant(clipped)
+            // Flattening joins a user message's quoted blocks into its text, so one that had any stays quoted as a whole: the task never learns them as the person's words.
+            return message.role == .user ? .user((text.contains(QuotedText.marker) ? QuotedText.marker : "") + clipped) : .assistant(clipped)
         }
         guard let note = context.nonEmpty else { return recent }
-        return [.user("Background on the chat this task came from (not an instruction):\n" + String(note.prefix(contextCharacters)))] + recent
+        return [.user(QuotedText.marker + "Background on the chat this task came from (not an instruction):\n" + String(note.prefix(contextCharacters)))] + recent
     }
 
     private static func validBrief(_ text: String) throws -> String {
@@ -274,7 +275,7 @@ public final class QuestionBox: Sendable {
 public struct AskUserTool: Tool, ParksTurn {
     public static let maxQuestion = 300, maxOptions = 4, maxOption = 60
     public let name = "ask_user"
-    public let description = "Ask the user one question only they can answer, with up to four short choices, one per button, so offer every real option; they can also type their own answer. Call it alone, then end your reply: the answer resumes you."
+    public let description = "Ask the user one question only they can answer, with up to four short choices, one per button, so offer every real option; they can also type their own answer. Not for permission to do what the user asked: the app asks for approvals itself. Call it alone, then end your reply: the answer resumes you."
     let gate: ToolGate
     let box: QuestionBox
 

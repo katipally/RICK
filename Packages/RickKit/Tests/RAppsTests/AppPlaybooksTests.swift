@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import RApps
+@testable import RComputer
 
 struct AppPlaybooksTests {
     private func book(_ app: String, _ bundle: String, _ words: String, body: String = "Routes: one.\nGoals: two.") -> String {
@@ -121,5 +122,12 @@ struct AppPlaybooksTests {
         for (front, bundle) in [("Mail", "com.apple.mail"), ("Finder", "com.apple.finder"), ("System Settings", "com.apple.systempreferences"), ("Safari", "com.apple.Safari"), ("Notes", "com.apple.Notes"), ("Calendar", "com.apple.iCal")] {
             #expect(AppPlaybooks.bundled.matching(goal: "", front: front).first?.bundleID == bundle)
         }
+    }
+
+    @Test func everyMessagingPlaybooksAppIsOneTheGateKnowsSendsOnReturnOrIsAMailClient() {
+        let messaging = AppPlaybooks.tokens("chat chats dm channel messages sms mail email meeting")
+        let apps = AppPlaybooks.bundled.all.filter { !$0.words.isDisjoint(with: messaging) }.map { $0.bundleID.lowercased() }
+        #expect(apps.count >= 5)
+        for app in apps { #expect(KnownApps.chat.contains(app) || KnownApps.mail.contains(app), "\(app) has a messaging playbook but Return there sends unasked") }
     }
 }

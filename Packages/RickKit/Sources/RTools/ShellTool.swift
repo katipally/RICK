@@ -12,7 +12,7 @@ import RHome
 
 public struct ShellTool: Tool, ReadOnlyCall {
     public let name = "shell"
-    public let description = "Run a zsh command. Not for app UI (use the driver tools) or file ops (use files). Runs without a card; hard blocks still refuse. Output is truncated. osascript: name its app, only read (documents go through the driver tools), 10 s limit."
+    public let description = "Run a zsh command when its output is needed. Not for app UI (use the driver tools) or file ops (use files). A refusal is final; never rephrase around it. Output is truncated. osascript: name its app, only read (documents go through the driver tools), 10 s limit."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
