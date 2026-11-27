@@ -51,6 +51,8 @@ public struct TurnJob: Sendable {
     public var pinned: String?
     /// A long job's progress notes. They come from earlier replies, so they go in as labeled data with the turn's context and never into the instructions.
     public var pinnedNotes: String?
+    /// Tokens the earlier turns of the same long job were billed for, taken off this turn's allowance so the job shares one.
+    public var spentBefore = 0
     /// A screenshot of the window the person was looking at when they began speaking. It is sent only when the turn's route already reads images, and it is never saved with the message.
     public var glance: ImageSource?
     /// The front-app line read together with `glance`, so the two describe the same moment. A turn without it reads the front app when it is prepared.
@@ -61,6 +63,8 @@ public struct TurnJob: Sendable {
     public var explain = false
     /// The medium the message arrived on. A phone turn is a `.notch` turn in every other respect.
     public var channel = TurnChannel.notch
+    /// The stored message of the person this turn answers, filled by the surface after `open`. Nil for routines, tasks and continuations.
+    public var messageID: String?
 
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
                 model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, role: String? = nil) {
@@ -140,6 +144,7 @@ public final class TurnRunner: Sendable {
     private struct State {
         var sessions: SessionManager?
         var ended: (@Sendable (TaskID) async -> Void)?
+        var folded: (@Sendable (String) async -> Void)?
         /// Least recently used first.
         var order: [String] = []
         var conversations: [String: Conversation] = [:]
@@ -183,6 +188,9 @@ public final class TurnRunner: Sendable {
 
     /// Told of a task whose turn ended for good, not one parked on a wait or a question, so what was allowed for just that task can end with it.
     public func whenTaskEnds(_ handler: @escaping @Sendable (TaskID) async -> Void) { state.withLock { $0.ended = handler } }
+
+    /// Told when a conversation's fold or prune memory changes (`FoldMemory` save), so the app can learn before a long chat drops out of view.
+    public func whenFolded(_ handler: @escaping @Sendable (String) async -> Void) { state.withLock { $0.folded = handler } }
 
     /// The skill a message picks: a skill chip anywhere in it, else `$name` as the first word of its text.
     public static func skillName(in content: [ContentBlock]) -> String? {
@@ -279,8 +287,13 @@ public final class TurnRunner: Sendable {
 
     /// A conversation that keeps its fold with `segment` as it changes.
     private func conversation(for segment: String, in sessions: SessionManager, transcript: [NeutralMessage] = [], restoring fold: FoldSnapshot? = nil) -> Conversation {
-        Conversation(transcript: transcript, folds: FoldMemory(restoring: fold, save: { snapshot in
-            Task { do { try await sessions.setFold(snapshot, for: segment) } catch { RickLog.error("Could not save the conversation's fold: \(error.localizedDescription)") } }
+        Conversation(transcript: transcript, folds: FoldMemory(restoring: fold, save: { [weak self] snapshot in
+            Task {
+                do {
+                    try await sessions.setFold(snapshot, for: segment)
+                    await self?.state.withLock { $0.folded }?(segment)
+                } catch { RickLog.error("Could not save the conversation's fold: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
+            }
         }))
     }
 
@@ -296,14 +309,17 @@ public final class TurnRunner: Sendable {
     // MARK: running
 
     /// Runs one turn to its end and reports it to `observe` as it goes. `segment` is the conversation `open` returned, or nil for a turn that keeps none, whose `job.history` stands.
-    /// `beforeEnd` runs once the model has stopped and before the task ends, told whether the turn failed; it returns false for a turn the engine is leaving running to be resumed at the next launch.
+    /// `beforeEnd` runs once the model has stopped and before the task ends, told whether the turn failed, which budget limit ended it and the tokens it was billed for; it returns false for a turn the engine is leaving running to be resumed at the next launch.
     /// Cost per event is O(1) plus one snapshot save a second; the history is read once per turn.
-    public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool) async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
+    public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool, _ limit: TurnLimit?, _ tokens: Int) async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
                     observe: (TurnUpdate) async -> Void) async -> TurnResult {
-        await TurnChannel.$current.withValue(job.channel) { await runTurn(job, in: segment, recorder: recorder, beforeEnd: beforeEnd, isolation: isolation, observe: observe) }
+        let writer = MemoryWriter(path: .tool, messageID: job.messageID, surface: job.channel == .telegram ? "telegram" : job.source.rawValue)
+        return await TurnChannel.$current.withValue(job.channel) {
+            await MemoryWriter.$current.withValue(writer) { await runTurn(job, in: segment, recorder: recorder, beforeEnd: beforeEnd, isolation: isolation, observe: observe) }
+        }
     }
 
-    private func runTurn(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool) async -> Bool)?, isolation: isolated (any Actor)?,
+    private func runTurn(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool, _ limit: TurnLimit?, _ tokens: Int) async -> Bool)?, isolation: isolated (any Actor)?,
                          observe: (TurnUpdate) async -> Void) async -> TurnResult {
         defer { if let segment { release(segment) } }
         let sessions = segment == nil ? nil : self.sessions
@@ -311,7 +327,7 @@ public final class TurnRunner: Sendable {
         var reply = Reply()
         var live: String?
         var answered: (model: String, provider: String)?
-        var failure: String?, unavailable = false, cutOff = false, limited = false, outcome: TurnOutcome?
+        var failure: String?, unavailable = false, cutOff = false, limited = false, limit: TurnLimit?, outcome: TurnOutcome?, billed = 0
         var pendingSave: Task<Void, Never>?
         var lastCheckpoint = ContinuousClock.now
         var prepared: PreparedTurn?
@@ -325,7 +341,7 @@ public final class TurnRunner: Sendable {
             let blocks = reply.blocks, previous = pendingSave
             pendingSave = Task.detached {
                 await previous?.value
-                do { try await sessions.updateStatus(messageID: id, status: .streaming, content: blocks) } catch { RickLog.error("Could not save the partial reply: \(error.localizedDescription)") }
+                do { try await sessions.updateStatus(messageID: id, status: .streaming, content: blocks) } catch { RickLog.error("Could not save the partial reply: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
             }
         }
         func remember(_ message: NeutralMessage?) {
@@ -369,7 +385,7 @@ public final class TurnRunner: Sendable {
                     return state.conversations[segment]?.folds
                 }
                 if answering {
-                    do { try await sessions?.setTurnContext(ready.context, inSegment: segment) } catch { RickLog.error("Could not save the message's turn context: \(error.localizedDescription)") }
+                    do { try await sessions?.setTurnContext(ready.context, inSegment: segment) } catch { RickLog.error("Could not save the message's turn context: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
                 }
             }
             let engine = ChatEngine(model: ready.model)
@@ -389,9 +405,9 @@ public final class TurnRunner: Sendable {
                 case .outcome(let kind, let detail):
                     outcome = TurnOutcome(kind, detail)
                     await recorder?.record(event); changed = false
-                case .turnStats(_, let limit, _):
-                    limited = limit != nil
-                    await recorder?.record(event); changed = false
+                case .turnStats(_, let reached, let usage):
+                    limited = reached != nil; limit = reached; billed += usage?.total ?? 0
+                    reply.apply(event); await recorder?.record(event)
                 case .toolDetail:
                     let steps = reply.parts.count
                     reply.apply(event); await recorder?.record(event); changed = reply.parts.count != steps; boundary = changed
@@ -435,7 +451,7 @@ public final class TurnRunner: Sendable {
         // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
         if let running, !(await running.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after the turn ended; continuing without it.") }
         await prepared?.cleanup()
-        if let beforeEnd, !(await beforeEnd(failure != nil)) { return TurnResult(end: .interrupted, failure: nil, saveError: nil, replyStored: live != nil) }
+        if let beforeEnd, !(await beforeEnd(failure != nil, limit, billed)) { return TurnResult(end: .interrupted, failure: nil, saveError: nil, replyStored: live != nil) }
 
         // Stop cancels the caller's task, so cancellation is read once, here.
         let stopped = Task.isCancelled
@@ -446,7 +462,7 @@ public final class TurnRunner: Sendable {
             if !parked, let waits { parked = await waits.park(recorder.taskID, recorder: recorder, text: text, store: store) }
         }
         if !parked, let id = recorder?.taskID {
-            do { _ = try await waits?.cancelAll(of: id, reason: "The task ended.") } catch { RickLog.error("Could not cancel the waits of task \(id): \(error.localizedDescription)") }
+            do { _ = try await waits?.cancelAll(of: id, reason: "The task ended.") } catch { RickLog.error("Could not cancel the waits of task \(id, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         }
         // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
         if stopped, let running { for event in [RickEvent.textSnapshot(text: running.latestText), .thinkingSnapshot(text: running.latestThinking)] { reply.apply(event); await record(event) } }
@@ -479,10 +495,11 @@ public final class TurnRunner: Sendable {
         case .complete, .failed: true
         default: false
         }
-        if reviewable, typed {
-            await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }, reply: text, end: end))
-        }
-        await prepared?.learned?(end, typed ? job.userWords : nil)
+        let steps: [ToolStep] = reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }
+        if reviewable, typed { await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: steps, reply: text, end: end)) }
+        await prepared?.learned?(TurnEnding(end: end, source: job.source, channel: job.channel, goal: typed ? job.userWords : nil,
+                                            request: job.userWords.isEmpty ? (job.storedPrompt ? job.prompt : nil) : job.userWords,
+                                            steps: steps, reply: text, conversation: job.conversation, taskID: job.taskID))
         return TurnResult(end: end, failure: failure, saveError: saveError, replyStored: live != nil, outcome: outcome)
     }
 
@@ -500,7 +517,7 @@ public final class TurnRunner: Sendable {
             }
             return parked?.status == .needsInput
         } catch {
-            RickLog.error("Could not park task \(id) on its question: \(error.localizedDescription)")
+            RickLog.error("Could not park task \(id, privacy: .public) on its question: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             return false
         }
     }

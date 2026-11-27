@@ -226,7 +226,7 @@ struct TurnLoop: Sendable {
     static let reviewCap = 2
     /// Nudges per turn from the review of a question the person already answered by asking for the work, which has a cap of its own.
     static let askReviewCap = 1
-    static let askNudge = note("Before asking: if the question is whether to do or fix something the user already asked for, do it now and verify. Ask only for information you cannot get, a choice the user must make, or permission for an irreversible or outward action (send, delete, purchase).")
+    static let askNudge = note("Before asking: if the question is whether to do or fix something the user already asked for, do it now and verify; the app asks for any approval a step needs itself. Ask only for information you cannot get, a choice the user must make, or a step they did not ask for that cannot be undone or reaches other people (send, delete, purchase).")
     /// How a refused or failed act is retried when the same refusal keeps coming back, in the order of the failure ladder.
     static let mechanismOrder = "element_token in the content area, then menu or shortcut, then pixels"
 
@@ -255,6 +255,8 @@ struct TurnLoop: Sendable {
     var haltsOnLoop = true
     /// Set for a task a turn started: the prompt is the model's brief, so the ledger starts from this instead of learning it.
     var seed: TrustSeed?
+    /// What the turn may spend in tokens on a model billed per token, checked between rounds like the other limits. Nil for one that is not, such as the model on this Mac.
+    var allowance: TokenAllowance?
     /// What this turn's outbound actions may be sent to, checked in `invoke` and filled from the person's words and from lookups.
     let trust = TrustLedger()
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -283,9 +285,10 @@ struct TurnLoop: Sendable {
 
     func run(history: [Transcript.Entry], prompt: Prompt, promptEntry: Transcript.Entry) async throws -> Outcome {
         let clock = TurnClock(toolCalls: budget.toolCalls, now: now)
+        clock.meter(allowance)
         defer {
             let used = clock.usage
-            RickLog.info("turn usage: \(used.input) input, \(used.cacheWrite) cache write, \(used.cacheRead) cache read, \(used.output) output\(TurnTag.logSuffix)")
+            RickLog.info("turn usage: \(used.input) input, \(used.cacheWrite) cache write, \(used.cacheRead) cache read, \(used.output) output\(TurnTag.logSuffix, privacy: .public)")
         }
         var outcome = try await run(history: history, prompt: prompt, promptEntry: promptEntry, clock: clock)
         outcome.usage = clock.usage
@@ -314,6 +317,7 @@ struct TurnLoop: Sendable {
         let toolNames = Set(tools.map(\.name))
         let goal = Self.goal(of: promptEntry)
         if let seed { trust.adopt(seed); history.forEach(learnGoal) } else { entries.forEach(learnGoal) }
+        trust.recall(entries)
         let lease = sessions.lease(model: model, tools: tools)
         defer { lease.end() }
         // The round at `budget.rounds` exists only to wrap up an ending that no round of its own reached, and it always returns.
@@ -328,6 +332,7 @@ struct TurnLoop: Sendable {
                 clock.allow(toolCalls: budget.toolCalls)
             }
             if ending == nil, index == budget.rounds || clock.elapsed >= budget.wallClock { ending = (index == budget.rounds ? TurnLimit.rounds : .wallClock, [], nil) }
+            if ending == nil, let spent = clock.tokenLimit { ending = (spent, [], nil) }
             rounds += 1
             var next = index == 0 ? prompt : Prompt(Self.continueMarker)
             var carriesPrompt = index == 0
@@ -346,10 +351,11 @@ struct TurnLoop: Sendable {
             func foldSteer() {
                 let steered = steer?.drain() ?? []
                 guard !steered.isEmpty else { return }
-                let words = SteerQueue.joined(steered)
+                let words = AppMarker.defanged(SteerQueue.joined(steered))
                 addPrompt(words, steered: true)
-                // What the person sent is their own words; what a task steered by the model sent is not.
+                // What the person sent is their own words; what a task steered by the model sent is not, and may restate what a page said.
                 steered.filter { !$0.fromModel }.forEach { trust.learn(goal: $0.text) }
+                if steered.contains(where: \.fromModel) { trust.taint() }
                 emit(.steered(words))
             }
             // A recoverable failure repeats this model round only. Tools run after a round ends, so nothing outward runs twice.
@@ -400,19 +406,21 @@ struct TurnLoop: Sendable {
                             emit(.retrying(attempt: failures[kind, default: 0], delay: delay, reason: kind.retryReason))
                             try await pause(delay)
                         case .compact where context != nil: failures[kind, default: 0] += 1; squeeze = 0.75
-                        case .retry, .compact, .reportToModel, .stop: throw error
+                        case .retry, .compact, .stop: throw error
                         }
                     }
                 }
             }
             if let ending {
+                // A wrap-up round would spend more of the tokens that ran out, so a token limit ends with the plain account at once.
+                if ending.reason.isTokens { return stopped(ending.reason, budget, rounds: rounds - 1, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
                 addPrompt(wrapUp(ending.reason, budget))
                 // The wrap-up is a courtesy: if it fails or says nothing, the turn still ends with the plain account.
                 let plain = { stopped(ending.reason, budget, rounds: rounds, ran: ran, skipped: ending.skipped, cycling: ending.cycling, text: text, added: added, tokens: tokens) }
                 let wrapped: (produced: [Transcript.Entry], outputTokens: Int)
                 do { wrapped = try await modelRound() } catch {
                     try Task.checkCancellation()
-                    RickLog.error("The wrap-up round failed after \(rounds) rounds, so the turn ends with the plain account: \(error.localizedDescription)")
+                    RickLog.error("The wrap-up round failed after \(rounds) rounds, so the turn ends with the plain account: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
                     return plain()
                 }
                 let produced = wrapped.produced.filter { !Self.isCalls($0) }
@@ -508,7 +516,7 @@ struct TurnLoop: Sendable {
                     var unseen = 0
                     if let produced = outputs[position] {
                         unsure = item.effect.changes && scopes[position].stalled ? item.key : nil
-                        var notes = [produced.text]
+                        var notes = [AppMarker.defanged(produced.text)]
                         if isScreen(call), !promptNoticed, Self.waitsOnSystemPrompt(produced.text) {
                             promptNoticed = true
                             emit(.notice(Self.systemPromptNotice))
@@ -644,6 +652,9 @@ struct TurnLoop: Sendable {
         case .toolCalls: "used its limit of \(budget.toolCalls) tool calls"
         case .outputTokens: "used its limit of \(budget.outputTokens) output tokens"
         case .wallClock: "used its \(Self.spoken(budget.wallClock)) of working time"
+        // A loop inside another turn stops at that turn's limit and has no number of its own.
+        case .tokens: allowance.map { "used its limit of \($0.turn) tokens" } ?? "used its token limit"
+        case .dailyTokens: allowance.map { "reached today's limit of \($0.day) tokens" } ?? "reached today's token limit"
         case .repeated: nil
         }
     }
@@ -820,7 +831,10 @@ struct TurnLoop: Sendable {
         defer {
             let result = finished ? "finished" : Task.isCancelled ? "cancelled" : "failed"
             let usage = measured ? "\(input.total) input tokens, \(input.cached) cached, \(reasoned) reasoning tokens" : "usage not reported"
-            RickLog.info("model round \(result): \(usage), first token \(firstToken.map { $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) } ?? "never")\(TurnTag.logSuffix)")
+            // A request that failed part way is still billed for what the provider counted.
+            if !finished { clock.spend(input.total + tokens) }
+            // Every part is a word or a number Rick wrote, never the model's text; `evals/latency.py` reads the result, the first token and the tag.
+            RickLog.info("model round \(result, privacy: .public): \(usage, privacy: .public), first token \(firstToken.map { $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) } ?? "never", privacy: .public)\(TurnTag.logSuffix, privacy: .public)")
         }
         do {
             for try await snapshot in session.streamResponse(to: prompt, options: generation) {
@@ -845,7 +859,7 @@ struct TurnLoop: Sendable {
         // A name no tool has makes the session throw a bare ParsingError, in either order against a shim's yield. Unlike unparseable
         // arguments, it leaves the call as the transcript's last entry, so it ends the round like a yield and `output(of:)` answers it.
         catch is GeneratedContent.ParsingError where session.transcript.last.map(Self.isCalls) == true {
-            if case .toolCalls(let calls)? = session.transcript.last { RickLog.info("A call to \(calls.map(\.toolName).joined(separator: ", ")) ended the round: no session tool has that name\(TurnTag.logSuffix)") }
+            if case .toolCalls(let calls)? = session.transcript.last { RickLog.info("A call to \(calls.map(\.toolName).joined(separator: ", "), privacy: .public) ended the round: no session tool has that name\(TurnTag.logSuffix, privacy: .public)") }
         }
         try Task.checkCancellation()
         if !measured, let used = Self.usage(of: session, since: baseline) {
@@ -862,6 +876,12 @@ struct TurnLoop: Sendable {
         if let call = produced.firstIndex(where: Self.isCalls) { produced = Array(produced[...call]) }
         let latest = text + ReplyText.closing(of: Self.text(of: produced)).text
         if latest != shown { emit(.textSnapshot(latest)) }
+        var used = input.total + tokens
+        if used == 0, clock.metered {
+            used = ((try? await context?.count(entries)) ?? 0) + Int(RickLimits.Tokens.tokens(characters: Double(Self.text(of: produced).utf8.count)))
+            RickLog.info("model round usage not reported, so \(used) tokens were estimated from its size\(TurnTag.logSuffix, privacy: .public)")
+        }
+        clock.spend(used)
         return (produced, tokens)
     }
 
@@ -922,7 +942,7 @@ struct TurnLoop: Sendable {
 
     /// Whether `call` is a read that will run without asking anyone, so it may start beside its neighbors. A tool that does not say, or arguments that do not decode, mean no.
     private func runsUnasked(_ call: Transcript.ToolCall) async -> Bool {
-        guard let reader = (tools + loadedTools).first(where: { $0.name == call.toolName }) as? any ConcurrentRead else { return false }
+        guard trust.unvouched(call.toolName, call.arguments) == nil, let reader = (tools + loadedTools).first(where: { $0.name == call.toolName }) as? any ConcurrentRead else { return false }
         return await Self.runsUnasked(reader, call.arguments)
     }
 
@@ -936,11 +956,12 @@ struct TurnLoop: Sendable {
         for words in Self.typedWords(in: entry) { trust.learn(goal: words) }
     }
 
-    /// What the person wrote in a prompt. The app's context block, its own notes, attached file text and widget card data are not the person's words.
-    private static func typedWords(in entry: Transcript.Entry) -> [String] {
+    /// What the person wrote in a prompt. The app's context block, its own notes, attached file text, fold summaries, quoted text and widget card data are not the person's words.
+    static func typedWords(in entry: Transcript.Entry) -> [String] {
         guard case .prompt(let prompt) = entry else { return [] }
         return prompt.segments.compactMap { segment in
-            guard case .text(let text) = segment, !text.content.hasPrefix("<rick_context>"), !text.content.hasPrefix(SystemPrompt.notePrefix), !text.content.hasPrefix(AttachedFile.marker) else { return nil }
+            guard case .text(let text) = segment, !text.content.hasPrefix("<rick_context>"), !text.content.hasPrefix(SystemPrompt.notePrefix), !text.content.hasPrefix(AttachedFile.marker),
+                  !text.content.hasPrefix(ContextCompactor.summaryHeader), !text.content.hasPrefix(ContextCompactor.cleanSummaryHeader), !text.content.contains(QuotedText.marker) else { return nil }
             return WidgetCard.typedWords(text.content)
         }
     }
@@ -994,7 +1015,8 @@ struct TurnLoop: Sendable {
     }
 
     private static func invoke<T: Tool>(_ tool: T, _ arguments: GeneratedContent, trust: TrustLedger? = nil) async throws -> (text: String, images: [ImageSource]) {
-        if let reason = trust?.violation(tool.name, arguments) { throw ChatError.declined(reason) }
+        let checked = trust?.check(tool.name, arguments)
+        if let reason = checked?.refusal { throw ChatError.declined(reason) }
         let decoded: T.Arguments
         do { decoded = try T.Arguments(arguments) }
         catch {
@@ -1007,7 +1029,24 @@ struct TurnLoop: Sendable {
                 decoded = filled
             }
         }
-        let output = try await TrustSeed.$current.withValue(trust?.keys ?? []) { try await tool.call(arguments: decoded) }
+        let output: T.Output
+        do {
+            output = try await TrustSeed.$current.withValue(trust?.keys ?? []) {
+                // A loop nested in a call the pass may not cover (a crew, a desktop worker) starts a clean ledger of its own, so it keeps the outer call's answer.
+                try await ApprovalScope.$outsidePass.withValue(ApprovalScope.outsidePass || checked?.passCovers == false) {
+                    try await ApprovalScope.$turnChecked.withValue(trust != nil) {
+                        try await ApprovalScope.$unvouched.withValue(trust?.unvouched(tool.name, arguments)) {
+                            try await ApprovalScope.$hostOnly.withValue(trust?.vouchedByHost(tool.name, arguments) == true) { try await tool.call(arguments: decoded) }
+                        }
+                    }
+                }
+            }
+        } catch {
+            // A tool that throws after reading (an MCP server's own error text) still brought outside content in.
+            let declined: Bool = if case ChatError.declined = error { true } else { false }
+            if !declined, !(error is CancellationError) { trust?.failed(tool.name, arguments) }
+            throw error
+        }
         let result = text(ofResult: output)
         trust?.observe(tool.name, arguments, result: result)
         return (result, (output as? PictureResult)?.images ?? [])

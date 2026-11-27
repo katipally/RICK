@@ -58,17 +58,22 @@ public struct RickHome: Sendable, Equatable {
     public var diagnostics: URL { logs.appendingPathComponent("diagnostics", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
+    /// The tokens the selected model used today, which Settings > Usage shows and the day's limit reads.
+    public var usage: URL { data.appendingPathComponent("usage.json") }
+    /// The tokens background learning used today, held to the unattended limit apart from the day's count.
+    public var backgroundUsage: URL { data.appendingPathComponent("usage-background.json") }
 
     /// `url` as a path under `root`, the form that stays valid when the folder moves.
     public func relativePath(_ url: URL) -> String {
         String(url.path.dropFirst(root.path.count).drop { $0 == "/" })
     }
 
+    /// Every folder is owner-only. One that another process, or an older Rick, made first keeps the mode it was made with, so each is tightened at every launch.
     public func prepare() throws {
-        for folder in [root, skills, memory, models, logs, data, attachments, history] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for folder in [root, skills, memory, models, logs, data, attachments, history, meetings] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         }
-        try FileManager.default.createDirectory(at: meetings, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
 
     /// Renames a database that cannot be read, with its journal files, so the caller can open a fresh one and the old file stays recoverable.

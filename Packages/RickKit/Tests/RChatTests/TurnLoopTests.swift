@@ -1927,7 +1927,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
             .text("I looked it up.")
         ])
         var answer = ""
-        for try await event in FoundationChatModel(tools: [ProbeTool(name: "lookup_code")]).stream(ModelRequest(
+        for try await event in FoundationChatModel(backend: .apple, tools: [ProbeTool(name: "lookup_code")]).stream(ModelRequest(
             system: "Answer from the conversation. Do not call a tool if the answer is already there.",
             messages: [.user("Find the current code."), earlier, .user("Which code did lookup_code return earlier? Reply with the code only.")], maxTokens: 128)) {
             if case .textSnapshot(let text) = event { answer = text }
@@ -2058,6 +2058,63 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(model.log.all.count == 2 && outcome.limit == .outputTokens, "the 30 output tokens of the first round passed the budget of 20")
     }
 
+    @Test func aTurnStopsAtItsTokenLimitBetweenRoundsWithNoWrapUpAndKeepsWhatRan() async throws {
+        let model = ToolScriptModel(rounds: [[call("c", "x"), .used(input: 700, cached: 500, output: 30)], [call("d", "y")]], byRequest: true)
+        let tool = ProbeTool(), ledger = TokenLedger(url: nil), emitted = Emitted()
+        var budgeted = recovering(model, [tool], emitted)
+        budgeted.allowance = TokenAllowance(turn: 500, day: 1_000_000, ledger: ledger)
+        let outcome = try await run(budgeted)
+        #expect(model.log.all.count == 1, "no wrap-up round spends more of what ran out")
+        #expect(tool.ran.count == 1 && outcome.limit == .tokens && outcome.rounds == 1)
+        #expect(ledger.today().used == 730, "input, cached ones included, plus output")
+        #expect(emitted.texts.last?.contains("used its limit of 500 tokens") == true && !outcome.added.isEmpty)
+    }
+
+    @Test func aSpentDayStopsTheNextTurnBeforeAnyRequestAndContinueLetsOneMoreRun() async throws {
+        let ledger = TokenLedger(url: nil)
+        ledger.add(1_000)
+        let allowance = TokenAllowance(turn: 500, day: 1_000, ledger: ledger)
+        let spent = ToolScriptModel(rounds: [[.say("Unreachable.")]])
+        var first = recovering(spent, [])
+        first.allowance = allowance
+        #expect(try await run(first).limit == .dailyTokens && spent.log.all.isEmpty)
+        #expect(ledger.extendIfSpent(by: allowance.turn, limit: allowance.day))
+        let resumed = ToolScriptModel(rounds: [[.used(input: 100, cached: 0, output: 10), .say("Picked up.")]])
+        var second = recovering(resumed, [])
+        second.allowance = allowance
+        let outcome = try await run(second)
+        #expect(outcome.limit == nil && resumed.log.all.count == 1 && ledger.today().used == 1_110)
+    }
+
+    @Test func aRoundWithNoReportedUsageIsEstimatedOnlyOnAMeteredModel() async throws {
+        let metered = TokenLedger(url: nil)
+        var counted = recovering(ToolScriptModel(rounds: [[.say("A reply long enough to be worth a few tokens.")]]), [])
+        counted.allowance = TokenAllowance(turn: 1_000_000, day: 1_000_000, ledger: metered)
+        _ = try await run(counted)
+        #expect(metered.today().used > 0)
+        let free = recovering(ToolScriptModel(rounds: [[.say("The model on this Mac costs nothing.")]]), [])
+        #expect(try await run(free).limit == nil, "no allowance, no token limit")
+    }
+
+    @Test func oneLayerRetriesAndOnlyWhatCanSucceedUnchanged() {
+        #expect(ErrorClassifier.classify(HTTPFailure(status: 408)) == .retryable && ErrorClassifier.classify(HTTPFailure(status: 529)) == .retryable)
+        #expect(ErrorClassifier.classify(HTTPFailure(status: 409)) == .fatal && ErrorClassifier.classify(HTTPFailure(status: 422)) == .fatal)
+        #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 409), attempt: 0) == .stop)
+        let delays = (0..<4).map { ErrorClassifier.recovery(for: HTTPFailure(status: 503), attempt: $0, jitter: 0) }
+        #expect(delays == [.retry(after: .seconds(1)), .retry(after: .seconds(2)), .retry(after: .seconds(4)), .stop], "exponential, then the turn fails: four sends at most")
+        #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 503, retryAfter: .seconds(9)), attempt: 0, jitter: 0) == .retry(after: .seconds(9)), "Retry-After wins over a shorter backoff")
+        #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 503, retryAfter: .seconds(600)), attempt: 0, jitter: 0) == .retry(after: ErrorClassifier.longestDelay))
+        if case .retry(let jittered) = ErrorClassifier.recovery(for: HTTPFailure(status: 503), attempt: 0, jitter: 0.25) { #expect(jittered == .seconds(1.25)) } else { Issue.record("expected a retry") }
+    }
+
+    @Test func anOfflineMacFailsAtOnceWithItsOwnClassAndIsNeverRetried() {
+        #expect(ErrorClassifier.classify(NetworkOffline()) == .offline)
+        #expect(ErrorClassifier.classify(URLError(.notConnectedToInternet)) == .offline && ErrorClassifier.classify(URLError(.dataNotAllowed)) == .offline)
+        #expect(ErrorClassifier.classify(URLError(.networkConnectionLost)) == .retryable, "a dropped connection on a live network may succeed again")
+        #expect(ErrorClassifier.recovery(for: NetworkOffline(), attempt: 0) == .stop)
+        #expect(ErrorClassifier.failure(for: NetworkOffline(), model: "claude-sonnet-5-5").kind == .offline)
+    }
+
     @Test func failuresMapToTheSpecsClassesAndResponses() {
         struct Odd: Error {}
         #expect(ErrorClassifier.classify(HTTPFailure(status: 429)) == .rateLimited)
@@ -2082,7 +2139,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 503), attempt: 1, jitter: 0.25) == .retry(after: .seconds(2.5)))
         #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 429), attempt: 2) == .stop)
         #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 413), attempt: 2) == .compact && ErrorClassifier.recovery(for: HTTPFailure(status: 413), attempt: 3) == .stop)
-        #expect(ErrorClassifier.recovery(for: ChatError.declined("no"), attempt: 0) == .reportToModel)
+        #expect(ErrorClassifier.recovery(for: ChatError.declined("no"), attempt: 0) == .stop)
         #expect(ErrorClassifier.recovery(for: CancellationError(), attempt: 0) == .stop)
         #expect(ChatError.explaining(HTTPFailure(status: 401), stage: "x", provider: "OpenAI") == .modelDeclined("OpenAI rejected your API key (HTTP 401)."))
         #expect(ChatError.explaining(HTTPFailure(status: 429), stage: "x", provider: "OpenAI") == .modelDeclined("OpenAI is rate limiting requests. Try again in a minute."))

@@ -1,5 +1,6 @@
 import Foundation
 import RCore
+import RHome
 import os
 
 /// Working time of one turn. Waiting on a person is paused, so a slow answer to an approval neither spends the
@@ -16,6 +17,9 @@ public final class TurnClock: Sendable {
         var steerer: ObjectIdentifier?
         var usage = TurnUsage()
         var toolCalls: Int
+        /// Input plus output tokens of the turn's rounds and of every turn run inside it, as the loop counted them.
+        var spent = 0
+        var allowance: TokenAllowance?
     }
     private let state: OSAllocatedUnfairLock<State>
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -39,8 +43,37 @@ public final class TurnClock: Sendable {
         parent?.record(used)
     }
 
+    /// A billed request made outside the loop's rounds, such as a provider's web search: its usage is recorded and its tokens count against the turn's and the day's limits, once.
+    public func bill(_ used: TurnUsage) {
+        record(used)
+        spend(used.total)
+    }
+
     /// Everything the turn's model requests used so far.
     public var usage: TurnUsage { state.withLock { $0.usage } }
+
+    /// Sets what the turn may spend in tokens. Only a turn that runs inside no other adds to the day, so a sub-agent's tokens count once.
+    func meter(_ allowance: TokenAllowance?) { state.withLock { $0.allowance = allowance } }
+
+    /// Whether this turn or one it runs inside is billed per token, so a round the provider did not count is estimated.
+    var metered: Bool { state.withLock { $0.allowance != nil } || parent?.metered == true }
+
+    /// Adds a round's tokens to this turn, the turns it runs inside, and the day of the outermost. O(depth).
+    func spend(_ tokens: Int) {
+        let day = state.withLock { state in state.spent += tokens; return parent == nil ? state.allowance?.ledger : nil }
+        day?.add(tokens)
+        parent?.spend(tokens)
+    }
+
+    /// The token limit this turn, or one it runs inside, has reached, or nil. O(depth).
+    var tokenLimit: TurnLimit? {
+        let (spent, allowance) = state.withLock { ($0.spent, $0.allowance) }
+        if let allowance {
+            if spent >= allowance.turn { return .tokens }
+            if allowance.ledger.isSpent(limit: allowance.day) { return .dailyTokens }
+        }
+        return parent?.tokenLimit
+    }
 
     public func touch() {
         state.withLock { $0.touched = now() }

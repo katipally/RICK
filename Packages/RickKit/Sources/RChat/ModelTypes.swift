@@ -1,4 +1,5 @@
 import Foundation
+import RHome
 import os
 
 public struct ModelRequest: Sendable {
@@ -26,6 +27,8 @@ public struct ModelRequest: Sendable {
     public var turnID: String?
     /// Set for a task a turn started, so its trust ledger begins from the starting turn instead of the brief.
     public var trust: TrustSeed?
+    /// What the turn may spend in tokens. It applies only on a model billed per token (`LocalBackend.metered`).
+    public var allowance: TokenAllowance?
     public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "", folds: FoldMemory? = nil, turnID: String? = nil) {
         self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext; self.folds = folds; self.turnID = turnID
     }
@@ -39,6 +42,8 @@ struct ContextFold: Sendable {
     var limit: Int
     /// How many of those turns the conversation no longer holds, because it was read back from the store past them. The summary stands in for them whatever the limit.
     var carried = 0
+    /// Whether the folded turns held outside content, so the summary counts as outside content too.
+    var outside = true
 }
 
 /// A conversation's fold as the store keeps it, so a relaunch starts from the summary and not from the whole conversation.
@@ -48,7 +53,9 @@ public struct FoldSnapshot: Codable, Sendable, Equatable {
     public var limit: Int
     /// The ids of the tool outputs shortened to a stub.
     public var pruned: [String]
-    public init(summary: String, turns: Int, limit: Int, pruned: [String]) { self.summary = summary; self.turns = turns; self.limit = limit; self.pruned = pruned }
+    /// Whether the folded turns held outside content. Nil, as a fold saved before this was recorded reads, counts as true.
+    public var outside: Bool?
+    public init(summary: String, turns: Int, limit: Int, pruned: [String], outside: Bool? = nil) { self.summary = summary; self.turns = turns; self.limit = limit; self.pruned = pruned; self.outside = outside }
 }
 
 /// The newest fold of one conversation, and the tool outputs it pruned. Folding is an extra model call and a new summary breaks the cached prompt prefix,
@@ -60,7 +67,7 @@ public final class FoldMemory: Sendable {
     private let save: (@Sendable (FoldSnapshot) -> Void)?
     /// `restored` is a fold read from the store, whose turns the conversation no longer holds. `save` is told of every change once there is a fold.
     public init(restoring restored: FoldSnapshot? = nil, save: (@Sendable (FoldSnapshot) -> Void)? = nil) {
-        fold = .init(initialState: restored.map { ContextFold(turns: $0.turns, summary: $0.summary, limit: $0.limit, carried: $0.turns) })
+        fold = .init(initialState: restored.map { ContextFold(turns: $0.turns, summary: $0.summary, limit: $0.limit, carried: $0.turns, outside: $0.outside ?? true) })
         stubbed = .init(initialState: Set(restored?.pruned ?? []))
         self.save = save
     }
@@ -88,7 +95,7 @@ public final class FoldMemory: Sendable {
 
     private func saveCurrent() {
         guard let save, let held = current else { return }
-        save(FoldSnapshot(summary: held.summary, turns: held.turns, limit: held.limit, pruned: pruned.sorted()))
+        save(FoldSnapshot(summary: held.summary, turns: held.turns, limit: held.limit, pruned: pruned.sorted(), outside: held.outside))
     }
 }
 

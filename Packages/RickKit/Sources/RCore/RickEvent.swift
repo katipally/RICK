@@ -34,10 +34,18 @@ public struct TurnUsage: Codable, Sendable, Equatable {
     public static func += (total: inout TurnUsage, other: TurnUsage) {
         total.input += other.input; total.cacheWrite += other.cacheWrite; total.cacheRead += other.cacheRead; total.output += other.output
     }
+    /// Every token the requests were billed for, cached ones included, as the token limits count them.
+    public var total: Int { input + cacheWrite + cacheRead + output }
 }
 
 /// The part of a turn's budget that ended it.
-public enum TurnLimit: String, Codable, Sendable { case rounds, toolCalls, outputTokens, wallClock, repeated }
+public enum TurnLimit: String, Codable, Sendable {
+    case rounds, toolCalls, outputTokens, wallClock, repeated
+    /// The input and output tokens one turn may use, or the day's across every turn, as Settings > Usage sets them.
+    case tokens, dailyTokens
+    /// A token limit, which a person lifts with Continue; the others end the turn's own work.
+    public var isTokens: Bool { self == .tokens || self == .dailyTokens }
+}
 
 /// How a turn ended in the model's own words, checked against its tools. `could_not` and `needs_user` carry the reason or question as `detail`.
 public enum OutcomeKind: String, Codable, Sendable {
