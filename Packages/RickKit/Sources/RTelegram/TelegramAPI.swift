@@ -12,7 +12,14 @@ public struct TelegramUser: Codable, Equatable, Sendable {
     public var id: Int64
     public var username: String?
     public var firstName: String?
-    public init(id: Int64, username: String? = nil, firstName: String? = nil) { self.id = id; self.username = username; self.firstName = firstName }
+    public var lastName: String?
+    public init(id: Int64, username: String? = nil, firstName: String? = nil, lastName: String? = nil) { self.id = id; self.username = username; self.firstName = firstName; self.lastName = lastName }
+
+    /// First and last name, without the control and direction characters a name could use to pass for someone else on the Mac.
+    public var displayName: String {
+        let name = [firstName, lastName].compactMap { $0 }.joined(separator: " ")
+        return String(String.UnicodeScalarView(name.unicodeScalars.filter { ![Unicode.GeneralCategory.control, .format].contains($0.properties.generalCategory) }))
+    }
 }
 
 public struct TelegramChat: Codable, Equatable, Sendable {
@@ -41,9 +48,17 @@ public struct TelegramMessage: Codable, Equatable, Sendable {
     public var photo: [TelegramFileRef]?
     public var voice: TelegramFileRef?
     public var document: TelegramFileRef?
-    public init(messageId: Int, date: Int, from: TelegramUser?, chat: TelegramChat, text: String? = nil, caption: String? = nil, photo: [TelegramFileRef]? = nil, voice: TelegramFileRef? = nil, document: TelegramFileRef? = nil) {
-        self.messageId = messageId; self.date = date; self.from = from; self.chat = chat; self.text = text; self.caption = caption; self.photo = photo; self.voice = voice; self.document = document
+    /// Set on a message the owner forwarded from someone else, whose words are not the owner's.
+    public var forwardOrigin: TelegramOrigin?
+    public init(messageId: Int, date: Int, from: TelegramUser?, chat: TelegramChat, text: String? = nil, caption: String? = nil, photo: [TelegramFileRef]? = nil, voice: TelegramFileRef? = nil, document: TelegramFileRef? = nil, forwardOrigin: TelegramOrigin? = nil) {
+        self.messageId = messageId; self.date = date; self.from = from; self.chat = chat; self.text = text; self.caption = caption; self.photo = photo; self.voice = voice; self.document = document; self.forwardOrigin = forwardOrigin
     }
+}
+
+/// Where a forwarded message first came from (Bot API `MessageOrigin`): `user`, `hidden_user`, `chat` or `channel`.
+public struct TelegramOrigin: Codable, Equatable, Sendable {
+    public var type: String
+    public init(type: String) { self.type = type }
 }
 
 public struct TelegramCallback: Codable, Equatable, Sendable {

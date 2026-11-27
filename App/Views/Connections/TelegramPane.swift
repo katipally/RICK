@@ -61,12 +61,28 @@ struct TelegramPane: View {
         let bot = config.botUsername.map { "@\($0)" } ?? String(localized: "your bot")
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             switch telegram.status {
-            case .pairing(let until):
-                Text("Send any message to \(bot) from your phone within \(Text(timerInterval: Date.now...max(until, .now), countsDown: true)). The first person to write becomes the owner.").settingsFootnote(.rickTextSecondary)
-                if let name = config.botUsername, let url = URL(string: "https://t.me/\(name)") { Link("Open \(bot)", destination: url).font(.rickCaption) }
-            case .pairingExpired:
-                StatusLabel(text: "Pairing timed out.", tone: .warning)
-                Button("Try again") { report.perform { await telegram.resetPairing() } }
+            case .pairing(let code, let until):
+                Text("From your phone, send this code to \(bot) within \(Text(timerInterval: Date.now...max(until, .now), countsDown: true)). Anyone without it is ignored.").settingsFootnote(.rickTextSecondary)
+                Text(code).font(.rickDisplay).monospacedDigit().foregroundStyle(Color.rickTextPrimary).textSelection(.enabled)
+                    .accessibilityLabel(Text("Pairing code \(code.map { String($0) }.joined(separator: " "))"))
+                if let name = config.botUsername, let url = URL(string: "https://t.me/\(name)?start=\(code)") { Link("Open \(bot) with the code", destination: url).font(.rickCaption) }
+            case .confirming(let user):
+                Text("Pair with this Telegram account? It gets the same tools as the notch, including the shell and computer use.").settingsFootnote(.rickTextSecondary)
+                SettingsRow("Name") { Text(user.displayName.isEmpty ? String(localized: "No name") : user.displayName).font(.rickBody).multilineTextAlignment(.trailing) }
+                SettingsRow("Username") { Text(user.username.map { "@\($0)" } ?? String(localized: "None")).font(.rickBody).textSelection(.enabled) }
+                SettingsRow("Telegram ID") { Text(String(user.id)).font(.rickMono).textSelection(.enabled) }
+                Text("If this is not you, decline: someone else has the code.").settingsFootnote()
+                HStack(spacing: RickSpacing.sm) {
+                    Button("Pair") { report.attempt { try telegram.acceptPairing() } }
+                    Button("Decline", role: .destructive) { telegram.declinePairing() }
+                }
+            case .pairingEnded(let ending):
+                switch ending {
+                case .expired: StatusLabel(text: "The pairing code expired.", tone: .warning)
+                case .tooManyWrong: StatusLabel(text: "Too many wrong codes were sent, so that code no longer works.", tone: .warning)
+                case .declined: StatusLabel(text: "Declined. That account was not paired.", tone: .warning)
+                }
+                Button("New code") { telegram.newCode() }
             default:
                 status(telegram)
             }
@@ -80,7 +96,7 @@ struct TelegramPane: View {
         SettingsRow("Paired with", footnote: "Only this person, in this chat, can talk to Rick. Anyone else is ignored.") { Text(config.ownerName ?? String(localized: "paired")).font(.rickBody) }
         Text("When you are away, meaning your screen is locked or you have been idle for 10 minutes with the notch closed, task results and a few suggestions come here.").settingsFootnote()
         HStack(spacing: RickSpacing.sm) {
-            Button("Reset pairing") { report.perform { await telegram.resetPairing() } }
+            Button("Unpair") { report.perform { await telegram.unpair() } }
             Button("Disconnect", role: .destructive) { report.perform { await telegram.disable() } }
         }
     }
@@ -88,8 +104,9 @@ struct TelegramPane: View {
     @ViewBuilder private func status(_ telegram: TelegramService) -> some View {
         switch telegram.status {
         case .connected: StatusLabel(text: "Connected", tone: .success)
-        case .pairing: StatusLabel(text: "Waiting for your first message", tone: .warning)
-        case .pairingExpired: StatusLabel(text: "Pairing timed out. Reset pairing to try again.", tone: .warning)
+        case .pairing: StatusLabel(text: "Waiting for the pairing code", tone: .warning)
+        case .confirming: StatusLabel(text: "Waiting for you to confirm the account", tone: .warning)
+        case .pairingEnded: StatusLabel(text: "Not paired", tone: .warning)
         case .offline: StatusLabel(text: "Offline, retrying", tone: .warning)
         case .conflict: StatusLabel(text: "\(telegram.problem ?? String(localized: "Another program is using this bot"))", tone: .error)
         case .revoked: StatusLabel(text: "\(telegram.problem ?? String(localized: "Telegram refused the token. Paste a new one."))", tone: .error)
@@ -144,7 +161,7 @@ struct TelegramPane: View {
             Text("Approvals arrive as Allow and Deny buttons, and only allow once. When the cancel countdown is on in Settings, sends and deletions you already allowed wait 12 seconds with a Stop button.")
             Text("Commands: /stop, /status and /tasks. Photos, documents and voice notes work. Rick replies in text and photos.")
             Text("When you are away (screen locked, or idle 10 minutes with the notch closed), task results and up to 3 suggestions a day come to Telegram.")
-            Text("Rick only answers the account that paired first, in a private chat. Reset pairing to change it.")
+            Text("Pairing needs the code shown here and your confirmation on this Mac. Rick then only answers that account, in that private chat. Unpair to change it.")
             Text("If the Mac sleeps, Telegram holds your messages for up to 24 hours. Ones older than 15 minutes ask you to reply go first.")
             Text("The token is in your Keychain. Telegram bot chats are not end-to-end encrypted, so keep secrets out of them.")
         }.settingsFootnote(.rickTextSecondary)

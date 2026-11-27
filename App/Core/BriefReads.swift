@@ -1,4 +1,5 @@
 import Foundation
+import RCore
 import RHome
 import RMeetings
 import RStore
@@ -25,7 +26,7 @@ enum BriefReads {
             },
             tasks: {
                 let week = Date.now.addingTimeInterval(-7 * 86_400)
-                return ((try? await journal.list(limit: readLimit)) ?? []).filter { ($0.status == .needsApproval || $0.status == .needsInput) && $0.updatedAt > week }
+                return ((try? await journal.list(limit: readLimit)) ?? []).filter { ($0.status == .needsApproval || $0.status == .needsInput) && $0.updatedAt > week && $0.origin != TaskRecord.telegramOrigin }
                     .map { BriefItem(id: $0.id, source: .task, text: $0.goal, taskID: $0.id) }
             },
             followUps: { interval in

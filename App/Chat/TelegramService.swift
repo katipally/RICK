@@ -8,12 +8,12 @@ import RHome
 import RStore
 import RTools
 
-/// Rick on Telegram. The owner pastes a bot token; Rick pairs with the first private chat that writes, then answers only that chat as the notch would: same tools, same approvals, only the medium differs.
+/// Rick on Telegram. The owner pastes a bot token, sends the bot the code Rick shows and confirms the account on the Mac; Rick then answers only that chat as the notch would: same tools, same approvals, only the medium differs.
 /// Rick Keeper holds the token and talks to Telegram; this service takes its updates through `KeeperHub` and sends everything back as pushes.
 @MainActor @Observable
 final class TelegramService {
     enum Status: Equatable {
-        case off, keeperDown, connecting, pairing(until: Date), pairingExpired, connected, offline, conflict, revoked
+        case off, keeperDown, connecting, pairing(code: String, until: Date), confirming(TelegramUser), pairingEnded(TelegramPairing.Ending), connected, offline, conflict, revoked
     }
 
     /// What the keeper downloaded for one update: paths under the inbox, or why it could not.
@@ -35,9 +35,8 @@ final class TelegramService {
     @ObservationIgnored private var approvals: TelegramApprovals?
     @ObservationIgnored private var outbox: Task<Void, Never>?
     @ObservationIgnored private var typing: Task<Void, Never>?
-    @ObservationIgnored private var pairingEnds: Date?
+    @ObservationIgnored private var pairing = TelegramPairing()
     @ObservationIgnored private var expiry: Task<Void, Never>?
-    @ObservationIgnored private var migrating = false
     @ObservationIgnored private var held: String?
     @ObservationIgnored private var quiet = false
     @ObservationIgnored private var countdown: (message: Int, cancelled: Bool)?
@@ -83,7 +82,7 @@ final class TelegramService {
         if core.settingsFile.value.telegramEnabled { openPairing() } else { refresh() }
     }
 
-    /// Checks the token with Telegram, hands it to the keeper, turns the channel on and opens the pairing window.
+    /// Checks the token with Telegram, hands it to the keeper, turns the channel on and shows a pairing code.
     func save(token raw: String) async throws {
         let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.wholeMatch(of: /\d{5,}:[A-Za-z0-9_-]{20,}/) != nil else { throw TelegramError.api(code: 401, description: "That does not look like a bot token. BotFather sends it as 123456:ABC...", retryAfter: nil) }
@@ -98,17 +97,34 @@ final class TelegramService {
         openPairing()
     }
 
-    /// Forgets the paired person so the next first message pairs again.
-    func resetPairing() async {
+    /// Forgets the paired person, so nobody is heard until a new code is sent and confirmed, and shows that new code.
+    func unpair() async {
         outbox?.cancel()
         try? config.update { $0.ownerID = nil; $0.chatID = nil; $0.ownerName = nil; $0.offset = nil }
         openPairing()
     }
 
+    /// A new code, after the last one expired, was burned by wrong tries or its sender was declined.
+    func newCode() { openPairing() }
+
+    /// The person accepted the account that sent the code: only now is its chat stored as paired.
+    func acceptPairing() throws {
+        guard case .confirming(let user, let chatID) = pairing.phase else { return }
+        try config.update { $0.ownerID = user.id; $0.chatID = chatID; $0.ownerName = user.username ?? (user.displayName.isEmpty ? nil : user.displayName) }
+        pairing.cancel()
+        refresh()
+        say("Paired with Rick on \(Host.current().localizedName ?? "this Mac").")
+    }
+
+    func declinePairing() {
+        pairing.decline()
+        refresh()
+    }
+
     /// Takes the token out of the keeper and stops it. The keeper is given a moment to confirm before it is unregistered.
     func disable() async {
         let forgotten = hub.push(.token(nil))
-        pairingEnds = nil
+        pairing.cancel()
         expiry?.cancel()
         try? core.settingsFile.update { $0.telegramEnabled = false }
         try? keychain.delete(TelegramConfig.tokenAccount)
@@ -118,28 +134,27 @@ final class TelegramService {
     }
 
     private func openPairing() {
-        pairingEnds = isPaired ? nil : now().addingTimeInterval(TelegramPairing.window)
-        expiry?.cancel()
-        if let end = pairingEnds {
-            expiry = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
-                if !Task.isCancelled { self?.refresh() }
-            }
-        }
+        if isPaired { pairing.cancel() } else { pairing.begin(now: now()) }
+        armExpiry()
         refresh()
     }
 
-    /// The old app Keychain item moves to the keeper once, and is deleted when the keeper confirms it has it. A keeper that attaches while Telegram is off is told to forget its token.
-    func keeperAttached() {
-        guard core.settingsFile.value.telegramEnabled else { hub.push(.token(nil)); return }
-        guard !migrating, let old = try? keychain.read(TelegramConfig.tokenAccount) else { return }
-        migrating = true
-        let moved = hub.push(.token(old))
-        Task {
-            let done = await hub.completion(of: moved, within: .seconds(30))
-            migrating = false
-            if let done, done.error == nil { try? keychain.delete(TelegramConfig.tokenAccount) }
+    /// Ends the code, or the account waiting to be confirmed, at its deadline.
+    private func armExpiry() {
+        expiry?.cancel()
+        guard let end = pairing.deadline else { return }
+        expiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self else { return }
+            // The timer is for this deadline alone, so it expires it even if the clock woke a moment early.
+            pairing.expire(now: end)
+            refresh()
         }
+    }
+
+    /// A keeper that attaches while Telegram is off is told to forget its token.
+    func keeperAttached() {
+        if !core.settingsFile.value.telegramEnabled { hub.push(.token(nil)) }
     }
 
     /// Ends everything running without touching settings, so a data wipe is not undone by a late offset write. `start` begins again.
@@ -154,7 +169,8 @@ final class TelegramService {
         expiry?.cancel()
         hub.onChange = {}
         hub.stop()
-        (approvals, pairingEnds) = (nil, nil)
+        approvals = nil
+        pairing.cancel()
         refresh()
     }
 
@@ -165,7 +181,7 @@ final class TelegramService {
         if let offset = config.value.offset, update.updateId < offset { return .duplicate }
         await handle(update, inbound: inbound)
         guard !stopped else { throw EngineError(.unavailable, "Rick is shutting down.") }
-        do { try config.update { $0.offset = update.updateId + 1 } } catch { RickLog.error("Could not save the Telegram offset: \(error.localizedDescription)") }
+        do { try config.update { $0.offset = update.updateId + 1 } } catch { RickLog.error("Could not save the Telegram offset: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         return .accepted
     }
 
@@ -177,7 +193,14 @@ final class TelegramService {
         guard !stopped, core.settingsFile.value.telegramEnabled else { return (.off, nil) }
         guard let poll = hub.status?.poll else { return (.keeperDown, nil) }
         switch poll {
-        case .connected: return (isPaired ? .connected : pairingEnds.map { now() < $0 ? Status.pairing(until: $0) : .pairingExpired } ?? .connected, nil)
+        case .connected:
+            guard !isPaired else { return (.connected, nil) }
+            switch pairing.phase {
+            case .waiting(let code, let until): return (.pairing(code: code, until: until), nil)
+            case .confirming(let user, _): return (.confirming(user), nil)
+            case .ended(let ending): return (.pairingEnded(ending), nil)
+            case .off: return (.pairingEnded(.expired), nil)
+            }
         case .offline: return (.offline, nil)
         case .conflict: return (.conflict, "Another program is reading this bot's messages. Rick keeps trying.")
         case .unauthorized: return (.revoked, "Telegram refused the token. Paste a new one.")
@@ -204,14 +227,12 @@ final class TelegramService {
     func handle(_ update: TelegramUpdate, inbound: Inbound = Inbound()) async {
         if let press = update.callbackQuery { return await pressed(press) }
         guard let message = update.message else { return }
-        switch TelegramPairing.judge(message, config: config.value, pairingEnds: pairingEnds, now: now()) {
-        case .ignore: return
-        case .pair(let user, let chatID):
-            try? config.update { $0.ownerID = user.id; $0.chatID = chatID; $0.ownerName = user.username ?? user.firstName }
-            pairingEnds = nil
-            expiry?.cancel()
+        switch pairing.judge(message, config: config.value, now: now()) {
+        case .ignore: refresh()
+        case .candidate:
+            armExpiry()
             refresh()
-            say("Paired with Rick on \(Host.current().localizedName ?? "this Mac").")
+            hub.push(.send(chat: message.chat.id, text: "Code accepted. Confirm this account on your Mac to finish pairing.", buttons: nil, wantsID: false))
         case .owner:
             await owner(message, inbound)
         }
@@ -238,6 +259,8 @@ final class TelegramService {
             guard let heard = await transcript(of: inbound) else { return }
             text = heard
         }
+        // Someone else's words, forwarded: an address in them is not one the owner named.
+        if message.forwardOrigin != nil, !text.isEmpty { text = QuotedText.marker + text }
         if let waiting = held, text.lowercased() == "go" {
             held = nil
             return await run(waiting, attachments: [])
@@ -275,7 +298,7 @@ final class TelegramService {
         } catch let error as VoiceError {
             say(error.localizedDescription)
         } catch {
-            RickLog.error("Telegram voice note failed: \(error.localizedDescription)")
+            RickLog.error("Telegram voice note failed: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             say("I could not read that voice note.")
         }
         return nil
@@ -369,7 +392,7 @@ final class TelegramService {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try data.write(to: file, options: .atomic)
             }.value
-        } catch { return RickLog.error("Telegram photo could not be staged: \(error.localizedDescription)") }
+        } catch { return RickLog.error("Telegram photo could not be staged: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         hub.push(.photo(chat: chatID, path: file.path, mediaType: image.mediaType))
     }
 

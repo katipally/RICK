@@ -11,15 +11,27 @@ Talk to Rick from your phone through a Telegram bot you create. It is the same R
 
 Rick Keeper is a small background helper inside Rick.app. It holds the bot token, polls Telegram, and can keep the Mac awake. Rick does the thinking.
 
+Each turn a Telegram message starts is also listed in **Routines > Activity**, labeled **From Telegram**, with the same row as any other task: In flight while it runs, then Recently done with its result, failure or budget stop. Its task origin is `telegram`; a notch turn's is `chat`, which Activity leaves out.
+
 ## Setup
 
 1. In Telegram, open @BotFather and send `/newbot`. Follow it and copy the token.
 2. In Rick, open Connections > Telegram, paste the token and press **Connect**. Rick checks it with Telegram first.
-3. Send the bot any message within 10 minutes. The first private message pins you as the owner, and Rick answers "Paired with Rick on <Mac name>."
+3. Rick shows a 6 digit pairing code. Send it to the bot in a private chat within 10 minutes, or press **Open @bot with the code** and tap Start. The bot answers "Code accepted. Confirm this account on your Mac to finish pairing."
+4. Rick shows the account that sent the code: its name, @username and numeric Telegram ID. Press **Pair** if it is yours. Only then is the chat stored as paired, and Rick answers "Paired with Rick on <Mac name>." Press **Decline** if it is not; nobody is paired.
 
-- Only that person, in that private chat, can talk to Rick. Everyone else is ignored, and so are group chats.
-- **Reset pairing** forgets the owner and opens a new 10 minute window. **Disconnect** turns the channel off.
-- Status shows Connected, Waiting for your first message, Pairing timed out (Try again), Offline (retrying), Another program is using this bot, Keeper not running, or Token refused (paste a new one). While waiting to pair, **Cancel** turns the channel off.
+```
+ Mac: code 123456 (10 min, one use)
+   phone sends 123456  -->  Mac: "Pair with Ana (@ana, 5551234)?"  -->  Pair  -->  paired
+   wrong code x5       -->  code burned, press New code
+   no code, other chat -->  ignored, no reply
+```
+
+- The code comes from the system's cryptographic random generator, works once, and lasts 10 minutes. Five wrong codes, from anyone, burn it. A message is one try, so a text full of guesses counts once. A bare `/start` costs no try.
+- Before pairing, nobody gets an answer except the sender of the right code, and the keeper downloads no files. After pairing, only that person in that private chat is heard. Everyone else, and every group chat, is ignored without a reply, and the keeper drops their messages before they reach Rick or wake it.
+- **Unpair** forgets the owner and shows a new code. **Disconnect** turns the channel off.
+- Status shows Connected, Waiting for the pairing code, Waiting for you to confirm the account, Not paired (**New code** after the code expired, was burned or was declined), Offline (retrying), Another program is using this bot, Keeper not running, or Token refused (paste a new one). While pairing, **Cancel** turns the channel off.
+- Codes live only in memory. Quitting Rick before you confirm drops the code, and the next launch shows a new one.
 - Connecting removes any webhook on the bot, because Rick reads messages by polling.
 - **Connect** registers Rick Keeper as a login item. If macOS asks, approve it in System Settings > General > Login Items. Until it runs, Status says "Keeper not running" and Connections shows an **Approve in System Settings** button when that is the reason.
 - **Disconnect** removes the token from the keeper and unregisters it.
@@ -61,7 +73,7 @@ The hold pauses by itself, and says why:
 
 Plugged in, battery level does not pause it. A hold paused for battery returns at 25%, so a charge hovering at the line does not flap. Switching **Keep this Mac awake** off and on again starts a new 8 hours. Quitting Rick or an update leaves the keeper running; Disconnect and **Delete all data** stop and clear it.
 
-What the keeper sends to Rick is checked by Rick: only a process signed by the same team as Rick, named `com.rick.keeper`, is accepted on the engine socket. Messages the keeper has delivered are counted by Telegram update number, so an update is never run twice and one that arrives while Rick is quitting is kept for the next launch. Replies wait in a short queue (200 items or 30 minutes) while the keeper is away and go out when it is back; the token is kept until the keeper takes it.
+What the keeper sends to Rick is checked by Rick: only a process signed by the same team as Rick, named `com.katipally.rick.keeper`, is accepted on the engine socket. Messages the keeper has delivered are counted by Telegram update number, so an update is never run twice and one that arrives while Rick is quitting is kept for the next launch. Replies wait in a short queue (200 items or 30 minutes) while the keeper is away and go out when it is back; the token is kept until the keeper takes it.
 
 ## Locked screen
 
@@ -81,15 +93,15 @@ At the time of writing, the code handles a voice note sent with no text: Rick do
 
 ## Privacy
 
-- The bot token is kept by Rick Keeper in the Keychain (service `com.rick.keeper`), never in a file. A token saved by an earlier Rick under `com.rick.telegram` moves to the keeper the first time it connects and is then deleted. `~/.rick/telegram.json` holds the bot name, the owner and chat ids, the polling position, the last 50 conversations a phone message touched, and the daily nudge count.
+- The bot token is kept by Rick Keeper in the Keychain (service `com.katipally.rick.keeper`), never in a file. A token saved by an earlier Rick under `com.katipally.rick.telegram` moves to the keeper the first time it connects and is then deleted. `~/.rick/telegram.json` holds the bot name, the owner and chat ids, the polling position, the last 50 conversations a phone message touched, and the daily nudge count.
 - Files from your phone are staged in `~/.rick/run/inbox/` and pictures Rick sends in `~/.rick/run/outbox/`; each is deleted once used or sent.
 - Telegram bot chats are not end-to-end encrypted. Telegram can read what passes through them, so keep secrets out of this chat.
-- Messages from anyone but the paired owner are ignored.
+- Messages from anyone but the paired owner are ignored, with no reply.
 - Wiping Rick's data unregisters the keeper and the admin helper, runs `rick-keeper --erase`, and removes the token and `telegram.json`.
 
 ## Code
 
-- `Packages/RickKit/Sources/RTelegram/TelegramChannel.swift`: config, pairing, routing, away rule and reply chunking.
+- `Packages/RickKit/Sources/RTelegram/TelegramChannel.swift`: config, the pairing code state machine, routing, away rule and reply chunking. Tests in `Packages/RickKit/Tests/RTelegramTests`.
 - `Packages/RickKit/Sources/RTelegram/TelegramAPI.swift` and `TelegramPoller.swift`: the Bot API client and the polling loop, which run in the keeper.
 - `Packages/RickKit/Sources/RChat/TelegramApprovals.swift`: approvals on the phone.
 - `App/Chat/TelegramService.swift`: the service that ties it to chat, tasks and nudges.
