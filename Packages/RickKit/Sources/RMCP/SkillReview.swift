@@ -27,7 +27,7 @@ public struct TurnEnding: Sendable {
 /// turn qualifies, at most once per `cooldown`, with one short model call over a digest of a few hundred tokens. A skill is saved with no approval, so
 /// the request must be a short single line: pasted text and mentions are not told apart from typed words, and a line this short leaves little room for an
 /// instruction. When a turn read outside content, the digest holds only that request and the tool names, so no tool result or argument reaches the skill.
-/// The caller runs it off the reply's path and cancels it when the next turn starts. What it writes passes the checks every skill write passes, see `SkillLibrary.saveLearned`.
+/// The caller runs it off the reply's path and, on the on-device model, cancels it when the next turn starts. What it writes passes the checks every skill write passes, see `SkillLibrary.saveLearned`.
 /// A turn that read a learned skill and then went wrong, or that the person corrected, patches that skill instead, see `SkillLibrary.updateLearned`.
 public struct SkillReview: Sendable {
     public static let minSteps = 4
@@ -47,7 +47,15 @@ public struct SkillReview: Sendable {
         Never include names, addresses, numbers, file paths, passwords, keys or anything personal.
         """
     static let patchTokens = 800
-    private static let correction = NSRegularExpression.constant(#"^\s*(no|nope|wrong|actually|instead|i meant|not what|that'?s (not|wrong))\b"#, options: .caseInsensitive)
+    /// Openings that both push back and point at what Rick just did. A bare "no", "no thanks", "actually, also ..." or "instead of that, let's ..." is left out: it is as often a new request.
+    private static let correction = NSRegularExpression.constant(#"""
+        ^\s*(?:
+          (?:no|nope|nah)\b[\s,.!]*(?:i\ meant|i\ said|i\ asked|i\ wanted|not\ (?:that|this|the|what|there|like)|that'?s\ (?:not|wrong)|wrong|you\ (?:should|were\ supposed)|use|try|it'?s\ (?:not|wrong|the\ other)|the\ other)
+          | (?:actually|instead)\b[\s,]*(?:no\b|not\b|i\ meant|that'?s\ (?:not|wrong)|wrong)
+          | wrong\b | not\ (?:that|what\ i)\b | i\ meant\b | i\ said\b | you\ should\ have\b | you\ were\ supposed\ to\b
+          | that'?s\ (?:not\ (?:what|it|right|correct)|wrong|incorrect)\b | this\ is\ (?:wrong|not\ what)\b | don'?t\ do\ (?:that|this|it)\b
+        )
+        """#, options: [.caseInsensitive, .allowCommentsAndWhitespace])
 
     public struct Turn: Sendable {
         public var request: String
@@ -70,8 +78,13 @@ public struct SkillReview: Sendable {
         end == .complete && steps.count >= minSteps && steps.allSatisfy { $0.status == .done }
     }
 
-    /// Whether a request opens by saying the last answer was wrong. O(1): only the start is read.
-    public static func isCorrection(_ request: String) -> Bool { correction.hasMatch(in: String(request.prefix(40))) }
+    /// Whether a request opens by saying Rick's last reply was wrong. Never after no reply, or after one that ended on a question, since then "no" is an answer.
+    /// Curly apostrophes, accents and full-width forms are folded first. O(1): only the start of the request and the end of the reply are read.
+    public static func isCorrection(_ request: String, after reply: String?) -> Bool {
+        guard let last = reply?.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "\"'\u{201D}\u{2019})*_"))).last, !"?\u{FF1F}\u{061F}".contains(last) else { return false }
+        let opening = String(request.prefix(60)).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        return correction.hasMatch(in: opening.replacingOccurrences(of: "\u{2019}", with: "'").replacingOccurrences(of: "\u{2018}", with: "'"))
+    }
 
     /// The skill the turn last read, or nil when it read none.
     public static func skillRead(in steps: [ToolStep]) -> String? {
@@ -86,7 +99,8 @@ public struct SkillReview: Sendable {
     static func readsOutside(_ steps: [ToolStep]) -> Bool { steps.contains(where: \.readsOutsideContent) }
 
     /// The saved skill, or nil when the model sees nothing worth keeping. With `patching` the named learned skill is corrected in place and nothing new is saved.
-    public func run(_ turn: Turn, patching name: String? = nil) async throws -> RickSkill? {
+    /// `discarded` is asked once the answer is counted: true throws it away, as `CancellationError`.
+    public func run(_ turn: Turn, patching name: String? = nil, discarded: @Sendable () async -> Bool = { false }) async throws -> RickSkill? {
         guard Self.isTypedRequest(turn.request) else { return nil }
         var prompt = Self.digest(turn)
         if let name {
@@ -97,6 +111,7 @@ public struct SkillReview: Sendable {
         let answer = try await session.respond(to: prompt, options: GenerationOptions(maximumResponseTokens: name == nil ? replyTokens : max(replyTokens, Self.patchTokens))).content
         await SideModel.spent(session, metered: metered, characters: prompt.count + answer.count)
         try Task.checkCancellation()
+        if await discarded() { throw CancellationError() }
         guard let source = Self.skillSource(from: answer) else { return nil }
         guard let name else { return try await library.saveLearned(source, request: turn.request) }
         return try await library.updateLearned(name: name, source: source)

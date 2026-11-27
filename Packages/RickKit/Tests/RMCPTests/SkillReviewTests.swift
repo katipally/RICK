@@ -245,8 +245,17 @@ private let patchedSkill = skill(body: "1. Open the folder.\n2. Gather the files
 }
 
 @Test func aRequestThatOpensWithACorrectionIsOneAndAPlainOneIsNot() {
-    for request in ["No, use the other folder", "That's wrong", "actually do it monthly", "I meant the Q3 report", "not what I asked", "Wrong sheet"] { #expect(SkillReview.isCorrection(request), "\(request)") }
-    for request in ["Now make the report", "Notes from Monday", "Make my weekly report"] { #expect(!SkillReview.isCorrection(request), "\(request)") }
+    let done = "I saved the report to Documents."
+    for request in ["No, use the other folder", "That's wrong", "That\u{2019}s wrong", "Actually, no, the other one", "I meant the Q3 report", "not what I asked", "Wrong sheet",
+                    "No, I meant Friday", "Not that one", "You should have asked first", "I said the blue file", "Don't do that", "Nope, it's the other sheet"] {
+        #expect(SkillReview.isCorrection(request, after: done), "\(request)")
+    }
+    for request in ["Now make the report", "Notes from Monday", "Make my weekly report", "No thanks", "No worries", "No", "No, that's fine", "No, it's fine", "Actually, also add milk",
+                    "actually do it monthly", "Instead of that, let's plan lunch", "Don't forget the milk"] {
+        #expect(!SkillReview.isCorrection(request, after: done), "\(request)")
+    }
+    for reply in ["Should I send it?", "Want me to send it? ", "**Send it now?**", "Send it now\u{FF1F}"] { #expect(!SkillReview.isCorrection("No, I meant Friday", after: reply), "\(reply)") }
+    #expect(!SkillReview.isCorrection("That's wrong", after: nil), "nothing to correct")
     #expect(SkillReview.skillRead(in: [step("files"), step("read_skill", .failed, "x/SKILL.md")]) == nil)
 }
 

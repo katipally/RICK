@@ -27,8 +27,10 @@ extension RickCore {
         refreshModelStatus()
         if let blocker = modelBlocker { throw ChatError.unavailable(blocker.noted().message) }
         skillReviewer.cancel()
+        let corrected = job.source.isPersonsOwnRequest && !job.content.contains(where: { if case .mention = $0 { true } else { false } })
+            && SkillReview.isCorrection(job.userWords, after: job.history.last(where: { $0.role == .assistant })?.plainText)
         // Counted before this turn's recall notes what it shows, so the miss lands on the lessons the corrected reply had.
-        if job.source.isPersonsOwnRequest, SkillReview.isCorrection(job.userWords), let conversation = job.conversation, !job.content.contains(where: { if case .mention = $0 { true } else { false } }) {
+        if corrected, let conversation = job.conversation {
             await lessons.noteCorrected(conversation: conversation)
             skillReviewer.noteCorrection(job.userWords, in: conversation)
         }
@@ -76,7 +78,7 @@ extension RickCore {
         if chatTurn, !front.isEmpty || pictured { sharedContext = SharedContext(shared: FrontSnapshot.Shared(line: front), picture: pictured) }
         let review: @Sendable (SkillReview.Turn) async -> Void = { [self, remote = kit.remote] turn in
             guard let backend = await remote(), (try? await SideModel.admits(backend)) != nil else { return }
-            await skillReviewer.schedule(turn, end: turn.end, backend: backend)
+            await skillReviewer.schedule(turn, end: turn.end, backend: backend, corrected: corrected)
         }
         let learn: @Sendable (TurnEnding) async -> Void = { [routes = routes, plan = kit.plan, offered = kit.routes, lessons = lessons, skillReviewer = skillReviewer] ending in
             routes.ended(ending.end, plan: plan, offered: offered, goal: ending.goal) { SensitiveApps.covers(bundleID: $0, name: $0) }
