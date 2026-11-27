@@ -56,12 +56,17 @@ func bounded<T: Sendable>(by limit: Duration, fallback: T, _ work: @escaping @Se
     (try? await timeboxed(limit, message: "Gave up after \(limit).") { await work() }) ?? fallback
 }
 
-enum VoiceError: LocalizedError {
+enum VoiceError: LocalizedError, Equatable {
     case micDenied, micRestricted, noInput, deviceChanged, unsupportedLocale, modelMissing
+    /// The wake word never asks for the microphone itself, so a first talk session has to.
+    case micNotAsked
+    case speechUnavailable
     case captureFailed(String)
 
     var errorDescription: String? {
         switch self {
+        case .micNotAsked: String(localized: "Rick has not asked for the microphone yet. Hold the talk key once to allow it.")
+        case .speechUnavailable: String(localized: "On-device speech recognition is not available on this Mac.")
         case .micDenied: String(localized: "Microphone access is off for Rick. Allow it in System Settings > Privacy & Security > Microphone.")
         case .micRestricted: String(localized: "Microphone access is restricted on this Mac.")
         case .noInput: String(localized: "No microphone is available.")

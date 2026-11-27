@@ -5,7 +5,7 @@ import Foundation
 typealias Bands = SIMD8<Float>
 
 /// Splits live audio into `Bands.scalarCount` log-spaced speech bands, a hop at a time.
-/// Owned by the audio tap, which is its only caller: every buffer is allocated at `init`, so `process` allocates nothing and never blocks.
+/// Owned by the dictation's live handler, which is its only caller and runs on `AudioRelay`'s task: every buffer is allocated at `init`, so `process` allocates nothing and never blocks.
 /// Per window it costs one Hann multiply and one real FFT, O(n log n) with n = 2048 (1024 below 32 kHz), plus O(n) to sum the bands.
 final class BandAnalyzer {
     static let lowHz: Float = 80

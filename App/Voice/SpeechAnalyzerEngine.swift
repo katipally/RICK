@@ -4,7 +4,7 @@ import os
 import Speech
 
 /// The microphone's buffers, kept in memory until the transcriber takes over and handed on in order, then passed straight through. At most `limit` seconds are held, oldest dropped first.
-/// The audio thread feeds it while another thread attaches, so every call runs under one lock and a live handler runs inside it.
+/// The relay's task feeds it while another thread attaches, so every call runs under one lock and a live handler runs inside it.
 final class PreRoll: @unchecked Sendable {
     /// The hold threshold plus a cold engine start, with room to spare.
     static let limit = 5.0
@@ -55,7 +55,7 @@ private extension AVAudioPCMBuffer {
 }
 
 /// On-device dictation with `SpeechAnalyzer` and `SpeechTranscriber`.
-/// The microphone is the shared engine's tap, which runs on an audio thread, so its handler captures locals only. Shared state sits behind `lock`.
+/// The microphone is the shared engine's tap, which runs on an audio thread and only copies into `relay`; the pre-roll, conversion and waveform run on the relay's task. Shared state sits behind `lock`.
 /// `listenAhead` opens the microphone into `preRoll` on a bare key press; nothing is converted or transcribed until `start` attaches the analyzer, and `discard` drops it unheard.
 final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     private let audio: VoiceAudioEngine
@@ -64,6 +64,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var lease: AudioLease?
+    private var relay: AudioRelay?
     private var microphone: Task<Void, any Error>?
     private let session = OSAllocatedUnfairLock<AsyncStream<TranscriptEvent>.Continuation?>(initialState: nil)
     /// The microphone was already open when this session asked for it, so letting go of it early leaves the warm engine alone.
@@ -94,7 +95,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
             do { try await run(locale: locale, out: out) }
             catch is CancellationError {}
             catch {
-                teardownCapture()
+                await teardownCapture()
                 preRoll.clear()
                 Self.installed.withLock { $0.removeAll() }
                 let input = lock.withLock { self.input }
@@ -111,7 +112,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     @discardableResult
     func stop() async -> String {
         let (task, analyzer, input, started) = lock.withLock { stopped = true; return (self.task, self.analyzer, self.input, analyzerStarted) }
-        teardownCapture()
+        await teardownCapture()
         input?.finish()
         // An analyzer still starting finalizes itself once it is up, so a release during a cold start still transcribes what was heard.
         // Finishing before any audio arrived leaves the results stream open forever, so the wait for it is bounded, and what was only a volatile guess is returned.
@@ -127,7 +128,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
 
     func discard() async {
         let (task, input, neverStarted, warm) = lock.withLock { stopped = true; discarded = true; return (self.task, self.input, self.task == nil, wasWarm) }
-        teardownCapture()
+        await teardownCapture()
         preRoll.clear()
         input?.finish()
         task?.cancel()
@@ -135,28 +136,35 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         if neverStarted, !warm { await audio.coolDown() }
     }
 
+    /// A press that may become a hold opens the microphone the session keeps. It has voice processing while Rick speaks or a spoken reply is under way, since speech can start or resume in the moment before the hold stops it and would otherwise be transcribed; otherwise it is plain, so it shares the wake word's microphone without a restart.
     func listenAhead() {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
-        _ = openMicrophone()
+        _ = openMicrophone(echo: .whileSpeaking)
     }
 
-    /// Opens the microphone once. Its buffers go to `preRoll`, which holds them until the analyzer is ready.
-    private func openMicrophone() -> Task<Void, any Error> {
+    /// Opens the microphone once. Its buffers go through `relay` to `preRoll`, which holds them until the analyzer is ready.
+    private func openMicrophone(echo: EchoNeed) -> Task<Void, any Error> {
         lock.withLock {
             if let microphone { return microphone }
             let opening = Task {
                 let warm = await audio.hasMicrophone
                 guard lock.withLock({ wasWarm = warm; return !stopped }) else { return }
-                let capture = try await audio.listen { [preRoll, formats, session] format in
+                let capture = try await audio.listen(echo: echo) { [self, preRoll, formats, session] format in
                     // The handler is made again if the input format changes, which the converter cannot follow.
                     if formats.withLock({ $0 += 1; return $0 > 1 }) { session.withLock { $0 }?.yield(.failed(VoiceError.deviceChanged.localizedDescription)) }
-                    return { buffer, time in preRoll.receive(buffer, time) }
+                    guard let made = AudioRelay(format: format, priority: .userInitiated, process: { buffer, time in preRoll.receive(buffer, time) }) else {
+                        session.withLock { $0 }?.yield(.failed(VoiceError.noInput.localizedDescription))
+                        return { _, _ in }
+                    }
+                    let replaced = lock.withLock { let old = relay; relay = made; return old }
+                    if let replaced { Task { await replaced.close() } }
+                    return made.push
                 }
                 lock.withLock { lease = capture }
                 // stop() may have run while setup was still awaiting; it could not release a lease that did not exist yet.
                 // A discard that ran then cooled an engine this lease had not yet restarted, so the cooling is asked again.
                 let (stopped, coolDown) = lock.withLock { (stopped, discarded && !wasWarm) }
-                if stopped { teardownCapture() }
+                if stopped { await teardownCapture() }
                 if coolDown { await audio.coolDown() }
             }
             microphone = opening
@@ -191,14 +199,14 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         if let context { try await analyzer.setContext(context) }
 
         // The microphone may already be open from `listenAhead`; otherwise it starts now, while the analyzer loads its model. What it hears waits in `preRoll` until the analyzer takes it.
-        let microphone = openMicrophone()
+        let microphone = openMicrophone(echo: .always)
         if formats.withLock({ $0 }) > 1 { throw VoiceError.deviceChanged }
         preRoll.attach(Self.feed(converter: converter, into: builder, out: out))
         try await analyzer.start(inputSequence: inputs)
         try await microphone.value
         let (discarded, finishing) = lock.withLock { analyzerStarted = true; return (discarded, stopped) }
         // stop() may have run while setup was still awaiting; it could not finalize an analyzer that was not up yet.
-        if discarded { teardownCapture(); await cancelAnalyzer(); throw CancellationError() }
+        if discarded { await teardownCapture(); await cancelAnalyzer(); throw CancellationError() }
         if finishing {
             builder.finish()
             Task {
@@ -222,7 +230,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     /// Buffers in a row that may fail to convert before the session is called failed. The mic hands over about 100 ms per call, so this is about two seconds; not measured.
     private static let conversionFailureLimit = 20
 
-    /// The live handler: converts each buffer for the analyzer, feeds the waveform, and says the microphone is delivering when the first one arrives.
+    /// The live handler, run on the relay's task: converts each buffer for the analyzer, feeds the waveform, and says the microphone is delivering when the first one arrives.
     private static func feed(converter: AnalyzerInputConverter, into builder: AsyncStream<AnalyzerInput>.Continuation, out: AsyncStream<TranscriptEvent>.Continuation) -> InputHandler {
         var bands: BandAnalyzer?
         var delivering = false
@@ -254,9 +262,11 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         await analyzer?.cancelAndFinishNow()
     }
 
-    private func teardownCapture() {
-        let capture = lock.withLock { let current = lease; lease = nil; return current }
+    /// Lets go of the microphone, then waits for what the relay already took to reach the pre-roll, so a stop still transcribes the last words.
+    private func teardownCapture() async {
+        let (capture, relay) = lock.withLock { let current = lease; lease = nil; return (current, self.relay) }
         capture?.release()
+        await relay?.close()
     }
 
     private static func authorize() async throws {

@@ -47,12 +47,24 @@ final class VoiceController {
     @ObservationIgnored private let dictionary: () -> [String]
     @ObservationIgnored private let noticeDuration: Duration
     @ObservationIgnored private let stopLimit: Duration
+    @ObservationIgnored private let listenLimit: Duration
+    @ObservationIgnored private let silenceLimit: Duration
+    @ObservationIgnored private var limits: Task<Void, Never>?
+    @ObservationIgnored private var listeningSince = ContinuousClock.now
+    @ObservationIgnored private var lastHeard = ContinuousClock.now
+
+    /// The longest any session listens, so a stuck key or a forgotten mic button cannot keep the microphone open. Far past one spoken request.
+    static let maxListen = Duration.seconds(120)
+    /// A mic button session has no key to let go of, so this long with no new words ends it like Stop. Long enough to pause and think mid-request; not measured.
+    static let clickSilence = Duration.seconds(8)
 
     /// `stopLimit` is how long finishing waits on the engine; the words streamed so far are sent when it runs out. `dictionary` is the person's spellings, applied to what was heard.
+    /// `listenLimit` and `silenceLimit` count from the first audio, so a speech model download never runs them out.
     init(makeEngine: @escaping () -> any TranscriberEngine, dictionary: @escaping () -> [String] = { [] },
-         send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, interrupt: @escaping () -> Void = {}, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .milliseconds(1_500)) {
+         send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, interrupt: @escaping () -> Void = {}, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .milliseconds(1_500),
+         listenLimit: Duration = VoiceController.maxListen, silenceLimit: Duration = VoiceController.clickSilence) {
         self.makeEngine = makeEngine; self.dictionary = dictionary; self.send = send; makeCapture = capture; self.interrupt = interrupt
-        self.noticeDuration = noticeDuration; self.stopLimit = stopLimit
+        self.noticeDuration = noticeDuration; self.stopLimit = stopLimit; self.listenLimit = listenLimit; self.silenceLimit = silenceLimit
     }
 
     var isActive: Bool { phase != .idle }
@@ -109,13 +121,17 @@ final class VoiceController {
     }
 
     /// Sends what was heard. Releasing before the microphone is live just cancels, unless it was already listening ahead of the hold and the speech model is ready: then what it kept is sent.
-    func finish() {
+    func finish() { finish(note: nil) }
+
+    /// `note` is shown once the words went out, so a session a limit ended does not just vanish.
+    private func finish(note: String?) {
         switch phase {
         case .preparing: guard heardAhead, modelProgress == nil else { return cancel() }
         case .listening: break
         default: return
         }
         phase = .finishing
+        limits?.cancel()
         queued.removeAll()
         session?.cancel()
         let engine = engine
@@ -128,10 +144,35 @@ final class VoiceController {
             let text = DictionaryCorrector.correct((final.isEmpty ? transcript : final).trimmingCharacters(in: .whitespacesAndNewlines), using: words)
             // A transcript that never finalized may end mid-word ("yes..."), so it is good enough to send but never to answer a question.
             if text.isEmpty { onCancel?(); show(String(localized: "Didn't catch that.")) }
-            else if let capture = takeCapture() { if let line = capture.heard(final) { show(line) } else { reset() } }
-            else if send(text) { reset() }
+            else if let capture = takeCapture() { if let line = capture.heard(final) { show(line) } else { sent(note) } }
+            else if send(text) { sent(note) }
             else { onCancel?(); show(String(localized: "Couldn't send. Your words are in the composer.")) }
         }
+    }
+
+    private func sent(_ note: String?) {
+        if let note { show(note) } else { reset() }
+    }
+
+    /// Ends the session at `maxListen`, and a mic button session after `clickSilence` with no new words. Sleeps until the next deadline instead of polling.
+    private func watchLimits() {
+        limits?.cancel()
+        (listeningSince, lastHeard) = (ContinuousClock.now, ContinuousClock.now)
+        limits = Task { [weak self] in
+            while let due = self?.nextLimit(), !Task.isCancelled {
+                try? await Task.sleep(until: due)
+            }
+        }
+    }
+
+    /// When to look again, or nil once a limit has ended the session or it ended by itself.
+    private func nextLimit() -> ContinuousClock.Instant? {
+        guard phase == .listening else { return nil }
+        let now = ContinuousClock.now, capped = listeningSince + listenLimit, quiet = lastHeard + silenceLimit
+        if now >= capped { finish(note: String(localized: "Stopped after \(listenLimit.formatted(.units(width: .wide))). Sent what was heard.")); return nil }
+        guard source == .click else { return capped }
+        if now >= quiet { finish(note: String(localized: "Stopped after a pause. Sent what was heard.")); return nil }
+        return min(capped, quiet)
     }
 
     func cancel() {
@@ -144,9 +185,15 @@ final class VoiceController {
         guard phase == .preparing || phase == .listening else { return }
         switch event {
         case .preparing(let fraction): modelProgress = fraction
-        case .listening: modelProgress = nil; phase = .listening
-        case .partial(let text): partial = text
-        case .final(let text): finalized = text; partial = ""
+        // A microphone change reports listening again mid-session; the limits keep counting from the first audio.
+        case .listening:
+            modelProgress = nil
+            if phase != .listening { phase = .listening; watchLimits() }
+        // Silence can repeat the same partial result, which is not new words.
+        case .partial(let text):
+            if text != partial { lastHeard = .now }
+            partial = text
+        case .final(let text): finalized = text; partial = ""; lastHeard = .now
         case .bands(let value):
             queued.append((max(Self.now, (queued.last?.due ?? 0) + BandAnalyzer.playoutSpacing), value))
             if queued.count > Self.queueLimit { queued.removeFirst() }
@@ -167,6 +214,7 @@ final class VoiceController {
     private func stopEngine() {
         takeCapture()?.abandoned()
         onCancel?()
+        limits?.cancel()
         session?.cancel()
         let engine = engine
         self.engine = nil

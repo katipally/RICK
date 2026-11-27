@@ -20,10 +20,11 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
 /// The microphone opens once the key has stood alone for `listenAheadGrace`, so the first words are kept and a shortcut that starts with this key never opens it. It is let go, with what it heard thrown away unheard, the moment the press turns out to be a tap or a shortcut.
+/// It opens with voice processing while Rick speaks or a spoken reply is under way, so Rick's own voice never reaches the transcript, and plain otherwise (`SpeechAnalyzerEngine.listenAhead`).
 /// Keys the system swallows never reach the monitors, so before listening the live modifier state must still be this key alone and no key may have gone down since the press.
 /// Any other key or a mouse click during the hold abandons it, so Option+letter shortcuts keep working.
 /// A release before `holdDelay` with no other key is a tap: it never listens, and calls `onTap`.
-/// The composer's mic button starts the same session by a click instead of a hold: it listens at once and runs on until the pill's Stop sends it.
+/// The composer's mic button starts the same session by a click instead of a hold: it listens at once and runs on until the pill's Stop, a pause or `VoiceController.maxListen` sends it.
 /// The global monitor needs Accessibility; without it the gesture works only while Rick is frontmost.
 @MainActor
 final class PushToTalkMonitor {

@@ -15,7 +15,18 @@ enum EchoMode: Equatable, Sendable {
 struct VoiceNeed: OptionSet, Sendable {
     let rawValue: Int
     static let output = VoiceNeed(rawValue: 1)
+    /// The microphone with voice processing where it works, so Rick's own voice is taken out.
     static let input = VoiceNeed(rawValue: 2)
+    /// The microphone without voice processing, which would duck other audio and cost power for as long as a long-running listener holds it. `input` wins when both are wanted.
+    static let plainInput = VoiceNeed(rawValue: 4)
+}
+
+/// When a microphone user needs Rick's own voice taken out of what it hears.
+enum EchoNeed: Sendable {
+    case always
+    /// Only if Rick is speaking or about to when the microphone opens: speech is queued or being made, or `replyUnderWay` says a spoken reply has more to come. The choice holds for the lease.
+    case whileSpeaking
+    case never
 }
 
 /// Runs on the audio thread, one call at a time, so it may keep state of its own without a lock. The buffer is reused for the next call, so a handler copies what it keeps.
@@ -100,13 +111,21 @@ final class VoiceAudioEngine {
     /// Why the last start failed, until the next one succeeds.
     private(set) var failure: (any Error)?
     var isRunning: Bool { running != nil }
+    /// True while a spoken reply may still say more though nothing plays, as before its first sentence or between two. Read on the main actor when a microphone opens.
+    @ObservationIgnored var replyUnderWay: @MainActor () -> Bool = { false }
     /// The microphone is open now, so a lease taken for it starts nothing.
     var hasMicrophone: Bool { running?.input == true }
 
     private struct Running {
         let input: Bool
+        let processed: Bool
         let format: AVAudioFormat?
-        func satisfies(_ need: VoiceNeed) -> Bool { input || !need.contains(.input) }
+        /// A processed microphone left warm by dictation is restarted plain, so a long-running listener never keeps voice processing on.
+        func satisfies(_ need: VoiceNeed, processing: Bool) -> Bool {
+            if need.contains(.input) { return input && processed == processing }
+            if need.contains(.plainInput) { return input && !processed }
+            return true
+        }
     }
 
     private struct Subscriber {
@@ -163,8 +182,9 @@ final class VoiceAudioEngine {
 
     /// Holds the engine and the microphone and sends each mono buffer to the handler `make` returns. `make` runs again, off the audio thread, if the input format changes.
     /// Throws when the microphone cannot start.
-    func listen(_ make: @escaping (AVAudioFormat) -> InputHandler) async throws -> AudioLease {
-        let lease = register(.input, make: make)
+    func listen(echo: EchoNeed = .always, _ make: @escaping (AVAudioFormat) -> InputHandler) async throws -> AudioLease {
+        let processed = echo == .always || echo == .whileSpeaking && (!inflight.isEmpty || wanted.contains(.output) || replyUnderWay())
+        let lease = register(processed ? .input : .plainInput, make: make)
         await settled()
         guard running?.input == true else {
             lease.release()
@@ -262,7 +282,7 @@ final class VoiceAudioEngine {
                     return
                 }
                 await halt()
-            } else if tried == wanted || running?.satisfies(wanted) == true {
+            } else if tried == wanted || running?.satisfies(wanted, processing: !voiceProcessingUnstable) == true {
                 return
             } else {
                 await begin(wanted)
@@ -288,10 +308,10 @@ final class VoiceAudioEngine {
     private func begin(_ wanted: VoiceNeed) async {
         tried = wanted
         failure = nil
-        let input = wanted.contains(.input)
+        let input = !wanted.isDisjoint(with: [.input, .plainInput])
         var attempts: [(voiceProcessing: Bool, input: Bool)] = []
         if input {
-            if !voiceProcessingUnstable { attempts.append((true, true)) }
+            if wanted.contains(.input), !voiceProcessingUnstable { attempts.append((true, true)) }
             attempts.append((false, true))
         }
         // The microphone can be missing while speech still has somewhere to go.
@@ -309,13 +329,13 @@ final class VoiceAudioEngine {
                     if needs.isEmpty { await graph.stop() }
                     return
                 }
-                running = Running(input: attempt.input, format: format)
-                if attempt.input { announce(attempt.voiceProcessing ? .cancelling : .basic, failure: failure) }
+                running = Running(input: attempt.input, processed: attempt.voiceProcessing, format: format)
+                if attempt.input, wanted.contains(.input) { announce(attempt.voiceProcessing ? .cancelling : .basic, failure: failure) }
                 resume()
                 return
             } catch {
                 failure = error
-                RickLog.error("Voice audio could not start\(attempt.voiceProcessing ? " with voice processing" : ""): \(error.localizedDescription)")
+                RickLog.error("Voice audio could not start\(attempt.voiceProcessing ? " with voice processing" : "", privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             }
         }
         running = nil
@@ -328,7 +348,7 @@ final class VoiceAudioEngine {
         echo = mode
         switch mode {
         case .cancelling: RickLog.info("Voice audio: echo cancellation on")
-        case .basic: RickLog.info("Voice audio: basic barge-in, voice processing is off\(failure.map { " (\($0.localizedDescription))" } ?? "")")
+        case .basic: RickLog.info("Voice audio: basic barge-in, voice processing is off\(failure.map { " (\(RickLog.kind($0)))" } ?? "", privacy: .public)")
         }
     }
 

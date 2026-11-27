@@ -377,9 +377,108 @@ final class VoiceAudioEngineTests: XCTestCase {
         XCTAssertTrue(engine.hasMicrophone)
     }
 
+    func testAPlainMicrophoneRunsWithoutVoiceProcessingAndGetsItBackWhenDictationLeaves() async throws {
+        let engine = makeEngine()
+        let wake = try await engine.listen(echo: .never, Listener().make)
+        XCTAssertEqual(graph.starts, [.init(voiceProcessing: false, input: true)])
+        XCTAssertNil(engine.echo, "only dictation says how it tells voices apart")
+        let dictation = try await engine.listen(Listener().make)
+        XCTAssertEqual(graph.starts.last, .init(voiceProcessing: true, input: true), "dictation wins")
+        dictation.release()
+        await eventually("back to plain, not left processing") { graph.starts.last == .init(voiceProcessing: false, input: true) && graph.starts.count == 3 }
+        wake.release()
+    }
+
+    func testAPressOpensAPlainMicrophoneUnlessASpokenReplyIsUnderWay() async throws {
+        let quiet = makeEngine()
+        try await quiet.listen(echo: .whileSpeaking, Listener().make).release()
+        XCTAssertEqual(graph.starts, [.init(voiceProcessing: false, input: true)])
+
+        let playing = makeEngine()
+        let speech = playing.acquireSpeaking()
+        playing.play(buffer()) {}
+        try await playing.listen(echo: .whileSpeaking, Listener().make).release()
+        XCTAssertEqual(graph.starts.last, .init(voiceProcessing: true, input: true))
+        speech.release()
+
+        let making = makeEngine()
+        let firstLine = making.acquireSpeaking()
+        try await making.listen(echo: .whileSpeaking, Listener().make).release()
+        XCTAssertEqual(graph.starts.last, .init(voiceProcessing: true, input: true), "the first line is still being made, so nothing is queued yet")
+        firstLine.release()
+
+        let between = makeEngine()
+        between.replyUnderWay = { true }
+        try await between.listen(echo: .whileSpeaking, Listener().make).release()
+        XCTAssertEqual(graph.starts, [.init(voiceProcessing: true, input: true)], "between two sentences of a spoken reply nothing plays or is being made")
+    }
+
+    func testAPressSharesTheWakeWordsMicrophoneWithoutARestart() async throws {
+        let engine = makeEngine()
+        let wake = try await engine.listen(echo: .never, Listener().make)
+        let press = try await engine.listen(echo: .whileSpeaking, Listener().make)
+        XCTAssertEqual(graph.starts.count, 1)
+        press.release()
+        wake.release()
+    }
+
     func testALeaseThatIsDroppedWithoutReleaseStillLetsTheEngineStop() async {
         let engine = makeEngine()
         _ = engine.acquireSpeaking()
         await eventually { graph.stops == 1 }
+    }
+}
+
+final class AudioRelayTests: XCTestCase {
+    /// 1 kHz, so one 125 ms slot holds 125 frames.
+    private let format = AVAudioFormat(standardFormatWithSampleRate: 1_000, channels: 1)!
+
+    private func buffer(_ values: [Float]) -> AVAudioPCMBuffer {
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(values.count))!
+        buffer.frameLength = AVAudioFrameCount(values.count)
+        values.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: values.count) }
+        return buffer
+    }
+
+    private final class Sink: @unchecked Sendable {
+        private let lock = NSLock()
+        private var got: [(first: Float, frames: Int, sampleTime: AVAudioFramePosition)] = []
+        var heard: [(first: Float, frames: Int, sampleTime: AVAudioFramePosition)] { lock.withLock { got } }
+        func take(_ buffer: AVAudioPCMBuffer, _ time: AVAudioTime) {
+            lock.withLock { got.append((buffer.floatChannelData![0][0], Int(buffer.frameLength), time.sampleTime)) }
+        }
+    }
+
+    func testBuffersArriveInOrderOffTheAudioThreadAndALongOneIsSplitWithItsTimes() async throws {
+        let sink = Sink()
+        let relay = try XCTUnwrap(AudioRelay(format: format, priority: .userInitiated, process: sink.take))
+        relay.push(buffer([1, 1]), AVAudioTime(sampleTime: 0, atRate: 1_000))
+        relay.push(buffer((0..<300).map { $0 < 125 ? 2 : $0 < 250 ? 3 : 4 }), AVAudioTime(sampleTime: 2, atRate: 1_000))
+        await relay.close()
+        XCTAssertEqual(sink.heard.map(\.first), [1, 2, 3, 4])
+        XCTAssertEqual(sink.heard.map(\.frames), [2, 125, 125, 50])
+        XCTAssertEqual(sink.heard.map(\.sampleTime), [0, 2, 127, 252])
+    }
+
+    func testWhenAnalysisFallsBehindTheNewestAudioIsDroppedAndNothingIsReordered() async throws {
+        let sink = Sink()
+        let gate = DispatchSemaphore(value: 0)
+        let relay = try XCTUnwrap(AudioRelay(format: format, priority: .userInitiated) { buffer, time in
+            if buffer.floatChannelData![0][0] == 0 { gate.wait() }
+            sink.take(buffer, time)
+        })
+        for value in 0..<(AudioRelay.capacity + 5) { relay.push(buffer([Float(value)]), AVAudioTime(sampleTime: AVAudioFramePosition(value), atRate: 1_000)) }
+        gate.signal()
+        await relay.close()
+        XCTAssertEqual(sink.heard.map(\.first), (0..<AudioRelay.capacity).map { Float($0) })
+    }
+
+    func testClosingTwiceIsHarmlessAndAClosedRelayTakesNothing() async throws {
+        let sink = Sink()
+        let relay = try XCTUnwrap(AudioRelay(format: format, priority: .userInitiated, process: sink.take))
+        await relay.close()
+        relay.push(buffer([7]), AVAudioTime(sampleTime: 0, atRate: 1_000))
+        await relay.close()
+        XCTAssertTrue(sink.heard.isEmpty)
     }
 }

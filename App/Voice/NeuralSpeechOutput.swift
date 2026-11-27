@@ -166,7 +166,7 @@ private final class Playback {
             started = true
             Task { [audio, created, tag] in
                 await audio.settled()
-                RickLog.info("Natural voice: first audio \(Int((ContinuousClock.now - created) / .milliseconds(1))) ms after the first line was queued\(tag?.suffix ?? "")")
+                RickLog.info("Natural voice: first audio \(Int((ContinuousClock.now - created) / .milliseconds(1))) ms after the first line was queued\(tag?.suffix ?? "", privacy: .public)")
             }
         }
         let frames = Int(chunk.frameLength)
@@ -312,7 +312,7 @@ final class NeuralSpeechOutput: SpeechOutput {
         }
         do { try await engine.load() } catch {
             guard !Task.isCancelled else { return false }
-            RickLog.error("The natural voice could not load: \(error.localizedDescription)")
+            RickLog.error("The natural voice could not load: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             lines = []
             loadFailed(error)
             return false
@@ -328,7 +328,7 @@ final class NeuralSpeechOutput: SpeechOutput {
                     pace.observe(words: WordPacer.wordCount(text), over: Double(mine.fed - before) / Double(PocketTtsConstants.audioSampleRate))
                 } catch {
                     guard !Task.isCancelled else { return false }
-                    RickLog.error("The natural voice could not speak: \(error.localizedDescription)")
+                    RickLog.error("The natural voice could not speak: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
                 }
                 if playback === mine, !spans.isEmpty { spans[spans.count - 1].end = mine.fed }
             }
@@ -339,7 +339,7 @@ final class NeuralSpeechOutput: SpeechOutput {
                 if lines.isEmpty { try await mine.finish() }
             } catch {
                 guard !Task.isCancelled else { return false }
-                RickLog.error("The natural voice could not play: \(error.localizedDescription)")
+                RickLog.error("The natural voice could not play: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             }
         } while !lines.isEmpty
         return !Task.isCancelled && mine.fed > 0

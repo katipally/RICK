@@ -109,7 +109,7 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(interrupts(), 1)
     }
 
-    func testASessionNeverEndsOnItsOwn() async {
+    func testASessionDoesNotEndOnItsOwnBeforeItsLimits() async {
         let (voice, engine) = makeVoice(heard: "hi")
         await listening(voice, engine)
         engine.emit(.partial("hi"))
@@ -117,6 +117,111 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(voice.phase, .listening)
         XCTAssertTrue(sent.isEmpty)
         voice.cancel()
+    }
+
+    private func limited(heard: String, listen: Duration = .seconds(30), silence: Duration = .seconds(30)) -> (VoiceController, FakeEngine) {
+        let engine = FakeEngine(heard: heard)
+        let voice = VoiceController(makeEngine: { engine }, send: { [unowned self] in sent.append($0); return true },
+                                    noticeDuration: .seconds(5), listenLimit: listen, silenceLimit: silence)
+        return (voice, engine)
+    }
+
+    func testTheLimitsAreTwoMinutesAndEightSecondsOfSilence() {
+        XCTAssertEqual(VoiceController.maxListen, .seconds(120))
+        XCTAssertEqual(VoiceController.clickSilence, .seconds(8))
+    }
+
+    func testAClickSessionSendsAfterAPauseAndSaysWhy() async {
+        let (voice, engine) = limited(heard: "open mail", silence: .milliseconds(80))
+        await listening(voice, engine)
+        engine.emit(.partial("open mail"))
+        await eventually { self.sent == ["open mail"] }
+        XCTAssertEqual(voice.phase, .notice)
+        XCTAssertEqual(voice.notice, "Stopped after a pause. Sent what was heard.")
+        XCTAssertEqual(engine.stops, 1)
+    }
+
+    func testNewWordsKeepAClickSessionListening() async {
+        let (voice, engine) = limited(heard: "a long request", silence: .milliseconds(150))
+        await listening(voice, engine)
+        for word in ["a", "a long", "a long request", "a long request still"] {
+            engine.emit(.partial(word))
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        XCTAssertEqual(voice.phase, .listening, "each new word restarts the pause")
+        XCTAssertTrue(sent.isEmpty)
+        await eventually { self.sent == ["a long request"] }
+    }
+
+    func testAClickSessionThatHearsNothingEndsAfterThePause() async {
+        let (voice, engine) = limited(heard: "", silence: .milliseconds(60))
+        await listening(voice, engine)
+        await eventually { voice.notice == "Didn't catch that." }
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testTheSamePartialRepeatingInSilenceDoesNotHoldAClickSessionOpen() async {
+        let (voice, engine) = limited(heard: "open mail", silence: .milliseconds(150))
+        await listening(voice, engine)
+        for _ in 0..<6 {
+            if voice.phase == .listening { engine.emit(.partial("open mail")) }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(sent, ["open mail"], "a repeat is not a new word, so the pause ran out while it kept arriving")
+        XCTAssertEqual(voice.notice, "Stopped after a pause. Sent what was heard.")
+    }
+
+    func testAMicrophoneChangeMidSessionDoesNotRestartTheTimeLimit() async {
+        let (voice, engine) = limited(heard: "long request", listen: .milliseconds(250))
+        voice.begin(source: .hold)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        try? await Task.sleep(for: .milliseconds(150))
+        engine.emit(.listening)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(sent, ["long request"], "the cap counts from the first audio, not from the new microphone")
+    }
+
+    func testAHoldIgnoresPausesButStopsAtTheTimeLimit() async {
+        let (voice, engine) = limited(heard: "stuck key", listen: .milliseconds(250), silence: .milliseconds(40))
+        voice.begin(source: .hold)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        try? await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(voice.phase, .listening, "a held key is still being held, so a pause does not end it")
+        await eventually { self.sent == ["stuck key"] }
+        XCTAssertEqual(voice.notice?.hasPrefix("Stopped after"), true)
+        XCTAssertEqual(voice.notice?.hasSuffix("Sent what was heard."), true)
+    }
+
+    func testTheLimitsStartWithTheFirstAudioNotDuringTheModelDownload() async {
+        let (voice, engine) = limited(heard: "late", listen: .milliseconds(60), silence: .milliseconds(40))
+        voice.begin()
+        engine.emit(.preparing(0.3))
+        await eventually { voice.modelProgress == 0.3 }
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(voice.phase, .preparing)
+        XCTAssertTrue(sent.isEmpty)
+        voice.cancel()
+    }
+
+    func testACancelledSessionNeverSendsWhenItsLimitWouldHaveCome() async {
+        let (voice, engine) = limited(heard: "never", listen: .milliseconds(60), silence: .milliseconds(40))
+        await listening(voice, engine)
+        voice.cancel()
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(voice.phase, .idle)
+    }
+
+    func testStopBeforeALimitSendsOnceWithNoLimitNotice() async {
+        let (voice, engine) = limited(heard: "quick", listen: .milliseconds(200), silence: .milliseconds(120))
+        await listening(voice, engine)
+        voice.finish()
+        await eventually { voice.phase == .idle }
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(sent, ["quick"])
+        XCTAssertNil(voice.notice)
     }
 
     func testHoldStreamsTranscriptAndSendsWhatWasHeardOnFinish() async {
