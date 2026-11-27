@@ -1,5 +1,4 @@
 import Foundation
-import RTelegram
 
 /// What `rick-keeper` and Rick.app say to each other on the engine socket, one JSON frame per line.
 /// Every key starts with `k`, so a line of this dialect never decodes as the engine's own `Frame`, and the other way round.
@@ -24,50 +23,35 @@ public enum KeeperFrame: Codable, Sendable, Equatable {
 public enum KeeperCall: Codable, Sendable, Equatable {
     /// `epoch` names the app run the keeper last talked to, so a restarted app is told apart from a reconnect. `ackedSeq` is the last push the keeper finished.
     case attach(epoch: String?, ackedSeq: UInt64, status: KeeperStatus)
-    /// One Telegram update, with the voice note or file the keeper already downloaded, or why it could not.
-    case update(TelegramUpdate, voicePath: String?, filePath: String?, fileName: String?, downloadError: String?)
-    case done(seq: UInt64, messageID: Int?, error: String?)
+    case done(seq: UInt64, error: String?)
     case status(KeeperStatus)
 }
 
 public enum KeeperReply: Codable, Sendable, Equatable {
-    /// `appOffset` is the next `getUpdates` offset the app saved, if it has one.
-    case attached(epoch: String, appOffset: Int?)
-    case accepted
-    /// The app already handled this update.
-    case duplicate
+    case attached(epoch: String)
     case ok
 }
 
 /// App to keeper.
 public enum KeeperPush: Codable, Sendable, Equatable {
-    /// `wantsID`: report the sent message's id in `done`.
-    case send(chat: Int64, text: String, buttons: [[ChatButton]]?, wantsID: Bool)
-    case edit(chat: Int64, id: Int, text: String)
-    case typing(chat: Int64)
-    case photo(chat: Int64, path: String, mediaType: String)
-    case answerCallback(id: String, text: String?)
-    /// The bot token, or nil to forget it.
-    case token(String?)
     /// Start the awake hold again, for another full stretch.
     case rearm
-    /// Forget everything the keeper stores.
-    case erase
 }
 
 public struct KeeperStatus: Codable, Sendable, Equatable {
-    public enum Poll: String, Codable, Sendable, Equatable { case connected, offline, conflict, unauthorized, off }
-    public enum Release: String, Codable, Sendable, Equatable { case battery, lowPower, timer, off }
+    public enum Release: String, Codable, Sendable, Equatable { case battery, lowPower, thermal, timer, off }
     public enum Hold: Codable, Sendable, Equatable { case holding(since: Date?), released(Release) }
 
-    public var poll: Poll
     public var hold: Hold
+    /// True only while the root helper has confirmed the closed-lid lease.
     public var lidAwake: Bool
+    /// The hold is up and the lid lease was wanted, but the helper did not confirm it.
+    public var lidFailed: Bool
     public var batteryPercent: Int?
     public var onBattery: Bool
     public var lowPower: Bool
 
-    public init(poll: Poll, hold: Hold, lidAwake: Bool = false, batteryPercent: Int? = nil, onBattery: Bool = false, lowPower: Bool = false) {
-        self.poll = poll; self.hold = hold; self.lidAwake = lidAwake; self.batteryPercent = batteryPercent; self.onBattery = onBattery; self.lowPower = lowPower
+    public init(hold: Hold, lidAwake: Bool = false, lidFailed: Bool = false, batteryPercent: Int? = nil, onBattery: Bool = false, lowPower: Bool = false) {
+        self.hold = hold; self.lidAwake = lidAwake; self.lidFailed = lidFailed; self.batteryPercent = batteryPercent; self.onBattery = onBattery; self.lowPower = lowPower
     }
 }

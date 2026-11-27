@@ -3,7 +3,7 @@ import RHome
 import Security
 import ServiceManagement
 
-/// Rick Keeper, the launch agent that keeps Telegram answering while Rick is not running. It is registered only while Telegram is on.
+/// Rick Keeper, the launch agent that keeps your iPhone answering while Rick is not running. It is registered only while the iPhone link is on.
 /// Registering is never taken as proof: the job is read back from launchd.
 enum KeeperControl {
     static let label = "com.katipally.rick.keeper"
@@ -24,6 +24,8 @@ enum KeeperControl {
               let unique = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else { return nil }
         return unique.map { String(format: "%02x", $0) }.joined()
     }
+
+    static var isRegistered: Bool { service.status == .enabled || service.status == .requiresApproval }
 
     /// Waiting for the person to approve the keeper in System Settings > General > Login Items.
     static var needsApproval: Bool { service.status == .requiresApproval }
@@ -54,7 +56,7 @@ enum KeeperControl {
         UserDefaults.standard.removeObject(forKey: registeredSignatureKey)
     }
 
-    /// Has the keeper forget everything it stores. Nil when it did, or when this build has no keeper; else why it could not.
+    /// Has the keeper delete what it stores and let the lid go. Nil when it did, or when this build has no keeper; else why it could not.
     @concurrent static func erase(timeout: Duration = .seconds(5)) async -> String? {
         let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rick-keeper")
         guard FileManager.default.isExecutableFile(atPath: binary.path) else { return nil }

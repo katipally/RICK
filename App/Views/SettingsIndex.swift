@@ -58,9 +58,10 @@ enum SettingsIndex {
         "meetings_enabled": .routines(.meetings, section: "Meetings"),
         "meetings_retention_days": .routines(.meetings, section: "Meetings"),
         "disabled_skills": .connections(.skills),
-        "telegram_enabled": .connections(.telegram),
-        "stay_reachable": .connections(.telegram),
-        "lid_awake": .connections(.telegram),
+        "phone_enabled": .connections(.phone),
+        "stay_reachable": .connections(.phone),
+        "lid_awake": .connections(.phone),
+        "curtain_mode": .connections(.phone),
         "scripts_may_answer_approvals": .file,
     ]
 

@@ -63,8 +63,8 @@ public actor KeeperClient {
 
     /// Tells the app push `seq` is finished. False when the app could not be told, so it resends after the next attach.
     @discardableResult
-    public func done(seq: UInt64, messageID: Int? = nil, error: String? = nil) async -> Bool {
-        (try? await call(.done(seq: seq, messageID: messageID, error: error))) != nil
+    public func done(seq: UInt64, error: String? = nil) async -> Bool {
+        (try? await call(.done(seq: seq, error: error))) != nil
     }
 
     private func run() async {

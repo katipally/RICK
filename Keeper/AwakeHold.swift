@@ -3,22 +3,22 @@ import REngineWire
 import RHome
 import RPower
 
-/// Keeps the Mac awake while the person wants Rick reachable, and lets go on low battery, Low Power Mode, or the time limit.
+/// Keeps the Mac awake while the person wants Rick reachable, and lets go on low battery, heat, Low Power Mode, or the time limit. It holds again by itself when the cause clears and the person still wants it.
 @MainActor final class AwakeHold {
     private static let leaseSeconds = 90
     private static let renewEvery = 30
 
     private(set) var state = KeeperStatus.Hold.released(.off)
     private(set) var lidAwake = false
+    private(set) var lidFailed = false
     private(set) var snapshot = PowerMonitor.read()
     var onChange: () -> Void = {}
-    /// Called once when a hold ends for a reason the person should hear about.
-    var onRelease: (String) -> Void = { _ in }
 
     private let stay = StayAwake()
     private let lid = LidLink()
     private var monitor: PowerMonitor?
     private var armedAt: Date?
+    private var batterySince: Date?
     private var lidWanted = false
     private var deadline: Task<Void, Never>?
     private var lease: Task<Void, Never>?
@@ -44,6 +44,7 @@ import RPower
     func rearm() {
         guard armedAt != nil else { return }
         armedAt = .now
+        batterySince = nil
         if isHolding { _ = try? stay.on(seconds: Int(HoldPolicy.maxHold)) }
         evaluate()
     }
@@ -53,19 +54,21 @@ import RPower
         monitor?.stop()
         stay.off()
         state = .released(.off)
+        setLid(false)
         _ = await lid.set(false)
     }
 
     private func evaluate() {
         let now = Date.now
-        switch HoldPolicy.decide(snapshot, armedAt: armedAt, now: now, holding: isHolding) {
+        if !snapshot.onBattery || armedAt == nil { batterySince = nil }
+        switch HoldPolicy.decide(snapshot, armedAt: armedAt, now: now, holding: isHolding, batterySince: batterySince) {
         case .hold:
+            if snapshot.onBattery, batterySince == nil { batterySince = now }
             if !isHolding { begin(now) }
         case .release(let reason):
+            if reason == .thermal || reason == .lowPower { batterySince = nil }
             stay.off()
-            let next = KeeperStatus.Hold.released(KeeperStatus.Release(rawValue: reason.rawValue) ?? .off)
-            if next != state, let text = notice(reason) { onRelease(text) }
-            state = next
+            state = .released(KeeperStatus.Release(rawValue: reason.rawValue) ?? .off)
         }
         syncLid()
         scheduleDeadline()
@@ -79,20 +82,14 @@ import RPower
         }
     }
 
-    private func notice(_ reason: HoldPolicy.Release) -> String? {
-        switch reason {
-        case .battery: "Staying reachable paused: battery at \(snapshot.percent ?? HoldPolicy.floor)%."
-        case .lowPower: "Low Power Mode is on."
-        case .timer: "8 hour limit reached."
-        case .off: nil
-        }
-    }
-
-    /// The power monitor only speaks when the battery or Low Power Mode changes, so the time limit needs its own wake-up.
+    /// The power monitor only speaks when the power state changes, so the time limits need their own wake-up.
     private func scheduleDeadline() {
         deadline?.cancel(); deadline = nil
         guard isHolding, let armedAt else { return }
-        let wait = max(0, HoldPolicy.maxHold - Date.now.timeIntervalSince(armedAt))
+        let now = Date.now
+        var wait = HoldPolicy.maxHold - now.timeIntervalSince(armedAt)
+        if snapshot.onBattery, let batterySince { wait = min(wait, HoldPolicy.batteryMaxHold - now.timeIntervalSince(batterySince)) }
+        wait = max(0, wait)
         deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
             if !Task.isCancelled { self?.evaluate() }
@@ -107,7 +104,7 @@ import RPower
                     guard let self else { return }
                     let on = await self.lid.set(true, lease: Self.leaseSeconds)
                     if Task.isCancelled { return }
-                    self.setLid(on)
+                    self.setLid(on, failed: !on)
                     try? await Task.sleep(for: .seconds(Self.renewEvery))
                 }
             }
@@ -118,9 +115,9 @@ import RPower
         }
     }
 
-    private func setLid(_ on: Bool) {
-        guard lidAwake != on else { return }
-        lidAwake = on
+    private func setLid(_ on: Bool, failed: Bool = false) {
+        guard lidAwake != on || lidFailed != failed else { return }
+        (lidAwake, lidFailed) = (on, failed)
         onChange()
     }
 }

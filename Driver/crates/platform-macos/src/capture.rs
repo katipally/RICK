@@ -1065,6 +1065,8 @@ pub const OVERLAY_EXCLUSION_METHOD: &str = "screencapturekit_excluding_windows";
 /// window capture in flight never forces the agent's desktop capture onto the
 /// fallback that cannot exclude the overlay.
 const DISPLAY_CAPTURE_NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
+/// `CGWindowLevelForKey(kCGScreenSaverWindowLevelKey)`, where Rick's curtain window sits.
+const SCREEN_SAVER_WINDOW_LEVEL: i32 = 1000;
 
 fn display_capture_gate() -> &'static NativeCaptureGate {
     static GATE: NativeCaptureGate = NativeCaptureGate::new();
@@ -1184,9 +1186,23 @@ fn screenshot_main_display_sck(excluded_window_id: Option<u32>) -> anyhow::Resul
         })
         .transpose()?;
 
+    // Rick's curtain is a black window at screen-saver level over every display; ScreenCaptureKit
+    // may ignore its `sharingType = none`, so the agent's screenshot leaves out our own windows there.
+    let own_pid = std::process::id() as i32;
+    let curtains: Vec<_> = content
+        .windows()
+        .into_iter()
+        .filter(|window| {
+            Some(window.window_id()) != excluded_window_id
+                && window.window_layer() >= SCREEN_SAVER_WINDOW_LEVEL
+                && window
+                    .owning_application()
+                    .is_some_and(|application| application.process_id() == own_pid)
+        })
+        .collect();
     let mut filter = SCContentFilter::create()
         .with_display(&display)
-        .with_excluding_windows(&overlay.iter().collect::<Vec<_>>())
+        .with_excluding_windows(&overlay.iter().chain(curtains.iter()).collect::<Vec<_>>())
         .build();
     // `screencapture` includes the menu bar; keep the same image.
     filter.set_include_menu_bar(true);

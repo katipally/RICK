@@ -105,12 +105,14 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var learnAutomatically = true
     /// Meetings may be offered for recording. Off until the person turns it on; each meeting still asks first.
     public var meetingsEnabled = false
-    /// Rick listens for the owner's Telegram messages. Only the person turns it on, in Settings.
-    public var telegramEnabled = false
-    /// Rick Keeper holds this Mac awake so Telegram keeps answering. Only the person turns it on, in Settings.
-    public var stayReachable = false
-    /// With `stayReachable`, the awake hold also survives a closed lid on battery. Needs the admin helper; only the person turns it on.
-    public var lidAwake = false
+    /// Rick takes work from the owner's iPhone through iCloud. Only the person turns it on, in Settings.
+    public var phoneEnabled = false
+    /// Rick Keeper holds this Mac awake so your iPhone keeps getting answers, on power and on battery. It lets go on low charge, heat, Low Power Mode or a time limit.
+    public var stayReachable = true
+    /// With `stayReachable`, the awake hold also survives a closed lid. Needs the admin helper, which the person approves.
+    public var lidAwake = true
+    /// While the awake hold is on and the iPhone is running a task or viewing the Mac, the Mac's screen shows black and stays unlocked for Rick. Any touch at the Mac locks it. Needs `stayReachable`.
+    public var curtainMode = true
     /// Meeting audio, transcripts and summaries older than this many days are dropped, clamped to 1...365.
     public var meetingsRetentionDays = 14
     /// When Sentinel asks before a request leaves for a domain you have not allowed.
@@ -127,9 +129,10 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, telegramEnabled, stayReachable, lidAwake, meetingsRetentionDays
+        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
+        case curtainMode
         case fanOutLimit, longJobMinutes
         case turnUsageLimit, dailyUsageLimit, unattendedUsageLimit
         case notchDisplays, notchHoverOpens, summonShortcut
@@ -205,9 +208,10 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&proactive, .proactive)
         try c.fill(&sources, .sources)
         try c.fill(&meetingsEnabled, .meetingsEnabled)
-        try c.fill(&telegramEnabled, .telegramEnabled)
+        try c.fill(&phoneEnabled, .phoneEnabled)
         try c.fill(&stayReachable, .stayReachable)
         try c.fill(&lidAwake, .lidAwake)
+        try c.fill(&curtainMode, .curtainMode)
         try c.fill(&meetingsRetentionDays, .meetingsRetentionDays)
         meetingsRetentionDays = min(max(meetingsRetentionDays, 1), 365)
     }

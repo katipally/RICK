@@ -6,13 +6,15 @@ public struct PowerSnapshot: Equatable, Sendable {
     public var percent: Int?
     public var onBattery: Bool
     public var lowPower: Bool
-    public init(percent: Int?, onBattery: Bool, lowPower: Bool) { self.percent = percent; self.onBattery = onBattery; self.lowPower = lowPower }
+    /// The system's thermal state is serious or worse.
+    public var thermalHot: Bool
+    public init(percent: Int?, onBattery: Bool, lowPower: Bool, thermalHot: Bool = false) { self.percent = percent; self.onBattery = onBattery; self.lowPower = lowPower; self.thermalHot = thermalHot }
 }
 
-/// Watches the battery and Low Power Mode and reports a snapshot at start and on every change, on the main actor.
+/// Watches the battery, Low Power Mode and thermal state and reports a snapshot at start and on every change, on the main actor.
 @MainActor public final class PowerMonitor {
     private var source: CFRunLoopSource?
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var last: PowerSnapshot?
     private let onChange: (PowerSnapshot) -> Void
 
@@ -29,7 +31,8 @@ public struct PowerSnapshot: Equatable, Sendable {
                 if let current = description[kIOPSCurrentCapacityKey] as? Int, let full = description[kIOPSMaxCapacityKey] as? Int, full > 0 { percent = min(100, current * 100 / full) }
             }
         }
-        return PowerSnapshot(percent: percent, onBattery: onBattery, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        return PowerSnapshot(percent: percent, onBattery: onBattery, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                             thermalHot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
     }
 
     /// Attaches to the main run loop and reports the current state at once. Calling it again does nothing.
@@ -42,16 +45,18 @@ public struct PowerSnapshot: Equatable, Sendable {
         }, context)?.takeRetainedValue() else { return }
         CFRunLoopAddSource(CFRunLoopGetMain(), created, .defaultMode)
         source = created
-        observer = NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.publish() }
+        observers = [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.publish() }
+            }
         }
         publish()
     }
 
     public func stop() {
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode) }
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        (source, observer, last) = (nil, nil, nil)
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        (source, observers, last) = (nil, [], nil)
     }
 
     private func publish() {
