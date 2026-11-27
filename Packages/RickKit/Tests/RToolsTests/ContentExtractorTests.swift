@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import RTools
+@testable import RToolsCore
 
 /// A scratch folder with helpers to write the kinds of files the extractor reads.
 struct Scratch {

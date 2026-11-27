@@ -23,8 +23,8 @@ public struct ExtractedText: Sendable, Equatable, Codable {
     }
 }
 
-/// Reads a file's text. Plain text, code, HTML and the XML-in-a-zip Office formats are read in this process; PDF and the Cocoa text formats run in a child (`rick extract`)
-/// that is killed when it hangs or grows past a gigabyte, since Apple's PDF text code is known to run away on some files.
+/// Reads a file's text. Plain text, code, HTML and the XML-in-a-zip Office formats are read in this process. PDF and the Cocoa text formats are read here too, but the Mac
+/// runs them in a child (`rick extract`) that is killed when it hangs or grows past a gigabyte, since Apple's PDF text code is known to run away on some files.
 public enum ContentExtractor {
     /// Raised whenever extraction or chunking changes what a file yields, so indexed files are read again.
     public static let version = 1
@@ -34,7 +34,6 @@ public enum ContentExtractor {
     static let textFileCap: Int64 = 8 << 20
     static let codeFileCap: Int64 = 1 << 20
     static let documentFileCap: Int64 = 100 << 20
-    public static let helperTimeout = Duration.seconds(30)
 
     public enum Kind: Sendable { case text, code, html, office, pdf, rich }
 
@@ -83,28 +82,8 @@ public enum ContentExtractor {
         return SecretGuard.containsKeyShape(head) || secretShapes.hasMatch(in: head)
     }
 
-    /// The bundled `rick`, or nil outside the app (a test run, a command line build).
-    public static let bundledHelper: URL? = {
-        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rick")
-        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
-    }()
-
-    /// `inProcess` reads PDF and Cocoa text formats here instead of in the child, for tests and callers that accept the risk.
-    public static func extract(_ url: URL, limit: Int = textLimit, helper: URL? = bundledHelper, inProcess: Bool = false, timeout: Duration = helperTimeout, runner: any ProcessRunning = LiveProcessRunner()) async throws -> ExtractedText {
-        guard let kind = kind(of: url.lastPathComponent), kind == .pdf || kind == .rich, !inProcess else { return try extractInProcess(url, limit: limit) }
-        try precheck(url, kind)
-        guard let helper else { throw Failure.unavailable("the rick helper is not bundled") }
-        let cap = min(limit, documentLimit)
-        let result = try await runner.run(ProcessSpec(helper.path, ["extract", url.path, "--limit", String(cap)], timeout: timeout, maxBytes: cap * 6 + 4096))
-        if result.timedOut { throw Failure.failed("took more than \(timeout.components.seconds) seconds") }
-        if result.status == ExtractWatchdog.exitCode { throw Failure.failed("needed too much memory") }
-        guard let reply = try? JSONDecoder().decode(ExtractHelper.Reply.self, from: Data(result.output.utf8)) else { throw Failure.failed("the helper stopped (\(result.status))") }
-        if let text = reply.text { return text }
-        throw reply.skipped == true ? Failure.skipped(reply.error ?? "skipped") : Failure.failed(reply.error ?? "unreadable")
-    }
-
-    /// Every kind, in this process. O(bytes read); the read is bounded by `limit`.
-    public static func extractInProcess(_ url: URL, limit: Int = textLimit) throws -> ExtractedText {
+    /// Every kind, in this process. O(bytes read); the read is bounded by `limit`. `shouldStop` is asked between PDF pages; once it says yes the pages read so far are kept and the result is marked truncated.
+    public static func extractInProcess(_ url: URL, limit: Int = textLimit, shouldStop: @Sendable () -> Bool = { false }) throws -> ExtractedText {
         if let why = skipReason(forName: url.lastPathComponent) { throw Failure.skipped(why) }
         guard let kind = kind(of: url.lastPathComponent) else { throw Failure.skipped("unsupported type") }
         let size = try precheck(url, kind)
@@ -113,7 +92,7 @@ public enum ContentExtractor {
             case .text, .code: try plain(url, size: size, limit: min(limit, textLimit), markdown: ["md", "markdown", "mdx"].contains(url.pathExtension.lowercased()))
             case .html: try html(url, size: size, limit: min(limit, textLimit))
             case .office: try OfficeText.extract(url, type: url.pathExtension.lowercased(), limit: min(limit, documentLimit))
-            case .pdf: try pdf(url, limit: min(limit, documentLimit))
+            case .pdf: try pdf(url, limit: min(limit, documentLimit), shouldStop: shouldStop)
             case .rich: try rich(url, type: url.pathExtension.lowercased(), limit: min(limit, documentLimit))
             }
         }
@@ -124,7 +103,7 @@ public enum ContentExtractor {
 
     /// Name rules, then the file itself: a placeholder is left alone (reading it would download it) and size caps hold. Returns the size.
     @discardableResult
-    static func precheck(_ url: URL, _ kind: Kind) throws -> Int64 {
+    package static func precheck(_ url: URL, _ kind: Kind) throws -> Int64 {
         if let why = skipReason(forName: url.lastPathComponent) { throw Failure.skipped(why) }
         guard let stat = FileStat.lstat(url.path), !stat.isDirectory else { throw Failure.failed("not a readable file") }
         guard !stat.isDataless else { throw Failure.skipped("not downloaded") }
@@ -172,6 +151,29 @@ public enum ContentExtractor {
             data.removeLast(min(1, data.count))
         }
         return (String(data: whole, encoding: .isoLatin1) ?? "", truncated)
+    }
+
+    /// `[truncated: first N of M characters]` when the text was cut, with M only when the whole file was read.
+    public static func fit(_ extracted: ExtractedText, characters: Int) -> String {
+        let total = extracted.text.count
+        guard extracted.truncated || total > characters else { return extracted.text }
+        let kept = min(characters, total)
+        return String(extracted.text.prefix(kept)) + "\n\n[truncated: first \(kept)" + (extracted.truncated ? "" : " of \(total)") + " characters]"
+    }
+
+    /// A file with no known extension is read as UTF-8 text if it is text at all.
+    public static func plainText(_ url: URL, limit: Int) -> ExtractedText? {
+        guard let handle = try? FileHandle(forReadingFrom: url), let read = try? handle.read(upToCount: limit + 1) else { return nil }
+        try? handle.close()
+        var data = read.prefix(limit)
+        // A read cut inside a character leaves up to 3 stray bytes at the end.
+        for _ in 0..<4 {
+            if let text = String(data: data, encoding: .utf8), !text.contains("\0") {
+                return containsSecret(text) ? nil : ExtractedText(text: text, truncated: read.count > limit)
+            }
+            data = data.dropLast()
+        }
+        return nil
     }
 
     /// Few lines that are very long: a bundle a program wrote. O(n).
