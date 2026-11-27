@@ -21,6 +21,21 @@ enum KnownApps {
         "com.apple.safari", "com.apple.safaritechnologypreview", "company.thebrowser.browser", "org.mozilla.firefox", "com.operasoftware.opera", "com.vivaldi.vivaldi"
     ])
 
+    /// Chat, meeting and social apps whose composer sends on Return wherever focus is. Every messaging playbook's app must be here (`AppPlaybooksTests`).
+    static let chat: Set<String> = [
+        "com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "com.hnc.discordptb", "com.hnc.discordcanary", "ru.keepcoder.telegram", "org.telegram.desktop",
+        "com.tdesktop.telegram", "net.whatsapp.whatsapp", "desktop.whatsapp", "com.microsoft.teams2", "com.microsoft.teams", "org.whispersystems.signal-desktop",
+        "com.facebook.archon", "com.facebook.archon.developerid", "us.zoom.xos", "com.automattic.beeper.desktop", "com.beeper.beeper-desktop", "im.riot.app",
+        "com.tencent.xinwechat", "com.skype.skype", "com.viber.osx", "jp.naver.line.mac", "mattermost.desktop", "chat.rocket", "org.zulip.zulip-electron",
+        "cisco-systems.spark", "com.wearezeta.zclient.mac", "com.kakao.kakaotalkmac",
+    ]
+
+    /// Mail clients, where Return in a text input or Command-Shift-D can send.
+    static let mail: Set<String> = [
+        "com.apple.mail", "com.microsoft.outlook", "com.mimestream.mimestream", "it.bloop.airmail2", "com.readdle.smartemail-mac", "com.readdle.sparkdesktop",
+        "org.mozilla.thunderbird", "com.superhuman.electron", "io.canarymail.mac", "com.missiveapp.osx", "com.postbox-inc.postbox",
+    ]
+
     /// Apps whose text is a pseudo-terminal, so what is typed into them runs as a command.
     static let terminals: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty",

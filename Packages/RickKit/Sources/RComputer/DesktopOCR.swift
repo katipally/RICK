@@ -137,7 +137,7 @@ public enum DesktopOCR {
                         guard !run.isStopped else { return }
                         do { run.finish(index, try lines(in: image, tile: index, of: grid, whole: whole, needle: needle, substring: substring, recognizer: recognizer)) }
                         catch {
-                            RickLog.error("Vision text request failed on tile \(index) of \(grid.count): \(error.localizedDescription)")
+                            RickLog.error("Vision text request failed on tile \(index) of \(grid.count): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
                             run.fail(error.localizedDescription)
                         }
                     }

@@ -29,7 +29,7 @@ public final class ComputerTurn {
         let hooks = gate.hooks
         do { return try DriverToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after, refine: hooks.refine, trace: trace, describe: hooks.describe, locate: hooks.locate) }
         catch {
-            RickLog.fault("The computer driver's tools could not be built: \(error.localizedDescription)")
+            RickLog.fault("The computer driver's tools could not be built: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             return []
         }
     }
@@ -154,6 +154,7 @@ public final class ComputerTurn {
         guard !ended else { return }
         ended = true
         ComputerTrace.stopWatching()
+        gate.finish()
         worker?.finish(); status.end()
         if gate.used { Task { [session] in _ = try? await DriverHost.shared.call(name: "end_session", arguments: .object(["session": .string(session)])) } }
     }

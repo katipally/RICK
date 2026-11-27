@@ -41,7 +41,7 @@ public final class AgentPointer {
         episode += 1
         Task {
             do { _ = try await host.call(name: "end_session", arguments: .object(["session": .string(ended)])) }
-            catch { RickLog.error("The agent cursor session could not end: \(error.localizedDescription)") }
+            catch { RickLog.error("The agent cursor session could not end: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         }
     }
 
@@ -55,7 +55,7 @@ public final class AgentPointer {
                 let result = try await host.call(name: "move_cursor", arguments: .object(["x": .number(point.x), "y": .number(point.y), "session": .string(label)]))
                 if result["isError"] == .bool(true) { RickLog.error("The agent cursor could not move: \(result["content"]?.array?.first?["text"]?.string ?? "no reason given")") }
             } catch {
-                RickLog.error("The agent cursor could not move: \(error.localizedDescription)")
+                RickLog.error("The agent cursor could not move: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             }
         }
     }

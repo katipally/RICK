@@ -58,8 +58,8 @@ enum BoardInsertOutcome: Sendable {
     var hint: String? {
         switch self {
         case .inserted: nil
-        case .failed: "Could not insert. Use Copy."
-        case .unconfirmed: "Inserted? If not, use Copy."
+        case .failed: String(localized: "Could not insert. Use Copy.", bundle: .module, comment: "Note on a screen card after its Insert button could not type the text")
+        case .unconfirmed: String(localized: "Inserted? If not, use Copy.", bundle: .module, comment: "Note on a screen card after Insert sent the text but could not read the field back")
         }
     }
 }

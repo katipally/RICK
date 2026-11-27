@@ -52,7 +52,7 @@ struct ZoomGrounding {
         } catch is CancellationError {
             return nil
         } catch {
-            RickLog.info("Zoom grounding failed, so the first mark stays: \(error.localizedDescription)")
+            RickLog.info("Zoom grounding failed, so the first mark stays: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             return nil
         }
     }

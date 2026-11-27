@@ -73,6 +73,9 @@
     "Press ⌘Esc to stop" : {
       "comment" : "Tooltip on the notch pill while Rick works in an app"
     },
+    "Press ⌘Esc to stop. Rick can't pause when you take over, because Input Monitoring is off" : {
+      "comment" : "Tooltip on the notch pill while Rick works in an app and cannot see the person's keyboard and mouse"
+    },
     "Privacy & Security settings" : {
       "comment" : "Why an approval card is shown even on Auto, before the app's name"
     },

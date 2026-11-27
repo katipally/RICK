@@ -5,6 +5,7 @@ import os
 
 /// Timed phases of one computer action (gate, lock, driver call, read, capture, perception, settle, ...). Each is a signpost interval in category `computer.phase`
 /// and, when it ends, one debug line `phase <name> <ms> ms [detail]`, so a live run shows where an action's time goes. Names are static; `detail` runs only when the line is written.
+/// The whole line is public in the log, so `detail` is a fixed word such as `on_screen`, never a title, path or anything a person typed.
 enum ComputerPhase {
     private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "computer.phase")
 
@@ -18,7 +19,7 @@ enum ComputerPhase {
         signposter.endInterval(name, state)
         let parts = (ContinuousClock.now - start).components
         let extra = detail()
-        RickLog.debug("phase \(name) \(String(format: "%.1f", Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15)) ms" + (extra.isEmpty ? "" : " " + extra))
+        RickLog.debug("phase \(name, privacy: .public) \(String(format: "%.1f", Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15), privacy: .public) ms\(extra.isEmpty ? "" : " " + extra, privacy: .public)")
     }
 }
 

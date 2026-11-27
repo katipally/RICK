@@ -20,7 +20,7 @@ public enum ComputerTrace {
 
     public static func log(_ message: @autoclosure () -> String) {
         guard enabled else { return }
-        RickLog.info("computer: " + message())
+        RickLog.info("computer: \(message(), privacy: .public)")
     }
 
     /// `com.apple.Safari(123)`, or `pid 123` when the app is gone.

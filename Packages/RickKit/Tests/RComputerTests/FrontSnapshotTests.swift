@@ -7,6 +7,37 @@ import Testing
         FrontSnapshot.make(app: app, bundleID: bundleID, title: title, selection: selection, url: url, hidden: hidden, secureFocus: secure)
     }
 
+    @Test func whatALineSharedIsReadBackForTheNotch() {
+        #expect(FrontSnapshot.Shared(line: snapshot().line) == FrontSnapshot.Shared(line: "Front app now: Safari."))
+        let bare = FrontSnapshot.Shared(line: snapshot().line)
+        #expect(bare.app == "Safari" && !bare.window && !bare.page && !bare.selection && !bare.dialogs)
+        let full = FrontSnapshot.Shared(line: snapshot(title: "Docs", selection: "hi", url: "https://example.com/a").line)
+        #expect(full.app == "Safari" && full.window && full.page && full.selection && !full.dialogs)
+        var withDialog = snapshot(title: "Docs")
+        withDialog.dialogs = ["\"Save changes?\""]
+        let dialog = FrontSnapshot.Shared(line: withDialog.line)
+        #expect(dialog.app == "Safari" && dialog.window && dialog.dialogs)
+        let onlyDialogs = FrontSnapshot.Shared(line: FrontSnapshot(app: "", bundleID: "", dialogs: ["\"Allow?\""]).line)
+        #expect(onlyDialogs.app.isEmpty && onlyDialogs.dialogs)
+        let none = FrontSnapshot.Shared(line: "")
+        #expect(none.app.isEmpty && !none.window && !none.dialogs, "an empty line shares nothing")
+    }
+
+    @Test func anAppNameWithACommaOrParenthesisIsReadWhole() {
+        for name in ["Foo (Beta)", "Notes, Drafts", "Foo Inc."] {
+            #expect(FrontSnapshot.Shared(line: snapshot(app: name).line).app == name, "alone: \(name)")
+            #expect(FrontSnapshot.Shared(line: snapshot(app: name, title: "Docs", url: "https://example.com/a").line).app == name, "with fields: \(name)")
+            var withDialog = snapshot(app: name)
+            withDialog.dialogs = ["\"Allow?\""]
+            #expect(FrontSnapshot.Shared(line: withDialog.line).app == name, "with a dialog: \(name)")
+        }
+    }
+
+    @Test func screenTextThatLooksLikeALabelIsNotReadAsOne() {
+        let tricky = FrontSnapshot.Shared(line: snapshot(title: "a, page \"b\", selected: \"c\"").line)
+        #expect(tricky.window && !tricky.page && !tricky.selection, "quotes inside screen text are escaped, so a label never matches inside it")
+    }
+
     @Test func aNamedAppAloneIsOneShortLine() {
         #expect(snapshot().line == "Front app now: Safari.")
     }
