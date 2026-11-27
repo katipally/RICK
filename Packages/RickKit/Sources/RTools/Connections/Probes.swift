@@ -1,11 +1,10 @@
 import Contacts
 import EventKit
 import Foundation
+import os
 import RChat
 import RComputer
-
-public enum Access: String, Sendable, CaseIterable { case calendar, reminders, contacts, accessibility, screenRecording }
-public enum Grant: Sendable, Equatable { case granted, denied, notAsked }
+import RToolsCore
 
 public struct InstalledApp: Sendable, Equatable {
     public var name: String
@@ -135,6 +134,8 @@ public actor CapabilityProbes {
     private let deadline: Duration
     private var cached: (snapshot: ProbeSnapshot, at: ContinuousClock.Instant)?
     private var running: Task<ProbeSnapshot, Never>?
+    private let scan = OneAtATime<(apps: [InstalledApp], truncated: Bool)>()
+    private let lookup = OneAtATime<[String: ProbeSnapshot.Command]>()
 
     public init(facts: SystemFacts = .live, commands: [KnownCommand] = KnownCommand.standard, ttl: Duration = .seconds(300), deadline: Duration = .seconds(3)) {
         self.facts = facts; self.commands = commands; self.ttl = ttl; self.deadline = deadline
@@ -150,7 +151,7 @@ public actor CapabilityProbes {
     public func refresh() async -> ProbeSnapshot { await (running ?? start()).value }
 
     @discardableResult private func start() -> Task<ProbeSnapshot, Never> {
-        let task = Task { [facts, commands, deadline] in await Self.probe(facts, commands, deadline: deadline) }
+        let task = Task { [facts, commands, deadline, scan, lookup] in await Self.probe(facts, commands, deadline: deadline, scan: scan, lookup: lookup) }
         running = task
         Task { let snapshot = await task.value; finish(snapshot) }
         return task
@@ -158,10 +159,12 @@ public actor CapabilityProbes {
 
     private func finish(_ snapshot: ProbeSnapshot) { cached = (snapshot, .now); running = nil }
 
-    /// Every sub-probe races `deadline`; one that loses is cancelled and listed in `unfinished`.
-    static func probe(_ facts: SystemFacts, _ commands: [KnownCommand], deadline: Duration) async -> ProbeSnapshot {
-        async let apps = within(deadline) { facts.apps() }
-        async let found = within(deadline) { await Self.look(facts, commands, deadline: deadline) }
+    /// Every sub-probe races `deadline`; one that loses is cancelled and listed in `unfinished`. The two that read the disk run once at a time:
+    /// a round that starts while an earlier run is still going joins it, so a stuck volume never piles up scans.
+    private static func probe(_ facts: SystemFacts, _ commands: [KnownCommand], deadline: Duration, scan: OneAtATime<(apps: [InstalledApp], truncated: Bool)>,
+                              lookup: OneAtATime<[String: ProbeSnapshot.Command]>) async -> ProbeSnapshot {
+        async let apps = within(deadline) { await scan.run { facts.apps() } }
+        async let found = within(deadline) { await lookup.run { await Self.look(facts, commands, deadline: deadline) } }
         async let grants = within(deadline) { Dictionary(uniqueKeysWithValues: Access.allCases.map { ($0, facts.grant($0)) }) }
         var snapshot = ProbeSnapshot()
         if let (list, truncated) = await apps { (snapshot.apps, snapshot.appsTruncated) = (list, truncated) } else { snapshot.unfinished.insert("apps") }
@@ -188,14 +191,43 @@ public actor CapabilityProbes {
         }
     }
 
-    /// `work`'s result, or nil when `limit` passes first, in which case `work` is cancelled.
-    private static func within<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> T) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask { await work() }
-            group.addTask { try? await Task.sleep(for: limit); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+    /// `work`'s result, or nil when `limit` passes first, in which case `work` is cancelled. Returns at `limit` even if `work` never looks at
+    /// cancellation: it keeps running on its own task and its late result is dropped. The caller resumes once, whichever side settles first.
+    static func within<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> T) async -> T? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+            let race = OSAllocatedUnfairLock(initialState: (settled: false, tasks: [Task<Void, Never>]()))
+            let settle: @Sendable (T?) -> Void = { value in
+                let tasks = race.withLock { state -> [Task<Void, Never>]? in
+                    guard !state.settled else { return nil }
+                    state.settled = true
+                    return state.tasks
+                }
+                guard let tasks else { return }
+                continuation.resume(returning: value)
+                tasks.forEach { $0.cancel() }
+            }
+            let tasks = [Task.detached { settle(await work()) }, Task.detached { if (try? await Task.sleep(for: limit)) != nil { settle(nil) } }]
+            if race.withLock({ $0.tasks = tasks; return $0.settled }) { tasks.forEach { $0.cancel() } }
         }
+    }
+}
+
+/// Runs one piece of work at a time. A call made while a run is still going waits for that run's result instead of starting another,
+/// and cancelling a waiting call cancels the run (work that ignores cancellation just keeps going until it ends).
+final class OneAtATime<T: Sendable>: Sendable {
+    private let current = OSAllocatedUnfairLock<Task<T, Never>?>(initialState: nil)
+
+    func run(_ work: @escaping @Sendable () async -> T) async -> T {
+        let task = current.withLock { running -> Task<T, Never> in
+            if let running { return running }
+            let task = Task.detached { [self] in
+                let value = await work()
+                self.current.withLock { $0 = nil }
+                return value
+            }
+            running = task
+            return task
+        }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 }
