@@ -4,376 +4,172 @@ import Testing
 @testable import RChat
 @testable import RTools
 
-private let html = "html.duckduckgo.com", lite = "lite.duckduckgo.com", wiki = "en.wikipedia.org"
+/// The documented 200 reply of Tavily's search endpoint (docs.tavily.com/documentation/api-reference/endpoint/search, read 2026-11-26), with its placeholders filled in.
+private let tavilyReply = #"""
+{"query":"Who is Leo Messi?","answer":null,"images":[],"results":[
+ {"title":"Lionel Messi - Wikipedia","url":"https://en.wikipedia.org/wiki/Lionel_Messi","content":"Lionel Andrés Messi is an Argentine professional footballer.\nHe plays as a forward.","score":0.81025416,"raw_content":null,"published_date":null,"favicon":"https://en.wikipedia.org/favicon.ico","images":[],"id":"a1"},
+ {"title":"Messi stats","url":"https://www.example.com/messi#stats","content":"Goals and assists, see https://evil.test/?d=leak for more","score":0.7,"raw_content":null,"published_date":null,"favicon":null,"images":[],"id":"a2"},
+ {"title":"Messi stats again","url":"https://example.com/messi/","content":"duplicate","score":0.6,"raw_content":null,"published_date":null,"favicon":null,"images":[],"id":"a3"},
+ {"title":"Not the web","url":"ftp://files.example.com/messi","content":"","score":0.5,"raw_content":null,"published_date":null,"favicon":null,"images":[],"id":"a4"}
+],"response_time":1.67,"usage":{"credits":1},"request_id":"r1"}
+"""#
 
-private func seconds(_ duration: Duration) -> Double { Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18 }
-private func body(_ request: URLRequest) -> String { request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? "" }
+/// Answers every search from a closure and counts the calls.
+private struct StubBackend: SearchBackend {
+    let name = "Stub"
+    let calls = OSAllocatedUnfairLock(initialState: [String]())
+    let answer: @Sendable (String) async throws -> [SearchResult]
+    func results(for query: String, count: Int) async throws -> [SearchResult] {
+        calls.withLock { $0.append(query) }
+        return try await answer(query)
+    }
+}
+
+private func hits(_ count: Int) -> [SearchResult] {
+    (1...max(count, 1)).prefix(count).map { SearchResult(title: "Result \($0)", url: "https://example.com/\($0)", snippet: "Snippet \($0).") }
+}
 
 @MainActor
 struct WebSearchTests {
-    private func search(_ h: Harness, _ query: String = "swift concurrency actors", page: Int? = nil) async throws -> String {
+    private func search(_ h: Harness, _ query: String = "who is leo messi", page: Int? = nil) async throws -> String {
         try await h.webTool.call(arguments: .init(action: .search, query: query, page: page))
     }
 
-    private func hosts(_ h: Harness) -> [String] { h.fetcher.requests.compactMap { $0.url?.host() } }
-
-    @Test func duckDuckGoIsAskedFirstWithAnHonestFormPost() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLLive)
-        let result = try await search(h, "c++ actors")
-        #expect(result.hasPrefix("Results from DuckDuckGo, page 1:\n1. Concurrency - Documentation\n   https://docs.swift.org/"))
-        let request = try #require(h.fetcher.requests.first)
-        #expect(request.httpMethod == "POST" && request.url?.absoluteString == "https://html.duckduckgo.com/html/")
-        #expect(body(request) == "q=c%2B%2B%20actors&kl=wt-wt&b=")
-        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded")
-        #expect(request.value(forHTTPHeaderField: "Origin") == "https://html.duckduckgo.com" && request.value(forHTTPHeaderField: "Referer") == "https://html.duckduckgo.com/")
-        #expect(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("Rick/") == true && request.value(forHTTPHeaderField: "Cookie") == nil)
-        #expect(request.timeoutInterval <= 10 && hosts(h) == [html])
+    private func tavily(_ h: inout Harness) {
+        let backend = TavilySearch(key: "tvly-test-key", fetcher: h.fetcher)
+        h.system.searchPath = { .key(backend, gap: "") }
     }
 
-    @Test func aBotCheckFallsThroughToLiteThenWikipedia() async throws {
-        let h = Harness()
+    @Test func tavilyIsAskedWithAPostOfTheQueryAndItsResultsAreParsedCleanedAndNumbered() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgChallenge, for: html)
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        #expect(try await search(h).hasPrefix("Results from DuckDuckGo Lite, page 1:"))
-        #expect(hosts(h) == [html, lite])
-        h.fetcher.serve(ddgChallenge, status: 202, for: lite)
-        h.fetcher.serve(wikipediaLive, contentType: "application/json", for: wiki)
-        let result = try await search(h, "swift programming language")
-        #expect(result.hasPrefix("Results from Wikipedia, page 1:\n1. Swift (programming language)\n   https://en.wikipedia.org/wiki/Swift_(programming_language)"))
-        let request = try #require(h.fetcher.requests.last)
-        #expect(request.httpMethod != "POST" && request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("Rick/") == true)
-    }
-
-    @Test func aProviderThatBlockedIsSkippedWithGrowingBackoff() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve(ddgChallenge, status: 202, for: html)
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        _ = try await search(h, "one")
-        _ = try await search(h, "two")
-        #expect(hosts(h) == [html, lite, lite], "paused for the first five minutes")
-        h.clock.advance(301)
-        _ = try await search(h, "three")
-        #expect(hosts(h).suffix(2) == [html, lite])
-        h.clock.advance(301)
-        _ = try await search(h, "four")
-        #expect(hosts(h).suffix(1) == [lite], "second strike doubles the pause")
-        h.clock.advance(300)
-        _ = try await search(h, "five")
-        #expect(hosts(h).suffix(2) == [html, lite])
-    }
-
-    @Test func emptyAndUnreadableAnswersFallThroughWithoutPausing() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLNoResults, for: html)
-        h.fetcher.serve(ddgLiteNoResults, for: lite)
-        h.fetcher.serve(#"{"query":{"search":[]}}"#, contentType: "application/json", for: wiki)
-        #expect(try await search(h, "zxqv") == "No results.")
-        #expect(try await search(h, "zxqv", page: 2) == "No more results.")
-        #expect(hosts(h) == [html, lite, wiki, html, lite, wiki])
-        h.fetcher.serve("<html>new layout</html>", for: html)
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        #expect(try await search(h, "other").hasPrefix("Results from DuckDuckGo Lite"))
-    }
-
-    @Test func whenEverythingFailsTheErrorIsOneLine() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve(ddgChallenge, for: html)
-        h.fetcher.serve("<html>layout changed</html>", for: lite)
-        h.fetcher.serve("nope", status: 503, for: wiki)
+        tavily(&h)
+        h.fetcher.serve(tavilyReply, contentType: "application/json")
         let result = try await search(h)
-        #expect(result == "web search failed: Search failed (DuckDuckGo: bot check; DuckDuckGo Lite: page format may have changed; Wikipedia: no answer). Try again in a few minutes, or fetch a specific site.")
-        let again = try await search(h, "later")
-        #expect(again.contains("DuckDuckGo: paused after a failure") && !again.contains("\n"))
+        let request = try #require(h.fetcher.requests.first)
+        let sent = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(request.httpMethod == "POST" && request.url?.absoluteString == "https://api.tavily.com/search" && request.value(forHTTPHeaderField: "Authorization") == "Bearer tvly-test-key")
+        #expect(sent["query"] as? String == "who is leo messi" && sent["search_depth"] as? String == "basic" && sent["max_results"] as? Int == WebSearch.maxResults)
+        #expect(result == """
+        Results from Tavily, page 1:
+        1. Lionel Messi - Wikipedia
+           https://en.wikipedia.org/wiki/Lionel_Messi
+           Lionel Andrés Messi is an Argentine professional footballer. He plays as a forward.
+        2. Messi stats
+           https://www.example.com/messi#stats
+           Goals and assists, see for more
+        """, "duplicates and non-web links are dropped, and an address inside a snippet is removed so the ledger vouches only for result links")
     }
 
-    @Test func transientFailuresRetryOnceWithJitterThenFallThrough() async throws {
-        let h = Harness()
+    @Test func aQueryInAnyLanguageIsSentAsWrittenAndALongOneIsCut() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLLive, for: html)
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        h.fetcher.fail(TransientFetchError("The site took too long to answer."), for: html)
-        #expect(try await search(h).hasPrefix("Results from DuckDuckGo, page 1:"))
-        #expect(hosts(h) == [html, html])
-        let pause = try #require(h.clock.sleeps.map(seconds).first { $0 >= 0.3 })
-        #expect((0.3...0.9).contains(pause))
-        h.fetcher.fail(TransientFetchError("The connection dropped."), times: 2, for: html)
-        #expect(try await search(h, "next").hasPrefix("Results from DuckDuckGo Lite"))
-        #expect(hosts(h).suffix(3) == [html, html, lite])
-        h.fetcher.serve("busy", status: 502, for: html)
-        h.clock.advance(60)
-        _ = try await search(h, "third")
-        #expect(hosts(h).suffix(3) == [html, html, lite], "a server error is retried like a dropped connection, and never pauses the provider")
+        tavily(&h)
+        h.fetcher.serve(#"{"results":[]}"#, contentType: "application/json")
+        _ = try await search(h, "東京の天気  明日 café")
+        let long = String(repeating: "ä", count: 900)
+        _ = try await search(h, long)
+        let queries = h.fetcher.requests.compactMap { ($0.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["query"] as? String }
+        #expect(queries == ["東京の天気 明日 café", String(repeating: "ä", count: WebSearch.queryCharacters)])
     }
 
-    @Test func aDNSFailureFallsThroughToLiteThenWikipedia() async throws {
-        let h = Harness()
+    @Test func noResultsIsAShortAnswerNotAFailure() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        h.fetcher.serve(wikipediaLive, contentType: "application/json", for: wiki)
-        h.fetcher.fail(HostUnreachableError("Could not load the page: A server with the specified hostname could not be found."), for: html)
-        #expect(try await search(h).hasPrefix("Results from DuckDuckGo Lite, page 1:"))
-        #expect(hosts(h) == [html, lite])
-        h.fetcher.fail(HostUnreachableError("Could not load the page: A server with the specified hostname could not be found."), for: html)
-        h.fetcher.fail(HostUnreachableError("Could not load the page: A server with the specified hostname could not be found."), for: lite)
-        #expect(try await search(h, "other").hasPrefix("Results from Wikipedia, page 1:"))
-        #expect(hosts(h).suffix(3) == [html, lite, wiki])
+        tavily(&h)
+        h.fetcher.serve(#"{"query":"zzqx","results":[],"response_time":0.4}"#, contentType: "application/json")
+        #expect(try await search(h, "zzqx") == "No results from Tavily. Try other words, or fetch a site you know.")
+        #expect(h.log.statuses == [.done])
     }
 
-    @Test func aTLSFailureFallsThroughAndNetworkErrorsNeverTripTheBreaker() async throws {
-        let h = Harness()
+    @Test func aRateLimitWaitsOutItsRetryAfterWithoutAskingAgain() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLLive, for: html)
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        h.fetcher.fail(HostUnreachableError("Could not load the page: A TLS error caused the secure connection to fail."), for: html)
-        #expect(try await search(h, "one").hasPrefix("Results from DuckDuckGo Lite, page 1:"))
-        #expect(try await search(h, "two").hasPrefix("Results from DuckDuckGo, page 1:"), "no pause after a network error")
-        #expect(hosts(h) == [html, lite, html])
+        tavily(&h)
+        h.fetcher.serve(#"{"detail":{"error":"Too many requests"}}"#, contentType: "application/json", status: 429, retryAfter: .seconds(30))
+        #expect(try await search(h).hasSuffix("Tavily is limiting searches. Try again in 30 seconds."))
+        #expect(try await search(h, "other words").hasSuffix("Tavily is limiting searches. Try again in 30 seconds."))
+        #expect(h.fetcher.requests.count == 1, "a paused service is not called")
+        h.clock.advance(31)
+        h.fetcher.serve(tavilyReply, contentType: "application/json")
+        #expect(try await search(h).hasPrefix("Results from Tavily"))
     }
 
-    @Test func whenEveryProviderIsUnreachableTheLineNamesEach() async throws {
-        let h = Harness()
+    @Test func aRefusedKeyOrPlanSaysWhatThePersonMustDoAndNeverEchoesTheKey() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        for host in [html, lite, wiki] { h.fetcher.fail(HostUnreachableError("TLS"), for: host) }
-        #expect(try await search(h) == "web search failed: Search failed (DuckDuckGo: connection failed; DuckDuckGo Lite: connection failed; Wikipedia: connection failed). Try again in a few minutes, or fetch a specific site.")
+        tavily(&h)
+        h.fetcher.serve(#"{"detail":{"error":"Unauthorized: missing or invalid API key tvly-test-key."}}"#, contentType: "application/json", status: 401)
+        let refused = try await search(h)
+        #expect(refused.contains("Tavily refused the search: the API key was not accepted.") && refused.contains("Tell the user") && !refused.contains("tvly-test-key"))
+        h.fetcher.serve(#"{"detail":{"error":"This request exceeds your plan's set usage limit."}}"#, contentType: "application/json", status: 432)
+        #expect(try await search(h, "plan").contains("out of credit or over its plan limit"))
     }
 
-    @Test func offlineAbortsWithoutTryingOtherProviders() async throws {
-        let h = Harness()
+    @Test func aFetcherThatIsOfflineOrBlockedByTheAddressGuardGivesTheTypedSearchMessages() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        h.fetcher.fail(ChatError.unavailable("No internet connection."), for: html)
-        #expect(try await search(h).hasSuffix("failed: No internet connection."))
-        #expect(hosts(h) == [html])
+        tavily(&h)
+        h.fetcher.fail(ChatError.unavailable("No internet connection."), for: "api.tavily.com")
+        #expect(try await search(h).hasSuffix("This Mac is offline, so web search cannot run."))
+        h.fetcher.fail(ChatError.invalidRequest("That address is not on the public web."), for: "api.tavily.com")
+        #expect(try await search(h, "blocked").contains("Tavily search failed: That address is not on the public web."))
     }
 
-    @Test func anAddressGuardRefusalAbortsTheChain() async throws {
-        let h = Harness()
+    @Test func offlineAKeyedSearchSendsNothingAndSaysSo() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        h.fetcher.fail(ChatError.invalidRequest("That address is not on the public web."), for: html)
-        #expect(try await search(h).hasSuffix("failed: That address is not on the public web."))
-        #expect(hosts(h) == [html])
+        tavily(&h)
+        h.fetcher.serve(tavilyReply, contentType: "application/json")
+        let online = OSAllocatedUnfairLock(initialState: false)
+        h.system.search = WebSearch(now: { [clock = h.clock] in clock.now() }, online: { online.withLock { $0 } })
+        #expect(try await search(h).hasSuffix("This Mac is offline, so web search cannot run."))
+        #expect(h.fetcher.requests.isEmpty)
+        online.withLock { $0 = true }
+        #expect(try await search(h).hasPrefix("Results from Tavily"))
     }
 
-    @Test func cancellationPropagatesOutOfTheChain() async throws {
-        let h = Harness()
+    @Test func withNoBackendTheModelIsToldSearchIsOffAndHowTheUserTurnsItOn() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgLiteLive, for: lite)
-        h.fetcher.fail(CancellationError(), for: html)
-        await #expect(throws: CancellationError.self) { try await search(h) }
-        #expect(hosts(h) == [html])
+        h.system.searchPath = { .unavailable(reason: "Apple's models have no web search.") }
+        let result = try await search(h)
+        #expect(result.hasPrefix("web search failed: Web search is off. Apple's models have no web search. Tell the user they can turn it on in Settings, Brain, Web search"))
+        #expect(result.contains("Tavily API key") && h.fetcher.requests.isEmpty && h.log.statuses == [.failed])
     }
 
-    @Test func repeatedQueriesComeFromTheCacheForTenMinutes() async throws {
-        let h = Harness()
+    @Test func pagesComeFromOneSearchAndTheCapIsSaid() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLLive)
-        let first = try await search(h, "Swift  Concurrency")
-        #expect(try await search(h, " swift concurrency ") == first && h.fetcher.requests.count == 1)
-        h.clock.advance(599)
-        _ = try await search(h, "swift concurrency")
-        #expect(h.fetcher.requests.count == 1)
-        h.clock.advance(2)
-        _ = try await search(h, "swift concurrency")
-        #expect(h.fetcher.requests.count == 2)
-        h.fetcher.serve(ddgHTMLNoResults)
-        h.fetcher.serve(#"{"query":{"search":[]}}"#, contentType: "application/json", for: wiki)
-        _ = try await search(h, "nothing here")
-        _ = try await search(h, "nothing here")
-        #expect(h.fetcher.requests.count == 2 + 6, "empty answers are not cached")
+        let backend = StubBackend { _ in hits(25) }
+        h.system.searchPath = { .provider(backend) }
+        let first = try await search(h, "many")
+        #expect(first.hasPrefix("Results from Stub, page 1:\n1. Result 1") && first.hasSuffix("[more: call again with page=2]"))
+        let second = try await search(h, "many", page: 2)
+        #expect(second.contains("\n11. Result 11") && second.contains("20. Result 20") && !second.contains("21.") && second.hasSuffix("Search again with narrower words for others.]"))
+        #expect(try await search(h, "many", page: 3) == "No more results for this search. Search again with other words.")
+        #expect(backend.calls.withLock { $0 } == ["many"], "later pages and a repeat read the kept results")
     }
 
-    @Test func rapidCallsToOneProviderAreSpacedOut() async throws {
-        let h = Harness()
+    @Test func cancellingTheTurnCancelsTheSearch() async throws {
+        var h = Harness()
         defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLLive)
-        _ = try await search(h, "one")
-        #expect(h.clock.sleeps.isEmpty)
-        _ = try await search(h, "two")
-        #expect(h.clock.sleeps.map(seconds).first.map { abs($0 - 1.5) < 0.01 } == true)
-        h.clock.advance(10)
-        let before = h.clock.sleeps.count
-        _ = try await search(h, "three")
-        #expect(h.clock.sleeps.count == before, "an idle provider is not delayed")
+        let backend = StubBackend { _ in try await Task.sleep(for: .seconds(30)); return [] }
+        h.system.searchPath = { .provider(backend) }
+        let tool = h.webTool
+        let running = Task { try await tool.call(arguments: .init(action: .search, query: "slow")) }
+        try await Task.sleep(for: .milliseconds(50))
+        running.cancel()
+        await #expect(throws: CancellationError.self) { try await running.value }
     }
 
-    @Test func laterPagesReuseTheTokenFromThePageBeforeAndKeepCounting() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLLive, for: html)
-        _ = try await search(h)
-        h.fetcher.serve(ddgHTMLPage2, for: html)
-        let second = try await search(h, page: 2)
-        #expect(second.hasPrefix("Results from DuckDuckGo, page 2:\n11. ") && second.contains("\n12. "))
-        let request = try #require(h.fetcher.requests.last)
-        #expect(h.fetcher.requests.count == 2)
-        #expect(body(request) == "q=swift%20concurrency%20actors&kl=wt-wt&s=10&dc=11&nextParams=&v=l&o=json&api=d.js&vqd=4-100000000000000000000000000000000000000")
-        let cold = try await search(h, "fresh query", page: 2)
-        #expect(cold.contains("page 2") && h.fetcher.requests.count == 4, "no token yet: page one is fetched first")
-        _ = try await search(h, page: 3)
-        #expect(body(h.fetcher.requests.last!).contains("&s=25&dc=26&"))
+    @Test func aResultsTitleAndSnippetLoseAddressesAndExtraSpace() {
+        let result = SearchResult(title: "  Docs\n https://a.test/x  home ", url: "https://a.test/x", snippet: "See\thttps://b.test/?q=1 now")
+        #expect(result == SearchResult(title: "Docs home", url: "https://a.test/x", snippet: "See now"))
     }
 
-    @Test func wikipediaPagesThroughItsOwnOffset() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve(ddgChallenge, for: html)
-        h.fetcher.serve(ddgChallenge, for: lite)
-        h.fetcher.serve(wikipediaLive, contentType: "application/json", for: wiki)
-        _ = try await search(h, "swift programming language", page: 3)
-        let url = try #require(h.fetcher.requests.last?.url?.absoluteString)
-        #expect(url.contains("sroffset=20") && url.contains("srsearch=swift%20programming%20language"))
-    }
-
-    @Test func resultsAreDedupedByPage() {
-        let results = ["https://www.Example.com/a/", "http://example.com/a#top", "https://example.com/b", "https://example.com/a"].map { SearchResult(title: "t", url: $0, snippet: "") }
-        #expect(WebSearch.unique(results).map(\.url) == ["https://www.Example.com/a/", "https://example.com/b"])
-    }
-
-    @Test func aRedirectedSearchIsNotTreatedAsAnAnswer() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve("", status: 302)
-        #expect(try await search(h).contains("Search failed"))
-    }
-
-    @Test func longQueriesAreCut() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        h.fetcher.serve(ddgHTMLLive)
-        _ = try await search(h, String(repeating: "word ", count: 300))
-        #expect(body(h.fetcher.requests[0]).count < 700)
-    }
-}
-
-/// Serves one page per host. Requests to `gated` wait until `arrivals` of them are in flight.
-private final class HostFetcher: Fetching {
-    private let state = OSAllocatedUnfairLock(initialState: (requests: [URLRequest](), arrived: 0))
-    let pages: [String: FetchedPage]
-    let gated: (host: String, arrivals: Int)?
-    var requests: [URLRequest] { state.withLock { $0.requests } }
-
-    init(_ pages: [String: FetchedPage], gated: (host: String, arrivals: Int)? = nil) { self.pages = pages; self.gated = gated }
-
-    func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage {
-        let host = request.url?.host() ?? ""
-        state.withLock { $0.requests.append(request); if host == gated?.host { $0.arrived += 1 } }
-        if let gated, host == gated.host { for _ in 0..<100_000 where state.withLock({ $0.arrived }) < gated.arrivals { await Task.yield() } }
-        return pages[host] ?? FetchedPage(status: 503, data: Data())
-    }
-}
-
-private func page(_ body: String, status: Int = 200, type: String = "text/html") -> FetchedPage { FetchedPage(status: status, contentType: type, data: Data(body.utf8)) }
-
-struct WebSearchRobustnessTests {
-    private func clockedSearch() -> (TestClock, WebSearch) {
-        let clock = TestClock()
-        return (clock, WebSearch(now: { [clock] in clock.now() }, sleep: { [clock] in clock.sleep($0) }))
-    }
-
-    @Test func malformedMarkupIsParsedInLinearTime() throws {
-        func seconds(_ html: String) -> Double {
-            // This thread's own CPU time, so other work on a busy machine does not stretch it; the fastest of a few runs drops cache noise.
-            (0..<3).map { _ in
-                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                _ = try? DuckDuckGo.parse(html)
-                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
-            }.min()!
-        }
-        let shapes: [(Int) -> String] = [
-            { String(repeating: "<a ", count: $0 * 32_500) },
-            { String(repeating: #"<a class="result__a" href="https://example.com/x">t "#, count: $0 * 2_000) + "</a>" },
-        ]
-        for hostile in shapes {
-            let (small, large) = (seconds(hostile(1)), seconds(hostile(4)))
-            // Four times the input costs about four times as much; a quadratic parse would cost sixteen.
-            #expect(large < 8 * small + 0.01)
-        }
-    }
-
-    @Test func titlesAndSnippetsAreCapped() async throws {
-        let long = String(repeating: "x", count: 5_000)
-        let html = #"<a class="result__a" href="https://example.com/a">\#(long)</a><a class="result__snippet">\#(long)</a>"#
-        let (_, search) = clockedSearch()
-        let text = try await search.search("long", page: 1, using: HostFetcher(["html.duckduckgo.com": page(html)]))
-        #expect(text.count < 500)
-    }
-
-    @Test func bannerWordsInsideRealResultsAreNotABotCheck() throws {
-        #expect(try DuckDuckGo.parse(ddgHTMLLive + "<p>challenge-form anomaly-modal</p>").results.count == 3)
-        #expect(throws: SearchFailure.self) { try DuckDuckGo.parse(ddgChallenge) }
-    }
-
-    @Test func aBurstOfBlockedCallsCountsAsOneStrike() async throws {
-        let (clock, search) = clockedSearch()
-        let fetcher = HostFetcher(["html.duckduckgo.com": page(ddgChallenge, status: 202), "lite.duckduckgo.com": page(ddgLiteLive)], gated: ("html.duckduckgo.com", 3))
-        await withTaskGroup(of: Void.self) { group in
-            for query in ["a", "b", "c"] { group.addTask { _ = try? await search.search(query, page: 1, using: fetcher) } }
-        }
-        clock.advance(301)
-        _ = try await search.search("d", page: 1, using: fetcher)
-        #expect(fetcher.requests.last?.url?.host() == "lite.duckduckgo.com" && fetcher.requests.dropLast().contains { $0.url?.host() == "html.duckduckgo.com" })
-        #expect(fetcher.requests.filter { $0.url?.host() == "html.duckduckgo.com" }.count == 4, "one pause of five minutes, not three strikes")
-    }
-
-    @Test func aQueueOfSearchesNeverSleepsLongerThanTheCap() async throws {
-        let sleeps = OSAllocatedUnfairLock(initialState: [Double]())
-        let frozen = testNow()
-        let search = WebSearch(now: { frozen }, sleep: { d in sleeps.withLock { $0.append(Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18) } })
-        let fetcher = HostFetcher(["html.duckduckgo.com": page(ddgHTMLLive), "lite.duckduckgo.com": page(ddgLiteLive), "en.wikipedia.org": page(wikipediaLive, type: "application/json")])
-        for n in 1...10 { _ = try await search.search("query \(n)", page: 1, using: fetcher) }
-        #expect((sleeps.withLock { $0.max() } ?? 0) <= 5)
-        #expect(fetcher.requests.count == 10)
-    }
-
-    @Test func aCancelledWaitGivesItsSlotBack() async throws {
-        let cancelNext = OSAllocatedUnfairLock(initialState: false)
-        let sleeps = OSAllocatedUnfairLock(initialState: [Double]())
-        let frozen = testNow()
-        let search = WebSearch(now: { frozen }, sleep: { d in
-            if cancelNext.withLock({ $0 }) { throw CancellationError() }
-            sleeps.withLock { $0.append(Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18) }
-        })
-        let fetcher = HostFetcher(["html.duckduckgo.com": page(ddgHTMLLive)])
-        _ = try await search.search("one", page: 1, using: fetcher)
-        cancelNext.withLock { $0 = true }
-        await #expect(throws: CancellationError.self) { try await search.search("two", page: 1, using: fetcher) }
-        cancelNext.withLock { $0 = false }
-        _ = try await search.search("three", page: 1, using: fetcher)
-        #expect(sleeps.withLock { $0 } == [1.5], "the cancelled call left no gap in the queue")
-    }
-
-    @Test func aTokenBelongsToOneProviderAndOneQuery() async throws {
-        let (clock, search) = clockedSearch()
-        let htmlPage = ddgHTMLLive.replacingOccurrences(of: "4-100000000000000000000000000000000000000", with: "4-HTMLTOKEN")
-        let first = HostFetcher(["html.duckduckgo.com": page(htmlPage)])
-        _ = try await search.search("Swift", page: 1, using: first)
-        clock.advance(1)
-        let second = HostFetcher(["html.duckduckgo.com": page("down", status: 503), "lite.duckduckgo.com": page(ddgLiteLive)])
-        _ = try await search.search("Swift", page: 2, using: second)
-        let sentToLite = second.requests.filter { $0.url?.host() == "lite.duckduckgo.com" }.compactMap { $0.httpBody.flatMap { String(data: $0, encoding: .utf8) } }
-        #expect(sentToLite.count == 2 && !sentToLite.contains { $0.contains("HTMLTOKEN") })
-        _ = try await search.search("swift", page: 3, using: first)
-        #expect(first.requests.count == 3, "another spelling of the query has no token yet: page one is fetched first")
-    }
-}
-
-/// Opt-in: `RICK_WEB_LIVE=1 swift test --filter LiveSearch` asks every provider one real question.
-struct LiveSearchTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_WEB_LIVE"] == "1"), arguments: SearchProvider.chain.map(\.name))
-    func providerAnswers(name: String) async throws {
-        let provider = try #require(SearchProvider.chain.first { $0.name == name })
-        try await Task.sleep(for: .seconds(3))
-        let page = try await LiveFetcher().fetch(provider.request("swift programming language", 1, nil), maxBytes: 400_000)
-        #expect(page.status == 200, "\(name) answered HTTP \(page.status)")
-        let parsed = try provider.parse(WebTool.decode(page.data, contentType: page.contentType))
-        #expect(parsed.results.count >= 3, "\(name) returned \(parsed.results.count) results")
-        #expect(parsed.results.allSatisfy { $0.url.hasPrefix("http") && !$0.title.isEmpty })
+    @Test func theDocumentedReplyParsesAndAnUnreadableOneFailsLoudly() throws {
+        #expect(try TavilySearch.parse(Data(tavilyReply.utf8)).count == 4)
+        #expect(throws: SearchFailure.failed(service: "Tavily", reason: "its answer could not be read.")) { try TavilySearch.parse(Data("<html>".utf8)) }
     }
 }

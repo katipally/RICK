@@ -9,6 +9,8 @@ public struct ToolSystem: Sendable {
     public var process: any ProcessRunning = LiveProcessRunner()
     public var fetcher: any Fetching = LiveFetcher()
     public var search = WebSearch()
+    /// Where `web search` goes, decided when a search runs: the selected model's provider, the person's search key, or neither with why. Set per turn.
+    public var searchPath: @Sendable () async -> SearchPath = { .unavailable(reason: "This run has no model whose search Rick can use.") }
     public var pasteboard: any Pasteboarding = LivePasteboard()
     public var workspace: any Workspacing = LiveWorkspace()
     public var notifier: any Notifying = LiveNotifier()
@@ -103,7 +105,7 @@ public enum RickTools {
             ContactsTool(gate: gate, store: system.contacts, memory: system.memory),
             FilesTool(gate: gate, paths: paths, process: system.process, workspace: system.workspace, searchInside: system.searchInsideFiles),
             ShellTool(gate: gate, paths: paths, process: system.process),
-            WebTool(gate: gate, fetcher: system.fetcher, searcher: system.search),
+            WebTool(gate: gate, fetcher: system.fetcher, searcher: system.search, searchPath: system.searchPath),
             ClipboardTool(gate: gate, pasteboard: system.pasteboard),
             NotifyTool(gate: gate, notifier: system.notifier),
             AppsTool(gate: gate, workspace: system.workspace, paths: paths, ownPID: system.ownPID),

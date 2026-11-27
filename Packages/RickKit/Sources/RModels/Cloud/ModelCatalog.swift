@@ -36,6 +36,8 @@ enum ModelCatalog {
         var thinkingBudget = false
         /// The model refuses thinking `disabled`; `between_tools` is its lowest setting.
         var cannotDisableThinking = false
+        /// The provider's own web search takes this model, so `web search` may go through it instead of the person's search key.
+        var webSearch = true
     }
 
     private struct Row: Sendable {
@@ -65,7 +67,8 @@ enum ModelCatalog {
     private static let onOnly: [Effort] = [.default, .low, .medium, .high]
 
     private static let rows: [Row] = [
-        // Claude 4.5 and older take no adaptive thinking, which this app always asks for.
+        // Claude 4.5 and older take no adaptive thinking, which this app always asks for. Web search takes Claude 4.5 and later only (web-search-tool page, read 2026-11-26).
+        Row(.anthropic, { id in id.contains("claude-3") || ["-4-0", "-4-1", "claude-opus-4-2", "claude-sonnet-4-2"].contains { id.contains($0) } || ["claude-opus-4", "claude-sonnet-4"].contains(id) }, Traits(efforts: [], webSearch: false)),
         Row(.anthropic, containing("claude-3", "-4-5", "-4-1", "claude-opus-4-2", "claude-sonnet-4-2", "claude-haiku-4"), Traits(efforts: [])),
         Row(.anthropic, containing("fable", "mythos", "opus-5-5"), Traits(efforts: onOnly)),
         Row(.anthropic, containing("sonnet-5-5"), Traits(efforts: all, cannotDisableThinking: true)),

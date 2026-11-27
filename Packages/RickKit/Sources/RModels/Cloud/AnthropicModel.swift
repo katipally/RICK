@@ -193,7 +193,7 @@ struct AnthropicModel: LanguageModel {
             }
             // A stream that ends before the model said it was done is a cut connection, not a short answer.
             guard completed else { throw URLError(.networkConnectionLost) }
-            RickLog.info("cache on \(configuration.dialect.provider.rawValue): \(input.cachedTokenCount) read, \(written) written, \(input.totalTokenCount - input.cachedTokenCount - written) uncached, \(output) output\(TurnTag.logSuffix)")
+            RickLog.info("cache on \(configuration.dialect.provider.rawValue, privacy: .public): \(input.cachedTokenCount) read, \(written) written, \(input.totalTokenCount - input.cachedTokenCount - written) uncached, \(output) output\(TurnTag.logSuffix, privacy: .public)")
         }
 
         /// A request that nothing will follow up on: no tools, one prompt, and no earlier reply or tool round. Caching it would only pay the write.

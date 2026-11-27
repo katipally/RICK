@@ -64,7 +64,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
         approver = Approver(settings: settings, presenter: presenter, sessionPass: .declined)
         let log = log
         trace.attach { log.append($0) }
-        system.search = WebSearch(now: { [clock] in clock.now() }, sleep: { [clock] in clock.sleep($0) })
+        system.search = WebSearch(now: { [clock] in clock.now() })
         system.process = process; system.fetcher = fetcher; system.pasteboard = pasteboard; system.workspace = workspace
         system.notifier = notifier; system.events = events; system.contacts = contacts
         system.calendar = testCalendar(); system.now = { testNow() }
@@ -87,7 +87,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
     var remindersTool: RemindersTool { RemindersTool(gate: gate, store: events, calendar: system.calendar, now: system.now) }
     var filesTool: FilesTool { FilesTool(gate: gate, paths: paths, process: process, workspace: workspace, spotlight: { _, _, _, _ in [] }, extract: { try await ContentExtractor.extract($0, inProcess: true) }) }
     var shellTool: ShellTool { ShellTool(gate: gate, paths: paths, process: process) }
-    var webTool: WebTool { WebTool(gate: gate, fetcher: fetcher, searcher: system.search) }
+    var webTool: WebTool { WebTool(gate: gate, fetcher: fetcher, searcher: system.search, searchPath: system.searchPath) }
 }
 
 actor FakeEvents: EventStoring {
@@ -180,13 +180,17 @@ final class FakeFetcher: Fetching {
     private let state = OSAllocatedUnfairLock(initialState: (requests: [URLRequest](), pages: [String: FetchedPage](), fallback: FetchedPage?.none, failures: [String: [any Error]]()))
     var requests: [URLRequest] { state.withLock { $0.requests } }
     var urls: [URL] { requests.compactMap(\.url) }
-    func serve(_ html: String, contentType: String = "text/html; charset=utf-8", status: Int = 200, truncated: Bool = false, for host: String? = nil) {
-        let page = FetchedPage(status: status, contentType: contentType, data: Data(html.utf8), truncated: truncated)
+    func serve(_ html: String, contentType: String = "text/html; charset=utf-8", status: Int = 200, truncated: Bool = false, retryAfter: Duration? = nil, for host: String? = nil) {
+        let page = FetchedPage(status: status, contentType: contentType, data: Data(html.utf8), truncated: truncated, retryAfter: retryAfter)
         state.withLock { if let host { $0.pages[host] = page } else { $0.fallback = page } }
     }
     /// The next `times` requests to `host` throw `error`, then it answers normally.
     func fail(_ error: any Error, times: Int = 1, for host: String) { state.withLock { $0.failures[host, default: []] += Array(repeating: error, count: times) } }
+    /// Every request redirects to `host` first, judged as `LiveFetcher` judges a redirect to a new site.
+    var redirect: String? { get { moved.withLock { $0 } } set { moved.withLock { $0 = newValue } } }
+    private let moved = OSAllocatedUnfairLock<String?>(initialState: nil)
     func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage {
+        if let redirect, let reason = await LiveFetcher.judgeRedirect?(redirect) { throw ChatError.invalidRequest("The site redirected. " + reason) }
         let host = request.url?.host() ?? ""
         let outcome = state.withLock { state -> (page: FetchedPage?, error: (any Error)?) in
             state.requests.append(request)
@@ -199,16 +203,11 @@ final class FakeFetcher: Fetching {
     }
 }
 
-/// Time for the search chain: sleeping only moves the clock.
+/// Time for the search chain: only `advance` moves the clock.
 final class TestClock: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: (date: testNow(), sleeps: [Duration]()))
-    var sleeps: [Duration] { state.withLock { $0.sleeps } }
-    func now() -> Date { state.withLock { $0.date } }
-    func advance(_ seconds: TimeInterval) { state.withLock { $0.date.addTimeInterval(seconds) } }
-    func sleep(_ duration: Duration) {
-        let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
-        state.withLock { $0.sleeps.append(duration); $0.date.addTimeInterval(seconds) }
-    }
+    private let state = OSAllocatedUnfairLock(initialState: testNow())
+    func now() -> Date { state.withLock { $0 } }
+    func advance(_ seconds: TimeInterval) { state.withLock { $0.addTimeInterval(seconds) } }
 }
 
 final class FakePasteboard: Pasteboarding {

@@ -28,7 +28,7 @@ struct ConcurrentReadTests {
         try h.settings.update { $0.sentinelMode = .background }
         #expect(await web(h, .fetch, "https://new.test/a"), "chat is not covered in background mode")
         let task = ToolGate(approver: h.approver, trace: h.trace, caller: "task")
-        let tool = WebTool(gate: task, fetcher: h.fetcher, searcher: h.system.search)
+        let tool = WebTool(gate: task, fetcher: h.fetcher, searcher: h.system.search, searchPath: h.system.searchPath)
         #expect(await tool.runsUnasked(.init(action: .fetch, url: "https://new.test/a")) == false, "a task is covered")
         try h.settings.update { $0.sentinelMode = .off }
         #expect(await tool.runsUnasked(.init(action: .fetch, url: "https://new.test/a")))

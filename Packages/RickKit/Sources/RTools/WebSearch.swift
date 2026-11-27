@@ -2,306 +2,155 @@ import Foundation
 import os
 import RChat
 
-struct SearchResult: Equatable { var title: String, url: String, snippet: String }
+/// One web result as every backend gives it back. Titles and snippets lose their addresses, so the trust ledger vouches only for the result's own link.
+public struct SearchResult: Equatable, Sendable {
+    public var title: String, url: String, snippet: String
+    public init(title: String, url: String, snippet: String) {
+        self.title = Self.plain(title); self.url = url; self.snippet = Self.plain(snippet)
+    }
 
-/// Why one provider gave nothing. The chain moves on to the next provider.
-enum SearchFailure: Error {
-    case blocked, unreadable, unreachable, busy
+    private static func plain(_ text: String) -> String {
+        text.replacing(/https?:\/\/\S+/, with: "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
 
-    var reason: String {
+/// A place `web search` can send a query: the selected model's own provider, or a search service the person keyed.
+public protocol SearchBackend: Sendable {
+    /// Names the service in a result's header and in Settings.
+    var name: String { get }
+    /// Up to `count` results for `query`, best first. Failures the model or the person can act on are `SearchFailure`.
+    func results(for query: String, count: Int) async throws -> [SearchResult]
+}
+
+/// Which backend `web search` uses, chosen in a fixed order with no other fallback: the selected model's provider search, else the person's search key, else none.
+/// `gap` and `reason` say why the provider's own search is not used.
+public enum SearchPath: Sendable {
+    case provider(any SearchBackend)
+    case key(any SearchBackend, gap: String)
+    case unavailable(reason: String)
+}
+
+/// Why a search gave nothing. The text is what the model reads as the tool result, so each says what to do next.
+public enum SearchFailure: Error, Equatable, LocalizedError {
+    case unavailable(reason: String)
+    case offline
+    case rateLimited(service: String, seconds: Int)
+    /// The service refused the request for a reason only the person can fix, such as a bad key or an empty balance.
+    case refused(service: String, reason: String)
+    case failed(service: String, reason: String)
+
+    public var errorDescription: String? {
         switch self {
-        case .blocked: "bot check"
-        case .unreadable: "page format may have changed"
-        case .unreachable: "no answer"
-        case .busy: "too many searches queued"
+        case .unavailable(let reason):
+            "Web search is off. \(reason) Tell the user they can turn it on in Settings, Brain, Web search, by adding a Tavily API key or by choosing a model whose provider searches the web. Fetching a page whose address you already have still works."
+        case .offline: "This Mac is offline, so web search cannot run."
+        case .rateLimited(let service, let seconds): "\(service) is limiting searches. Try again in \(seconds) seconds."
+        case .refused(let service, let reason): "\(service) refused the search: \(reason) Tell the user; Rick cannot fix this itself."
+        case .failed(let service, let reason): "\(service) search failed: \(reason) Try again, or fetch a site you know."
+        }
+    }
+
+    /// A 429, waiting what its Retry-After asked, or a minute when it named nothing.
+    public static func limited(_ service: String, retryAfter: Duration?) -> SearchFailure {
+        .rateLimited(service: service, seconds: max(1, Int((retryAfter ?? .seconds(60)).components.seconds)))
+    }
+
+    /// What an answer other than 2xx means. `message` is the service's own words, already free of the key. 432 and 433 are Tavily's plan and pay-as-you-go limits.
+    public static func status(_ code: Int, service: String, retryAfter: Duration?, message: String) -> SearchFailure {
+        let said = String(message.prefix(200))
+        return switch code {
+        case 429: limited(service, retryAfter: retryAfter)
+        case 401, 403: .refused(service: service, reason: "the API key was not accepted. \(said)")
+        case 402, 432, 433: .refused(service: service, reason: "the account is out of credit or over its plan limit. \(said)")
+        default: .failed(service: service, reason: "HTTP \(code). \(said)")
         }
     }
 }
 
-struct SearchProvider: Sendable {
-    typealias Parsed = (results: [SearchResult], token: String?)
-    let name: String
-    /// Least time between two requests to this provider.
-    let gap: TimeInterval
-    /// Pages after the first need the token the previous page handed out.
-    let pagedByToken: Bool
-    let request: @Sendable (_ query: String, _ page: Int, _ token: String?) -> URLRequest
-    let parse: @Sendable (_ body: String) throws -> Parsed
-
-    /// Keyless, no account, no self-hosting. Wikipedia is last because it only answers encyclopedic queries.
-    static let chain = [duckDuckGo, duckDuckGoLite, wikipedia]
-    static let userAgent = "Rick/1.0 (on-device macOS assistant)"
-    static let duckDuckGo = form("DuckDuckGo", "https://html.duckduckgo.com/html/")
-    static let duckDuckGoLite = form("DuckDuckGo Lite", "https://lite.duckduckgo.com/lite/")
-
-    static let wikipedia = SearchProvider(name: "Wikipedia", gap: 0.3, pagedByToken: false, request: { query, page, _ in
-        let fields = [("action", "query"), ("list", "search"), ("srsearch", query), ("srlimit", "10"), ("sroffset", "\((page - 1) * 10)"),
-                      ("srprop", "snippet"), ("format", "json"), ("formatversion", "2"), ("utf8", "1")]
-        var request = URLRequest(url: URL(string: "https://en.wikipedia.org/w/api.php?" + formEncoded(fields))!, timeoutInterval: 10)
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent") // Wikimedia rejects anonymous or generic agents
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        return request
-    }, parse: Wikipedia.parse)
-
-    /// The two DuckDuckGo front ends share one request shape and one parser.
-    private static func form(_ name: String, _ endpoint: String) -> SearchProvider {
-        let url = URL(string: endpoint)!
-        let origin = "https://" + url.host()!
-        return SearchProvider(name: name, gap: 1.5, pagedByToken: true, request: { query, page, token in
-            var fields = [("q", query), ("kl", "wt-wt")]
-            if page == 1 { fields.append(("b", "")) }
-            else {
-                let offset = 10 + (page - 2) * 15
-                fields += [("s", "\(offset)"), ("dc", "\(offset + 1)"), ("nextParams", ""), ("v", "l"), ("o", "json"), ("api", "d.js"), ("vqd", token ?? "")]
-            }
-            var request = URLRequest(url: url, timeoutInterval: 10)
-            request.httpMethod = "POST"
-            request.httpBody = Data(formEncoded(fields).utf8)
-            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-            request.setValue("text/html", forHTTPHeaderField: "Accept")
-            // The form post the page's own search box sends, as ddgs and SearXNG send it. Lite answered a plain GET with a bot check.
-            request.setValue(origin, forHTTPHeaderField: "Origin")
-            request.setValue(origin + "/", forHTTPHeaderField: "Referer")
-            return request
-        }, parse: DuckDuckGo.parse)
-    }
-
-    /// Strict form encoding: `+` and `&` inside a query must not survive as separators.
-    static func formEncoded(_ fields: [(String, String)]) -> String {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        return fields.map { "\($0.0)=\($0.1.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }.joined(separator: "&")
-    }
-}
-
-/// DuckDuckGo first, then its lighter page, then Wikipedia. One answer per call.
-/// A provider that shows a bot check or a page nobody can read is skipped for a while, longer each time it happens again.
+/// Runs a search through the turn's `SearchPath`, keeps each answer for a while so paging and repeats cost nothing, and holds back calls to a service that asked to slow down.
 public final class WebSearch: Sendable {
-    static let resultLimit = 10
+    static let pageSize = 10
+    /// Results kept per search; later pages read from these, and the last page says where the cap fell.
+    static let maxResults = 20
+    /// Longest query sent; services refuse very long ones.
+    static let queryCharacters = 400
     static let cacheLifetime: TimeInterval = 600
     static let cacheEntries = 64
-    static let firstPause: TimeInterval = 300
-    static let longestPause: TimeInterval = 3600
-    static let attempts = 2
-    /// A call that would wait longer than this for its slot skips the provider instead.
-    static let longestWait: TimeInterval = 5
 
-    private struct Cached { var text: String, expires: Date }
+    private struct Cached { var results: [SearchResult], expires: Date }
     private struct State {
         var cache: [String: Cached] = [:]
-        var tokens: [String: String] = [:]
-        var strikes: [String: Int] = [:]
         var pausedUntil: [String: Date] = [:]
-        var nextSlot: [String: Date] = [:]
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let now: @Sendable () -> Date
-    private let sleep: @Sendable (Duration) async throws -> Void
+    /// The network state the model router keeps. A provider search checks it itself, since its server may be on this network.
+    private let online: @Sendable () -> Bool
 
-    public init(now: @escaping @Sendable () -> Date = { Date() }, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.now = now
-        self.sleep = sleep
+    public init(now: @escaping @Sendable () -> Date = { Date() }, online: @escaping @Sendable () -> Bool = { true }) { self.now = now; self.online = online }
+
+    func search(_ rawQuery: String, page: Int, characters: Int = .max, path: SearchPath) async throws -> String {
+        let backend: any SearchBackend
+        switch path {
+        case .provider(let chosen), .key(let chosen, _): backend = chosen
+        case .unavailable(let reason): throw SearchFailure.unavailable(reason: reason)
+        }
+        let query = String(rawQuery.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(Self.queryCharacters))
+        let key = backend.name + "\n" + query.lowercased()
+        if let hit = state.withLock({ $0.cache[key] }), hit.expires > now() { return Self.format(hit.results, provider: backend.name, page: page, characters: characters) }
+        if let until = state.withLock({ $0.pausedUntil[backend.name] }), until > now() {
+            throw SearchFailure.rateLimited(service: backend.name, seconds: max(1, Int(until.timeIntervalSince(now()).rounded(.up))))
+        }
+        if case .key = path, !online() { throw SearchFailure.offline }
+        let results: [SearchResult]
+        do { results = Self.unique(try await backend.results(for: query, count: Self.maxResults)) }
+        catch let failure as SearchFailure {
+            if case .rateLimited(let service, let seconds) = failure { state.withLock { $0.pausedUntil[service] = now().addingTimeInterval(TimeInterval(seconds)) } }
+            throw failure
+        }
+        let kept = Array(results.prefix(Self.maxResults))
+        remember(kept, as: key)
+        return Self.format(kept, provider: backend.name, page: page, characters: characters)
     }
 
-    func search(_ rawQuery: String, page: Int, characters: Int = .max, using fetcher: any Fetching) async throws -> String {
-        // DuckDuckGo refuses very long queries.
-        let query = String(rawQuery.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(400))
-        let cacheKey = "\(query.lowercased())\n\(page)\n\(characters)"
-        if let hit = state.withLock({ $0.cache[cacheKey] }), hit.expires > now() { return hit.text }
-        var problems: [String] = [], sawEmpty = false
-        for provider in SearchProvider.chain {
-            if state.withLock({ ($0.pausedUntil[provider.name] ?? .distantPast) > now() }) { problems.append("\(provider.name): paused after a failure"); continue }
-            do {
-                let results = try await results(from: provider, query: query, page: page, fetcher: fetcher)
-                guard !results.isEmpty else { sawEmpty = true; continue }
-                let text = Self.format(results, provider: provider.name, page: page, characters: characters)
-                remember(text, as: cacheKey)
-                return text
-            } catch let failure as SearchFailure {
-                problems.append("\(provider.name): \(failure.reason)")
-            } catch is HostUnreachableError {
-                problems.append("\(provider.name): connection failed")
-            }
-        }
-        if sawEmpty { return page > 1 ? "No more results." : "No results." }
-        throw ChatError.unavailable("Search failed (\(problems.joined(separator: "; "))). Try again in a few minutes, or fetch a specific site.")
-    }
-
-    private func results(from provider: SearchProvider, query: String, page: Int, fetcher: any Fetching) async throws -> [SearchResult] {
-        // A token is only good for the provider and the exact query that handed it out.
-        let key = provider.name + "\n" + query
-        var token: String?
-        if provider.pagedByToken && page > 1 {
-            token = state.withLock { $0.tokens[key] }
-            if token == nil { token = try await attempt(provider, query: query, key: key, page: 1, token: nil, fetcher: fetcher).token }
-            guard token != nil else { throw SearchFailure.unreadable }
-        }
-        return Self.unique(try await attempt(provider, query: query, key: key, page: page, token: token, fetcher: fetcher).results)
-    }
-
-    /// One request, retried once after a timeout or dropped connection.
-    private func attempt(_ provider: SearchProvider, query: String, key: String, page: Int, token: String?, fetcher: any Fetching) async throws -> SearchProvider.Parsed {
-        for tryNumber in 1... {
-            try await throttle(provider)
-            do {
-                let fetched = try await fetcher.fetch(provider.request(query, page, token), maxBytes: 400_000)
-                switch fetched.status {
-                case 202, 403, 418, 429: pause(provider); throw SearchFailure.blocked
-                case 200..<300: break
-                case 500...599: throw TransientFetchError("HTTP \(fetched.status)")
-                default: throw SearchFailure.unreachable
-                }
-                let parsed: SearchProvider.Parsed
-                do { parsed = try provider.parse(WebTool.decode(fetched.data, contentType: fetched.contentType)) }
-                catch let failure as SearchFailure { pause(provider); throw failure }
-                state.withLock { state in
-                    state.strikes[provider.name] = nil
-                    if let token = parsed.token {
-                        if state.tokens.count >= Self.cacheEntries { state.tokens = [:] }
-                        state.tokens[key] = token
-                    }
-                }
-                return parsed
-            } catch is TransientFetchError {
-                guard tryNumber < Self.attempts else { throw SearchFailure.unreachable }
-                try await sleep(.milliseconds(Int.random(in: 300...900)))
-            }
-        }
-        throw SearchFailure.unreachable
-    }
-
-    /// Claims the next free slot for the provider, so concurrent or rapid calls queue instead of piling on.
-    /// The queue stays short: a call that would wait past `longestWait` fails fast, and a cancelled wait hands its slot back.
-    private func throttle(_ provider: SearchProvider) async throws {
-        let (slot, wait) = try state.withLock { state -> (Date, TimeInterval) in
-            let current = now()
-            let slot = max(state.nextSlot[provider.name] ?? current, current)
-            guard slot.timeIntervalSince(current) <= Self.longestWait else { throw SearchFailure.busy }
-            state.nextSlot[provider.name] = slot.addingTimeInterval(provider.gap)
-            return (slot, slot.timeIntervalSince(current))
-        }
-        guard wait > 0 else { return }
-        do { try await sleep(.seconds(wait)) } catch {
-            state.withLock { if $0.nextSlot[provider.name] == slot.addingTimeInterval(provider.gap) { $0.nextSlot[provider.name] = slot } }
-            throw error
-        }
-    }
-
-    private func pause(_ provider: SearchProvider) {
-        state.withLock { state in
-            // Calls already in flight when the first one hit the wall are one strike, not several.
-            guard (state.pausedUntil[provider.name] ?? .distantPast) <= now() else { return }
-            let strikes = (state.strikes[provider.name] ?? 0) + 1
-            state.strikes[provider.name] = strikes
-            state.pausedUntil[provider.name] = now().addingTimeInterval(min(Self.firstPause * pow(2, Double(strikes - 1)), Self.longestPause))
-        }
-    }
-
-    private func remember(_ text: String, as key: String) {
+    private func remember(_ results: [SearchResult], as key: String) {
         state.withLock { state in
             let current = now()
             if state.cache.count >= Self.cacheEntries {
                 state.cache = state.cache.filter { $0.value.expires > current }
                 if state.cache.count >= Self.cacheEntries, let oldest = state.cache.min(by: { $0.value.expires < $1.value.expires })?.key { state.cache[oldest] = nil }
             }
-            state.cache[key] = Cached(text: text, expires: current.addingTimeInterval(Self.cacheLifetime))
+            state.cache[key] = Cached(results: results, expires: current.addingTimeInterval(Self.cacheLifetime))
         }
     }
 
-    /// Pages are numbered, so no result may be dropped for the next page to follow on; a small context shortens each one.
+    /// Page `page` of `results`, numbered across pages. A small context shortens each entry; an address is never cut.
     static func format(_ results: [SearchResult], provider: String, page: Int, characters: Int = .max) -> String {
-        let first = (page - 1) * resultLimit
-        let shown = results.prefix(resultLimit)
-        let share = (characters - 120) / max(shown.count, 1)
+        let first = (page - 1) * pageSize
+        let shown = results.dropFirst(first).prefix(pageSize)
+        guard !shown.isEmpty else { return page > 1 ? "No more results for this search. Search again with other words." : "No results from \(provider). Try other words, or fetch a site you know." }
+        let share = (characters - 120) / shown.count
         let body = shown.enumerated().map { index, r in
             let room = min(max(share - r.url.count - 12, 0), 1_000)
             let snippetLimit = min(160, room * 3 / 5)
-            return "\(first + index + 1). \(Page.clip(r.title, min(200, max(room * 2 / 5, 20))))\n   \(r.url)"
+            return "\(first + index + 1). \(Page.clip(r.title.isEmpty ? r.url : r.title, min(200, max(room * 2 / 5, 20))))\n   \(r.url)"
                 + (r.snippet.isEmpty || snippetLimit < 20 ? "" : "\n   " + Page.clip(r.snippet, snippetLimit))
         }.joined(separator: "\n")
-        return "Results from \(provider), page \(page):\n" + body + (results.count >= 5 ? "\n[more: call again with page=\(page + 1)]" : "")
+        let more = results.count > first + shown.count ? "\n[more: call again with page=\(page + 1)]"
+            : results.count >= maxResults ? "\n[Rick keeps the first \(maxResults) results of a search. Search again with narrower words for others.]" : ""
+        return "Results from \(provider), page \(page):\n" + body + more
     }
 
-    /// Keeps the first of results that point at the same page (scheme, `www.`, fragment and trailing slash aside).
+    /// Keeps the first of results that point at the same page (scheme, `www.`, fragment and trailing slash aside), and only http(s) links. O(n).
     static func unique(_ results: [SearchResult]) -> [SearchResult] {
         var seen = Set<String>()
         return results.filter { result in
+            guard let scheme = URL(string: result.url)?.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
             var identity = result.url.lowercased().replacing(/^https?:\/\/(www\.)?/, with: "")
             if let hash = identity.firstIndex(of: "#") { identity = String(identity[..<hash]) }
             while identity.hasSuffix("/") { identity.removeLast() }
             return seen.insert(identity).inserted
         }
-    }
-}
-
-enum DuckDuckGo {
-    static let maxResults = 50
-    /// Longest stretch searched for a closing tag, so unclosed markup costs a window per result, not a page.
-    static let window = 3000
-
-    /// Reads both front ends. Only the result classes matter, so layout changes around them do not break it.
-    /// Linear in the page: a tag cannot span another `<`, and each result reads at most `window` characters.
-    static func parse(_ html: String) throws -> SearchProvider.Parsed {
-        let tags = html.matches(of: /<(a|div|td|span|h2)\b[^<>]*\b(result__a|result__snippet|result-link|result-snippet)\b[^<>]*>/.ignoresCase())
-        var results: [SearchResult] = []
-        var open: Int?
-        for tag in tags {
-            let isLink = tag.1.lowercased() == "a" && ["result__a", "result-link"].contains(tag.2.lowercased())
-            if isLink {
-                open = nil
-                if results.count >= maxResults { break }
-                guard let link = href(in: String(tag.0)), let url = target(link) else { continue }
-                let title = HTMLText.inline(inner(html, after: tag.1, tag.range))
-                guard !title.isEmpty else { continue }
-                results.append(SearchResult(title: title, url: url, snippet: ""))
-                open = results.count - 1
-            } else if let index = open, results[index].snippet.isEmpty {
-                results[index].snippet = HTMLText.inline(inner(html, after: tag.1, tag.range))
-            }
-        }
-        if results.isEmpty {
-            if html.contains("anomaly-modal") || html.contains("challenge-form") { throw SearchFailure.blocked }
-            if !html.contains("no-results") { throw SearchFailure.unreadable }
-        }
-        let token = html.firstMatch(of: /name=["']vqd["'][^>]*?value=["']([^"']+)["']/).map { String($0.1) }
-        return (results, token)
-    }
-
-    private static func inner(_ html: String, after name: Substring, _ range: Range<String.Index>) -> String {
-        let rest = html[range.upperBound...].prefix(window)
-        guard let close = rest.range(of: "</\(name.lowercased())>", options: .caseInsensitive) else { return String(rest.prefix(400)) }
-        return String(rest[..<close.lowerBound])
-    }
-
-    private static func href(in tag: String) -> String? {
-        guard let match = tag.firstMatch(of: /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/.ignoresCase()),
-              let value = match.1 ?? match.2 else { return nil }
-        return HTMLText.decode(String(value))
-    }
-
-    /// Unwraps DuckDuckGo's redirect link; drops ads and anything that is not http(s).
-    private static func target(_ href: String) -> String? {
-        var link = href.hasPrefix("//") ? "https:" + href : href
-        if let wrapped = URLComponents(string: link)?.queryItems?.first(where: { $0.name == "uddg" })?.value { link = wrapped }
-        guard let url = URL(string: link), ["http", "https"].contains(url.scheme?.lowercased()),
-              !(url.host() ?? "").hasSuffix("duckduckgo.com") else { return nil }
-        return url.absoluteString
-    }
-}
-
-enum Wikipedia {
-    private struct Reply: Decodable {
-        struct Hit: Decodable { var title: String, snippet: String }
-        struct Query: Decodable { var search: [Hit] }
-        var query: Query?
-    }
-
-    static func parse(_ json: String) throws -> SearchProvider.Parsed {
-        guard let reply = try? JSONDecoder().decode(Reply.self, from: Data(json.utf8)), let hits = reply.query?.search else { throw SearchFailure.unreadable }
-        return (hits.map { hit in
-            let path = hit.title.replacingOccurrences(of: " ", with: "_").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
-            return SearchResult(title: hit.title, url: "https://en.wikipedia.org/wiki/" + path, snippet: HTMLText.inline(hit.snippet))
-        }, nil)
     }
 }
