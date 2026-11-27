@@ -5,6 +5,7 @@ import Testing
 @testable import RChat
 import RHome
 @testable import RTools
+@testable import RToolsCore
 
 @MainActor
 struct SelfControlCardTests {
@@ -17,7 +18,7 @@ struct SelfControlCardTests {
     /// A tap on a card, run the way the app runs it: the same tools, a fresh trace and gate.
     private func tap(_ h: Harness, _ control: FakeControl, _ log: SelfUndoLog, _ action: WidgetAction) async -> CardActions.Result {
         let approver = h.approver
-        return await CardActions { trace in [SettingsTool(gate: ToolGate(approver: approver, trace: trace), control: control, log: log)] }.run(action)
+        return await CardActions { trace in [SettingsTool(gate: ToolGate(approver: approver, trace: trace), control: control, log: log)] }.run(action, origin: .cardTap)
     }
 
     private func undoAction(_ tree: WidgetTree) throws -> WidgetAction {

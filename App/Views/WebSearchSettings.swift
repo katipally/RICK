@@ -1,3 +1,4 @@
+import RChat
 import RModels
 import RTools
 import SwiftUI

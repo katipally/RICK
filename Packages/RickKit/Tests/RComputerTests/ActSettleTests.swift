@@ -105,13 +105,24 @@ private final class Script: @unchecked Sendable {
     }
 }
 
-private let quick = ActSettle.Timing(interval: .milliseconds(1), limit: .milliseconds(60), fresh: .seconds(60))
+private final class SettleClock: Sendable {
+    private let offset = OSAllocatedUnfairLock(initialState: Duration.zero)
+    private let start = ContinuousClock.now
+    var now: ContinuousClock.Instant { start.advanced(by: offset.withLock { $0 }) }
+    func advance(_ by: Duration) { offset.withLock { $0 += by } }
+}
+
+/// A clock of its own that only a pause moves, so a poll costs its interval however busy the machine is.
+private func quick(fresh: Duration = .seconds(60)) -> ActSettle.Timing {
+    let clock = SettleClock()
+    return ActSettle.Timing(interval: .milliseconds(1), limit: .milliseconds(60), fresh: fresh, now: { clock.now }, pause: { clock.advance($0) })
+}
 private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: false)
 
 @MainActor @Suite struct ActSettleTests {
     @Test func aChangedTreeSettlesAsChangedWithoutAGlance() async {
         let script = Script(trees: [1, 2, 3, 3])
-        let settle = ActSettle(sources: script.sources, timing: quick)
+        let settle = ActSettle(sources: script.sources, timing: quick())
         await settle.prepare(aim)
         let note = await settle.settle(aim)
         #expect(note?.hasPrefix("Settled after ") == true && note?.hasSuffix("ms; the window changed.") == true, Comment(rawValue: note ?? "nil"))
@@ -119,7 +130,7 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
     }
 
     @Test func anUnchangedTreeAndGlanceSaysNothingChanged() async {
-        let settle = ActSettle(sources: Script().sources, timing: quick)
+        let settle = ActSettle(sources: Script().sources, timing: quick())
         await settle.prepare(aim)
         let note = await settle.settle(aim)
         #expect(note?.hasSuffix("ms; nothing in the window changed, the act may have missed.") == true, Comment(rawValue: note ?? "nil"))
@@ -127,14 +138,14 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
 
     @Test func anUnchangedTreeWithAChangedGlanceIsAChange() async {
         let script = Script(pixels: [1, 2])
-        let settle = ActSettle(sources: script.sources, timing: quick)
+        let settle = ActSettle(sources: script.sources, timing: quick())
         await settle.prepare(aim)
         #expect(await settle.settle(aim)?.hasSuffix("ms; the window changed.") == true)
     }
 
     @Test func aWindowThatNeverStopsChangingTimesOutAndSaysSo() async {
         let script = Script(trees: Array(1...100).map(UInt64.init))
-        let settle = ActSettle(sources: script.sources, timing: quick)
+        let settle = ActSettle(sources: script.sources, timing: quick())
         await settle.prepare(aim)
         let note = await settle.settle(aim)
         #expect(note?.hasPrefix("Still changing after ") == true && note?.contains("had not settled") == true, Comment(rawValue: note ?? "nil"))
@@ -144,11 +155,11 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
 
     @Test func aPixelActNeedsAGlanceToSayItChangedNothing() async {
         let target = ActSettle.Target(pid: 1, window: 3, glances: false, pixelAct: true)
-        let settle = ActSettle(sources: Script().sources, timing: quick)
+        let settle = ActSettle(sources: Script().sources, timing: quick())
         await settle.prepare(target)
         #expect(await settle.settle(target) == nil)
         let seen = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: true)
-        let glancing = ActSettle(sources: Script().sources, timing: quick)
+        let glancing = ActSettle(sources: Script().sources, timing: quick())
         await glancing.prepare(seen)
         #expect(await glancing.settle(seen)?.hasSuffix("the act may have missed.") == true)
     }
@@ -156,7 +167,7 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
     @Test func aSensitiveAppIsNeverGlancedAt() async {
         let script = Script()
         let target = ActSettle.Target(pid: 1, window: 3, glances: false, pixelAct: false)
-        let settle = ActSettle(sources: script.sources, timing: quick)
+        let settle = ActSettle(sources: script.sources, timing: quick())
         await settle.prepare(target)
         _ = await settle.settle(target)
         #expect(script.pixelReads == 0)
@@ -164,15 +175,15 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
 
     @Test func noReadingBeforeTheActMeansNothingIsSaid() async {
         let script = Script(trees: [nil])
-        let settle = ActSettle(sources: script.sources, timing: quick)
+        let settle = ActSettle(sources: script.sources, timing: quick())
         await settle.prepare(aim)
         #expect(await settle.settle(aim) == nil)
-        #expect(await ActSettle(sources: Script().sources, timing: quick).settle(aim) == nil)
+        #expect(await ActSettle(sources: Script().sources, timing: quick()).settle(aim) == nil)
     }
 
     @Test func aFreshReadingFromTheLastSettleIsReusedAndAStaleOneIsNot() async {
         let script = Script()
-        let settle = ActSettle(sources: script.sources, timing: quick)
+        let settle = ActSettle(sources: script.sources, timing: quick())
         await settle.prepare(aim)
         _ = await settle.settle(aim)
         let reads = script.treeReads
@@ -182,7 +193,7 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
         await settle.prepare(aim)
         #expect(script.treeReads == reads + 1)
         let stale = Script()
-        let impatient = ActSettle(sources: stale.sources, timing: ActSettle.Timing(interval: .milliseconds(1), limit: .milliseconds(60), fresh: .zero))
+        let impatient = ActSettle(sources: stale.sources, timing: quick(fresh: .zero))
         await impatient.prepare(aim)
         await impatient.prepare(aim)
         #expect(stale.treeReads == 2)
@@ -217,7 +228,7 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
         let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true),
                                  approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true), controlOn: { controlOn })
         gate = DriverTurnGate(consent: consent, budget: ComputerBudget(calls: calls), audit: rows.audit, status: ComputerUseStatus(), awake: DisplayAwake(), readOnly: readOnly, taskID: nil, controlOn: { controlOn },
-                              running: { apps[$0] }, panes: { _ in [] }, seesImages: { sees }, settle: ActSettle(sources: script.sources, timing: quick),
+                              running: { apps[$0] }, panes: { _ in [] }, seesImages: { sees }, settle: ActSettle(sources: script.sources, timing: quick()),
                               takeover: Takeover(control: TaskControl(), host: DriverHost(), listens: { false }))
     }
 

@@ -611,8 +611,8 @@ struct MessageRow: View, @preconcurrency Equatable {
                             }
                     }
                 }
-                if message.via == .telegram {
-                    Label("From Telegram", systemImage: "paperplane").symbolRenderingMode(.hierarchical).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                if message.via == .phone {
+                    Label("From iPhone", systemImage: "iphone").symbolRenderingMode(.hierarchical).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)

@@ -16,7 +16,7 @@ import Testing
 
     private func rig(found: [String: CGRect] = [:], armed: Bool = true, root: FakeAXNode? = nil) -> (tell: ShowTell, log: Log) {
         let log = Log()
-        let tell = ShowTell(find: { label in log.searched.append(label); return found[label] }, glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens })
+        let tell = ShowTell(find: { label in log.searched.append(label); return found[label] }, glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens }, walking: { false })
         if armed {
             let size = CGSize(width: 1_600, height: 1_200)
             let frame = GlanceFrame(jpeg: Data(), region: region, pixelSize: size, pid: 1)
@@ -125,10 +125,10 @@ import Testing
         #expect(log.glides.isEmpty)
     }
 
-    @Test func clearAsksTheBoardToDropOnlyItsOwnInk() async {
+    @Test(.timeLimit(.minutes(1))) func clearAsksTheBoardToDropOnlyItsOwnInk() async {
         let (tell, log) = rig()
         tell.receive(ReplyCue(action: .clear, at: 0))
-        for _ in 0..<400 where log.erased == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+        while log.erased == 0 { await Task.yield() }
         #expect(log.erased == 1 && log.drawn.isEmpty)
     }
 }

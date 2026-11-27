@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Testing
 @testable import RCore
@@ -27,3 +28,4 @@ import Testing
         #expect(LoginShellPath.discover(shell: script.path, timeout: .milliseconds(200)).isEmpty)
     }
 }
+#endif

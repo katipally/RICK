@@ -87,7 +87,7 @@ final class RickCore {
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
-    var telegram: TelegramService?
+    var phone: PhoneService?
     /// Rick's voice for a walkthrough step, and its stop. Set once the app has built the speech output; nil until then.
     @ObservationIgnored var speakStep: (@MainActor @Sendable (String) async -> Void)?
     @ObservationIgnored var stopSpeakingStep: (@MainActor @Sendable () -> Void)?
@@ -241,6 +241,7 @@ final class RickCore {
             proactive.tick()
             if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
             applyRetention(settings)
+            Keychain.syncsKeys = settings.phoneEnabled
         }
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
         cardSources.readSettings(through: RickSelfControl(core: self))
@@ -255,6 +256,7 @@ final class RickCore {
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
+        Keychain.syncsKeys = settingsFile.value.phoneEnabled
         applyRetention(settingsFile.value)
         pruneUnusedAttachments()
         FileSearch.apply(settingsFile.value)
@@ -664,8 +666,9 @@ final class RickCore {
     }
     /// Saved images that nothing refers to any more, such as those of a turn that never saved. A file still named by a message or task stays.
     private func pruneUnusedAttachments() {
-        let store = AttachmentStore(directory: home.attachments)
-        Task.detached(priority: .utility) { [database] in
+        var store = AttachmentStore(directory: home.attachments)
+        store.onRemoved = { [weak self] files in Task { @MainActor in await self?.phone?.removeFromICloud(files) } }
+        Task.detached(priority: .utility) { [database, store] in
             do { try await store.removeOrphans(from: database) } catch { RickLog.error("Could not remove unused attachments: \(error.localizedDescription)") }
         }
     }

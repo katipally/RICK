@@ -12,8 +12,6 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public enum Ledger { public static let title = 80, doneWhen = 200, waitingOn = 120, key = 200 }
     /// Origin of the task each main-chat turn creates. Task lists for workers leave these out.
     public static let chatOrigin = "chat"
-    /// Origin of a main-chat turn that a Telegram message started. It is a chat turn in every way, except that Activity lists it, labeled with where it came from.
-    public static let telegramOrigin = "telegram"
     /// Origin of a task the chat handed off with `task start`. It runs beside the chat and reports back to it.
     public static let backgroundOrigin = "notch-task"
     /// Origin of a crew: the root task of helpers the chat launched together for one goal. It runs no turn; its report is the helpers' reports combined.

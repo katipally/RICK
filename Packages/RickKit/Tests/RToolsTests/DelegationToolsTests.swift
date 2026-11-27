@@ -4,6 +4,7 @@ import os
 import Testing
 @testable import RChat
 @testable import RTools
+@testable import RToolsCore
 
 private final class FakeDelegate: TaskDelegating, Sendable {
     struct Started: Sendable { var brief: String; var userWords: String; var history: [NeutralMessage]; var from: TaskID?; var agent = TaskAgent.rick; var directory: String? }

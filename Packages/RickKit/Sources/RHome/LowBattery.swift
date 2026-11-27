@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import IOKit.ps
 
@@ -12,3 +13,4 @@ extension ProcessInfo {
         }
     }
 }
+#endif

@@ -1,4 +1,5 @@
 import Foundation
+import RToolsCore
 
 /// One line of what the probes found, for Settings and `rick doctor`. A probe that did not run or finish is `unknown`, never `ok`.
 public struct ProbeFinding: Sendable, Equatable, Identifiable {

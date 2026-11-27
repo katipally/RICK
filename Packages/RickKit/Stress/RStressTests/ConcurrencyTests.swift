@@ -10,6 +10,7 @@ import RStore
 import RTools
 import Testing
 @testable import RTools
+@testable import RToolsCore
 
 /// The app's side of the self-control seam over a real settings.json, the way the app writes it.
 final class FileControl: SelfControlling, @unchecked Sendable {
@@ -105,7 +106,7 @@ struct ConcurrencyTests {
         let (_, seconds) = try await timed {
             try await withDeadline(120) {
                 await withTaskGroup(of: Void.self) { group in
-                    for tap in taps { group.addTask { let result = await actions.run(tap); results.withLock { $0.append(result) } } }
+                    for tap in taps { group.addTask { let result = await actions.run(tap, origin: .cardTap); results.withLock { $0.append(result) } } }
                 }
             }
         }
@@ -124,7 +125,7 @@ struct ConcurrencyTests {
                 for id in ids.prefix(60) {
                     for _ in 0..<2 {
                         group.addTask {
-                            let result = await actions.run(WidgetAction(tool: "settings", args: ["action": "undo", "id": .text(id)]))
+                            let result = await actions.run(WidgetAction(tool: "settings", args: ["action": "undo", "id": .text(id)]), origin: .cardTap)
                             if (result.step.call?.result ?? "").hasPrefix("Undone") { undone.withLock { $0[id, default: 0] += 1 } }
                         }
                     }

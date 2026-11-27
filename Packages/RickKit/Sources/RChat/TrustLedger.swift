@@ -295,7 +295,7 @@ final class TrustLedger: Sendable {
 
     /// A web address as a fetch is matched against: `u:` with any login, its host, any port other than 80 or 443, and the rest as encoded, with no scheme or trailing slash, so `https://a.com/x/` is `http://A.com/x`.
     /// The host is compared in compatibility form, lowercased and without a trailing dot. `carries` is whether it can take data out: a query, a fragment, a login, a port,
-    /// a host that is not plain ASCII or holds a punycode label (so a lookalike never passes for a typed host), or path segments
+    /// a host not written as plain ASCII or holding a punycode label (so a lookalike never passes for a typed host), or path segments
     /// that together are long, or one that is long, encoded, or holds an address or a long number. Nil when it names no host.
     private static func link(_ raw: String) -> (key: String, host: String, carries: Bool)? {
         guard let url = URL(string: raw.contains("://") ? raw : "https://" + raw), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -307,7 +307,9 @@ final class TrustLedger: Sendable {
         let port = parts.port.map { [80, 443].contains($0) ? "" : ":\($0)" } ?? ""
         let query = parts.percentEncodedQuery.map { "?" + $0 } ?? "", fragment = parts.percentEncodedFragment.map { "#" + $0 } ?? ""
         let labels = host.split(separator: ".")
-        let plain = (parts.percentEncodedHost ?? "").allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-.".contains($0)) } && !labels.contains { $0.hasPrefix("xn--") }
+        // The host as written, because URL maps a full-width or percent-encoded letter to its ASCII twin before `parts` sees it.
+        let authority = (raw.range(of: "://").map { raw[$0.upperBound...] } ?? raw[...]).prefix { !"/?#\\".contains($0) }
+        let plain = authority.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-.".contains($0)) } && !labels.contains { $0.hasPrefix("xn--") }
         // Unmeasured: short slugs and ids pass, while a path long enough to spell out a secret does not.
         let pieces = path.split(separator: "/").map(String.init)
         let encoded = path.count > 64 || pieces.contains { $0.count > 24 || $0.contains(where: "%@=+".contains) || $0.filter(\.isNumber).count >= 6 }

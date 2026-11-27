@@ -144,7 +144,6 @@ final class BackgroundTasksTests: XCTestCase {
     func testOtherTasksAndReplayedEventsAreIgnored() async throws {
         try await begin("chat1", origin: TaskRecord.chatOrigin)
         try await begin("cli1", origin: "cli")
-        try await begin("tg1", origin: TaskRecord.telegramOrigin)
         XCTAssertTrue(tasks.items.isEmpty)
         try await begin("bg1")
         try await end("bg1", .completed, outcome: .completed, report: "Done.")

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import RChat
+import RToolsCore
 
 /// Chrome for Testing, Google's own build for automation, fetched once when no supported browser is installed and a person agrees.
 /// Google signs it only ad hoc, so the check is the MD5 its storage lists for the file: it catches a damaged or swapped download, and is not proof of who built it.

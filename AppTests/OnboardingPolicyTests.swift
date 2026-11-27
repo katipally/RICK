@@ -65,7 +65,7 @@ final class OnboardingPolicyTests: XCTestCase {
     func testTheSavedStepSurvivesARelaunchAndClearsWhenSetupEnds() throws {
         let suite = "rick-onboarding-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         XCTAssertNil(OnboardingProgress.saved(in: defaults))
         OnboardingProgress.save(.context, in: defaults)
         XCTAssertEqual(OnboardingProgress.saved(in: defaults), .context)
@@ -78,7 +78,7 @@ final class OnboardingPolicyTests: XCTestCase {
     func testAStepNameThisVersionDoesNotKnowStartsOver() throws {
         let suite = "rick-onboarding-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         defaults.set("retired", forKey: OnboardingProgress.key)
         XCTAssertNil(OnboardingProgress.saved(in: defaults))
         defaults.set(2, forKey: OnboardingProgress.key)

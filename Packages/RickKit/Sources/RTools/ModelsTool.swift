@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
+import RToolsCore
 
 @Generable public enum ModelsAction: String, Sendable { case show, set, effort, undo }
 

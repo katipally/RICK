@@ -98,8 +98,8 @@ private func cpuSeconds() -> Double {
     return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
 }
 
-/// Run alone for a clean idle reading: the CPU time is the whole process's, so other tests running beside it show up in it.
-@Test func warmingVisionReportsItsMemoryAndIdleCost() async throws {
+/// Loads Vision's text models, which costs whatever the hardware and the load make it, and measures the whole process's CPU time, so other tests beside it show up in the reading: run with RICK_PERF=1, alone.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_PERF"] == "1")) func warmingVisionReportsItsMemoryAndIdleCost() async throws {
     let image = syntheticWindow(width: 1600, height: 900)
     let beforeMemory = residentMB()
     let warm = ms { DesktopOCR.loadModels() }

@@ -1,7 +1,6 @@
-import AppKit
 import Darwin
 import Foundation
-import PDFKit
+import RToolsCore
 import Synchronization
 
 /// What `rick extract FILE` does inside the child process: reads the file the way `ContentExtractor` does, with placeholders never downloaded,
@@ -70,39 +69,25 @@ final class ExtractWatchdog: Sendable {
 }
 
 extension ContentExtractor {
-    /// The first `maxPages` pages, one section each, stopping once `limit` bytes of text are made.
-    static func pdf(_ url: URL, limit: Int) throws -> ExtractedText {
-        guard let document = PDFDocument(url: url) else { throw Failure.failed("can't open PDF") }
-        if document.isLocked { throw Failure.skipped("password-protected") }
-        var text = "", locations: [ExtractedText.Location] = []
-        for index in 0..<min(document.pageCount, maxPages) where text.utf8.count < limit {
-            guard let page = document.page(at: index), let words = page.string?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty else { continue }
-            if !text.isEmpty { text += "\n\n" }
-            locations.append(.init(label: "p\(index + 1)", offset: text.utf8.count))
-            text += words
-        }
-        let truncated = document.pageCount > maxPages || text.utf8.count > limit
-        return ExtractedText(text: String(decoding: text.utf8.prefix(limit), as: UTF8.self), title: pdfTitle(url), locations: locations.filter { $0.offset < limit }, truncated: truncated)
-    }
+    public static let helperTimeout = Duration.seconds(30)
 
-    /// Only the `/Title` entry, through CoreGraphics: PDFKit's own attribute dictionary raises an uncaught exception for some files.
-    private static func pdfTitle(_ url: URL) -> String? {
-        guard let document = CGPDFDocument(url as CFURL), let info = document.info else { return nil }
-        var title: CGPDFStringRef?
-        guard CGPDFDictionaryGetString(info, "Title", &title), let title, let text = CGPDFStringCopyTextString(title) else { return nil }
-        let name = (text as String).trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? nil : name
-    }
+    /// The bundled `rick`, or nil outside the app (a test run, a command line build).
+    public static let bundledHelper: URL? = {
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rick")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }()
 
-    /// rtf, doc and odt through the Cocoa text system; it needs no web view, so a background thread is fine.
-    static func rich(_ url: URL, type ext: String, limit: Int) throws -> ExtractedText {
-        let type: NSAttributedString.DocumentType = switch ext {
-        case "doc": .docFormat
-        case "odt": .openDocument
-        default: .rtf
-        }
-        guard let text = try? NSAttributedString(url: url, options: [.documentType: type], documentAttributes: nil).string else { throw Failure.failed("can't read this document") }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ExtractedText(text: String(decoding: trimmed.utf8.prefix(limit), as: UTF8.self), truncated: trimmed.utf8.count > limit)
+    /// PDF and the Cocoa text formats run in the child; every other kind is read here. `inProcess` reads them here too, for tests and callers that accept the risk.
+    public static func extract(_ url: URL, limit: Int = textLimit, helper: URL? = bundledHelper, inProcess: Bool = false, timeout: Duration = helperTimeout, runner: any ProcessRunning = LiveProcessRunner()) async throws -> ExtractedText {
+        guard let kind = kind(of: url.lastPathComponent), kind == .pdf || kind == .rich, !inProcess else { return try extractInProcess(url, limit: limit) }
+        try precheck(url, kind)
+        guard let helper else { throw Failure.unavailable("the rick helper is not bundled") }
+        let cap = min(limit, documentLimit)
+        let result = try await runner.run(ProcessSpec(helper.path, ["extract", url.path, "--limit", String(cap)], timeout: timeout, maxBytes: cap * 6 + 4096))
+        if result.timedOut { throw Failure.failed("took more than \(timeout.components.seconds) seconds") }
+        if result.status == ExtractWatchdog.exitCode { throw Failure.failed("needed too much memory") }
+        guard let reply = try? JSONDecoder().decode(ExtractHelper.Reply.self, from: Data(result.output.utf8)) else { throw Failure.failed("the helper stopped (\(result.status))") }
+        if let text = reply.text { return text }
+        throw reply.skipped == true ? Failure.skipped(reply.error ?? "skipped") : Failure.failed(reply.error ?? "unreadable")
     }
 }

@@ -1,1 +1,1 @@
-@_exported import RTelegram
+@_exported import RToolsCore

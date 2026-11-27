@@ -27,8 +27,6 @@ public struct ApprovalRequest: Sendable, Equatable {
     public var caller: String
     /// The routine whose run asked, set by the approver from the run it knows.
     public var routineID: String?
-    /// The medium of the turn that asked, read when the request is made.
-    public var channel = TurnChannel.current
     public var badge: Risk { shownRisk ?? risk }
     /// `tool.action`, then `#risk` unless it is a reversible write, then `@scope`. The risk is the classified one a card shows, so an answer about a harmless call never covers a dangerous one under the same name.
     public var key: String { "\(tool).\(action)" + (badge == .reversibleWrite ? "" : "#" + badge.rawValue) + (scope.map { "@" + $0 } ?? "") }
@@ -464,7 +462,7 @@ public final class Approver {
     /// and a reversible write or a read is not worth the wait. A cancel is a soft failure, so the model does not retry.
     private func holdForCancel(_ request: ApprovalRequest, nobodyHere: Bool) async throws {
         guard let cancelWindow, settings.value.cancelWindow, !nobodyHere, request.caller == "chat", request.tool != Self.passTool, request.risk == .externalEffect || request.risk == .destructive else { return }
-        guard try await cancelWindow.confirm(request.headline, window: request.channel.cancelWindow) else {
+        guard try await cancelWindow.confirm(request.headline) else {
             await log(request, .denied, by: .notch)
             throw ChatError.declined("Cancelled by the user before it ran. Nothing was changed. Do not retry it unless the user asks.")
         }
@@ -551,5 +549,5 @@ public final class Approver {
 
 extension Surface {
     /// An answer from outside the Mac screen, so it only ever allows once.
-    var isRemote: Bool { self == .voice || self == .telegram }
+    var isRemote: Bool { self == .voice || self == .phone }
 }

@@ -3,6 +3,7 @@ import Testing
 @testable import RChat
 import RHome
 @testable import RTools
+@testable import RToolsCore
 
 /// `runsUnasked` is what lets a turn start reads together, so it must say no for anything that could show a card or change something.
 @MainActor

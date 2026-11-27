@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
+import RToolsCore
 
 @Generable public enum ConnectionsAction: String, Sendable { case list, enable, disable, undo }
 

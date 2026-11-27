@@ -99,7 +99,7 @@ final class SlashCommandTests: XCTestCase {
     func testACardTapCanReachSchedule() async throws {
         let (chat, cleanUp) = try store()
         defer { cleanUp() }
-        let result = await chat.core.cardActions.run(WidgetAction(tool: "schedule", args: ["action": "list"]))
+        let result = await chat.core.cardActions.run(WidgetAction(tool: "schedule", args: ["action": "list"]), origin: .cardTap)
         XCTAssertEqual(result.step.status, .done, result.step.result)
         XCTAssertEqual(result.step.call?.result, "Nothing is scheduled.")
     }

@@ -49,13 +49,6 @@ final class DiagnosticsRedactionTests: XCTestCase {
         XCTAssertEqual(redact("api_key=abc123 password: hunter2"), "api_key=<redacted> password: <redacted>")
     }
 
-    func testTelegramBotTokensAndNumericIdsAreTakenOut() {
-        XCTAssertEqual(redact("using 123456789:AAH-abcdefghijklmnopqrstuvwxyz_12345 now"), "using <redacted> now")
-        XCTAssertEqual(redact("chat_id=123456789"), "chat_id=<redacted>")
-        XCTAssertEqual(redact("owner_id: -100123456"), "owner_id: <redacted>")
-        XCTAssertEqual(redact("message from 987654321"), "message from <redacted>")
-    }
-
     func testEmailAddressesAreTakenOut() {
         XCTAssertEqual(redact("mail me at a.b+c@example.com please"), "mail me at <email> please")
     }

@@ -2,7 +2,6 @@ import RHome
 import Foundation
 import ImagePlayground
 import RChat
-import RTools
 
 /// Where a picture is made. The three cloud ones answer with the user's own key and need their OK first; Apple's runs on this Mac.
 public enum ImageProvider: String, CaseIterable, Sendable {

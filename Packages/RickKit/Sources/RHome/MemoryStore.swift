@@ -6,7 +6,7 @@ public struct MemoryWriter: Sendable, Equatable {
     public var path: Path
     /// The chat message the fact came from, when there is one.
     public var messageID: String?
-    /// `notch`, `voice`, `telegram`, `cli`, `task`, `routine` or `mcp`.
+    /// `notch`, `voice`, `phone`, `cli`, `task`, `routine` or `mcp`.
     public var surface: String?
 
     public init(path: Path, messageID: String? = nil, surface: String? = nil) {

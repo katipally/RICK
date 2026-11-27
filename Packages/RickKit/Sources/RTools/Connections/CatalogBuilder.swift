@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RMCP
+import RToolsCore
 
 extension CapabilityCatalog {
     private enum Need { case access(Access), app(String), command(String) }
@@ -15,7 +16,7 @@ extension CapabilityCatalog {
     /// Plain words a request uses for a tool that its name and description do not hold, so a tool search reaches it from "what meetings do I have tomorrow".
     private static let synonyms: [String: [String]] = [
         "calendar": ["meeting", "event", "schedule", "appointment", "agenda", "tomorrow", "today"],
-        "reminders": ["todo", "deadline", "checklist"],
+        "reminders": ["remind", "todo", "deadline", "checklist"],
         "system": ["volume", "mute", "louder", "quieter", "brightness", "dark mode", "light mode", "appearance", "pause", "play", "music", "song", "track", "do not disturb", "focus", "lock", "sleep", "display"],
         "schedule": ["timer", "alarm", "alert", "routine", "recurring", "every", "later"],
         "task": ["claude", "codex", "background", "delegate", "crew", "helper", "long"],

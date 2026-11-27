@@ -3,7 +3,6 @@ import RHome
 import Foundation
 import FoundationModels
 import RChat
-import RTools
 
 /// How a provider's HTTP API is spoken. MiniMax answers the Anthropic one and most others answer OpenAI's Chat Completions.
 public enum CloudWire: Sendable { case anthropic, google, openAIChat, openAIResponses }
@@ -91,15 +90,21 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
         return "Rick will send your messages, the text of files, pages and tool results it reads, and screenshots it takes while working on your request to \(company) (\(address))\(keyRequired ? ", using your own API key" : ""). \(owner) handles that data under its own terms and privacy policy, not Apple’s. Nothing is sent until you agree, and you can withdraw at any time."
     }
     public var disclosure: String { disclosure(entered: nil) }
-    public static let keychain = Keychain(service: "com.katipally.rick.provider-keys")
+    public static let keychain = Keychain.keys(service: "com.katipally.rick.provider-keys")
 }
 
 /// Why a reply is not coming from the model the user asked for, or what a missing piece blocks.
 enum CloudBlock {
-    static func noKey(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no API key yet. Add one in Settings, Brain.") }
-    static func noConsent(_ provider: CloudProvider) -> ChatError { .unavailable("Rick needs your OK before sending anything to \(provider.company). Review it in Settings, Brain.") }
-    static func noAddress(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no server address yet. Add one in Settings, Brain.") }
-    static func noModel(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no model chosen yet. Pick one in Settings, Brain.") }
+    /// Where the Mac app keeps these settings; the phone has one Settings screen.
+    #if os(macOS)
+    private static let place = "Settings, Brain"
+    #else
+    private static let place = "Settings"
+    #endif
+    static func noKey(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no API key yet. Add one in \(place).") }
+    static func noConsent(_ provider: CloudProvider) -> ChatError { .unavailable("Rick needs your OK before sending anything to \(provider.company). Review it in \(place).") }
+    static func noAddress(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no server address yet. Add one in \(place).") }
+    static func noModel(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no model chosen yet. Pick one in \(place).") }
 }
 
 /// One piece of a message in the order it was typed.

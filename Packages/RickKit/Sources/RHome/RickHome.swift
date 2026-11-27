@@ -11,7 +11,11 @@ public struct RickHome: Sendable, Equatable {
         if let override = environment["RICK_HOME"], !override.isEmpty {
             return RickHome(root: URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true))
         }
+        #if os(iOS)
+        return RickHome(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Rick", isDirectory: true))
+        #else
         return RickHome(root: URL.homeDirectory.appendingPathComponent(".rick", isDirectory: true))
+        #endif
     }
 
     /// Pre-`~/.rick` location, whose old database the format upgrade and the data eraser delete.
@@ -20,7 +24,6 @@ public struct RickHome: Sendable, Equatable {
     }
 
     public var settings: URL { root.appendingPathComponent("settings.json") }
-    public var telegram: URL { root.appendingPathComponent("telegram.json") }
     public var mcp: URL { root.appendingPathComponent("mcp.json") }
     public var skills: URL { root.appendingPathComponent("skills", isDirectory: true) }
     /// One `<bundle id>.json` command map per app that has a generated CLI.
@@ -69,11 +72,25 @@ public struct RickHome: Sendable, Equatable {
     }
 
     /// Every folder is owner-only. One that another process, or an older Rick, made first keeps the mode it was made with, so each is tightened at every launch.
+    /// On iOS only the folders the phone uses exist. They stay readable after the first unlock so a background fetch can open the database, and out of device backups because the data is in iCloud.
     public func prepare() throws {
-        for folder in [root, skills, memory, models, logs, data, attachments, history, meetings] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        #if os(iOS)
+        let folders = [root, memory, logs, data, attachments]
+        let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        #else
+        let folders = [root, skills, memory, models, logs, data, attachments, history, meetings]
+        let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        #endif
+        for folder in folders {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: attributes)
+            try FileManager.default.setAttributes(attributes, ofItemAtPath: folder.path)
         }
+        #if os(iOS)
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var backedUp = root
+        try backedUp.setResourceValues(excluded)
+        #endif
     }
 
     /// Renames a database that cannot be read, with its journal files, so the caller can open a fresh one and the old file stays recoverable.

@@ -3,6 +3,7 @@ import FoundationModels
 import RChat
 import RComputer
 import RHome
+import RToolsCore
 import UniformTypeIdentifiers
 
 @Generable public enum ClipboardAction: String, Sendable { case read, write }
@@ -10,7 +11,7 @@ import UniformTypeIdentifiers
 @Generable public struct ClipboardArguments: Sendable {
     public var action: ClipboardAction
     @Guide(description: "write: text to copy") public var text: String?
-    @Guide(description: "Page offset from a more-available hint") public var offset: Int?
+    public var offset: Int?
 }
 
 public struct ClipboardTool: Tool, ReadOnlyCall {
@@ -47,7 +48,7 @@ public struct ClipboardTool: Tool, ReadOnlyCall {
 
 @Generable public struct NotifyArguments: Sendable {
     public var title: String
-    @Guide(description: "Message text") public var body: String?
+    public var body: String?
 }
 
 public struct NotifyTool: Tool {
@@ -68,9 +69,9 @@ public struct NotifyTool: Tool {
 @Generable public enum ContactsAction: String, Sendable { case search, me }
 
 @Generable public struct ContactsArguments: Sendable {
-    @Guide(description: "search (default): find people. me: the user's own card, for 'me', 'my email' or 'my number'") public var action: ContactsAction?
+    @Guide(description: "search (default), or me for 'me', 'my email', 'my number'") public var action: ContactsAction?
     @Guide(description: "search: name, email or phone number") public var query: String?
-    @Guide(description: "Page offset from a more-available hint") public var offset: Int?
+    public var offset: Int?
 }
 
 public struct ContactsTool: Tool, ConcurrentRead, ReadOnlyCall {
@@ -206,7 +207,7 @@ public struct AppsTool: Tool, ReadOnlyCall {
     public var action: ShortcutAction
     @Guide(description: "run: exact shortcut name. list: optional filter") public var name: String?
     @Guide(description: "run: text input for the shortcut") public var input: String?
-    @Guide(description: "Page offset from a more-available hint") public var offset: Int?
+    public var offset: Int?
 }
 
 public struct ShortcutsTool: Tool, ReadOnlyCall {

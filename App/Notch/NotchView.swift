@@ -423,6 +423,7 @@ struct NotchView: View {
         body()
             .environment(\.attachmentStore, chat?.sessions.attachments)
             .environment(\.cardSources, core?.cardSources)
+            .environment(\.phoneTasks, core?.phone)
             .environment(\.cardRunner, cardRunner)
             .environment(\.memoryStore, core?.toolSystem.memory)
             .environment(\.historyUI, historyUI)

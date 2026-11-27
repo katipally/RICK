@@ -95,9 +95,9 @@ final class MemoryPaneModel {
         return "# What Rick remembers\n\n" + (blocks.isEmpty ? "Nothing yet.\n" : blocks.joined(separator: "\n"))
     }
 
-    /// Who wrote the fact and how, such as "You asked in chat (Telegram)", plus "said 3 times" when confirmed more than once.
+    /// Who wrote the fact and how, such as "You asked in chat (iPhone)", plus "said 3 times" when confirmed more than once.
     static func provenanceLine(_ fact: MemoryFact) -> String {
-        let place = fact.writer?.surface.flatMap { ["telegram": "Telegram", "voice": String(localized: "voice")][$0] }
+        let place = fact.writer?.surface.flatMap { ["phone": "iPhone", "voice": String(localized: "voice")][$0] }
         let how: String = if fact.handEdited || fact.writer?.path == .settings { String(localized: "Edited by you") }
             else if let writer = fact.writer {
                 switch writer.path {

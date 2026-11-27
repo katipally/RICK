@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import RChat
 @testable import RTools
+@testable import RToolsCore
 
 private let articleHTML = """
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Swift &amp; Actors &mdash; Notes</title>

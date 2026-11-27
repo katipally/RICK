@@ -259,7 +259,7 @@ private final class Session: @unchecked Sendable {
         }
     }
 
-    /// The keeper's calls run one after another: an update must be taken before the next, and `done` after the send it finishes.
+    /// The keeper's calls run one after another, so `done` follows the push it finishes.
     private func serially(_ body: @escaping @Sendable () async -> Void) {
         let key = UUID()
         work.withLock { state in

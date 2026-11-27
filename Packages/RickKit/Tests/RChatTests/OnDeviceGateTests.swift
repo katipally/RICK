@@ -95,8 +95,8 @@ import RHome
         await using(backend(metered: true), allowance(online: false)) { await #expect(throws: SideJobRefusal.offline) { try await SideModel.admit() } }
         await using(backend(metered: true), allowance(spent: 1_000)) { await #expect(throws: SideJobRefusal.budgetSpent) { try await SideModel.admit() } }
         await using(backend(metered: true), allowance(daySpent: 10_000)) { await #expect(throws: SideJobRefusal.budgetSpent) { try await SideModel.admit() } }
-        try await using(backend(metered: true), allowance()) { #expect(try await SideModel.admit().provider == "test") }
-        try await using(backend(metered: false), allowance(online: false, spent: 5_000)) { #expect(try await SideModel.admit().provider == "test") }
+        try await using(backend(metered: true), allowance()) { let admitted = try await SideModel.admit(); #expect(admitted.provider == "test") }
+        try await using(backend(metered: false), allowance(online: false, spent: 5_000)) { let admitted = try await SideModel.admit(); #expect(admitted.provider == "test") }
         try await using(backend(metered: true), nil) { try await SideModel.admits(backend(metered: true)) }
     }
 

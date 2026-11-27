@@ -3,7 +3,6 @@ import Foundation
 import ImageIO
 import ImagePlayground
 import RChat
-import RTools
 import UniformTypeIdentifiers
 
 /// Image Playground's on-device model through `ImageCreator`. Nothing leaves this Mac, so there is no key or consent.

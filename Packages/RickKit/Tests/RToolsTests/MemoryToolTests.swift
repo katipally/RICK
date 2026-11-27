@@ -4,6 +4,7 @@ import Testing
 @testable import RChat
 import RHome
 @testable import RTools
+@testable import RToolsCore
 
 @MainActor private func memoryHarness(_ decisions: [ApprovalDecision] = [], journal: Bool = false) -> (Harness, MemoryStore) {
     var h = Harness(decisions, journal: journal)
@@ -64,7 +65,8 @@ struct MemoryToolTests {
         }
         #expect(saved.contains("Declined") && profile.contains("Declined"))
         #expect(h.presenter.asked.count == 2 && h.presenter.asked.allSatisfy { $0.alwaysAsk && $0.summary.hasPrefix(MemoryTool.outsideReason) })
-        #expect(await store.facts().isEmpty && (await store.profileLines()).isEmpty)
+        let (facts, profileLines) = (await store.facts(), await store.profileLines())
+        #expect(facts.isEmpty && profileLines.isEmpty)
     }
 
     @Test func rememberWithAFactNotInTheUsersWordsAsks() async throws {

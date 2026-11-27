@@ -12,6 +12,7 @@ import Testing
 @testable import RHome
 @testable import RMeetings
 @testable import RTools
+@testable import RToolsCore
 
 private let megabyte = 1 << 20
 
@@ -235,7 +236,7 @@ struct AdversarialTests {
         let actions = CardActions { _ in [] }
         for value in numbers {
             let action = WidgetAction(tool: "settings", args: ["value": value, "key": .text("x")])
-            await probe(tally, "card action value") { _ = action.json; _ = action.textJSON; _ = action.summary; _ = await actions.run(action) }
+            await probe(tally, "card action value") { _ = action.json; _ = action.textJSON; _ = action.summary; _ = await actions.run(action, origin: .cardTap) }
         }
         await probe(tally, "action decode junk") { for junk in ["{}", "{\"tool\":1}", "{\"tool\":\"t\",\"args\":[1]}", "{\"tool\":\"t\",\"args\":{\"a\":{\"b\":1}}}", deepJSON(500, open: "{\"tool\":\"t\",\"args\":", close: "}")] { _ = try? JSONDecoder().decode(WidgetAction.self, from: Data(junk.utf8)) } }
         await verdict("widget validation + card actions, \(cases.count) trees (\(accepted) accepted)", tally)

@@ -53,7 +53,8 @@ final class SettingsPanesTests: XCTestCase {
         let text = await model.exportText()
         XCTAssertTrue(text.contains("\n## Lessons\n\n- Ask which calendar before adding an event.\n  Saved 20") && text.contains("\n  After Rick: Added it to Work\n"))
         XCTAssertTrue(text.contains("\n## Archived\n\n- Lives in Porto\n  Saved 20") && text.contains("\n  Archived 20") && text.contains(": No longer true\n"))
-        XCTAssertFalse(MemoryPaneModel.exported(await store.facts()).contains("## "))
+        let facts = await store.facts()
+        XCTAssertFalse(MemoryPaneModel.exported(facts).contains("## "))
     }
 
     func testEditingAMemoryInSettingsMarksItAsTheUsersOwn() async throws {
@@ -65,7 +66,8 @@ final class SettingsPanesTests: XCTestCase {
         let model = MemoryPaneModel(store: store)
         await model.load()
         await model.revise(fact, to: "The user has a cat called Pixel and a dog called Rex.")
-        let saved = try XCTUnwrap(await store.fact(id: fact.id))
+        let stored = await store.fact(id: fact.id)
+        let saved = try XCTUnwrap(stored)
         XCTAssertEqual(saved.text, "The user has a cat called Pixel and a dog called Rex.")
         XCTAssertEqual(saved.writer?.path, .settings)
         XCTAssertTrue(saved.isProtected)

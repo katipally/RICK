@@ -126,7 +126,11 @@ public struct ModelRouter: Sendable {
     public static func networkReturns(settle: Duration = .seconds(3)) -> AsyncStream<Void> { Reachability.returns(Reachability.shared.changes(), settle: settle) }
 
     /// Whether this build carries Apple's Private Cloud Compute entitlement. Without it every model created here prewarms a session that Apple refuses, so nothing may touch `pcc` until this says yes.
+    #if os(macOS)
     static let pccEntitled = SecTaskCreateFromSelf(nil).flatMap { SecTaskCopyValueForEntitlement($0, "com.apple.developer.private-cloud-compute" as CFString, nil) } as? Bool == true
+    #else
+    static let pccEntitled = false
+    #endif
     /// One model for the process, because each one creates sessions of its own.
     static let pcc = PrivateCloudComputeLanguageModel()
 

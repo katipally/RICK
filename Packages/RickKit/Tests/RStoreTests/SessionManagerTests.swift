@@ -102,6 +102,29 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     #expect(failed.reply.parts.isEmpty)
 }
 
+@Test func aReplyThatCouldNotStartKeepsItsReasonAfterReload() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    _ = try await sessions.beginUserTurn()
+    var reply = Reply()
+    reply.finish(.unavailable("No model selected. Pick one to start."))
+    let id = try await sessions.append(role: .assistant, content: reply.blocks, status: MessageRecord.Status(reply.end))
+    let emptyOldID = try await sessions.append(role: .assistant, content: [], status: .error)
+    let rows = await sessions.messages(inSegment: try await segmentID(database))
+    let reloaded = try #require(rows.first { $0.id == id })
+    #expect(reloaded.status == .error)
+    #expect(reloaded.reply.end == .failed("No model selected. Pick one to start."))
+    #expect(rows.first { $0.id == emptyOldID }?.reply.end == .failed("The previous reply failed. Try again or start a new conversation."))
+}
+
+@Test func aReplyThatCouldNotStartIsNotShownToTheModelAsAnswerText() {
+    var reply = Reply()
+    reply.finish(.unavailable("No model selected. Pick one to start."))
+    #expect(reply.blocks == [.failure("No model selected. Pick one to start.")])
+    #expect(transcriptMessage(role: .assistant, content: reply.blocks, status: MessageRecord.Status(reply.end)) == nil)
+    #expect(transcriptMessage(role: .assistant, content: [.text("partial"), .failure("No model selected.")], status: .complete)?.plainText == "partial")
+}
+
 @Test func repliesKeepTheirToolStepsAndDropThinkingForTheModel() {
     var reply = Reply()
     reply.apply(thinking: "private")

@@ -4,6 +4,7 @@ import FoundationModels
 import RChat
 import RComputer
 import RHome
+import RToolsCore
 
 @Generable public enum AutomationAction: String, Sendable { case script, dictionary, openURL }
 

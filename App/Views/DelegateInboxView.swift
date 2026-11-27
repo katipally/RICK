@@ -1,6 +1,12 @@
 import RChat
+import RPhone
 import RStore
 import SwiftUI
+
+extension EnvironmentValues {
+    /// Says whether an iPhone asked for a task. Nil while the iPhone link is off, so no row looks.
+    @Entry var phoneTasks: (any PhoneTaskLookup)?
+}
 
 /// One delegated task: its goal, what it is doing now, its steps, and what the person can do about it.
 struct InboxRow: View {
@@ -13,6 +19,8 @@ struct InboxRow: View {
     /// Opens the chat the task came from; nil leaves the action out.
     var onOpenChat: ((String) -> Void)?
     @Environment(\.settingsReport) private var report
+    @Environment(\.phoneTasks) private var phoneTasks
+    @State private var fromPhone = false
 
     var body: some View {
         let digest = inbox.digest(record.id)
@@ -25,11 +33,12 @@ struct InboxRow: View {
                         Group { if let routineName { Text("Routine: \(routineName)") } else { Text("Routine") } }
                             .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1)
                     }
-                    if record.origin == TaskRecord.telegramOrigin { Text("From Telegram").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1) }
+                    if fromPhone { Text("From iPhone").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1) }
                     Text(InboxText.statusLine(record, inbox: inbox)).font(.rickCaption).foregroundStyle(statusColor).lineLimit(2)
                     if let doneWhen = record.doneWhen { Text("Done when \(doneWhen)").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .task(id: record.id) { fromPhone = await phoneTasks?.owns(record.id) ?? false }
             }
             if !digest.plan.isEmpty { PlanProgress(plan: digest.plan) }
             if record.origin == TaskRecord.crewOrigin { CrewHelpers(inbox: inbox, crew: record) }

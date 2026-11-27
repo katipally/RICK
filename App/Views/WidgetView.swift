@@ -1,6 +1,6 @@
 import RChat
 import RStore
-import RTools
+import RToolsCore
 import SwiftUI
 
 extension EnvironmentValues {

@@ -8,6 +8,13 @@ private func until(_ condition: () -> Bool) async {
     while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
+@MainActor
+private final class StillClock {
+    var offset = Duration.zero
+    let start = ContinuousClock.now
+    var now: ContinuousClock.Instant { start + offset }
+}
+
 private func standard(_ name: String = "calendar") -> ApprovalRequest { .init(tool: name, action: "create", summary: "Add \(name)", risk: .reversibleWrite) }
 private func high(_ name: String = "shell") -> ApprovalRequest { .init(tool: name, action: "run", summary: "Run in /tmp:\nls -la", risk: .system) }
 
@@ -146,7 +153,8 @@ struct InlineApprovalPresenterTests {
     }
 
     @Test func aRequestThatArrivesRightAfterAnAnswerWaitsOutTheSameDelay() async {
-        let presenter = InlineApprovalPresenter(advanceDelay: .milliseconds(250))
+        let clock = StillClock()
+        let presenter = InlineApprovalPresenter(advanceDelay: .milliseconds(250), now: { clock.now })
         let first = await ask(presenter, standard("a"))
         presenter.decide(.allowOnce)
         #expect(await first.value == .allowOnce)
@@ -158,7 +166,7 @@ struct InlineApprovalPresenterTests {
         await until { presenter.isArmed }
         presenter.decide(.allowOnce)
         #expect(await second.value == .allowOnce)
-        try? await Task.sleep(for: .milliseconds(300))
+        clock.offset += .milliseconds(300)
         let later = await ask(presenter, standard("c"))
         #expect(presenter.isArmed, "a request long after an answer is not held back")
         presenter.cancelAll()

@@ -1,6 +1,5 @@
 import Foundation
 import RChat
-import RTools
 
 /// `POST /images/generations`. GPT image models always answer base64 and refuse `response_format`; the older DALL-E models need it asked for.
 struct OpenAIImageGenerator: ImageGenerating {

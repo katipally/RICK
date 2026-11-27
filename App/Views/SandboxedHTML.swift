@@ -4,7 +4,13 @@ import WebKit
 /// Level 4 of a card: free-form HTML the model wrote, shown with nothing to reach.
 /// No script runs (the page's own and any it injects), nothing loads from the network or disk, no link or form leaves the page,
 /// no popup opens, and nothing is stored. The page has no handle back into Rick: no script message handler is registered.
-struct SandboxedHTML: NSViewRepresentable {
+#if os(macOS)
+private typealias PlatformWebRepresentable = NSViewRepresentable
+#else
+private typealias PlatformWebRepresentable = UIViewRepresentable
+#endif
+
+struct SandboxedHTML: PlatformWebRepresentable {
     let html: String
 
     /// Content policy for the page itself, written before the model's markup so it cannot be removed. Inline styles and `data:` images are the only things allowed.
@@ -30,17 +36,25 @@ struct SandboxedHTML: NSViewRepresentable {
         view.navigationDelegate = delegate
         view.uiDelegate = delegate
         view.allowsLinkPreview = false
+        #if os(macOS)
         view.allowsMagnification = false
+        #endif
         return view
     }
 
-    func makeNSView(context: Context) -> WKWebView { Self.makeWebView(delegate: context.coordinator) }
-
-    func updateNSView(_ view: WKWebView, context: Context) {
-        guard context.coordinator.loaded != html else { return }
-        context.coordinator.loaded = html
+    private func update(_ view: WKWebView, _ coordinator: Coordinator) {
+        guard coordinator.loaded != html else { return }
+        coordinator.loaded = html
         view.loadHTMLString(Self.page(html), baseURL: nil)
     }
+
+    #if os(macOS)
+    func makeNSView(context: Context) -> WKWebView { Self.makeWebView(delegate: context.coordinator) }
+    func updateNSView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
+    #else
+    func makeUIView(context: Context) -> WKWebView { Self.makeWebView(delegate: context.coordinator) }
+    func updateUIView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
+    #endif
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 

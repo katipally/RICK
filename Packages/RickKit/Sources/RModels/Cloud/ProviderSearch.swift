@@ -1,6 +1,5 @@
 import Foundation
 import RChat
-import RTools
 
 /// `web search` through the selected model's own provider: one request of its own, on the same key and model, that offers only the provider's search tool and reads back
 /// the links the provider cited. The chat request never carries the tool, so its tools, cache prefix and replay stay as they are, and results reach the turn as an ordinary `web` result.

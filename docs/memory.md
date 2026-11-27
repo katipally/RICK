@@ -54,7 +54,7 @@ Front matter always has `created` and `source` (your words). The rest are option
 | `origin` | `chat`, or `agent:<id>`; empty for a hand-written file | empty |
 | `via` | who wrote it: `tool` (you asked), `reflect` (learned from chat), `retrospective` (learned after a task), `settings` (edited by you), `style` (how you write) | none |
 | `message` | the id of the chat message it came from | none |
-| `surface` | where you said it: `notch`, `voice`, `telegram`, `cli`, `task`, `routine` or `mcp` | none |
+| `surface` | where you said it: `notch`, `voice`, `phone`, `cli`, `task`, `routine` or `mcp` | none |
 | `did` | lessons only: Rick's words or end state the lesson corrects, at most 240 characters | none |
 | `written` | when Rick last wrote the file | none |
 
@@ -92,7 +92,7 @@ Front matter always has `created` and `source` (your words). The rest are option
 ## The reflect pass
 
 ```
- chat turn ends (notch, voice, Telegram) ---90 s quiet---> reflect     also once at launch
+ chat turn ends (notch, voice, iPhone) ---90 s quiet---> reflect     also once at launch
  a long chat folds ------------------------------------------^ (skips the count rule)
                                |
    skipped in Low Power Mode or serious heat, with no model selected,

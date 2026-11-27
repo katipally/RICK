@@ -24,10 +24,30 @@ public enum LocalModelStatus: Sendable, Equatable {
     public var detail: String {
         switch self {
         case .available: String(localized: "Rick uses Apple’s on-device model. No API key or cloud provider is needed.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
-        case .deviceNotEligible: String(localized: "Rick requires an Apple Intelligence compatible Mac. macOS 27 alone does not make a Mac eligible.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
-        case .appleIntelligenceNotEnabled: String(localized: "Enable Apple Intelligence in System Settings → Apple Intelligence & Siri, then check again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
-        case .modelNotReady: String(localized: "Apple may still be downloading or preparing the model. Check Apple Intelligence in System Settings, then try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
-        case .unavailable: String(localized: "Check Apple Intelligence in System Settings and try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+        case .deviceNotEligible:
+#if os(macOS)
+            String(localized: "Rick requires an Apple Intelligence compatible Mac. macOS 27 alone does not make a Mac eligible.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#else
+            String(localized: "Rick requires an Apple Intelligence compatible iPhone. iOS 27 alone does not make an iPhone eligible.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#endif
+        case .appleIntelligenceNotEnabled:
+#if os(macOS)
+            String(localized: "Enable Apple Intelligence in System Settings → Apple Intelligence & Siri, then check again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#else
+            String(localized: "Turn on Apple Intelligence in Settings → Apple Intelligence & Siri, then check again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#endif
+        case .modelNotReady:
+#if os(macOS)
+            String(localized: "Apple may still be downloading or preparing the model. Check Apple Intelligence in System Settings, then try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#else
+            String(localized: "Apple may still be downloading or preparing the model. Check Apple Intelligence in Settings, then try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#endif
+        case .unavailable:
+#if os(macOS)
+            String(localized: "Check Apple Intelligence in System Settings and try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#else
+            String(localized: "Check Apple Intelligence in Settings and try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+#endif
         }
     }
 }
@@ -138,7 +158,11 @@ public struct FoundationChatModel: ChatModel {
                     let hasImages = request.messages.contains { $0.content.contains { if case .image = $0 { true } else { false } } }
                     if hasImages && !backend.supportsImages { throw ChatError.imagesUnavailable }
                     guard backend.contextSize > 128 else {
+#if os(macOS)
                         throw ChatError.unavailable(String(localized: "The local model couldn’t report its context size. Check Apple Intelligence in System Settings and try again.", bundle: .module, comment: "Chat error banner"))
+#else
+                        throw ChatError.unavailable(String(localized: "The local model couldn’t report its context size. Check Apple Intelligence in Settings and try again.", bundle: .module, comment: "Chat error banner"))
+#endif
                     }
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
                     let limit = backend.contextSize - replyBudget - 64
@@ -246,7 +270,11 @@ extension ChatError {
         case .refusal?:
             return declined(ModelFailure(.refused, String(localized: "The local model declined to answer \(source). Rephrase the request or try a different topic.", bundle: .module, comment: "Chat error banner; the argument is a short phrase such as \"for this request\""), actions: []))
         case .unsupportedLanguageOrLocale?:
+#if os(macOS)
             return declined(ModelFailure(.badRequest, String(localized: "The local model doesn’t support this language. Write in a supported language or change the language in System Settings → Apple Intelligence & Siri.", bundle: .module, comment: "Chat error banner"), actions: [.openSettings]))
+#else
+            return declined(ModelFailure(.badRequest, String(localized: "The local model doesn’t support this language. Write in a supported language or change the language in Settings → Apple Intelligence & Siri.", bundle: .module, comment: "Chat error banner"), actions: [.openSettings]))
+#endif
         case .contextSizeExceeded?:
             return .contextTooLarge
         default:

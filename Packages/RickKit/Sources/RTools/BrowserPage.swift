@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RToolsCore
 
 struct PageState: Sendable, Equatable {
     var tab: String

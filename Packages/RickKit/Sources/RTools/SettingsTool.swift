@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
+import RToolsCore
 
 @Generable public enum SettingsAction: String, Sendable { case search, get, set, undo }
 
@@ -85,28 +86,10 @@ public struct SettingsTool: Tool, ReadOnlyCall {
         return line(spec, settings)
     }
 
-    /// Whether a card may offer a control for this key: not one only the person may change, and not one another tool edits.
-    static func controllable(_ spec: SettingSpec) -> Bool {
-        switch spec.gate {
-        case .locked, .tool: false
-        case .free, .confirmOn, .confirm: !SettingsSchema.looksSecret(spec.key)
-        }
-    }
-
-    /// What a toggle, a stepper or a pick shows for `value`: on is 1, a number is itself, a choice is its place in the list. Nil for a shape that has no control.
-    static func controlValue(_ spec: SettingSpec, _ value: SettingValue) -> Double? {
-        switch (spec.kind, value) {
-        case (.bool, .bool(let on)): on ? 1 : 0
-        case (.int, .int(let number)): Double(number)
-        case (.choice(let options), .text(let current)): options.firstIndex(of: current).map(Double.init)
-        default: nil
-        }
-    }
-
     /// A toggle, a stepper or a pick that runs `set` for this key, so a tap changes it through the same gate. A key only the person may change, or a shape that has no control, gets none.
     /// It is bound to the setting itself, so the card shows what the setting is now and not what it was when the card was made.
     private func row(_ spec: SettingSpec, _ value: SettingValue) -> WidgetTree? {
-        guard Self.controllable(spec) else { return nil }
+        guard SettingControl.controllable(spec) else { return nil }
         var control: WidgetNode
         switch (spec.kind, value) {
         case (.bool, .bool):
@@ -122,7 +105,7 @@ public struct SettingsTool: Tool, ReadOnlyCall {
             control.mode = options.count <= WidgetLimits.segmentItems && options.allSatisfy { $0.count <= WidgetLimits.segmentChars } ? .segments : nil
         default: return nil
         }
-        control.value = Self.controlValue(spec, value)
+        control.value = SettingControl.controlValue(spec, value)
         control.source = WidgetSource(.setting, target: spec.key)
         control.text = String(spec.key.map { $0 == "_" || $0 == "." ? " " : $0 }.prefix(WidgetLimits.titleChars))
         if control.type == .button { control.action = spec.key } else { control.name = spec.key }

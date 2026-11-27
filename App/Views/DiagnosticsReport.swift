@@ -17,7 +17,7 @@ struct DiagnosticsReportView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.md) {
-            Text("This is the whole report, and nothing is sent until you send it. It never holds your messages, transcripts or selected text. Rick replaced keys, tokens, passwords, Telegram ids, email addresses, your account name, the folders and file name of anything in your home folder (Rick's own files keep their names), and the credentials, query and fragment of web addresses, which keep their site and path. Your Mac's model, macOS version, app names, error text and anything else in the log are left as they are, so read it before you send.")
+            Text("This is the whole report, and nothing is sent until you send it. It never holds your messages, transcripts or selected text. Rick replaced keys, tokens, passwords, email addresses, your account name, the folders and file name of anything in your home folder (Rick's own files keep their names), and the credentials, query and fragment of web addresses, which keep their site and path. Your Mac's model, macOS version, app names, error text and anything else in the log are left as they are, so read it before you send.")
                 .settingsFootnote()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {

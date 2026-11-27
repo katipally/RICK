@@ -3,6 +3,7 @@ import Foundation
 import RHome
 import os
 import RChat
+import RToolsCore
 
 /// What a page's dialog asks of Rick the moment it opens.
 enum DialogOpening: Equatable {

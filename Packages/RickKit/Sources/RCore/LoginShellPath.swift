@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 /// The PATH the person's terminal has, which a Finder-launched app does not inherit. Version managers (nvm, fnm, asdf, mise, volta) put `node` and friends there.
@@ -37,3 +38,4 @@ public enum LoginShellPath {
         return text[start.upperBound..<end.lowerBound].split(separator: ":").map(String.init)
     }
 }
+#endif

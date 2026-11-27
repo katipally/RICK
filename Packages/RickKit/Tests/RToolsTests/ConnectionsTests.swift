@@ -224,13 +224,50 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
 }
 
 @Test func aSlowProbeIsCutOffAtTheDeadlineAndNamedWhileTheRestStillAnswer() async {
-    let clock = ContinuousClock()
+    let clock = ContinuousClock(), deadline = Duration.milliseconds(150), probe = Duration.seconds(2)
     var snapshot = ProbeSnapshot()
     let took = await clock.measure {
-        snapshot = await CapabilityProbes(facts: facts(apps: [app("Slow", "x")], commands: ["git": "/usr/bin/git"], delay: .seconds(2)), deadline: .milliseconds(150)).refresh()
+        snapshot = await CapabilityProbes(facts: facts(apps: [app("Slow", "x")], commands: ["git": "/usr/bin/git"], delay: probe), deadline: deadline).refresh()
     }
-    #expect(snapshot.unfinished.contains("apps") && snapshot.commands["git"] != nil && !snapshot.grants.isEmpty)
-    #expect(took < .seconds(3))
+    #expect(snapshot.unfinished.contains("apps") && snapshot.apps.isEmpty && snapshot.commands["git"] != nil && !snapshot.grants.isEmpty)
+    #expect(took < deadline + .seconds(1), "refresh waited for a blocking probe instead of stopping at the deadline: \(took)")
+}
+
+private func block(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
+
+@Test func aLateResultAfterTheDeadlineDoesNotChangeTheOutcome() async throws {
+    let late = await CapabilityProbes.within(.milliseconds(100)) { block(0.4); return 1 }
+    #expect(late == nil)
+    let cooperative = OSAllocatedUnfairLock(initialState: false)
+    _ = await CapabilityProbes.within(.milliseconds(50)) {
+        _ = try? await Task.sleep(for: .seconds(30))
+        cooperative.withLock { $0 = Task.isCancelled }
+        return 1
+    }
+    let probes = CapabilityProbes(facts: facts(apps: [app("Slow", "x")], delay: .milliseconds(400)), deadline: .milliseconds(100))
+    let first = await probes.refresh()
+    try await Task.sleep(for: .milliseconds(700))
+    let cached = await probes.latest()
+    #expect(first.unfinished == ["apps"] && first.apps.isEmpty && cached == first)
+    #expect(cooperative.withLock { $0 })
+}
+
+@Test func theFirstSideToFinishResumesTheCallerOnceWhetherWorkDeadlineOrBothAtOnce() async {
+    #expect(await CapabilityProbes.within(.seconds(5)) { 7 } == 7)
+    #expect(await CapabilityProbes.within(.zero) { try? await Task.sleep(for: .seconds(5)); return 7 } == nil)
+    for _ in 0..<200 { _ = await CapabilityProbes.within(.milliseconds(1)) { try? await Task.sleep(for: .milliseconds(1)); return 7 } }
+}
+
+@Test func aRefreshDuringAScanThatIsStillRunningPastItsDeadlineDoesNotStartAnotherScan() async throws {
+    let scans = OSAllocatedUnfairLock(initialState: 0)
+    let blocking = SystemFacts(apps: { if scans.withLock({ $0 += 1; return $0 }) == 1 { Thread.sleep(forTimeInterval: 1) }; return ([app("Late", "x")], false) },
+                               command: { _ in nil }, grant: { _ in .granted }, process: FakeProcess())
+    let probes = CapabilityProbes(facts: blocking, ttl: .zero, deadline: .milliseconds(100))
+    let first = await probes.refresh(), second = await probes.refresh()
+    #expect(first.unfinished == ["apps"] && second.unfinished == ["apps"] && scans.withLock { $0 } == 1)
+    try await Task.sleep(for: .milliseconds(1_200))
+    let third = await probes.refresh()
+    #expect(third.unfinished.isEmpty && third.apps.count == 1 && scans.withLock { $0 } == 2)
 }
 
 @Test func aHungVersionCheckIsBoundedByTheDeadline() async {

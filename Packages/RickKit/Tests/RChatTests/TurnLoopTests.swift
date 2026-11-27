@@ -28,6 +28,12 @@ private final class RequestLog: Hashable, @unchecked Sendable {
         let deadline = ContinuousClock.now + .seconds(30)
         while !lock.withLock({ pausedRequests.contains(request) }), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
+    private var releasedRequests: Set<Int> = []
+    func release(request: Int) { lock.withLock { _ = releasedRequests.insert(request) } }
+    /// Returns once the test has released the model's `request`th request, or the request is cancelled.
+    func held(request: Int) async {
+        while !lock.withLock({ releasedRequests.contains(request) }), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+    }
     func executorMade() { lock.withLock { made += 1 } }
     /// Sessions the model has served, since a session makes its executor once.
     var executors: Int { lock.withLock { made } }
@@ -45,6 +51,8 @@ private enum Move: Hashable, Sendable {
     case reason(String), say(String), call(id: String, tool: String, json: String)
     /// Holds the request open, so a test can cut it short. The stream shows a text delta only once the next one arrives, so the last delta before a pause is not shown.
     case pause(Duration)
+    /// Holds the request until the test releases it, so what came before is on screen before anything after it is sent.
+    case hold
     /// A call whose arguments stop halfway.
     case startCall(id: String, tool: String, json: String)
     /// The model's own count of the request it just read.
@@ -94,6 +102,7 @@ private struct ToolScriptModel: LanguageModel {
                 case .read(let tokens): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: tokens, cachedTokenCount: 0), output: .init(totalTokenCount: 0, reasoningTokenCount: 0))))
                 case .used(let input, let cached, let output): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: input, cachedTokenCount: cached), output: .init(totalTokenCount: output, reasoningTokenCount: 0))))
                 case .pause(let span): configuration.log.paused(request: seen); try await Task.sleep(for: span)
+                case .hold: await configuration.log.held(request: seen)
                 case .fail(let status): throw HTTPFailure(status: status)
                 case .startCall(let id, let tool, let json):
                     await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: tool, action: .appendArguments(String(json.prefix(json.count / 2)), tokenCount: 1))))
@@ -2079,7 +2088,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         first.allowance = allowance
         #expect(try await run(first).limit == .dailyTokens && spent.log.all.isEmpty)
         #expect(ledger.extendIfSpent(by: allowance.turn, limit: allowance.day))
-        let resumed = ToolScriptModel(rounds: [[.used(input: 100, cached: 0, output: 10), .say("Picked up.")]])
+        let resumed = ToolScriptModel(rounds: [[.say("Picked up."), .used(input: 100, cached: 0, output: 10)]])
         var second = recovering(resumed, [])
         second.allowance = allowance
         let outcome = try await run(second)
@@ -2468,15 +2477,18 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(shape(outcome.added).last == "R:Done.")
     }
 
-    @Test func aToolCallThatWasStillBeingWrittenIsDroppedAndNeverRuns() async throws {
+    @Test(.timeLimit(.minutes(1))) func aToolCallThatWasStillBeingWrittenIsDroppedAndNeverRuns() async throws {
         let steer = SteerQueue(), tool = ProbeTool(), emitted = Emitted()
-        let model = ToolScriptModel(rounds: [[.say("Checking."), .say(" ok"), .say(" now"), .startCall(id: "c1", tool: "probe", json: #"{"query":"alpha"}"#), .pause(.seconds(30))], [.say("Fine.")]], byRequest: true)
+        let model = ToolScriptModel(rounds: [[.say("Checking."), .say(" ok"), .say(" now"), .hold, .startCall(id: "c1", tool: "probe", json: #"{"query":"alpha"}"#), .pause(.seconds(30))], [.say("Fine.")]], byRequest: true)
         async let result = run(steering(model, [tool], steer, emitted))
-        await message("never mind the lookup", into: steer, during: 1, of: model, once: { emitted.texts.last?.hasPrefix("Checking. ok now") == true })
+        while emitted.texts.last?.hasPrefix("Checking. ok") != true { try await Task.sleep(for: .milliseconds(5)) }
+        model.log.release(request: 1)
+        await message("never mind the lookup", into: steer, during: 1, of: model)
         let outcome = try await result
         #expect(tool.ran.isEmpty)
+        let shown = try #require(emitted.texts.dropLast().last)
         let added = shape(outcome.added)
-        #expect(added.count == 4 && added[1].hasPrefix("R:Checking. ok") && added[1].hasSuffix(interrupted) && added[2...] == ["P:never mind the lookup", "R:Fine."])
+        #expect(shown.hasPrefix("Checking. ok") && added == ["P:\(userPrompt)", "R:\(shown)" + interrupted, "P:never mind the lookup", "R:Fine."])
     }
 
     @Test func aMessageDuringASlowToolEndsTheWaitHonestlyAndLaterCallsAreNotRun() async throws {

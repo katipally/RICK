@@ -212,7 +212,7 @@ final class DesktopWorkerSession {
 
     func checkpoints() async throws -> String {
         guard let journal else { return "Task checkpoints are unavailable in this host." }
-        let rows = try await journal.list().filter { $0.origin != TaskRecord.telegramOrigin }.map { "\($0.id) | \($0.outcome?.rawValue ?? $0.status.rawValue) | \($0.goal.brief(120))" }.joined(separator: "\n")
+        let rows = try await journal.list().map { "\($0.id) | \($0.outcome?.rawValue ?? $0.status.rawValue) | \($0.goal.brief(120))" }.joined(separator: "\n")
         return rows.isEmpty ? "No saved delegated tasks." : rows
     }
 

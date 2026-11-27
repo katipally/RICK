@@ -4,6 +4,7 @@ import FoundationModels
 import Testing
 @testable import RChat
 @testable import RTools
+@testable import RToolsCore
 
 private final class FakeScheduling: Scheduling, @unchecked Sendable {
     var added: [ScheduleRequest] = []

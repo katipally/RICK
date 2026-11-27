@@ -27,9 +27,9 @@ private struct FoldingModel: ChatModel {
     }
     let opened = try await runner.open(.new, content: [.text("remember my cat")], source: .notch)
     var job = TurnJob(taskID: nil, source: .notch, prompt: "remember my cat", userWords: "remember my cat")
-    (job.channel, job.messageID) = (.telegram, opened.userMessageID)
+    (job.channel, job.messageID) = (.phone, opened.userMessageID)
     _ = await runner.run(job, in: opened.segmentID, recorder: nil) { _ in }
-    #expect(seen.withLock { $0 } == [MemoryWriter(path: .tool, messageID: opened.userMessageID, surface: "telegram")])
+    #expect(seen.withLock { $0 } == [MemoryWriter(path: .tool, messageID: opened.userMessageID, surface: "phone")])
     let chat = try #require(endings.withLock { $0.first })
     #expect(chat.goal == "remember my cat" && chat.request == "remember my cat" && chat.end == .complete && chat.reply == "Done." && chat.conversation == opened.segmentID)
 

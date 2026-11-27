@@ -2,6 +2,7 @@ import AppKit
 import CoreServices
 import Foundation
 import Synchronization
+import RToolsCore
 
 /// File search through Spotlight: names, and words inside files when asked. Spotlight keeps its own index, so nothing here crawls, watches or reads files beyond a few snippets.
 /// MDQuery runs synchronously on any thread without a run loop, which fits an async caller better than NSMetadataQuery, and `MDQueryStop` ends a query still gathering.

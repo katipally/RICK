@@ -29,9 +29,6 @@
     "A chat turn that reaches this stops at a clean point with Budget reached. Continue lets it go on." : {
       "comment" : "Settings > Usage > Each turn: footnote"
     },
-    "A locked Mac still answers Telegram, but cannot use apps on screen until unlocked." : {
-
-    },
     "Active display" : {
       "comment" : "Settings > General > Notch > Show on: the display with the window in front"
     },
@@ -47,16 +44,22 @@
     "All displays" : {
       "comment" : "Settings > General > Notch > Show on: every display"
     },
+    "Allow Input Monitoring" : {
+
+    },
     "Another app or macOS already uses this shortcut. Record a different one." : {
       "comment" : "Shortcut recorder: the combination is taken"
-    },
-    "Another program is using this bot" : {
-
     },
     "Apple’s models cost nothing per token, so they are not counted." : {
       "comment" : "Settings > Usage: footnote"
     },
+    "Approvals can be answered on the iPhone, and only to allow once. The Mac stays in charge: it decides, and it can answer first." : {
+
+    },
     "Approve in System Settings" : {
+
+    },
+    "Approve Rick Keeper in System Settings" : {
 
     },
     "Asks for your password once, in System Settings." : {
@@ -73,6 +76,12 @@
     },
     "Clear the Open Rick shortcut" : {
       "comment" : "Shortcut recorder: VoiceOver label of Clear"
+    },
+    "Curtain unavailable. Check Input Monitoring on the Mac." : {
+
+    },
+    "Delete from iCloud" : {
+
     },
     "Deletes every memory, lesson and the archive" : {
       "comment" : "Routines > Memory: help for Forget all memories"
@@ -128,19 +137,31 @@
     "Forget…" : {
       "comment" : "Routines > Memory > Learned routes: asks before forgetting a route"
     },
+    "From iPhone" : {
+
+    },
     "From: “%@”" : {
       "comment" : "Routines > Memory > Learned skills: the request it was learned from"
+    },
+    "iCloud" : {
+
+    },
+    "iCloud is not answering. Rick keeps trying." : {
+
+    },
+    "iCloud is restricted on this Mac, so the iPhone link is not active." : {
+
     },
     "Input and output tokens, cached ones included, as the provider counted them. The count starts again at %@." : {
       "comment" : "Settings > Usage: the argument is the time the day's count resets"
     },
-    "Keep this Mac awake for Telegram" : {
+    "iPhone" : {
 
     },
-    "Keeper not running" : {
+    "Keep awake with the lid closed" : {
 
     },
-    "Keeps answering with the lid shut. Needs the admin helper below." : {
+    "Keep this Mac awake on power and battery" : {
 
     },
     "Learned after a task" : {
@@ -161,20 +182,20 @@
     "Learned skills (%lld)" : {
       "comment" : "Routines > Memory > What Rick learned: section title with a count"
     },
-    "Lid closed hold is not active" : {
-
-    },
-    "Lid closed on battery" : {
-
-    },
-    "Lid closed stays awake" : {
-
-    },
     "Listening on this Mac for “%@”." : {
       "comment" : "Settings > Voice: Hey Rick is listening; the argument is the phrase"
     },
+    "Makes a new key for the link to your iPhones and disconnects them. They trust it again by themselves once iCloud Keychain has synced." : {
+      "comment" : "Settings > Connections > iPhone > Reset link: footnote"
+    },
     "Moves it to Archived skills in Connections, where you can restore it" : {
       "comment" : "Routines > Memory > Learned skills: help for Forget"
+    },
+    "Needs the admin helper below." : {
+
+    },
+    "No iPhone has connected yet. Open Rick on your iPhone and sign in with this iCloud account." : {
+
     },
     "None" : {
       "comment" : "Shortcut recorder: VoiceOver value with no shortcut set"
@@ -190,6 +211,9 @@
     },
     "Notched display is the one with the camera, or the main display when none has one. Active display follows the window in front." : {
       "comment" : "Settings > General > Notch > Show on: footnote"
+    },
+    "Nothing runs and nothing is uploaded while the link is off." : {
+
     },
     "Nothing to undo. Everything from that pass changed since." : {
       "comment" : "Routines > Memory > What Rick learned: Undo this pass found nothing it could undo"
@@ -239,9 +263,6 @@
     "Paused while you talk to Rick." : {
       "comment" : "Settings > Voice: why Hey Rick is not listening"
     },
-    "Pauses at 20% battery, in Low Power Mode, or after 8 hours. Plugged in, battery level does not pause it." : {
-
-    },
     "Press the keys. Esc cancels, Delete clears." : {
       "comment" : "Shortcut recorder: shown while recording"
     },
@@ -254,13 +275,19 @@
     "Records a new shortcut" : {
       "comment" : "Shortcut recorder: VoiceOver hint"
     },
+    "Removes Rick's chats, memory and settings from iCloud. This Mac keeps its own copy, and syncing starts again while the link is on." : {
+
+    },
     "Resting the pointer on the notch opens it. Off, a click opens it." : {
       "comment" : "Settings > General > Notch > Open on hover: footnote"
     },
     "Reverses every change this pass made, unless you changed it since" : {
       "comment" : "Routines > Memory > What Rick learned: help for Undo this pass"
     },
-    "Rick Keeper holds the Mac awake so your phone gets answers, even when Rick is not open." : {
+    "Rick is answering on %@ right now. Send this again when it is done." : {
+
+    },
+    "Rick Keeper holds the Mac awake so your iPhone gets answers, even when Rick is not open. On battery it stops at 30%, when the Mac is hot, or after 2 hours." : {
 
     },
     "Rick saves everyday facts you state about yourself without asking, and with a model selected, keeps rules from your corrections as hints, not orders. Health, money, legal, home location and other people's private details still ask first. Anything you wrote or edited yourself is never changed without asking. See and undo it all below." : {
@@ -296,6 +323,9 @@
     "Search key: %@" : {
       "comment" : "A problem erasing the saved search key"
     },
+    "Seen %@" : {
+
+    },
     "Show earlier messages" : {
       "comment" : "Chat: loads older messages above the conversation"
     },
@@ -304,6 +334,9 @@
     },
     "Showing the newest %@. Older memories stay in the folder." : {
       "comment" : "Routines > Memory: the list is capped; the argument is the cap, such as 10,000"
+    },
+    "Sign in to iCloud in System Settings to link your iPhone." : {
+
     },
     "Space" : {
       "comment" : "Keyboard key name"
@@ -323,13 +356,25 @@
     "Stopped after a pause. Sent what was heard." : {
       "comment" : "Pill notice: a mic button session heard no new words for a while"
     },
+    "Synced %@" : {
+
+    },
+    "Syncing" : {
+
+    },
+    "Take work from my iPhone" : {
+
+    },
     "Tavily API key" : {
       "comment" : "Settings, Brain, Web search: key field placeholder"
     },
     "Tavily key saved" : {
       "comment" : "Settings, Brain, Web search: a search key is in the Keychain"
     },
-    "Telegram refused the token. Paste a new one." : {
+    "The iPhone link is not connected yet, so nothing was removed from iCloud." : {
+
+    },
+    "The screen blacks out only while your iPhone is running a task or viewing the Mac. The Mac stays unlocked for Rick, and touching the keyboard, mouse or trackpad locks it at once. Needs Input Monitoring." : {
 
     },
     "This deletes every fact, your profile lines, lessons, the archive and the undo history. It cannot be undone." : {
@@ -374,6 +419,9 @@
     "What Rick learned" : {
       "comment" : "Routines > Memory: section title"
     },
+    "When you are away (screen locked, or idle 10 minutes with the notch closed), questions from tasks and up to 3 suggestions a day go to your iPhone." : {
+
+    },
     "With a key, search words go to Tavily (tavily.com) under its terms, on your account. Each search uses one Tavily credit. Your key stays in your Keychain." : {
       "comment" : "Settings, Brain, Web search: what adding a key means"
     },
@@ -384,7 +432,7 @@
       "comment" : "Routines > Memory: who wrote a memory"
     },
     "You asked in chat (%@)" : {
-      "comment" : "Routines > Memory: who wrote a memory; the argument is Telegram or voice"
+      "comment" : "Routines > Memory: who wrote a memory; the argument is iPhone or voice"
     },
     "changed by Rick since" : {
       "comment" : "Routines > Memory > Learned skills: Rick edited the skill after saving it"
@@ -412,6 +460,15 @@
     },
     "voice" : {
       "comment" : "Routines > Memory: where a memory was said, as in You asked in chat (voice)"
+    },
+    "Your iPhone asks for work in its chat. This Mac runs it with the same tools and approvals as the notch, and the iPhone shows the steps." : {
+
+    },
+    "Your iPhone can ask this Mac to do things and answer its approvals. Both devices need the same iCloud account." : {
+
+    },
+    "Your iPhones" : {
+
     },
     "“%@”" : {
 
@@ -1321,10 +1378,6 @@
     "Approvals are on Auto, so Sentinel only refuses blocked websites and does not ask about new ones. Unattended runs still decline new websites." : {
 
     },
-    "Approvals arrive as Allow and Deny buttons, and only allow once. When the cancel countdown is on in Settings, sends and deletions you already allowed wait 12 seconds with a Stop button." : {
-      "comment" : "A description of how approvals are managed in Telegram.",
-      "isCommentAutoGenerated" : true
-    },
     "Approve" : {
       "comment" : "The text of the Approve button on a notification.",
       "isCommentAutoGenerated" : true
@@ -1480,6 +1533,9 @@
     "Background tasks, routine runs and crew helpers share this limit. The rest wait for a free slot." : {
 
     },
+    "Black out the screen while reachable" : {
+
+    },
     "Blocked" : {
       "comment" : "Routine run status"
     },
@@ -1492,14 +1548,6 @@
     },
     "Blocked, needs approval" : {
 
-    },
-    "Bot" : {
-      "comment" : "Label for the bot username in the Telegram settings.",
-      "isCommentAutoGenerated" : true
-    },
-    "Bot token" : {
-      "comment" : "A label for the Telegram bot token field.",
-      "isCommentAutoGenerated" : true
     },
     "Brain" : {
       "comment" : "Settings tab"
@@ -1708,10 +1756,6 @@
     "Commands" : {
       "comment" : "Group of the list that `/` opens at the start of the composer"
     },
-    "Commands: /stop, /status and /tasks. Photos, documents and voice notes work. Rick replies in text and photos." : {
-      "comment" : "A description of the commands that can be sent to the Telegram bot.",
-      "isCommentAutoGenerated" : true
-    },
     "Completed with end-state evidence" : {
       "comment" : "A description of a task that has been completed and has evidence of completion.",
       "isCommentAutoGenerated" : true
@@ -1750,7 +1794,7 @@
 
     },
     "Connecting" : {
-      "comment" : "Text displayed in a status label when connecting to a Telegram bot.",
+      "comment" : "Text displayed in a status label when connecting to the iPhone link.",
       "isCommentAutoGenerated" : true
     },
     "Connecting sends your messages, and anything Rick reads for a task, to %@. Summaries of long chats, skill reviews, screen reading, desktop tasks and side jobs go there too while it is the selected model." : {
@@ -1829,10 +1873,6 @@
     },
     "Copy Link to %@" : {
       "comment" : "A button that copies a link to the pasteboard.",
-      "isCommentAutoGenerated" : true
-    },
-    "Copy the token and paste it here" : {
-      "comment" : "A step in the Telegram setup process.",
       "isCommentAutoGenerated" : true
     },
     "Could not do that" : {
@@ -2349,10 +2389,6 @@
     "From chat, %@" : {
 
     },
-    "From Telegram" : {
-      "comment" : "A label that indicates a message was sent from Telegram.",
-      "isCommentAutoGenerated" : true
-    },
     "From the meeting “%@”" : {
 
     },
@@ -2518,7 +2554,7 @@
       "isCommentAutoGenerated" : true
     },
     "How it works" : {
-      "comment" : "Instructions on how to use the Telegram integration.",
+      "comment" : "Instructions on how to use the iPhone link.",
       "isCommentAutoGenerated" : true
     },
     "How long a long job may run in all when its start names no time. It stops there, with its notes kept." : {
@@ -2543,10 +2579,6 @@
     },
     "If Rick was off at that time, run once when it is back" : {
       "comment" : "A toggle that lets the user decide whether Rick should run again when it was off at the time the routine was created.",
-      "isCommentAutoGenerated" : true
-    },
-    "If the Mac sleeps, Telegram holds your messages for up to 24 hours. Ones older than 15 minutes ask you to reply go first." : {
-      "comment" : "A description of how Telegram stores messages on a Mac that is asleep.",
       "isCommentAutoGenerated" : true
     },
     "Image from %@" : {
@@ -2690,6 +2722,9 @@
       "comment" : "Text displayed in a settings row that lets the user choose how many days to keep undo copies.",
       "isCommentAutoGenerated" : true
     },
+    "Keeper: %@" : {
+      "comment" : "Delete all data: a problem erasing Rick Keeper, the argument says why"
+    },
     "Key" : {
       "comment" : "Section title for the voice key settings.",
       "isCommentAutoGenerated" : true
@@ -2791,6 +2826,9 @@
     },
     "Line %lld is %lld/%lld characters" : {
 
+    },
+    "Link" : {
+      "comment" : "Settings > Connections > iPhone: section title for resetting the link"
     },
     "Listening" : {
       "comment" : "Pill: dictation is listening"
@@ -2979,10 +3017,6 @@
     },
     "Messages change" : {
       "comment" : "Text for a watch that watches messages.",
-      "isCommentAutoGenerated" : true
-    },
-    "Messages run as normal Rick turns with the same tools, including computer use, and land in your current chat marked \"From Telegram\"." : {
-      "comment" : "A description of how Telegram messages are displayed in the app.",
       "isCommentAutoGenerated" : true
     },
     "Messages, last 30 days" : {
@@ -3358,7 +3392,7 @@
 
     },
     "Offline, retrying" : {
-      "comment" : "Status label text when the Telegram bot is offline and is retrying to connect.",
+      "comment" : "Status label text when the iPhone link is offline and is retrying to connect.",
       "isCommentAutoGenerated" : true
     },
     "Older changes can no longer be undone, and the file copies kept for them are deleted." : {
@@ -3405,16 +3439,8 @@
     "Only the days chosen" : {
 
     },
-    "Only this person, in this chat, can talk to Rick. Anyone else is ignored." : {
-      "comment" : "Footnote explaining that only the owner of the Telegram bot can use it.",
-      "isCommentAutoGenerated" : true
-    },
     "Open" : {
       "comment" : "Text for the \"Open\" button in a notification.",
-      "isCommentAutoGenerated" : true
-    },
-    "Open @BotFather in Telegram" : {
-      "comment" : "A link to open the Telegram bot creator.",
       "isCommentAutoGenerated" : true
     },
     "Open %@" : {
@@ -3540,10 +3566,6 @@
     },
     "paired" : {
       "comment" : "The name of the user that is paired with the bot.",
-      "isCommentAutoGenerated" : true
-    },
-    "Paired with" : {
-      "comment" : "Text displayed in a settings row showing the name of the person paired with the user's Telegram bot.",
       "isCommentAutoGenerated" : true
     },
     "Paste" : {
@@ -4003,6 +4025,9 @@
     "Request" : {
 
     },
+    "Reset" : {
+      "comment" : "Settings > Connections > iPhone > Reset link: confirm button"
+    },
     "Reset %lld" : {
 
     },
@@ -4012,6 +4037,12 @@
     },
     "Reset all remembered permissions?" : {
 
+    },
+    "Reset link" : {
+      "comment" : "Settings > Connections > iPhone: row title"
+    },
+    "Reset…" : {
+      "comment" : "Settings > Connections > iPhone > Reset link: button that asks to confirm"
     },
     "Restarted before acting: ready to rerun" : {
 
@@ -4455,10 +4486,6 @@
       "comment" : "Text for a button in a notification that asks for a reply.",
       "isCommentAutoGenerated" : true
     },
-    "Send /newbot and pick a name" : {
-      "comment" : "A step in the Telegram setup process.",
-      "isCommentAutoGenerated" : true
-    },
     "Send message" : {
       "comment" : "A button that sends a message.",
       "isCommentAutoGenerated" : true
@@ -4776,10 +4803,6 @@
     "Starts recording this call" : {
 
     },
-    "Status" : {
-      "comment" : "Title of a settings row showing the status of the Telegram bot.",
-      "isCommentAutoGenerated" : true
-    },
     "Stay quiet during a Focus" : {
 
     },
@@ -4930,10 +4953,6 @@
       "comment" : "A button that lets the user interact with Rick.",
       "isCommentAutoGenerated" : true
     },
-    "Talk to Rick from your phone. Same tools and approvals as the notch." : {
-      "comment" : "A description of how to pair with Telegram.",
-      "isCommentAutoGenerated" : true
-    },
     "Tap the talk key to type" : {
       "comment" : "Text displayed in a settings section that lets the user enable or disable the ability to type by tapping the talk key.",
       "isCommentAutoGenerated" : true
@@ -4988,13 +5007,6 @@
 
     },
     "Teach Rick a task" : {
-
-    },
-    "Telegram" : {
-      "comment" : "Section of the settings that lets the user configure Telegram.",
-      "isCommentAutoGenerated" : true
-    },
-    "Telegram token: %@" : {
 
     },
     "Tell Rick what I am looking at" : {
@@ -5130,10 +5142,6 @@
     },
     "The speech model is not on this Mac yet. Hold the talk key once to download it." : {
 
-    },
-    "The token is in your Keychain. Telegram bot chats are not end-to-end encrypted, so keep secrets out of them." : {
-      "comment" : "A footnote that explains that the Telegram token is stored in the user's Keychain, and that Telegram chats aren't encrypted.",
-      "isCommentAutoGenerated" : true
     },
     "The voice could not start (%@). Replies show as text until it does." : {
 
@@ -5545,14 +5553,6 @@
     "When to use it" : {
 
     },
-    "When you are away (screen locked, or idle 10 minutes with the notch closed), task results and up to 3 suggestions a day come to Telegram." : {
-      "comment" : "A description of the Telegram pane's Telegram section.",
-      "isCommentAutoGenerated" : true
-    },
-    "When you are away, meaning your screen is locked or you have been idle for 10 minutes with the notch closed, task results and a few suggestions come here." : {
-      "comment" : "A description of the content that appears when the user is away.",
-      "isCommentAutoGenerated" : true
-    },
     "When you chat with Rick and it is about to send, post or delete something you already allowed, a countdown shows in the notch first. Click Cancel, press Escape or say stop to call it off. Tasks and routines run without it." : {
       "comment" : "Text displayed in a settings section that lets the user enable or disable a feature.",
       "isCommentAutoGenerated" : true
@@ -5667,10 +5667,6 @@
     },
     "Your answer" : {
       "comment" : "Text for a text field in a notification that asks the user to reply.",
-      "isCommentAutoGenerated" : true
-    },
-    "your bot" : {
-      "comment" : "The bot's username, or \"your bot\" if it's not set.",
       "isCommentAutoGenerated" : true
     },
     "Your first message" : {

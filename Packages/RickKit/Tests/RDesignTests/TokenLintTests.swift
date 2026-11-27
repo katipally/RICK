@@ -3,7 +3,7 @@ import Testing
 
 /// Views outside RDesign take their colors, fonts, spacing, radii, durations and frame sizes from its tokens. The literals still there are listed in
 /// TokenLintAllowlist.txt, one per match, as path, rule and the trimmed source line. A literal not on the list fails, and so does a listed one
-/// that is gone, so the list only shrinks. One pass over about 350 source files, a few tenths of a second, once per test run.
+/// that is gone, so the list only shrinks. One pass over about 450 source files, a few tenths of a second, once per test run.
 @Suite struct TokenLintTests {
     struct Finding: Hashable {
         let path: String
@@ -20,7 +20,8 @@ import Testing
 
     private static let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     private static let root = here.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    private static let scanned = ["App", "Shared", "Packages/RickKit/Sources/RComputer/Board"]
+    private static let scanned = ["App", "Shared", "iOS", "Packages/RickKit/Sources/RComputer/Board"]
+    private static let vendored = "iOS/Vendor/"
 
     private static func rules() throws -> [Rule] {
         let number = #"(-?\d+(?:\.\d+)?)"#
@@ -50,6 +51,7 @@ import Testing
             let files = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
             for file in files.sorted(by: { $0.path < $1.path }) {
                 let path = String(file.path.dropFirst(root.path.count + 1))
+                guard !path.hasPrefix(vendored) else { continue }
                 for raw in try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false) {
                     let line = raw.trimmingCharacters(in: .whitespaces)
                     guard !line.hasPrefix("//") else { continue }

@@ -82,18 +82,24 @@ import Testing
 
     private func rig(zoom: @escaping (ZoomRequest) async -> CGPoint?, log: Log, found: [String: CGRect] = [:]) -> ShowTell {
         let region = CGRect(x: 100, y: 50, width: 800, height: 600)
-        let tell = ShowTell(find: { found[$0] }, glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens }, zoom: { log.asked.append($0); return await zoom($0) }, onBoard: { _ in log.onBoard })
+        let tell = ShowTell(find: { found[$0] }, glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens }, zoom: { log.asked.append($0); return await zoom($0) }, onBoard: { _ in log.onBoard }, walking: { false })
         tell.arm(GlanceFrame(jpeg: Data(), region: region, pixelSize: CGSize(width: 1_600, height: 1_200), pid: 1), controls: nil)
         return tell
     }
 
+    /// Everything here runs on the main actor, so yielding lets each ready cue and zoom run. A test that waits carries a time limit, so a regression fails instead of hanging.
     private func settle(_ done: () -> Bool) async {
-        for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
+        while !done() { await Task.yield() }
+    }
+
+    /// Gives a cue or zoom that wrongly kept going ample turns to show it; a correct one has nothing left to do, so this never decides a pass by chance.
+    private func drain() async {
+        for _ in 0..<200 { await Task.yield() }
     }
 
     private let bare = ReplyCue(action: .point, target: .pixel(x: 400, y: 300, display: nil), note: "Save", at: 0)
 
-    @Test func aBareGuessIsRefinedAndTheMarkAndCursorMoveThere() async {
+    @Test(.timeLimit(.minutes(1))) func aBareGuessIsRefinedAndTheMarkAndCursorMoveThere() async {
         let log = Log()
         let tell = rig(zoom: { _ in CGPoint(x: 333, y: 222) }, log: log)
         tell.receive(bare, sentence: "Click Save.")
@@ -103,31 +109,31 @@ import Testing
         #expect(log.glides == [CGPoint(x: 300, y: 200), CGPoint(x: 333, y: 222)])
     }
 
-    @Test func noRefinementKeepsTheFirstMarkAsItWas() async {
+    @Test(.timeLimit(.minutes(1))) func noRefinementKeepsTheFirstMarkAsItWas() async {
         let log = Log()
         let tell = rig(zoom: { _ in nil }, log: log)
         tell.receive(bare)
         await settle { !log.asked.isEmpty }
-        try? await Task.sleep(for: .milliseconds(30))
+        await drain()
         #expect(log.drawn.count == 1 && log.glides.count == 1)
     }
 
-    @Test func aMarkOnAControlOrALabelIsNeverZoomedAndAReplyAsksAtMostTwice() async {
+    @Test(.timeLimit(.minutes(1))) func aMarkOnAControlOrALabelIsNeverZoomedAndAReplyAsksAtMostTwice() async {
         let log = Log()
         let tell = rig(zoom: { _ in nil }, log: log, found: ["Save": CGRect(x: 10, y: 10, width: 50, height: 20)])
         tell.receive(ReplyCue(action: .point, target: .text("Save"), at: 0))
         for _ in 0..<4 { tell.receive(bare) }
         await settle { log.drawn.count == 5 }
-        try? await Task.sleep(for: .milliseconds(30))
+        await drain()
         #expect(log.asked.count == 2, "found by label: no question; four guesses: two questions")
         tell.arm(GlanceFrame(jpeg: Data(), region: CGRect(x: 100, y: 50, width: 800, height: 600), pixelSize: CGSize(width: 1_600, height: 1_200), pid: 1), controls: nil)
         tell.receive(bare)
         await settle { log.drawn.count == 6 }
-        try? await Task.sleep(for: .milliseconds(30))
+        await drain()
         #expect(log.asked.count == 3, "a new reply has its own two")
     }
 
-    @Test func aZoomThatFinishesAfterTheInkWasClearedDrawsNothing() async {
+    @Test(.timeLimit(.minutes(1))) func aZoomThatFinishesAfterTheInkWasClearedDrawsNothing() async {
         let log = Log()
         let gate = AsyncStream<Void>.makeStream()
         let tell = rig(zoom: { _ in for await _ in gate.stream { break }; return CGPoint(x: 5, y: 5) }, log: log)
@@ -135,7 +141,7 @@ import Testing
         await settle { !log.asked.isEmpty }
         log.onBoard = false
         gate.continuation.yield()
-        try? await Task.sleep(for: .milliseconds(40))
+        await drain()
         #expect(log.drawn.count == 1, "the pill cleared the first mark, so it is not brought back")
 
         let again = Log()
@@ -145,11 +151,11 @@ import Testing
         second.receive(ReplyCue(action: .clear, at: 0))
         await settle { again.erased == 1 }
         gate.continuation.yield()
-        try? await Task.sleep(for: .milliseconds(40))
+        await drain()
         #expect(again.drawn.count == 1, "a [clear] after the guess also wins")
     }
 
-    @Test func armingForANewReplyDropsTheLastRepliesZoomAndLeavesItsInkAlone() async {
+    @Test(.timeLimit(.minutes(1))) func armingForANewReplyDropsTheLastRepliesZoomAndLeavesItsInkAlone() async {
         let log = Log()
         let gate = AsyncStream<Void>.makeStream()
         let tell = rig(zoom: { _ in for await _ in gate.stream { break }; return CGPoint(x: 5, y: 5) }, log: log)
@@ -157,30 +163,36 @@ import Testing
         await settle { !log.asked.isEmpty }
         tell.arm(GlanceFrame(jpeg: Data(), region: CGRect(x: 100, y: 50, width: 800, height: 600), pixelSize: CGSize(width: 1_600, height: 1_200), pid: 1), controls: nil)
         gate.continuation.yield()
-        try? await Task.sleep(for: .milliseconds(40))
+        await drain()
         #expect(log.drawn.count == 1 && log.erased == 0, "the old guess stays and the late zoom draws nothing")
     }
 
-    @Test func cuesAreMadeInTheOrderTheyCameEvenWhenOneIsSlowToFind() async {
+    @Test(.timeLimit(.minutes(1))) func cuesAreMadeInTheOrderTheyCameEvenWhenOneIsSlowToFind() async {
         let log = Log()
-        let tell = ShowTell(find: { label in if label == "Slow" { try? await Task.sleep(for: .milliseconds(60)) }; return CGRect(x: label == "Slow" ? 1 : 2, y: 0, width: 10, height: 10) },
-                            glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens })
+        let gate = AsyncStream<Void>.makeStream()
+        let tell = ShowTell(find: { label in if label == "Slow" { for await _ in gate.stream { break } }; return CGRect(x: label == "Slow" ? 1 : 2, y: 0, width: 10, height: 10) },
+                            glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens }, walking: { false })
         tell.receive(ReplyCue(action: .point, target: .text("Slow"), at: 0))
         tell.receive(ReplyCue(action: .point, target: .text("Fast"), at: 0))
         tell.receive(ReplyCue(action: .clear, at: 0))
+        await drain()
+        #expect(log.drawn.isEmpty && log.erased == 0, "nothing is placed ahead of the slow cue")
+        gate.continuation.yield()
         await settle { log.erased == 1 }
         #expect(log.drawn.map { if case .rect(let rect) = $0.anchor { rect.minX } else { -1 } } == [1, 2])
         #expect(log.erased == 1 && log.glides.count == 2)
     }
 
-    @Test func stoppingDropsTheCuesStillWaiting() async {
+    @Test(.timeLimit(.minutes(1))) func stoppingDropsTheCuesStillWaiting() async {
         let log = Log()
-        let tell = ShowTell(find: { _ in try? await Task.sleep(for: .milliseconds(80)); return CGRect(x: 1, y: 1, width: 5, height: 5) },
-                            glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens })
+        let gate = AsyncStream<Void>.makeStream()
+        let tell = ShowTell(find: { _ in for await _ in gate.stream { break }; return CGRect(x: 1, y: 1, width: 5, height: 5) },
+                            glide: { log.glides.append($0) }, draw: { log.drawn += $0 }, erase: { log.erased += 1 }, displays: { screens }, walking: { false })
         tell.receive(ReplyCue(action: .point, target: .text("A"), at: 0))
         tell.receive(ReplyCue(action: .point, target: .text("B"), at: 0))
         tell.stop()
-        try? await Task.sleep(for: .milliseconds(200))
+        gate.continuation.yield()
+        await drain()
         #expect(log.drawn.count <= 1, "at most the one that was already being found")
     }
 }

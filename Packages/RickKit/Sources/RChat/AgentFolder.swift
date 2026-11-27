@@ -8,7 +8,11 @@ public enum AgentFolder {
         let path = ((text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") as NSString).expandingTildeInPath
         guard path.hasPrefix("/") else { throw ChatError.invalidRequest("Give directory: the absolute path of the project folder the agent works in, such as /Users/me/Projects/app. Ask the user if you do not know it.") }
         let folder = real(path), key = folder.lowercased()
+        #if os(macOS)
         let home = real(FileManager.default.homeDirectoryForCurrentUser.path).lowercased()
+        #else
+        let home = real(URL.homeDirectory.path).lowercased()
+        #endif
         let wholeFolders = ["/", "/private", "/volumes", home]
         let trees = ["/system", "/library"] + ["Library", ".ssh", ".gnupg", ".aws", ".config"].map { home + "/" + $0.lowercased() }
         let isRefused = wholeFolders.contains(key) || home.hasPrefix(key + "/") || trees.contains { key == $0 || key.hasPrefix($0 + "/") }

@@ -123,7 +123,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 do { meetingStore = MeetingStore(database: try await meetingsDatabase, directory: home.meetings) }
                 catch { RickLog.error("Meetings could not open its store: \(error.localizedDescription)") }
                 let core = RickCore(database: database, home: home, meetings: meetingStore)
-                let attachments = AttachmentStore(directory: home.attachments)
+                // A struct copied into SessionManager, so the removal hook is set before it is built; it finds the phone service when a file goes.
+                let attachments: AttachmentStore = {
+                    var store = AttachmentStore(directory: home.attachments)
+                    store.onRemoved = { [weak core] files in Task { @MainActor in await core?.phone?.removeFromICloud(files) } }
+                    return store
+                }()
                 let history = HistoryMirror(database: database, home: home)
                 let sessions = SessionManager(database: database, attachments: attachments, history: history)
                 Task.detached(priority: .userInitiated) {
@@ -193,19 +198,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 notifier.start()
                 self.notifier = notifier
                 let keeperHub = KeeperHub()
-                let telegram = TelegramService(core: core, chat: chat, attachments: attachments, hub: keeperHub)
-                telegram.stopEverything = { [weak self] in self?.stopEverythingNow() }
-                telegram.notchOpen = { [weak self] in self?.manager?.isNotchOpen ?? false }
-                telegram.start()
-                core.telegram = telegram
-                core.onQuiesce { await telegram.stop() }
+                let presence = AwayMonitor()
+                presence.notchOpen = { [weak self] in self?.manager?.isNotchOpen ?? false }
+                presence.start()
+                core.onQuiesce { presence.stop() }
+                let phone = PhoneService(core: core, chat: chat, hub: keeperHub, away: { presence.isAway })
+                core.phone = phone
+                core.onQuiesce { await phone.stop() }
                 notifier.onReminder = { [weak self] in self?.manager?.openRoutines() }
                 let pills = ReminderPills(center: core.proactive, store: core.routineStore)
                 pills.start()
                 core.onQuiesce { pills.stop() }
                 core.fireReminders = { [weak self] due, now in ReminderFiring.fire(due, at: now, center: core.proactive, store: core.routineStore, pills: pills, notify: { due, now in Task { await notifier.remind(due, at: now) } }, openList: { self?.manager?.openRoutines() }) }
-                core.proactive.onShown = { if let line = SpokenProactive.line(for: $0) { telegram.nudge(line); if core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } } }
-                core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0); telegram.consider($0) }
+                core.proactive.onShown = { if let line = SpokenProactive.line(for: $0) { phone.nudge(line); if core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } } }
+                core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0); phone.consider($0) }
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
                 chat.onWalkthroughStopped = { replies.announce($0) }
                 chat.onStopLeftWork = { replies.announce(String(localized: "Say stop everything to stop the background tasks.")) }
@@ -333,7 +339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 self.engine = engine
                 do {
                     try await engine.start()
-                    let keeperWanted = core.settingsFile.value.telegramEnabled, commandWanted = core.settingsFile.value.commandLineTool == true
+                    Task(priority: .utility) { await afterLaunch.ready(); phone.start() }
+                    let keeperWanted = core.settingsFile.value.phoneEnabled, commandWanted = core.settingsFile.value.commandLineTool == true
                     Task.detached(priority: .utility) {
                         // Only keeps the link on this copy of the app; the PATH line was settled when the person said yes, so no shell runs here.
                         if commandWanted {
@@ -341,6 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                         }
                         await LoginItem.ensureRegistered()
                         if keeperWanted { await KeeperControl.ensureRegistered() }
+                        await TelegramLeftovers.removeOnce(home: home, keeperWanted: keeperWanted)
                     }
                 } catch let error as EngineError where error.message == EngineServer.alreadyRunning {
                     Self.requestQuit()
@@ -388,6 +396,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             guard other != me, !other.isTerminated else { return false }
             return (other.launchDate ?? .distantFuture, other.processIdentifier) < (me.launchDate ?? .distantFuture, me.processIdentifier)
         }
+    }
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        Task { await core?.phone?.pushed() }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         for link in urls.compactMap(DeepLink.init(url:)) { Task { await link.show() } }
@@ -491,6 +502,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         }
         return finished ? nil : current.withLock { $0 }
     }
+
+    func applicationWillTerminate(_ notification: Notification) { core?.phone?.lockCurtain() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let chat else { return .terminateNow }

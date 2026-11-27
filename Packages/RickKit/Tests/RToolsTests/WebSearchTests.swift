@@ -3,6 +3,7 @@ import os
 import Testing
 @testable import RChat
 @testable import RTools
+@testable import RToolsCore
 
 /// The documented 200 reply of Tavily's search endpoint (docs.tavily.com/documentation/api-reference/endpoint/search, read 2026-11-26), with its placeholders filled in.
 private let tavilyReply = #"""

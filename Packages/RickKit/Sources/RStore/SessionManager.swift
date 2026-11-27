@@ -241,33 +241,35 @@ public actor SessionManager {
         }
     }
 
-    /// Adds a message to `segment`, or to the live conversation when nil.
+    /// Adds a message to `segment`, or to the live conversation when nil. A given `id` that already exists writes nothing and is returned, so a note keyed by its source is added once.
     @discardableResult
     public func append(role: MessageRole, content: [ContentBlock], status: MessageRecord.Status,
                 model: String? = nil, provider: String? = nil,
-                kind: MessageRecord.Kind = .chat, to segment: String? = nil, now: Date = .now) async throws -> String {
+                kind: MessageRecord.Kind = .chat, to segment: String? = nil, id: String? = nil, now: Date = .now) async throws -> String {
         guard let segmentID = segment ?? segmentID else { throw ChatError.invalidRequest("no active segment") }
-        let id = UUID().uuidString
-        try await database.writer.mappedWrite { [attachments] db in
+        let messageID = id ?? UUID().uuidString
+        let inserted = try await database.writer.mappedWrite { [attachments] db -> Bool in
+            if id != nil, try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM message WHERE id = ?)", arguments: [messageID]) == true { return false }
             let stored = try content.map { try attachments?.stored($0) ?? $0 }
             let json = encodeContent(stored)
             let maxSeq = try Int.fetchOne(db, sql:
                 "SELECT COALESCE(MAX(seq), -1) FROM message WHERE segment_id = ?", arguments: [segmentID]) ?? -1
             let record = MessageRecord(
-                id: id, segmentId: segmentID, seq: maxSeq + 1,
+                id: messageID, segmentId: segmentID, seq: maxSeq + 1,
                 role: MessageRecord.Role(rawValue: role.rawValue) ?? .assistant,
                 status: status, contentJson: json,
                 model: model, provider: provider, createdAt: now,
                 kind: kind
             )
             try record.insert(db)
-            for file in Self.files(in: stored) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
+            for file in Self.files(in: stored) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
             try db.execute(
                 sql: "UPDATE segment SET message_count = message_count + 1, last_activity_at = ?, preview = CASE WHEN preview = '' AND ? = 'user' THEN ? ELSE preview END WHERE id = ?",
                 arguments: [now, role.rawValue, previewText(json), segmentID])
+            return true
         }
-        await changed(segmentID)
-        return id
+        if inserted { await changed(segmentID) }
+        return messageID
     }
 
     /// The files a message's images and the pictures of its replay name.
@@ -438,6 +440,29 @@ public actor SessionManager {
         await history?.changed(segmentID, partial: partial)
         if !partial { for run in observers { run(segmentID) } }
     }
+
+    /// Tells observers and the readable copy that iCloud changed these conversations. Their derived columns were already refreshed inside the apply transaction (`refreshDerived`).
+    /// A live conversation another device deleted is let go, so the next send opens a fresh one.
+    public func noteRemoteChange(_ segments: Set<String>) async {
+        if let segmentID, segments.contains(segmentID), await startedAt(ofSegment: segmentID) == nil { self.segmentID = nil }
+        for id in segments { await changed(id) }
+    }
+
+    /// Recomputes `message_count`, `last_activity_at` and `preview` of each segment from its messages, for a transaction that applied messages from iCloud.
+    /// Per segment one aggregate on the unique `(segment_id, seq)` index, O(log N + M) for its M messages, and a scan that stops at the first user message with text.
+    public static func refreshDerived(_ segments: Set<String>, in db: Database) throws {
+        for id in segments {
+            guard let row = try Row.fetchOne(db, sql: "SELECT COUNT(*) FILTER (WHERE active = 1) AS n, MAX(created_at) AS last FROM message WHERE segment_id = ?", arguments: [id]) else { continue }
+            var preview = ""
+            let users = try String.fetchCursor(db, sql: "SELECT content_json FROM message WHERE segment_id = ? AND active = 1 AND role = 'user' ORDER BY seq", arguments: [id])
+            while preview.isEmpty, let json = try users.next() { preview = previewText(json) }
+            try db.execute(sql: "UPDATE segment SET message_count = ?, last_activity_at = COALESCE(?, started_at), preview = ? WHERE id = ?",
+                           arguments: [row["n"] as Int, row["last"] as Date?, preview, id])
+        }
+    }
+
+    /// The attachment files a stored message's content names, so a message that came from iCloud can rebuild its `attachment_ref` rows.
+    public static func attachmentFiles(inContent json: String) -> [String] { files(in: decodeContent(json)) }
 
     // MARK: - History
 
@@ -722,7 +747,7 @@ public actor SessionManager {
         public let context: String?
         /// The facts this reply drew on, in the order they were recorded.
         public var memory: [MemoryUsed] = []
-        /// The channel a user message arrived on when it was not the notch, such as `telegram`.
+        /// The channel a user message arrived on when it was not the notch, such as `phone`.
         public var via: String?
 
         public var reply: Reply {

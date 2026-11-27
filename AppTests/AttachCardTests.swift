@@ -247,8 +247,8 @@ final class AttachmentLoaderTests: XCTestCase {
         let cut = ExtractedText(text: "abcdef", truncated: true)
         let attachment = await AttachmentLoader.load(url: try file("big.pdf", Data("x".utf8)), characters: 4, materialize: local, extract: { _, _ in cut })
         XCTAssertEqual(attachment?.text, "abcd\n\n[truncated: first 4 characters]")
-        XCTAssertEqual(AttachmentLoader.fit(ExtractedText(text: "abc", truncated: true), characters: 100), "abc\n\n[truncated: first 3 characters]")
-        XCTAssertEqual(AttachmentLoader.fit(ExtractedText(text: "abc"), characters: 3), "abc")
+        XCTAssertEqual(ContentExtractor.fit(ExtractedText(text: "abc", truncated: true), characters: 100), "abc\n\n[truncated: first 3 characters]")
+        XCTAssertEqual(ContentExtractor.fit(ExtractedText(text: "abc"), characters: 3), "abc")
     }
 
     func testTheCharacterCapAsksTheExtractorForNoMoreThanItCanUse() async throws {

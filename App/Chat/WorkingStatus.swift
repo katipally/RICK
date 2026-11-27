@@ -14,9 +14,6 @@ struct WorkingStatus: Equatable {
     static var replying: WorkingStatus { WorkingStatus(title: String(localized: "Replying", comment: "Working status while the reply streams")) }
     /// Rick being heard takes the pill over from a status that names no step in progress.
     var yieldsToSpeech: Bool { self == .thinking || self == .replying || finished }
-    static let maxDetailLength = 36
-
-    private enum Detail { case none, whole, afterAction }
 
     private static let appNames = OSAllocatedUnfairLock(initialState: [String: String]())
 
@@ -34,43 +31,6 @@ struct WorkingStatus: Equatable {
         text.replacing(/\b[A-Za-z][\w-]*(?:\.[\w-]+){2,}\b/) { displayName(ofApp: String($0.output)) }
     }
 
-    private static func clipped(_ text: String) -> String { text.count > maxDetailLength ? String(text.prefix(maxDetailLength - 1)) + "…" : text }
-
-    /// The title for tools whose action changes what Rick is doing; nil keeps the tool's own. `action` is the first word the tool reports.
-    private static func byAction(_ name: String, _ action: Substring) -> String? {
-        switch (name, action) {
-        case ("calendar", "create"): String(localized: "Adding an event")
-        case ("calendar", "update"): String(localized: "Updating an event")
-        case ("calendar", "delete"): String(localized: "Removing an event")
-        case ("reminders", "create"): String(localized: "Adding reminders")
-        case ("reminders", "update"): String(localized: "Updating a reminder")
-        case ("reminders", "delete"): String(localized: "Removing a reminder")
-        case ("files", "read"): String(localized: "Reading a file")
-        case ("files", "write"), ("files", "patch"): String(localized: "Editing a file")
-        case ("files", "search"), ("files", "list"): String(localized: "Looking for files")
-        case ("files", "move"): String(localized: "Moving a file")
-        case ("files", "trash"): String(localized: "Trashing a file")
-        case ("mail", "inbox"), ("mail", "read"): String(localized: "Reading mail")
-        case ("mail", "send"): String(localized: "Sending mail")
-        case ("mail", "reply"), ("mail", "forward"), ("mail", "draft"): String(localized: "Writing mail")
-        default: nil
-        }
-    }
-
-    /// The `app` tool reports `list`, `help <app>`, `connect <app>`, `discover <words>` or `run <app> <command>`, where a command is one word and an app may be several.
-    private static func appCommand(_ argument: String) -> String {
-        let words = (argument.split(whereSeparator: \.isNewline).first ?? "").split(separator: " ")
-        let action = words.first.map(String.init) ?? ""
-        let app = clipped(displayName(ofApp: words.dropFirst().dropLast(action == "run" ? 1 : 0).joined(separator: " ")))
-        return switch action {
-        case "run" where !app.isEmpty: String(localized: "Running a \(app) command")
-        case "help", "connect": app.isEmpty ? String(localized: "Using an app") : String(localized: "Using \(app)")
-        case "discover": String(localized: "Finding apps")
-        case "list": String(localized: "Checking your apps")
-        default: String(localized: "Using an app")
-        }
-    }
-
     /// Tool names are the strings steps report through `ToolTrace`. Tools that report `"<action> <detail>"`
     /// drop the action word; tools whose argument is private text (mail, clipboard) show none. A driver tool reports its own line, worded by `DriverActivity` as the cursor pill words it.
     static func tool(_ name: String, argument: String) -> WorkingStatus {
@@ -78,48 +38,7 @@ struct WorkingStatus: Equatable {
             let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
             return WorkingStatus(title: line.isEmpty ? DriverActivity.line(name, [:]) : namingApps(in: line), onMac: true)
         }
-        let (base, detail): (String, Detail) = switch name {
-        case "shell": (String(localized: "Running a command"), .afterAction)
-        case "files": (String(localized: "Working with files"), .afterAction)
-        case "web": (argument.hasPrefix("fetch") ? String(localized: "Reading a page") : String(localized: "Searching the web"), .afterAction)
-        case "calendar": (String(localized: "Checking your calendar"), .afterAction)
-        case "reminders": (String(localized: "Checking reminders"), .afterAction)
-        case "apps": (String(localized: "Checking your apps"), .afterAction)
-        case "app": (appCommand(argument), .none)
-        case "shortcuts": (String(localized: "Running a shortcut"), .afterAction)
-        case "system": (String(localized: "Changing a Mac setting"), .none)
-        case "automation": (String(localized: "Running an automation"), .afterAction)
-        case "mail": (String(localized: "Working with mail"), .none)
-        case "messages": (String(localized: "Working with messages"), .none)
-        case "contacts": (String(localized: "Looking up contacts"), .none)
-        case "clipboard": (String(localized: "Using the clipboard"), .none)
-        case "notify": (String(localized: "Sending a notification"), .none)
-        case "browse": (String(localized: "Using Chrome"), .none)
-        case "schedule": (String(localized: "Scheduling"), .none)
-        case "task": (argument.hasPrefix("start") ? String(localized: "Handing off a task") : String(localized: "Working with a task"), .none)
-        case "card": (String(localized: "Making a card"), .none)
-        case "generate_image": (String(localized: "Making a picture"), .none)
-        case "update_plan": (String(localized: "Planning"), .none)
-        case "board": (argument.hasPrefix("clear") ? String(localized: "Clearing your screen") : String(localized: "Showing a card"), .none)
-        case "desktop_worker": (String(localized: "Delegating"), .whole)
-        case "memory": (argument.hasPrefix("save") || argument.hasPrefix("profile") ? String(localized: "Remembering") : argument.hasPrefix("delete") ? String(localized: "Forgetting") : String(localized: "Recalling"), .none)
-        case "meeting_search": (String(localized: "Searching your meetings"), .none)
-        case "chat_search": (String(localized: "Searching your past chats"), .none)
-        case "brief": (String(localized: "Gathering your day"), .none)
-        case "read_skill": (String(localized: "Reading a skill"), .whole)
-        case _ where name.hasPrefix("mcp_"): (String(localized: "Calling a tool"), .whole)
-        default: (String(localized: "Working"), .none)
-        }
-        let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-        let title = byAction(name, line.prefix { $0 != " " }) ?? base
-        let text = switch detail {
-        case .none: ""
-        case .whole: line
-        case .afterAction: line.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
-        }
-        guard !text.isEmpty else { return WorkingStatus(title: title) }
-        let shown = text.count > maxDetailLength ? String(text.prefix(maxDetailLength - 1)) + "…" : text
-        return WorkingStatus(title: String(localized: "\(title): \(shown)", comment: "Working status: what Rick is doing, then its detail"))
+        return WorkingStatus(title: ToolLabel.title(name: name, argument: argument, appName: displayName(ofApp:)))
     }
 }
 

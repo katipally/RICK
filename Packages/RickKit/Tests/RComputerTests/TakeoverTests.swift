@@ -66,10 +66,10 @@ struct TakeoverTests {
     @Test func handTravelCountsABurstAndForgetsAPause() {
         var travel = HandTravel()
         let start = ContinuousClock.now
-        #expect(!travel.add(2, at: start))
-        #expect(travel.add(1, at: start + .milliseconds(100)))
-        #expect(!travel.add(2, at: start + .milliseconds(200)))
-        #expect(!travel.add(2, at: start + .seconds(1)), "the sum starts again after a quiet stretch")
+        let burst = [travel.add(2, at: start), travel.add(1, at: start + .milliseconds(100)), travel.add(2, at: start + .milliseconds(200))]
+        #expect(burst == [false, true, false])
+        let afterPause = travel.add(2, at: start + .seconds(1))
+        #expect(!afterPause, "the sum starts again after a quiet stretch")
     }
 
     @Test func endingTheTurnLiftsItsHandHoldButNotTakeOverOrAnotherTurnsHold() {

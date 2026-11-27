@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RComputer
+import RToolsCore
 
 @Generable public enum BoardKindArgument: String, Sendable { case panel, image }
 

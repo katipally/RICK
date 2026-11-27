@@ -88,7 +88,14 @@ public enum RickLog {
     /// An error's type, domain and code, which hold no content and so may be logged `privacy: .public` beside its private description.
     public static func kind(_ error: any Error) -> String {
         let bridged = error as NSError
-        return "\(type(of: error)) \(bridged.domain) \(bridged.code)"
+        // The runtime reports every Foundation error that wraps an NSError as `NSError`, so its Swift type is read by cast.
+        let type: Any.Type = switch error {
+        case is URLError: URLError.self
+        case is CocoaError: CocoaError.self
+        case is POSIXError: POSIXError.self
+        default: Swift.type(of: error)
+        }
+        return "\(type) \(bridged.domain) \(bridged.code)"
     }
 
     /// Scheme, host, port and path only: a query or fragment often carries a token, and a URL can carry a password.

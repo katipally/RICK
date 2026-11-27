@@ -32,6 +32,7 @@ public final class ShowTell {
     private let displays: () -> [CGRect]
     private let zoom: (ZoomRequest) async -> CGPoint?
     private let onBoard: (String) -> Bool
+    private let walking: () -> Bool
     private var queue: Task<Void, Never>?
     private var zooming: [Task<Void, Never>] = []
     private var zoomsLeft = ShowTell.zoomLimit
@@ -48,8 +49,8 @@ public final class ShowTell {
     }
 
     init(find: @escaping (String) async -> CGRect?, glide: @escaping (CGPoint) -> Void, draw: @escaping ([BoardItem]) -> Void, erase: @escaping () -> Void, displays: @escaping () -> [CGRect],
-         zoom: @escaping (ZoomRequest) async -> CGPoint? = { _ in nil }, onBoard: @escaping (String) -> Bool = { _ in true }) {
-        self.find = find; self.glide = glide; self.draw = draw; self.erase = erase; self.displays = displays; self.zoom = zoom; self.onBoard = onBoard
+         zoom: @escaping (ZoomRequest) async -> CGPoint? = { _ in nil }, onBoard: @escaping (String) -> Bool = { _ in true }, walking: @escaping () -> Bool = { WalkthroughRunner.active != nil }) {
+        self.find = find; self.glide = glide; self.draw = draw; self.erase = erase; self.displays = displays; self.zoom = zoom; self.onBoard = onBoard; self.walking = walking
     }
 
     /// Remembers the picture the model is looking at, and the controls read with it, for the cues that refer to them, and starts the new reply's zoom allowance.
@@ -80,7 +81,7 @@ public final class ShowTell {
         let before = queue
         queue = Task { [weak self] in
             await before?.value
-            guard !Task.isCancelled, let self, WalkthroughRunner.active == nil else { return }
+            guard !Task.isCancelled, let self, !walking() else { return }
             guard cue.action != .clear else { wipes += 1; erase(); return }
             let placed = await place(cue)
             let name = fallback.map { "Locate fallback for \"\($0)\"" } ?? "Cue \(cue.action.rawValue) at byte \(cue.at)"

@@ -84,28 +84,3 @@ enum NotchMetrics {
         static let clickZoneInset: CGFloat = 8
     }
 }
-
-extension WidgetNode.Tone {
-    var color: Color { rick.color }
-
-    private var rick: RickTone {
-        switch self {
-        case .neutral: .neutral
-        case .success: .success
-        case .warning: .warning
-        case .error: .error
-        case .accent: .accent
-        }
-    }
-}
-
-extension WidgetNode.Status {
-    var tone: WidgetNode.Tone {
-        switch self {
-        case .pending: .neutral
-        case .current: .accent
-        case .complete: .success
-        case .failed: .error
-        }
-    }
-}

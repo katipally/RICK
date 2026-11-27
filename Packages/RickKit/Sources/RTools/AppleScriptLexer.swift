@@ -1,4 +1,5 @@
 import Foundation
+import RToolsCore
 
 public enum AppleScriptToken: Equatable, Sendable {
     /// Lowercased: AppleScript words are case-insensitive.

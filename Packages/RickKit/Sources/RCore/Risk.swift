@@ -31,7 +31,7 @@ public struct Surface: RawRepresentable, Codable, Sendable, Hashable {
     public static let notch = Surface(rawValue: "notch")
     public static let cli = Surface(rawValue: "cli")
     public static let voice = Surface(rawValue: "voice")
-    public static let telegram = Surface(rawValue: "telegram")
+    public static let phone = Surface(rawValue: "phone")
     public static let policy = Surface(rawValue: "policy")
     public static let auto = Surface(rawValue: "auto")
     public static let timeout = Surface(rawValue: "timeout")

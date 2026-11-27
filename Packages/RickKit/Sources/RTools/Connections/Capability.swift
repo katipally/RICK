@@ -1,4 +1,5 @@
 import Foundation
+import RToolsCore
 import os
 
 /// One thing Rick could do, and whether it works on this Mac right now. Only a probe result ever makes it `ready`.
@@ -74,7 +75,7 @@ public struct CapabilityCatalog: Sendable {
     }
 
     /// Words that say nothing about which capability is meant, so a query such as "what is on my calendar" does not match a name that contains "on".
-    private static let stopWords: Set<String> = ["the", "and", "for", "with", "you", "are", "not", "this", "that", "from", "into", "what", "how", "can", "all", "any", "has", "have", "was", "but", "use", "via", "on", "to", "my", "do", "is", "of", "in", "it", "me", "an", "or"]
+    private static let stopWords: Set<String> = ["the", "and", "for", "with", "you", "are", "not", "this", "that", "from", "into", "what", "how", "can", "all", "any", "has", "have", "was", "but", "use", "via", "on", "to", "my", "do", "is", "of", "in", "it", "me", "an", "or", "at"]
 
     /// The distinct stemmed words of `text` that say something about what is meant.
     static func terms(in text: String) -> Set<String> { Set(words(in: text).filter { !stopWords.contains($0) }) }

@@ -38,6 +38,8 @@ final class ActSettle {
         var limit = Duration.seconds(2)
         /// How long a reading taken after the last act still stands for the window's state before the next one.
         var fresh = Duration.milliseconds(1500)
+        var now: @Sendable () -> ContinuousClock.Instant = { .now }
+        var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     }
 
     private struct Key: Hashable {
@@ -48,7 +50,7 @@ final class ActSettle {
     private struct Seen {
         var tree: UInt64?
         var pixels: UInt64?
-        var at = ContinuousClock.now
+        var at: ContinuousClock.Instant
     }
 
     private static let remembered = 32
@@ -62,12 +64,12 @@ final class ActSettle {
     /// Takes the reading an act is judged against, unless one from the window's last settle still stands. The tree and the glance are read together.
     func prepare(_ target: Target) async {
         let key = Key(pid: target.pid, window: target.window)
-        let held = seen[key].flatMap { ContinuousClock.now - $0.at < timing.fresh ? $0 : nil }
+        let held = seen[key].flatMap { timing.now() - $0.at < timing.fresh ? $0 : nil }
         let window = target.glances ? target.window : nil
         if held?.tree != nil, held?.pixels != nil || window == nil { return }
         async let tree = held?.tree == nil ? sources.tree(target.pid, target.window) : held?.tree
         async let pixels = held?.pixels == nil ? glance(window) : held?.pixels
-        store(Seen(tree: await tree, pixels: await pixels), for: key)
+        store(Seen(tree: await tree, pixels: await pixels, at: timing.now()), for: key)
     }
 
     /// An act that is not polled, such as a raised window or a menu choice, changes what the held reading stood for.
@@ -78,22 +80,22 @@ final class ActSettle {
     func settle(_ target: Target) async -> String? {
         let key = Key(pid: target.pid, window: target.window)
         guard let before = seen[key], let origin = before.tree else { return nil }
-        let began = ContinuousClock.now
+        let began = timing.now()
         guard var last = await sources.tree(target.pid, target.window) else { return nil }
         var stable = false
-        while !stable, ContinuousClock.now - began < timing.limit {
-            guard (try? await Task.sleep(for: timing.interval)) != nil, let next = await sources.tree(target.pid, target.window) else { return nil }
+        while !stable, timing.now() - began < timing.limit {
+            guard (try? await timing.pause(timing.interval)) != nil, let next = await sources.tree(target.pid, target.window) else { return nil }
             stable = next == last
             last = next
         }
         let treeChanged = last != origin
         let after = stable && !treeChanged && target.glances ? await glance(target.window) : nil
-        let milliseconds = Int((ContinuousClock.now - began) / .milliseconds(1))
+        let milliseconds = Int((timing.now() - began) / .milliseconds(1))
         guard stable else {
             seen[key] = nil
             return "Still changing after \(milliseconds) ms; the window had not settled. Read it again before the next step."
         }
-        store(Seen(tree: last, pixels: after ?? (treeChanged ? nil : before.pixels)), for: key)
+        store(Seen(tree: last, pixels: after ?? (treeChanged ? nil : before.pixels), at: timing.now()), for: key)
         let pixelsChanged = after.flatMap { now in before.pixels.map { $0 != now } }
         if treeChanged || pixelsChanged == true { return "Settled after \(milliseconds) ms; the window changed." }
         if target.pixelAct, pixelsChanged == nil { return nil }

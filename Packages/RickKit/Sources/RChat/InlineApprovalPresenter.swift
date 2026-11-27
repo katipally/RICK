@@ -51,15 +51,17 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
 
     private let armingDelay: Duration
     private let advanceDelay: Duration
+    private let now: () -> ContinuousClock.Instant
     @ObservationIgnored private var waiting: [UUID: CheckedContinuation<ApprovalDecision, Never>] = [:]
     @ObservationIgnored private var checks: [UUID: @Sendable ([String: String]) -> String?] = [:]
     @ObservationIgnored private var replies: [UUID: FormReply] = [:]
     @ObservationIgnored private var arming: Task<Void, Never>?
     @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
 
-    public init(armingDelay: Duration = Risk.armingDelay, advanceDelay: Duration = .milliseconds(350)) {
+    public init(armingDelay: Duration = Risk.armingDelay, advanceDelay: Duration = .milliseconds(350), now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.armingDelay = armingDelay
         self.advanceDelay = advanceDelay
+        self.now = now
     }
 
     public func present(_ request: ApprovalRequest) async -> ApprovalDecision { await enqueue(request, form: nil, id: UUID()) }
@@ -131,7 +133,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
         guard let continuation = waiting.removeValue(forKey: id) else { return }
         let wasCurrent = queue.first?.id == id
         queue.removeAll { $0.id == id }
-        if wasCurrent { answeredAt = .now; arm() }
+        if wasCurrent { answeredAt = now(); arm() }
         continuation.resume(returning: decision)
     }
 
@@ -140,7 +142,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
     private func arm() {
         arming?.cancel()
         guard let head = queue.first else { isArmed = true; return }
-        let sinceAnswer = answeredAt.map { ContinuousClock.now - $0 } ?? advanceDelay
+        let sinceAnswer = answeredAt.map { now() - $0 } ?? advanceDelay
         let delay = head.request.risk.isHighStakes ? armingDelay : advanceDelay - sinceAnswer
         guard delay > .zero else { isArmed = true; return }
         isArmed = false

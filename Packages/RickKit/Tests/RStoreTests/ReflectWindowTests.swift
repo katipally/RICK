@@ -15,7 +15,7 @@ private func step(_ name: String, _ argument: String) -> ContentBlock { .tool(To
     try await sessions.append(role: .user, content: [.text("remind me about the dentist")], status: .complete, to: chat, now: at(1))
     try await sessions.append(role: .assistant, content: [step("reminders", "create Dentist"), .text("Added a reminder for the dentist.")], status: .complete, to: chat, now: at(2))
     let corrected = try await sessions.append(role: .user, content: [.text("no, put it on Friday")], status: .complete, to: chat, now: at(3))
-    try await sessions.record(via: "telegram", for: corrected)
+    try await sessions.record(via: "phone", for: corrected)
     try await sessions.append(role: .assistant, content: [.text("Stopped halfway.")], status: .aborted, to: chat, now: at(4))
     try await sessions.append(role: .assistant, content: [.tool(ToolStep(id: ToolStep.reportPrefix + "t1", name: "task", status: .done, result: "untrusted"))], status: .complete, to: chat, now: at(5))
     try await sessions.append(role: .user, content: [.text("ok thanks")], status: .complete, to: chat, now: at(6))
@@ -25,7 +25,7 @@ private func step(_ name: String, _ argument: String) -> ContentBlock { .tool(To
     let messages = try await database.userMessages(after: nil, limit: 40)
     #expect(messages.map(\.text) == ["remind me about the dentist", "no, put it on Friday", "ok thanks"], "a task's stored prompt is not the person's words")
     #expect(messages[0].prior == nil && !messages[0].priorWithheld && messages[0].surface == "notch")
-    #expect(messages[1].surface == "telegram")
+    #expect(messages[1].surface == "phone")
     #expect(messages[1].prior == MemoryOps.Message.Prior(text: "Added a reminder for the dentist.", end: "complete", tools: "reminders create: done"))
     #expect(messages[2].prior?.text == "Stopped halfway." && messages[2].prior?.end == "stopped" && !messages[2].priorWithheld, "a task report is never the prior")
 }

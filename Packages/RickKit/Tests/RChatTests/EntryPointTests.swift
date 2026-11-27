@@ -22,7 +22,7 @@ private let entryPoints: [String: String] = [
     "Packages/RickKit/Sources/RChat/RecoveringTool.swift": "wrapper: runs inside the call that reached it",
     "Packages/RickKit/Sources/RComputer/ComputerTurn.swift": "wrapper: runs inside the computer call of a turn",
     "Packages/RickKit/Sources/RComputer/DesktopWorker.swift": "wrapper: runs inside the desktop worker's own turn",
-    "Packages/RickKit/Sources/RTools/CardActions.swift": "OutsideCall: cardTap (a card's button), composer (a composer form)",
+    "Packages/RickKit/Sources/RToolsCore/CardActions.swift": "OutsideCall: cardTap (a card's button), composer (a composer form)",
     "Packages/RickKit/Sources/REngine/Engine.swift": "OutsideCall: mcpClient (`rick mcp serve`), commandLine (`rick tools call`, `rick app`)",
 ]
 

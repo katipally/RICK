@@ -1,6 +1,27 @@
+#if canImport(UIKit)
+import UIKit
+typealias PlatformColor = UIColor
+#else
 import AppKit
+typealias PlatformColor = NSColor
+#endif
 import SwiftUI
 
+#if canImport(UIKit)
+public extension UIColor {
+    /// One role, four values: Light and Dark, each with its Increased Contrast value, resolved against the traits it is drawn in.
+    static func rick(light: UIColor, dark: UIColor, lightHigh: UIColor, darkHigh: UIColor) -> UIColor {
+        UIColor { traits in
+            switch (traits.userInterfaceStyle == .dark, traits.accessibilityContrast == .high) {
+            case (true, true): darkHigh
+            case (false, true): lightHigh
+            case (true, false): dark
+            case (false, false): light
+            }
+        }
+    }
+}
+#else
 public extension NSColor {
     /// One role, four values: Light and Dark, each with its Increased Contrast value, resolved against the appearance it is drawn in.
     /// The high-contrast names must be offered to `bestMatch`, or an Increased Contrast appearance matches its plain twin.
@@ -16,26 +37,35 @@ public extension NSColor {
     }
     private static let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
 }
+#endif
 
 private extension Color {
-    static func role(light: NSColor, dark: NSColor, lightHigh: NSColor, darkHigh: NSColor) -> Color {
+    static func role(light: PlatformColor, dark: PlatformColor, lightHigh: PlatformColor, darkHigh: PlatformColor) -> Color {
+        #if canImport(UIKit)
+        Color(uiColor: .rick(light: light, dark: dark, lightHigh: lightHigh, darkHigh: darkHigh))
+        #else
         Color(nsColor: .rick(light: light, dark: dark, lightHigh: lightHigh, darkHigh: darkHigh))
+        #endif
     }
 
     /// Ink that reads on the surface behind it: white at `dark` in Dark, black at `light` in Light, and the `High` alphas under Increased Contrast.
     static func ink(dark: CGFloat, light: CGFloat, darkHigh: CGFloat, lightHigh: CGFloat) -> Color {
-        role(light: NSColor(white: 0, alpha: light), dark: NSColor(white: 1, alpha: dark), lightHigh: NSColor(white: 0, alpha: lightHigh), darkHigh: NSColor(white: 1, alpha: darkHigh))
+        role(light: PlatformColor(white: 0, alpha: light), dark: PlatformColor(white: 1, alpha: dark), lightHigh: PlatformColor(white: 0, alpha: lightHigh), darkHigh: PlatformColor(white: 1, alpha: darkHigh))
     }
 
     /// Black at `alpha` in both appearances, since it sits over arbitrary wallpaper, and at `high` under Increased Contrast.
     static func shade(_ alpha: CGFloat, high: CGFloat) -> Color {
-        let normal = NSColor(white: 0, alpha: alpha), deep = NSColor(white: 0, alpha: high)
+        let normal = PlatformColor(white: 0, alpha: alpha), deep = PlatformColor(white: 0, alpha: high)
         return role(light: normal, dark: normal, lightHigh: deep, darkHigh: deep)
     }
 }
 
-private extension NSColor {
-    static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+private extension PlatformColor {
+    #if canImport(UIKit)
+    static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> PlatformColor { PlatformColor(red: r, green: g, blue: b, alpha: 1) }
+    #else
+    static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> PlatformColor { PlatformColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+    #endif
 }
 
 /// Semantic palette: every color in the app is a role below, each with a Light and a Dark value and an Increased Contrast value for each.
@@ -47,8 +77,13 @@ public extension Color {
     static let rickSuccess = Color.role(light: .rgb(0.06, 0.45, 0.20), dark: .rgb(0.4, 0.85, 0.5), lightHigh: .rgb(0, 0.34, 0.13), darkHigh: .rgb(0.55, 0.93, 0.62))
     static let rickWarning = Color.role(light: .rgb(0.62, 0.36, 0.0), dark: .rgb(1.0, 0.75, 0.3), lightHigh: .rgb(0.46, 0.26, 0), darkHigh: .rgb(1.0, 0.84, 0.5))
     /// The system accent, which carries its own Increased Contrast value.
+    #if canImport(UIKit)
+    static let rickAccent = Color.accentColor
+    static let rickLink = Color.accentColor
+    #else
     static let rickAccent = Color(nsColor: .controlAccentColor)
     static let rickLink = Color(nsColor: .controlAccentColor)
+    #endif
     /// Content on an accent, status or other saturated fill. Already the most contrast white can give.
     static let rickOnAccent = Color.white
 
@@ -59,12 +94,12 @@ public extension Color {
     /// Raised surface: user bubbles, selected states, the pressed or on end of a control.
     static let rickSurfaceActive = Color.ink(dark: 0.15, light: 0.11, darkHigh: 0.2, lightHigh: 0.16)
     /// A recess in a surface: code and detail wells, task rows.
-    static let rickWell = Color.role(light: NSColor(white: 0, alpha: 0.06), dark: NSColor(white: 0, alpha: 0.3), lightHigh: NSColor(white: 0, alpha: 0.1), darkHigh: NSColor(white: 0, alpha: 0.5))
+    static let rickWell = Color.role(light: PlatformColor(white: 0, alpha: 0.06), dark: PlatformColor(white: 0, alpha: 0.3), lightHigh: PlatformColor(white: 0, alpha: 0.1), darkHigh: PlatformColor(white: 0, alpha: 0.5))
     /// Hairline stroke that keeps surfaces from dissolving into the background. About 1.3:1 normally, so Increased Contrast lifts it to 3.4:1 or more against a raised surface.
     static let rickStroke = Color.ink(dark: 0.10, light: 0.12, darkHigh: 0.5, lightHigh: 0.5)
     /// Solid stand-ins for the notch body and for glass when Reduce Transparency is on.
-    static let rickSolid = Color.role(light: NSColor(white: 0.96, alpha: 1), dark: NSColor(white: 0.075, alpha: 1), lightHigh: NSColor(white: 0.96, alpha: 1), darkHigh: NSColor(white: 0, alpha: 1))
-    static let rickSolidRaised = Color.role(light: NSColor(white: 1, alpha: 1), dark: NSColor(white: 0.15, alpha: 1), lightHigh: NSColor(white: 1, alpha: 1), darkHigh: NSColor(white: 0.15, alpha: 1))
+    static let rickSolid = Color.role(light: PlatformColor(white: 0.96, alpha: 1), dark: PlatformColor(white: 0.075, alpha: 1), lightHigh: PlatformColor(white: 0.96, alpha: 1), darkHigh: PlatformColor(white: 0, alpha: 1))
+    static let rickSolidRaised = Color.role(light: PlatformColor(white: 1, alpha: 1), dark: PlatformColor(white: 0.15, alpha: 1), lightHigh: PlatformColor(white: 1, alpha: 1), darkHigh: PlatformColor(white: 0.15, alpha: 1))
 
     // Overlays, the same in both appearances: the glass sits over arbitrary wallpaper, so it needs the same dimming either way.
     /// Dims the backdrop under glass so light content keeps 4.5:1 over a white wallpaper, where glass alone reads mid gray.
@@ -160,6 +195,7 @@ public extension Font {
     static let rickDisplay = Font.system(.largeTitle, weight: .semibold)
 }
 
+#if !canImport(UIKit)
 public extension NSFont {
     /// `rickBody` for the AppKit text view that must match it, scaled with the same text size.
     static var rickBody: NSFont { .preferredFont(forTextStyle: .body) }
@@ -168,6 +204,7 @@ public extension NSFont {
     /// `rickInput` for the composer's text view.
     static var rickInput: NSFont { .preferredFont(forTextStyle: .title3) }
 }
+#endif
 
 /// Corner-radius scale. Three steps: controls (badges, pills, small buttons),
 /// cards (rows, surfaces), panels (composer, large containers). `chip` and `inset`

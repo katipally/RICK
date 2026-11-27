@@ -12,6 +12,12 @@ public final class RickDatabase: Sendable {
         // WAL stays crash-safe under NORMAL; only the last commits can be lost on power failure, never the file.
         configuration.prepareDatabase { db in
             try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            #if os(iOS)
+            // The WAL stays under 6 MiB after a checkpoint. `auto_vacuum` only takes effect on a file made with it, and must run before the first table exists. A pool's reader connections are read-only and refuse it.
+            try db.execute(sql: "PRAGMA journal_size_limit = 6291456")
+            if !db.configuration.readonly { try db.execute(sql: "PRAGMA auto_vacuum = INCREMENTAL") }
+            try db.execute(sql: "PRAGMA wal_autocheckpoint = 1000")
+            #endif
             // A connection runs one statement at a time, so one open span per connection pairs each start with its profile event.
             var open: Perf.Token?
             db.trace(options: [.statement, .profile]) { event in
@@ -290,6 +296,11 @@ public final class RickDatabase: Sendable {
                 """)
         }
         migrator.registerMigration("routine_held_offline") { db in try RoutineStore.addHeldOffline(in: db) }
+        migrator.registerMigration("sync_v1") { try SyncSchema.install(in: $0) }
+        migrator.registerMigration("work_v1") { try WorkSchema.install(in: $0) }
+        migrator.registerMigration("telegram_turns_are_chat_turns") { db in
+            try db.execute(sql: "UPDATE tasks SET origin = 'chat' WHERE origin = 'telegram'")
+        }
         return migrator
     }
 }

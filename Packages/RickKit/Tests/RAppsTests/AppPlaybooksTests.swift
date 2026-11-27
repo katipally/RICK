@@ -55,7 +55,7 @@ struct AppPlaybooksTests {
     }
 
     @Test func everyBundledPlaybookParsesFitsAndHasNoEmDash() throws {
-        let folder = try #require(Bundle.module.resourceURL?.appendingPathComponent("Playbooks"))
+        let folder = try #require(rappsBundle.resourceURL?.appendingPathComponent("Playbooks"))
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "md" }
         #expect(files.count == AppPlaybooks.bundled.all.count && !files.isEmpty)
         for file in files {

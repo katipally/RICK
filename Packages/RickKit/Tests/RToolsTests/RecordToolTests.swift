@@ -3,6 +3,7 @@ import Testing
 @testable import RChat
 import RHome
 @testable import RTools
+@testable import RToolsCore
 
 @MainActor
 struct RecordToolTests {

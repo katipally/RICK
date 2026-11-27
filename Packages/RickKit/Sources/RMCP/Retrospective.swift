@@ -69,7 +69,7 @@ public enum Retrospective {
               let vetted = Lessons.vet(rule, from: correction ?? prompt, did: "Ended \(correction == nil ? label(ending.end) : "corrected") after: \(tools)") else { return nil }
         let similar = await lessons.search(vetted.lesson, limit: Lessons.perTurn).filter { MemorySuggestions.isKnown(vetted.lesson, among: [$0]) }
         guard !similar.contains(where: \.isProtected) else { return nil }
-        let writer = MemoryWriter(path: .retrospective, surface: ending.channel == .telegram ? "telegram" : ending.source.rawValue)
+        let writer = MemoryWriter(path: .retrospective, surface: ending.channel == .notch ? ending.source.rawValue : ending.channel.rawValue)
         return try await MemoryJournalEntry.$currentGroup.withValue("retro-" + UUID().uuidString.prefix(8).lowercased()) {
             try await lessons.remember(vetted.lesson, source: correction ?? ending.request ?? vetted.source, origin: "chat", status: .tentative, replacing: similar.first?.id, did: vetted.did, writer: writer)
         }

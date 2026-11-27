@@ -65,13 +65,6 @@ This page lists every kind of data that can leave your Mac, where it goes, when,
 - **When:** only when Rick reads a source to answer you, or for a background helper above.
 - **How to stop it:** set the source's cloud setting to Never, or turn the source off in Settings > Privacy > Sources.
 
-## Telegram
-
-- **What:** messages you send Rick from Telegram and Rick's replies, including approval buttons and files you send.
-- **Where:** through Telegram's servers (`api.telegram.org`) to your bot, using the bot token you entered. Telegram's own privacy policy applies. The messages then go to your model provider like any other message.
-- **When:** only after you connect a bot in Connections > Telegram. With Keep this Mac awake for Telegram on, a small helper keeps checking for messages even when Rick is not open.
-- **How to stop it:** turn Telegram off in Connections > Telegram.
-
 ## Tool servers (MCP) and skills
 
 - **What:** the requests Rick makes to a tool server you added, and the data those requests carry, such as a search or a file.
@@ -115,7 +108,7 @@ This page lists every kind of data that can leave your Mac, where it goes, when,
 
 ## Your keys
 
-API keys and the Telegram bot token are stored in your Mac's Keychain. They go only to the service they belong to, with each request to it.
+API keys are stored in your Mac's Keychain. They go only to the service they belong to, with each request to it.
 
 ## Changes to this page
 

@@ -3,6 +3,7 @@ import os
 import RChat
 import Testing
 @testable import RTools
+@testable import RToolsCore
 
 private func journal(maxEntries: Int = 500, maxBytes: Int = 1 << 20, maxFileBytes: Int = 1 << 20) -> (UndoJournal, URL) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-undo-\(UUID().uuidString)")

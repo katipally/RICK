@@ -3,6 +3,7 @@ import FoundationModels
 import RChat
 import RComputer
 import RHome
+import RToolsCore
 
 /// Everything the tools reach outside the process through. Tests replace the pieces they need.
 public struct ToolSystem: Sendable {
@@ -14,7 +15,7 @@ public struct ToolSystem: Sendable {
     public var pasteboard: any Pasteboarding = LivePasteboard()
     public var workspace: any Workspacing = LiveWorkspace()
     public var notifier: any Notifying = LiveNotifier()
-    public var events: any EventStoring = LiveEventStore.shared
+    public var events: any EventStoring = EventKitStore.shared
     public var contacts: any ContactSearching = LiveContacts.shared
     public var calendar: Calendar = .autoupdatingCurrent
     public var now: @Sendable () -> Date = { Date() }
@@ -150,5 +151,30 @@ public enum RickTools {
 
     public static func nowLine(now: Date, calendar: Calendar) -> String {
         "Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)."
+    }
+}
+
+extension UndoJournal {
+    /// Reverses one change using the real stores in `system`, and marks it done. A second call throws `alreadyUndone`.
+    @discardableResult
+    public func undo(_ id: String, using system: ToolSystem) async throws -> String {
+        try await undo(id, using: UndoTargets(workspace: system.workspace, events: system.events, pasteboard: system.pasteboard, memory: system.memory, cancelScheduled: system.cancelScheduled))
+    }
+}
+
+extension CardSources {
+    public convenience init(_ system: ToolSystem, tasks: (any TaskStoring)? = nil) { self.init(system, tasks: tasks, grant: LiveGrants.status) }
+
+    convenience init(_ system: ToolSystem, tasks: (any TaskStoring)?, grant: @escaping @Sendable (Access) -> Grant) {
+        self.init(events: system.events, tasks: tasks, control: system.selfControl, calendar: system.calendar, now: system.now, home: system.home, protectedFolders: system.protectedFolders, grant: grant)
+    }
+}
+
+extension RickTools {
+    /// `update_plan`, built for one turn. Kept out of `make` so the core set can list it. `state` is the turn's plan, which a caller keeps to read the finished plan.
+    public static func plan(approver: Approver, trace: ToolTrace, taskID: TaskID? = nil, caller: String = "chat", state: PlanState = PlanState(), checks: PlanChecks = PlanChecks()) -> any Tool {
+        state.recheck = { await checks.recheck($0) }
+        state.glance = { checks.glance($0) }
+        return UpdatePlanTool(gate: ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller), plan: state, checks: checks)
     }
 }

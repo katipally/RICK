@@ -10,8 +10,6 @@ public final class CancelWindow {
         /// What will happen, in the words of the approval summary's first line.
         public let headline: String
         public let endsAt: Date
-        /// The medium of the turn whose action waits, so the countdown shows where the person is.
-        public let channel = TurnChannel.current
 
         /// Whole seconds left, rounded up so the last tick reads 1 and never 0.
         public func remaining(at date: Date) -> Int { max(0, Int(endsAt.timeIntervalSince(date).rounded(.up))) }
@@ -21,20 +19,18 @@ public final class CancelWindow {
 
     private let window: Duration
 
-    /// Where the countdown shows: a phone shows it as a message with a Stop button. Called when a countdown starts and when it ends.
-    @ObservationIgnored public var onChange: ((Pending?) -> Void)?
-    public private(set) var current: Pending? { didSet { onChange?(current) } }
+    public private(set) var current: Pending?
     @ObservationIgnored private var sleeper: Task<Void, any Error>?
     @ObservationIgnored private var line: Task<Void, Never>?
 
     public init(window: Duration = CancelWindow.standard) { self.window = window }
 
     /// True when the window ran out and the action may go ahead, false when the person cancelled it. Throws `CancellationError` when the asking task is cancelled, which also ends the countdown.
-    public func confirm(_ headline: String, window length: Duration? = nil) async throws -> Bool {
+    public func confirm(_ headline: String) async throws -> Bool {
         let ahead = line
         let mine = Task<Bool, any Error> { @MainActor in
             await ahead?.value
-            return try await self.count(headline, window: length ?? self.window)
+            return try await self.count(headline)
         }
         line = Task { _ = try? await mine.value }
         return try await withTaskCancellationHandler { try await mine.value } onCancel: { mine.cancel() }
@@ -43,9 +39,9 @@ public final class CancelWindow {
     /// Calls off the action whose countdown is showing. Does nothing when none is.
     public func cancel() { sleeper?.cancel() }
 
-    private func count(_ headline: String, window: Duration) async throws -> Bool {
+    private func count(_ headline: String) async throws -> Bool {
         let pending = Pending(id: UUID(), headline: headline, endsAt: Date.now.addingTimeInterval(Double(window.components.seconds) + Double(window.components.attoseconds) / 1e18))
-        let timer = Task { try await Task.sleep(for: window) }
+        let timer = Task { [window] in try await Task.sleep(for: window) }
         sleeper = timer
         current = pending
         defer { if current?.id == pending.id { current = nil; sleeper = nil } }

@@ -4,6 +4,7 @@ import Testing
 import RHome
 @testable import RChat
 @testable import RTools
+@testable import RToolsCore
 
 private final class FakeChats: ChatSearching, @unchecked Sendable {
     var hits: [ChatHit] = []

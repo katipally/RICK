@@ -3,6 +3,7 @@ import FoundationModels
 import RChat
 import RComputer
 import RHome
+import RToolsCore
 
 @Generable public struct ShellArguments: Sendable {
     @Guide(description: "zsh command line") public var command: String

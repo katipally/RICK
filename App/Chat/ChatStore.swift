@@ -7,6 +7,7 @@ import REngine
 import RHome
 import RModels
 import RStore
+import RSync
 import RTools
 
 struct DisplayMessage: Identifiable, Equatable {
@@ -119,16 +120,12 @@ final class ChatStore {
     private var lastSource = TurnSource.notch
     /// Whether the newest turn was an explain, so a retry explains too whatever words the locale sent it in.
     private var lastExplain = false
-    /// The medium of the newest turn. A phone turn never touches the composer and never opens the notch.
-    private var lastChannel = TurnChannel.notch
     /// Told, as each turn's picture is settled, what the turn's pointing cues refer to: the picture and its controls, or nil for a turn that has none.
     /// The third value is the label of a "where is" question the turn asked with a picture, which Rick points at itself when the reply draws nothing.
     @ObservationIgnored var onGlance: ((GlanceFrame?, ControlsMap?, String?) -> Void)?
     /// The reply ended without a pointing or ink cue, so a locating question it was asked still gets pointed at.
     @ObservationIgnored var onReplyUnpointed: (() -> Void)?
     private var cuesSeen = 0
-    /// Hands a finished phone turn's reply to whoever carries it to the phone.
-    @ObservationIgnored var onRemoteReply: ((RemoteReply) -> Void)?
     /// The newest turn was spoken, so an approval it raises may be read aloud.
     var lastTurnWasSpoken: Bool { lastSource == .voice }
     /// The finished-tasks line the last message carried. Asking for it clears it, so a retry reuses this copy instead of losing it.
@@ -161,6 +158,10 @@ final class ChatStore {
     @ObservationIgnored private var replyTimer: Task<Void, Never>?
     private static let replyInterval = Duration.milliseconds(33)
     var activeSegmentID: String?
+    /// Set while this Mac shares threads with an iPhone, so the two never answer into one thread at once. Nil keeps every Mac turn free of it.
+    @ObservationIgnored var leases: (any ThreadLeasing)?
+    @ObservationIgnored private var lease: ThreadLease?
+    @ObservationIgnored private var renewing = false
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
     private(set) var queued: [SteerQueue.Item] = []
@@ -325,38 +326,8 @@ final class ChatStore {
         guard !items.isEmpty else { return }
         let text = SteerQueue.joined(items)
         let held = draft
-        let channel = lastChannel
-        if !failed {
-            start(content: [.text(text)], source: .notch, channel: channel, unsent: channel == .notch ? [.text(text)] : nil)
-        }
-        guard channel == .notch else { return }
+        if !failed { start(content: [.text(text)], source: .notch, unsent: [.text(text)]) }
         draft = phase == .responding ? held : ([.text(held.text.isEmpty ? text : text + "\n\n")] + held).normalized
-    }
-
-    /// What a phone turn left behind for the person to read there.
-    struct RemoteReply {
-        var text: String
-        var images: [ImageSource]
-        /// Why the turn ended without an answer, or nil.
-        var failure: String?
-        var conversation: String?
-    }
-
-    /// A message from the owner's phone. It joins a reply in progress or starts a turn just as the notch does, and nothing opens or fills the notch.
-    /// False when it could not go in; `errorText` then says why.
-    @discardableResult
-    func receiveRemote(text: String, attachments: [Attachment] = [], channel: TurnChannel = .telegram) -> Bool {
-        if phase == .responding { return attachments.isEmpty && queue(text) }
-        start(content: ComposerSegment.blocks(from: [.text(text)] + attachments.map { .attachment($0) }), channel: channel)
-        return phase == .responding
-    }
-
-    private func remoteReply(since replyBefore: String?) -> RemoteReply {
-        let after = messages.lastIndex { $0.id == replyBefore }.map { $0 + 1 } ?? 0
-        let replies = messages[after...].filter { $0.role == .assistant && !$0.isNote }
-        let parts = replies.flatMap(\.reply.parts)
-        let images = parts.compactMap { if case .image(let image) = $0 { image } else { nil } }
-        return RemoteReply(text: replies.map(\.reply.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), images: images, failure: errorText, conversation: activeSegmentID)
     }
 
     func addAttachment(_ attachment: Attachment) { if phase == .idle { draft += [.attachment(attachment), .text(" ")] } }
@@ -543,11 +514,9 @@ final class ChatStore {
     }
 
     /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
-    private func start(content: [ContentBlock], source: TurnSource = .notch, channel: TurnChannel = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil, explain: Bool = false) {
+    private func start(content: [ContentBlock], source: TurnSource = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil, explain: Bool = false) {
         guard phase == .idle else { return }
         let source = retry ? lastSource : source
-        let channel = retry ? lastChannel : channel
-        lastChannel = channel
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
         let mentioned = TurnRunner.skillName(in: content)
         let skillName = resumeID == nil ? (retry ? (lastSkillName ?? mentioned) : mentioned) : nil
@@ -570,26 +539,30 @@ final class ChatStore {
         errorText = nil
         contextNotice = nil
         let restore = unsent ?? draft
-        if channel == .notch {
-            draft = []
-            if unsent == nil { draftID += 1 } // dictation hands the same draft back
-        }
+        draft = []
+        if unsent == nil { draftID += 1 } // dictation hands the same draft back
         let run = runID
         let replyBefore = latestAssistant?.id
         let screenWords = TurnIntent.Words(content.typedWords)
         let explains = explain || (retry && lastExplain) || TurnIntent.explainsScreen(screenWords)
-        if explains, channel == .notch, !core.settingsFile.value.frontContext { contextNotice = Self.explainNeedsScreen }
+        if explains, !core.settingsFile.value.frontContext { contextNotice = Self.explainNeedsScreen }
         let needsScreen = explains || TurnIntent.mayNeedScreen(screenWords)
         var shot = source == .voice && !retry ? glance : nil
         // A typed message has no earlier moment to read, so its picture is taken as it is sent: of the app that was in front of Rick, which the open notch does not change.
         // A retried explain looks again, since the screen has moved on since the first try.
-        if channel == .notch, needsScreen, retry ? explains : source == .notch { beginGlance(); shot = glance }
+        if needsScreen, retry ? explains : source == .notch { beginGlance(); shot = glance }
         glance = nil
         task = Task { [weak self] in
             guard let self else { return }
             var settledFailed = false
-            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.stopNotePending { self.stopNotePending = false; self.noteWalkthroughStopped() }; if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if channel == .notch, self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; if channel != .notch { self.onRemoteReply?(self.remoteReply(since: replyBefore)) }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
+            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.stopNotePending { self.stopNotePending = false; self.noteWalkthroughStopped() }; if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
             var userPersisted = retry
+            defer { self.releaseLease() }
+            if let refusal = await self.claimLease(for: activeSegmentID) {
+                errorText = refusal
+                (draft, unsentRun) = (restore, runID)
+                return
+            }
             do {
                 let shownBefore = activeSegmentID
                 let opened = try await runner.open(retry ? activeSegmentID.map(TurnRunner.Target.retry) ?? .live : .live, content: content, source: source)
@@ -598,34 +571,34 @@ final class ChatStore {
                 if opened.startedNew { messages = [] }
                 else if shownBefore != opened.segmentID { messages = await shownRows(of: opened.segmentID) } // the thread reopened after a relaunch
                 if let removed = opened.removedReplyID { messages.removeAll { $0.id == removed } }
-                if let id = opened.userMessageID, channel != .notch {
-                    do { try await sessions.record(via: channel.rawValue, for: id) } catch { RickLog.error("Could not mark a message as from \(channel.rawValue): \(error.localizedDescription)") }
+                if let id = opened.userMessageID, source == .notch && core.settingsFile.value.phoneEnabled {
+                    do { try await sessions.record(via: TurnChannel.notch.rawValue, for: id) } catch { RickLog.error("Could not mark a message as from \(TurnChannel.notch.rawValue): \(error.localizedDescription)") }
                 }
                 if let id = opened.userMessageID {
                     let shown = await persisted(content)
-                    if !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: shown, via: channel == .notch ? nil : channel)) }
+                    if !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: shown)) }
                 }
                 lastPrompt = content
                 lastSkillName = skillName
                 lastSource = source
                 lastExplain = explains
                 lastResumeCheckpointID = resumeID
-                let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), origin: channel == .telegram ? TaskRecord.telegramOrigin : TaskRecord.chatOrigin, conversation: opened.segmentID, store: core.taskStore) : nil
+                let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), origin: TaskRecord.chatOrigin, conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
                 var job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID)
-                job.channel = channel
                 job.messageID = opened.userMessageID
                 let glance = await Self.settled(shot, needed: needsScreen)
                 (job.glance, job.front) = (glance?.image, glance?.front)
                 job.glanceControls = glance?.controls.map(\.prompt).flatMap { $0.isEmpty ? nil : $0 }
                 job.explain = explains
                 cuesSeen = 0
-                onGlance?(glance?.frame, glance?.controls, glance != nil && channel == .notch ? TurnIntent.locatedPhrase(screenWords) : nil)
+                onGlance?(glance?.frame, glance?.controls, glance != nil ? TurnIntent.locatedPhrase(screenWords) : nil)
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
+                    renewLease()
                     switch update {
                     case .event(let event): flushReply(); handle(event, run: run)
                     case .userMessage(let id, let content): flushReply(); messages.append(.user(id: id, content: content))
@@ -654,6 +627,35 @@ final class ChatStore {
                 if !userPersisted { (draft, unsentRun) = (restore, runID) }
             }
         }
+    }
+
+    /// The line to show when an iPhone holds the thread this turn would write into, else nil. Best effort: with iCloud out of reach the Mac goes on without a lease, so it is never blocked.
+    private func claimLease(for segment: String?) async -> String? {
+        guard let leases else { return nil }
+        let thread = if let segment { segment } else { await sessions.mainChat()?.id }
+        guard let thread else { return nil }
+        do { lease = try await leases.acquire(segment: thread) } catch ThreadLeaseError.heldElsewhere(let device) {
+            return String(localized: "Rick is answering on \(device) right now. Send this again when it is done.")
+        } catch ThreadLeaseError.needsICloud {
+        } catch { RickLog.error("Could not take the thread lease: \(RickLog.kind(error), privacy: .public)") }
+        return nil
+    }
+
+    /// Called on every update of a running turn, so the lease is renewed at the turn's own pace and no timer runs.
+    private func renewLease() {
+        guard let leases, let held = lease, !renewing, held.expiresAt.timeIntervalSinceNow < 60 else { return }
+        renewing = true
+        Task { [weak self] in
+            let next = try? await leases.renew(held)
+            if let next, self?.lease == held { self?.lease = next }
+            self?.renewing = false
+        }
+    }
+
+    private func releaseLease() {
+        guard let leases, let held = lease else { return }
+        lease = nil
+        Task { await leases.release(held) }
     }
 
     /// `content` as the database holds it: pictures in files, so the shown message does not keep their base64 text in memory. The turn itself still reads `content`.
@@ -723,9 +725,7 @@ final class ChatStore {
 
     /// What the Notch shows of one event of the model's turn, and what it tells the voice.
     private func handle(_ event: RickEvent, run: Int) {
-        // A reply for the phone is read there, so its cues never move anything on this Mac.
         if case .cue(let cue) = event {
-            if lastChannel != .notch { return }
             if cue.action != .clear { cuesSeen += 1 }
         }
         onReplyEvent?(run, event)

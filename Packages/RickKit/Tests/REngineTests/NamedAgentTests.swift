@@ -124,7 +124,7 @@ private final class Seen: Sendable {
         #expect(await waitUntil { (try? await rig.store.task(first.id))?.status == .completed })
         #expect(await waitUntil { await rig.host.sessions!.messages(inSegment: thread).count == 4 })
         let texts = await rig.host.sessions!.messages(inSegment: thread).map(\.content).map { $0.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined() }
-        #expect(texts == ["First job", "First done.", "Second job", "Second done."])
+        #expect(texts == [QuotedText.marker + "First job", "First done.", QuotedText.marker + "Second job", "Second done."])
         try AgentProfiles.update(file) { _ = try AgentProfiles.remove(&$0, "busy") }
         await rig.stop()
     }

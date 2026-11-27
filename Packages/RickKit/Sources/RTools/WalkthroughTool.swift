@@ -4,6 +4,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RComputer
+import RToolsCore
 
 @Generable public struct WalkthroughStepArguments: Sendable {
     @Guide(description: "One short sentence telling the user what to do, spoken aloud, such as: Click the Share button.") public var instruction: String

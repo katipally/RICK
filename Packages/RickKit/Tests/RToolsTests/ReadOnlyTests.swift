@@ -5,6 +5,7 @@ import Testing
 import RComputer
 import RHome
 @testable import RTools
+@testable import RToolsCore
 
 /// A read-only turn lists every tool, so the list does not change with the message; the gate is what keeps a change from running.
 /// Each case calls a change through the turn's own tool set with an approver that would allow anything, so only the read-only gate can stop it.

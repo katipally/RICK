@@ -84,9 +84,6 @@ enum Diagnostics {
         (#"([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^/\s"'<>@]*@)?([^\s"'<>?#]*)(?:[?#][^\s"'<>]*)?"#, "$1$2"),
         (#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"#, "$1 <redacted>"),
         (#"(?i)((?:api[_-]?key|token|secret|password|authorization|cookie)["']?\s*[:=]\s*["']?)[^\s"',}]+"#, "$1<redacted>"),
-        // Telegram bot tokens, then chat and user ids.
-        (#"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"#, "<redacted>"),
-        (#"(?i)((?:chat|user|owner|from)[_ ]?(?:id)?["']?\s*[:=]?\s*)-?\d{5,}"#, "$1<redacted>"),
         (#"(?i)\b(?:sk|pk|rk|tvly)-[A-Za-z0-9_-]{12,}"#, "<redacted>"),
         (#"\b(?:AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})"#, "<redacted>"),
         // Any other long unbroken token. UUIDs keep their dashes and paths their slashes, so crash reports stay readable.

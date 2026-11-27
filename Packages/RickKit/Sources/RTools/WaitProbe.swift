@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import RHome
+import RToolsCore
 
 /// What a task is waiting for. Every kind is decided in code: no model runs between setting a wait and its firing.
 public struct WaitSpec: Codable, Sendable, Equatable {

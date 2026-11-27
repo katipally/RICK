@@ -4,6 +4,7 @@ import Testing
 @testable import RChat
 import RHome
 @testable import RTools
+@testable import RToolsCore
 
 @MainActor private func rig(_ decisions: [ApprovalDecision] = [], journal: Bool = true, said: String = "") -> (Harness, MemoryStore, MemoryEditTool) {
     var h = Harness(decisions, journal: journal)

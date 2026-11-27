@@ -211,7 +211,10 @@ public struct Reply: Sendable, Equatable {
             case .image(let source): .image(source)
             }
         }
-        if case .failed(let message) = end { blocks.append(.failure(message)) }
+        switch end {
+        case .failed(let message), .unavailable(let message): blocks.append(.failure(message))
+        default: break
+        }
         if let replay { blocks.append(.replay(replay)) }
         return blocks
     }

@@ -26,7 +26,7 @@ private struct LoginQuestion: View {
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
             OnboardingFact(symbol: "power", title: "Start Rick at login",
-                           detail: "Rick opens when you log in, and opens again if it quits unexpectedly, so reminders, routines and Telegram keep working.")
+                           detail: "Rick opens when you log in, and opens again if it quits unexpectedly, so reminders, routines and your iPhone keep working.")
             switch status {
             case .on: StatusLabel(text: "On", tone: .success)
             case .needsApproval: LoginApproval(open: { openPane(loginItemsPane, host: host) })

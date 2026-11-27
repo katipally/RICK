@@ -1,6 +1,7 @@
 import Foundation
 import RChat
 import RHome
+import RToolsCore
 
 /// What a shell command can do, from the least to the most. A line is as risky as the worst command inside it.
 enum ShellClass: Int, Comparable, Sendable {

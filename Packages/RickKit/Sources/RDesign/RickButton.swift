@@ -64,18 +64,24 @@ private struct RickButtonBody: View {
         .opacity(isEnabled ? 1 : RickOpacity.disabled)
         .onHover { hovering = $0 }
         .rickAnimation(RickMotion.micro, value: lit)
+        #if os(macOS)
         .pointerStyle(isEnabled ? PointerStyle.link : nil)
+        #endif
     }
 
     private var chrome: some View {
         let shape = Capsule()
         let compact = resolved == .compact
-        return tinted(configuration.label.font(compact ? Font.rickCaptionMedium : Font.rickRow))
+        let body = tinted(configuration.label.font(compact ? Font.rickCaptionMedium : Font.rickRow))
             .padding(.horizontal, compact ? RickSpacing.sm : RickSpacing.md)
             .padding(.vertical, compact ? RickSpacing.xxs : RickSpacing.xs)
             .background(shape.fill(fill))
             .overlay { if let stroke { shape.strokeBorder(stroke, lineWidth: RickSize.hairline) } }
-            .contentShape(.focusEffect, shape)
+        #if os(macOS)
+        return body.contentShape(.focusEffect, shape)
+        #else
+        return body
+        #endif
     }
 
     /// A ghost button keeps the color its caller set, so a link stays a link.

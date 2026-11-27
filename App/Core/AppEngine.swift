@@ -15,7 +15,7 @@ import RTools
 final class AppEngine {
     static let clientIdentifiers = ["com.katipally.rick", "com.katipally.rick.cli", "rick"]
     static let keeperIdentifiers = ["com.katipally.rick.keeper"]
-    /// What the model reads when computer use hits a locked screen. `wait_until` resumes the turn's task when the Mac unlocks, and a Telegram reply goes back to the phone the same way as any task result.
+    /// What the model reads when computer use hits a locked screen. `wait_until` resumes the turn's task when the Mac unlocks.
     nonisolated static let lockedLine = "The Mac is locked. Tell the user: the Mac is locked; unlock it or I'll do it when you're back. Then park the work with wait_until screen_unlocked and end your reply."
     let engine: Engine
     private let core: RickCore

@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import os
 
@@ -62,3 +63,4 @@ public enum ComputerTrace {
         token.map { NSWorkspace.shared.notificationCenter.removeObserver($0.observer) }
     }
 }
+#endif

@@ -6,7 +6,7 @@ import Testing
 @testable import RTools
 
 /// The example response of platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool, read 2026-11-26.
-private let claudeReply: [String: Any] = [
+nonisolated(unsafe) private let claudeReply: [String: Any] = [
     "role": "assistant", "id": "msg_a930390d3a", "stop_reason": "end_turn",
     "content": [
         ["type": "text", "text": "I'll search for when Claude Shannon was born."],
@@ -23,7 +23,7 @@ private let claudeReply: [String: Any] = [
 ]
 
 /// The fields of developers.openai.com/api/docs/guides/tools-web-search's example output, read 2026-11-26, with `sources` included.
-private let responsesReply: [String: Any] = [
+nonisolated(unsafe) private let responsesReply: [String: Any] = [
     "output": [
         ["type": "web_search_call", "id": "ws_1", "status": "completed",
          "action": ["type": "search", "query": "positive news today", "sources": [["type": "url", "url": "https://news.example.com/a"], ["type": "url", "url": "https://other.example.org/b"]]]],
@@ -36,7 +36,7 @@ private let responsesReply: [String: Any] = [
 ]
 
 /// The `url_citation` annotation of openrouter.ai/docs/guides/features/web-search, read 2026-11-26.
-private let openRouterReply: [String: Any] = [
+nonisolated(unsafe) private let openRouterReply: [String: Any] = [
     "choices": [["message": ["role": "assistant", "content": "Results [example.com](https://example.com/x)", "annotations": [
         ["type": "url_citation", "url_citation": ["url": "https://example.com/x", "title": "Example", "content": "The page's own words.", "start_index": 8, "end_index": 44]]]]]],
     "usage": ["prompt_tokens": 120, "completion_tokens": 30]
@@ -129,7 +129,7 @@ struct ProviderSearchTests {
         #expect(ProviderSearch.usage(claudeReply) == TurnUsage(input: 6039, output: 931) && ProviderSearch.usage(openRouterReply) == TurnUsage(input: 120, output: 30))
     }
 
-    @Test func claudesSearchErrorsAreTypedAndASkippedSearchIsNotAnEmptyAnswer() {
+    @Test func claudesSearchErrorsAreTypedAndASkippedSearchIsNotAnEmptyAnswer() throws {
         func failing(_ code: String) -> [String: Any] {
             ["content": [["type": "web_search_tool_result", "tool_use_id": "s", "content": ["type": "web_search_tool_result_error", "error_code": code]]]]
         }

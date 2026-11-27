@@ -6,28 +6,8 @@ import RHome
 import RMCP
 import RStore
 import RTools
+import RTurn
 import os
-
-/// One turn ready to run: the model, what it is asked, and what to release afterwards.
-public struct PreparedTurn: Sendable {
-    public var model: any ChatModel
-    public var request: ModelRequest
-    public var cleanup: @Sendable () async -> Void
-    /// Told of a task's turn once it ended on its own, with the steps it took, so the app can review it for a skill.
-    public var reviewed: (@Sendable (SkillReview.Turn) async -> Void)?
-    /// Told how any turn ended, with the person's own words when they typed the request, so the app can learn the route of a verified run, score the routes the turn was offered
-    /// and look back at a run that went wrong.
-    public var learned: (@Sendable (TurnEnding) async -> Void)?
-    /// Filled by `ask_user` during a background turn. A turn that ends with a question in it parks until the person answers.
-    public var question: QuestionBox?
-    /// The context lines the turn's message carried, which a conversation keeps on the message.
-    public var context: String
-    /// The newest message exactly as the model was sent it, when that holds more than the stored one does (a glance picture and its note ride only the request). The conversation keeps it in memory so a later turn replays it.
-    public var sent: NeutralMessage?
-    public init(model: any ChatModel, request: ModelRequest, context: String = "", sent: NeutralMessage? = nil, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil, learned: (@Sendable (TurnEnding) async -> Void)? = nil) {
-        self.model = model; self.request = request; self.context = context; self.sent = sent; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question; self.learned = learned
-    }
-}
 
 /// A long job the chat handed off. `userWords` is the person's own latest message; `brief` is the chat model's text, so it widens nothing.
 public struct BackgroundJob: Sendable {
@@ -126,27 +106,6 @@ extension WaitStore {
 }
 
 extension WaitStore {
-    /// A turn that ended with a wait or a follow-up pending is not finished: the task shows as waiting and continues when it ends.
-    /// The Notch's chat turns end here too, so a wait set in either place is kept the same way.
-    public func park(_ id: TaskID, recorder: TurnRecorder, text: String, store: TaskStore) async -> Bool {
-        guard let pending = try? await parked(on: id), !pending.isEmpty else { return false }
-        let progress = "Waiting for " + pending.joined(separator: ", and ")
-        await recorder.record(.textSnapshot(text: text))
-        await recorder.record(.notice(text: progress))
-        do {
-            _ = try await store.update(id) { record in
-                guard record.status == .running else { return [] }
-                record.status = .waiting; record.pendingTool = nil; record.progress = progress; record.report = String(text.prefix(4000)); record.updatedAt = .now
-                return [.turnEnded(status: .waiting, outcome: nil), .taskStatus(status: .waiting, reason: "wait")]
-            }
-            NotificationCenter.default.announceScheduleChange()
-            return true
-        } catch {
-            RickLog.error("Could not park task \(id, privacy: .public) on its wait: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
-            return false
-        }
-    }
-
     /// Ends a task that is waiting only on something that was just cancelled, so it does not wait for good. A task still waiting on anything else, or no longer waiting, is left alone.
     public func releaseIfIdle(_ id: TaskID, tasks: TaskStore, reason: String, now: Date = .now) async {
         guard let remaining = try? await parked(on: id), remaining.isEmpty else { return }
@@ -162,7 +121,7 @@ extension WaitStore {
 /// tasks, events and approvals live in the store and the approver, so any surface sees the same thing.
 public actor Engine: EngineBackend {
     /// Starts the message of a failure that came from the model being unreachable. Clients read the task's `modelUnavailable` outcome, not this text.
-    public static let modelUnavailablePrefix = "Model unavailable: "
+    public static let modelUnavailablePrefix = TurnRunner.modelUnavailablePrefix
     private static let agentNotice = "Agent: "
     private let host: EngineHost
     private let runner: TurnRunner
@@ -272,7 +231,7 @@ public actor Engine: EngineBackend {
     public func resumeQueued() async {
         await host.agents.ledger?.reapStale()
         do {
-            for record in try await host.store.queued() where record.parentID == nil && ![TaskRecord.chatOrigin, TaskRecord.telegramOrigin, "subagent"].contains(record.origin) && runs[record.id] == nil {
+            for record in try await host.store.queued() where record.parentID == nil && ![TaskRecord.chatOrigin, "subagent"].contains(record.origin) && runs[record.id] == nil {
                 if record.origin == TaskRecord.crewOrigin { await crew.abandon(record) } else { await restartOrDefer(record.id, surface: record.origin) }
             }
         } catch { RickLog.error("Could not read queued tasks: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
@@ -403,7 +362,7 @@ public actor Engine: EngineBackend {
         case .approvals:
             return .approvals(await host.approver.pending.map { ApprovalCard(id: $0.id, taskID: $0.request.taskID, tool: $0.request.tool, action: $0.request.action, summary: $0.request.summary, risk: $0.request.risk, expiresAt: $0.expiresAt) })
         case .tasks(let limit):
-            return .tasks(try await host.store.recent(limit: min(max(limit, 1), 500), excluding: TaskRecord.chatOrigin).filter { $0.parentID == nil && $0.origin != TaskRecord.telegramOrigin })
+            return .tasks(try await host.store.recent(limit: min(max(limit, 1), 500), excluding: TaskRecord.chatOrigin).filter { $0.parentID == nil })
         case .task(let id):
             guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
             return .task(record)
@@ -644,7 +603,7 @@ public actor Engine: EngineBackend {
         guard record.origin != TaskRecord.crewOrigin else { throw EngineError(.unsupported, "A crew cannot be resumed. Ask for its helpers again.") }
         guard record.parentID == nil, record.origin != "subagent" else { throw EngineError(.unsupported, "A sub-agent task runs only inside its parent.") }
         // A chat turn continues here only after its own wait ends; rerun any other way it would answer nobody.
-        guard afterWait != nil || ![TaskRecord.chatOrigin, TaskRecord.telegramOrigin].contains(record.origin) else { throw EngineError(.unsupported, "Task \(id) is a chat turn. Continue it in Rick's chat.") }
+        guard afterWait != nil || record.origin != TaskRecord.chatOrigin else { throw EngineError(.unsupported, "Task \(id) is a chat turn. Continue it in Rick's chat.") }
         guard runs[id] == nil, !record.status.isWorking, record.status != .completed else { throw EngineError(.usage, "Task \(id) is already \(record.status == .completed ? "completed" : "running").") }
         let background = record.origin == TaskRecord.backgroundOrigin
         if background {

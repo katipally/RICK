@@ -5,6 +5,7 @@ import os
 import RChat
 import RComputer
 import RHome
+import RToolsCore
 
 @Generable public enum BrowseAction: String, Sendable { case open, read, find, text, click, type, fill, select, scroll, wait, tabs, switchTab, closeTab, close, screenshot, hover, rightClick, doubleClick, drag, upload, dialog }
 

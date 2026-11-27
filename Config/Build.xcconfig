@@ -1,5 +1,7 @@
 // A stable certificate-backed requirement lets macOS retain privacy grants.
 RICK_SIGNING_IDENTITY = Apple Development
+// The Apple Developer team that owns the app IDs and the iCloud container. Not a secret.
+RICK_TEAM_ID = A9P2388PHM
 #include? "Signing.local.xcconfig"
 CODE_SIGN_IDENTITY = $(RICK_SIGNING_IDENTITY)
 CODE_SIGN_STYLE = Manual

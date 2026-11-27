@@ -7,6 +7,8 @@ import RHome
 /// Image files named by the SHA-256 of their bytes, so one image is stored once however often it is attached.
 public struct AttachmentStore: Sendable {
     public let directory: URL
+    /// Called with the names of the files this store just deleted, so a blob copy of each can go too. Nil unless the owner of the store sets it.
+    public var onRemoved: (@Sendable ([String]) -> Void)?
 
     public init(directory: URL) { self.directory = directory }
 
@@ -45,7 +47,9 @@ public struct AttachmentStore: Sendable {
     }
 
     func remove(_ names: [String]) {
-        for name in names where Self.isStoredName(name) { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+        let stored = names.filter(Self.isStoredName)
+        for name in stored { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+        if !stored.isEmpty { onRemoved?(stored) }
     }
 
     /// Deletes stored files that no message, task or reference row names and that are older than `grace`, so a file written just before the
@@ -76,18 +80,20 @@ public struct AttachmentStore: Sendable {
             return unused
         }
         guard !unused.isEmpty else { return 0 }
-        return try await database.writer.mappedWrite { db in
-            var removed = 0
+        let removed = try await database.writer.mappedWrite { db in
+            var removed: [String] = []
             for url in unused {
                 let name = url.lastPathComponent
                 if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM attachment_ref WHERE file = ?)", arguments: [name]) == true { continue }
                 guard Self.modified(url) < cutoff else { continue }
-                do { try FileManager.default.removeItem(at: url); removed += 1 }
+                do { try FileManager.default.removeItem(at: url); removed.append(name) }
                 catch { RickLog.error("Could not remove unused attachment \(name): \(error.localizedDescription)") }
             }
-            if removed > 0 { RickLog.notice("Removed \(removed) unused attachment files") }
+            if !removed.isEmpty { RickLog.notice("Removed \(removed.count) unused attachment files") }
             return removed
         }
+        if !removed.isEmpty { onRemoved?(removed) }
+        return removed.count
     }
 
     private static func modified(_ url: URL) -> Date {

@@ -30,7 +30,7 @@ Rick includes open-source software. Each component is licensed under its own ter
 
 ## 4. Your model provider and other services
 
-Rick does not include access to an AI model. You choose a model provider and supply your own account and API key, or use a model on your own Mac. Rick can also connect to other services you set up, such as Telegram, tool servers and websites.
+Rick does not include access to an AI model. You choose a model provider and supply your own account and API key, or use a model on your own Mac. Rick can also connect to other services you set up, such as tool servers and websites.
 
 1. Your use of each of those services is between you and that service. Its own terms and privacy policy apply, and you are responsible for any fees it charges, including charges for the usage Rick generates on your key.
 2. We do not control, endorse or answer for those services, their availability, or what they do with the data you send them.

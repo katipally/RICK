@@ -4,6 +4,7 @@ import RHome
 import Testing
 @testable import RChat
 @testable import RTools
+@testable import RToolsCore
 
 @MainActor
 struct SmallToolTests {

@@ -2,6 +2,7 @@ import Foundation
 import os
 import RChat
 import RHome
+import RToolsCore
 
 /// One change Rick made to itself, for the reply and for a card that offers Undo.
 public struct SelfChange: Sendable, Equatable {
@@ -31,64 +32,6 @@ extension SelfChange {
         if let card = try? WidgetTree.notice(text, undo: undo) { gate.attach(card, fallback: "\(key) is now \(Page.clip(new, 200)).") }
         return reported()
     }
-}
-
-extension ToolGate {
-    /// Keeps what puts the change back. The change is made already and cannot wait for this, so a journal that cannot be written is logged and the change simply has no undo.
-    func keepUndo(_ tool: String, _ summary: String, _ recipe: UndoEntry.Recipe) async {
-        do { try await journal(tool, summary, recipe) } catch { RickLog.error("Could not keep an undo for \(tool): \(error.localizedDescription)") }
-    }
-
-    /// Shows `items` as a list card under `title`. One that is too big for the pill goes to the chat on its own.
-    func showList(_ title: String, _ items: [WidgetNode.Item], fallback: String = "") {
-        guard !items.isEmpty else { return }
-        var list = WidgetNode(.list)
-        list.items = items
-        if let card = try? WidgetTree(root: WidgetNode(.card, text: title, children: [list])) { attach(card, fallback: fallback) }
-    }
-}
-
-public struct ModelProviderInfo: Sendable, Equatable {
-    public var name: String
-    /// Whether Settings holds what the provider needs: a saved key, or an address for a server that takes none. The key itself never leaves the Keychain.
-    public var configured: Bool
-    public var consented: Bool
-
-    public init(name: String, configured: Bool, consented: Bool) {
-        self.name = name; self.configured = configured; self.consented = consented
-    }
-}
-
-/// What a model-facing text must name for `models`, so the app can say whether it means something.
-public enum ModelField: Sendable {
-    case selection, effort, provider
-}
-
-/// Something Rick can reach out to that the person can switch on or off.
-public struct Connection: Sendable, Equatable {
-    public enum Kind: String, Sendable, CaseIterable { case mcp, skill, source, app }
-    public var kind: Kind
-    public var name: String
-    public var enabled: Bool
-    public var detail: String
-
-    public init(kind: Kind, name: String, enabled: Bool, detail: String = "") {
-        self.kind = kind; self.name = name; self.enabled = enabled; self.detail = detail
-    }
-}
-
-/// How `settings`, `models` and `connections` reach the running app. RTools cannot see the app's core, so it supplies this, and every write goes through the setter the Settings screen uses.
-public protocol SelfControlling: Sendable {
-    func settings() async -> RickSettings
-    /// Yields each time any setting changes, from any writer, so a card showing one reads it again at once instead of on a timer.
-    func settingChanges() async -> AsyncStream<Void>
-    /// Writes one key by its `route`, so a change has the same side effects as one made in Settings. Throws with a plain reason when the app refuses it.
-    func apply(_ spec: SettingSpec, _ value: SettingValue) async throws
-    func providers() async -> [ModelProviderInfo]
-    /// `text` in the spelling Settings stores, or nil when it names nothing.
-    func canonical(_ field: ModelField, _ text: String) -> String?
-    func connections() async -> [Connection]
-    func setConnection(_ kind: Connection.Kind, _ name: String, enabled: Bool) async throws
 }
 
 /// What the self-control tools can put back, newest first, in memory only: an id from before Rick restarted is gone, and no id repeats across launches, so a stale one from an old chat names nothing.
@@ -158,18 +101,6 @@ public final class SelfUndoLog: Sendable {
         do { try await entry.revert() } catch { ring.withLock { $0.finish(entry.id, reverted: false) }; throw error }
         ring.withLock { $0.finish(entry.id, reverted: true) }
         return "Undone: \(entry.summary)."
-    }
-}
-
-/// What a call decided while it was being asked about. The change that is shown on the card is the one applied, so nothing is worked out a second time after the person agreed.
-final class Planned<Value>: @unchecked Sendable {
-    private var made: Value?
-
-    func keep(_ value: Value) -> Value { made = value; return value }
-
-    func take() throws -> Value {
-        guard let made else { throw ChatError.invalidRequest("Nothing was planned, so nothing was changed.") }
-        return made
     }
 }
 

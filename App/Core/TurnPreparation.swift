@@ -49,7 +49,7 @@ extension RickCore {
             front = line
         }
         let pending = job.source.isChat ? backgroundTasks.openQuestion(in: job.conversation).map(TurnContext.pendingQuestionNote) ?? "" : ""
-        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .voice ? Self.dictatedNote : "", job.channel == .telegram ? Self.textingNote : "", job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", pending, job.thread?.note ?? "", job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .voice ? Self.dictatedNote : "", job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", pending, job.thread?.note ?? "", job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let building = Perf.begin(.turnKit)
         let chosen = router(choice: job.model)
         let capabilities = await chosen.capabilities(local: local.backend.contextSize, localSeesImages: local.seesImages)
@@ -63,8 +63,8 @@ extension RickCore {
         request.budget = job.budget ?? request.budget
         if job.lengthens { request.lengthens = true }
         request.haltsOnLoop = job.source.haltsOnLoop
-        // Work nobody watches gets the tighter run limit: a task, a routine, or a message from the phone.
-        let limits = settingsFile.value, unwatched = job.source.reportsBack || job.channel == .telegram
+        // Work nobody watches gets the tighter run limit: a task or a routine.
+        let limits = settingsFile.value, unwatched = job.source.reportsBack
         // A long job's turns share one allowance: what its earlier turns spent is gone for this one.
         request.allowance = TokenAllowance(turn: max(0, (unwatched ? limits.unattendedUsageLimit : limits.turnUsageLimit) - job.spentBefore), day: limits.dailyUsageLimit, ledger: usage)
         if glanceOn, let glance = job.glance, !request.messages.isEmpty {
@@ -136,7 +136,6 @@ extension RickCore {
 
     static let glanceNote = TurnContext.glanceNote
 
-    static let textingNote = "This message came from Rick's Telegram chat and the reply is read on a phone: plain conversational text, short, no tables or markdown, links as bare URLs. Say plainly when a longer answer is waiting on the Mac."
     static let dictatedNote = "This request was dictated and may be misheard; if a wrong guess would matter, ask instead of guessing."
 
     private static let backgroundNote = "You run in the background for a user who is chatting. No one sees your steps. Finish with a short report. If you truly need an answer, call ask_user."

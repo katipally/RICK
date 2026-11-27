@@ -8,8 +8,8 @@ import UniformTypeIdentifiers
 /// Loads dropped/opened files into chat attachments. Images become vision input;
 /// documents and text files become inline context.
 enum AttachmentLoader {
-    static let maxImageDimension: CGFloat = 1568 // Bound local image token use and latency
-    static let maxImageBytes = 20_000_000
+    static let maxImageDimension = CGFloat(ImageLimits.maxDimension)
+    static let maxImageBytes = ImageLimits.maxBytes
     /// How long a file still in iCloud is waited for after the user attached it.
     static let downloadWait = Duration.seconds(20)
 
@@ -26,37 +26,14 @@ enum AttachmentLoader {
         // A character is at most 4 UTF-8 bytes, so this reads enough for `characters` without reading a whole large file.
         let limit = characters * 4
         let extracted: ExtractedText?
-        if ContentExtractor.kind(of: url.lastPathComponent) == nil { extracted = plainText(url, limit: limit) } else { extracted = try? await extract(url, limit) }
+        if ContentExtractor.kind(of: url.lastPathComponent) == nil { extracted = ContentExtractor.plainText(url, limit: limit) } else { extracted = try? await extract(url, limit) }
         guard let extracted, !extracted.text.isEmpty else { return nil }
-        return Attachment(filename: url.lastPathComponent, text: fit(extracted, characters: characters))
+        return Attachment(filename: url.lastPathComponent, text: ContentExtractor.fit(extracted, characters: characters))
     }
 
     /// `load(url:)` off the main thread, which a large image or file would otherwise block.
     static func loadOffMain(url: URL, characters: Int = MentionCategories.characters(contextTokens: nil)) async -> Attachment? {
         await Task.detached { await load(url: url, characters: characters) }.value
-    }
-
-    /// `[truncated: first N of M characters]` when the text was cut, with M only when the whole file was read.
-    static func fit(_ extracted: ExtractedText, characters: Int) -> String {
-        let total = extracted.text.count
-        guard extracted.truncated || total > characters else { return extracted.text }
-        let kept = min(characters, total)
-        return String(extracted.text.prefix(kept)) + "\n\n[truncated: first \(kept)" + (extracted.truncated ? "" : " of \(total)") + " characters]"
-    }
-
-    /// A file with no known extension is read as UTF-8 text if it is text at all.
-    private static func plainText(_ url: URL, limit: Int) -> ExtractedText? {
-        guard let handle = try? FileHandle(forReadingFrom: url), let read = try? handle.read(upToCount: limit + 1) else { return nil }
-        try? handle.close()
-        var data = read.prefix(limit)
-        // A read cut inside a character leaves up to 3 stray bytes at the end.
-        for _ in 0..<4 {
-            if let text = String(data: data, encoding: .utf8), !text.contains("\0") {
-                return ContentExtractor.containsSecret(text) ? nil : ExtractedText(text: text, truncated: read.count > limit)
-            }
-            data = data.dropLast()
-        }
-        return nil
     }
 
     /// True for an iCloud or File Provider placeholder, whose bytes are not on this Mac yet.
@@ -122,7 +99,7 @@ enum AttachmentLoader {
     private static func encodeImage(_ image: CGImage) -> ImageSource? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.7,
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: ImageLimits.jpegQuality,
                                                        kCGImageDestinationImageMaxPixelSize: maxImageDimension] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return ImageSource(mediaType: "image/jpeg", base64Data: (data as Data).base64EncodedString())
@@ -201,7 +178,7 @@ enum DropIntake {
             return await Task.detached { AttachmentLoader.loadImage(data: data, filename: String(localized: "Dropped image")) }.value
         case .text(let text):
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : Attachment(filename: String(localized: "Dropped text"), text: AttachmentLoader.fit(ExtractedText(text: trimmed, truncated: false), characters: characters))
+            return trimmed.isEmpty ? nil : Attachment(filename: String(localized: "Dropped text"), text: ContentExtractor.fit(ExtractedText(text: trimmed, truncated: false), characters: characters))
         }
     }
 }

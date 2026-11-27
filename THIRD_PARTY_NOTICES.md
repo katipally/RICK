@@ -2,9 +2,9 @@
 
 ## DigUp
 
-The file text reader is ported from DigUp: `OfficeText.swift` (`Packages/RickKit/Sources/RTools`) holds `OfficeText`, `ZipArchive` and `XMLScanner` from `Sources/DigUpKit/OfficeText.swift` and `Sources/DigUpKit/Platform/Apple/Zip+Apple.swift`,
-`ContentExtractor.swift` follows `plainText(fromHTML:)` in `Sources/DigUpKit/Extractors.swift`, `ExtractHelper.swift` follows the PDF title lookup in `Sources/DigUpKit/Platform/Apple/Extractors+Apple.swift` and the memory watchdog in `Sources/digup/Watchdog.swift`.
-The dataless (placeholder) file flag in `FileStat` (`Packages/RickKit/Sources/RTools/FileSearchRules.swift`) follows `FileSystem.info(of:)` in DigUp's `Sources/DigUpKit/Platform/Apple/Files+Apple.swift`.
+The file text reader is ported from DigUp: `OfficeText.swift` (`Packages/RickKit/Sources/RToolsCore`) holds `OfficeText`, `ZipArchive` and `XMLScanner` from `Sources/DigUpKit/OfficeText.swift` and `Sources/DigUpKit/Platform/Apple/Zip+Apple.swift`,
+`ContentExtractor.swift` follows `plainText(fromHTML:)` in `Sources/DigUpKit/Extractors.swift`, `DocumentText.swift` follows the PDF title lookup in `Sources/DigUpKit/Platform/Apple/Extractors+Apple.swift`, and `ExtractHelper.swift` (`Packages/RickKit/Sources/RTools`) the memory watchdog in `Sources/digup/Watchdog.swift`.
+The dataless (placeholder) file flag in `FileStat` (`Packages/RickKit/Sources/RToolsCore/FileStat.swift`) follows `FileSystem.info(of:)` in DigUp's `Sources/DigUpKit/Platform/Apple/Files+Apple.swift`.
 
 DigUp is distributed under the MIT License:
 
@@ -417,9 +417,84 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## SwiftPieces (inspiration only)
+## SwiftPieces
 
-The layouts and interaction ideas of some generative card parts under `Shared/Cards` were inspired by the SwiftPieces component gallery (https://github.com/Saivion/SwiftPieces). No SwiftPieces source code is included in this repository; the parts are independent SwiftUI implementations. SwiftPieces is licensed under MIT + Commons Clause License Condition v1.0 and is not redistributed here.
+The iPhone app includes source files from SwiftPieces (https://github.com/Saivion/SwiftPieces) in `iOS/Vendor/SwiftPieces`: `HoldToConfirm.swift` and `RelativeTime.swift`, with its license beside them. They ship only inside the iPhone app, as part of it.
+The layouts and interaction ideas of some generative card parts under `Shared/Cards` were also inspired by the SwiftPieces component gallery; those parts are independent SwiftUI implementations.
+
+SwiftPieces is distributed under the MIT with Commons Clause License Condition v1.0 (`iOS/Vendor/SwiftPieces/LICENSE`):
+
+```
+MIT + Commons Clause License Condition v1.0
+
+Copyright (c) 2026 Saivion Hayes
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, and distribute the Software **as part of
+an application, website, or product**, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+## Commons Clause Restriction
+
+You may use this Software, including for any commercial purpose, **so long as
+you do not sell, sublicense, or redistribute the components themselves, whether
+alone, in a bundle, or as a ported version.**
+
+## No Warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## swift-chat
+
+The iPhone app draws its chat with swift-chat 1.3.0 (https://github.com/unionst/swift-chat), a closed-source binary Swift package linked into the iPhone app. Rick does not modify it.
+swift-chat is free to use in apps and is distributed under the Swift Chat License 1.0:
+
+```
+# Swift Chat License
+
+Version 1.0, September 2026. Copyright © Union Street Studios, LLC.
+
+Swift Chat is free to use and closed source, the same way Apple distributes its own binary frameworks.
+
+## What you can do
+
+- Use Swift Chat in any number of apps, including commercial apps, at no charge.
+- Ship those apps to end users on any Apple platform Swift Chat supports.
+- Use it in internal tools, prototypes, staging builds, and client work.
+- Keep using any version you have already integrated, forever.
+
+## What you cannot do
+
+- Redistribute Swift Chat on its own, as source or binary, or bundle it in another SDK, framework, or developer tool. It may only ship embedded inside your app.
+- Decompile, disassemble, reverse engineer, or otherwise attempt to derive the source code, except where applicable law expressly permits it despite this restriction.
+- Remove or alter copyright notices.
+- Use Swift Chat to build a general-purpose chat SDK or hosted chat service that competes with it.
+
+## Source access
+
+Teams that need the source, custom terms, or integration help can write to hello@unionst.com. Source provided under a separate agreement stays confidential to the receiving organization.
+
+## No warranty
+
+Swift Chat is provided "as is", without warranty of any kind, express or implied, including the warranties of merchantability, fitness for a particular purpose, and non-infringement. In no event shall Union Street Studios, LLC be liable for any claim, damages, or other liability arising from the use of Swift Chat.
+
+## Termination
+
+This license ends automatically if you breach it. On termination, stop distributing new builds that include Swift Chat. Apps already in users' hands are unaffected.
+
+This license is governed by the laws of the State of California, United States.
+```
 
 ## GRDB
 

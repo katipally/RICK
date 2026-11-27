@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import RHome
+import RToolsCore
 
 /// What a routine's code check reads from the system. Nothing here asks the person or calls a model.
 public struct RoutineProbe: Sendable {
@@ -18,7 +19,7 @@ public struct RoutineProbe: Sendable {
     public init(events: any EventStoring, grant: @escaping @Sendable (Access) -> Grant, personal: @escaping @Sendable () async -> (any PersonalSearching)? = { nil }) {
         self.events = events; self.grant = grant; self.personal = personal
     }
-    public init(events: any EventStoring = LiveEventStore.shared, personal: @escaping @Sendable () async -> (any PersonalSearching)? = { nil }) { self.init(events: events, grant: LiveGrants.status, personal: personal) }
+    public init(events: any EventStoring = EventKitStore.shared, personal: @escaping @Sendable () async -> (any PersonalSearching)? = { nil }) { self.init(events: events, grant: LiveGrants.status, personal: personal) }
 
     /// A hash of the id, start and title of every event still to end that starts within `hours` of `now`. O(n log n) in the events found.
     /// It reads only what the calendar card is already allowed to: without a grant it reports `unavailable` and never raises the system prompt.

@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RToolsCore
 
 @Generable public enum SystemAction: String, Sendable {
     case volume_get, volume_set, volume_up, volume_down, mute, unmute, brightness_up, brightness_down

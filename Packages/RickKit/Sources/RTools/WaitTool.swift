@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
+import RToolsCore
 
 @Generable public enum WaitKind: String, Sendable { case file_exists, file_changed, url_contains, process_exit, screen_unlocked }
 

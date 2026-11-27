@@ -676,7 +676,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = store(folder)
-    let writer = MemoryWriter(path: .reflect, messageID: "m1", surface: "telegram")
+    let writer = MemoryWriter(path: .reflect, messageID: "m1", surface: "phone")
     let saved = try await memory.remember("Ask which calendar first.", source: "no, ask", origin: "chat", did: "added it to \"Work\"", writer: writer)
     let loaded = try #require(await store(folder).fact(id: saved.id))
     #expect(loaded == saved)
@@ -684,7 +684,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     try "---\ncreated: 2026-11-01T12:00:00Z\nsource: \"q\"\norigin: chat\nvia: alien\n---\nThe user likes jam.\n".write(to: folder.appendingPathComponent("old.md"), atomically: true, encoding: .utf8)
     let old = try #require(await memory.fact(id: "old"))
     #expect(old.writer == nil && old.did == nil && old.written == nil && !old.handEdited && !old.isProtected)
-    #expect(MemoryWriter.$current.withValue(writer) { MemoryWriter.turn(.tool) } == MemoryWriter(path: .tool, messageID: "m1", surface: "telegram"))
+    #expect(MemoryWriter.$current.withValue(writer) { MemoryWriter.turn(.tool) } == MemoryWriter(path: .tool, messageID: "m1", surface: "phone"))
 }
 
 @Test func aFileEditedOutsideRickIsProtectedAndStaysSoWhenRickConfirmsIt() async throws {
@@ -739,7 +739,8 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     await memory.noteInjected([tea.id], conversation: "c")
     #expect(try await memory.forgetAll() == 1)
     #expect(removed.withLock { $0 } == [tea.id])
-    #expect(await memory.facts().isEmpty && memory.archived().isEmpty && memory.journal().isEmpty && memory.profileLines().isEmpty && memory.usage().isEmpty)
+    let left = (await memory.facts().count, await memory.archived().count, await memory.journal().count, await memory.profileLines().count, await memory.usage().count)
+    #expect(left == (0, 0, 0, 0, 0))
     #expect(await memory.reflectMark() != nil)
     #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)).isSubset(of: [".reflected", ".lock"]))
     #expect(try await store(tempDirectory()).forgetAll() == 0)

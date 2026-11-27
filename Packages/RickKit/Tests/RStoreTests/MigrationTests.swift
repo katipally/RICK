@@ -24,3 +24,15 @@ import Testing
     let kept = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.contains(".corrupt-") }
     #expect(kept.count == 1)
 }
+
+@Test func aLegacyTelegramTurnBecomesAnOrdinaryChatTurn() throws {
+    let queue = try DatabaseQueue()
+    try RickDatabase.migrator().migrate(queue, upTo: "work_v1")
+    try queue.write { db in
+        for (id, origin) in [("a", "telegram"), ("b", "notch-task")] {
+            try db.execute(sql: "INSERT INTO tasks (id, origin, goal, status, progress, report, attempts, restarts, last_seq, created_at, updated_at) VALUES (?, ?, 'g', 'done', '', '', 0, 0, 0, 0, 0)", arguments: [id, origin])
+        }
+    }
+    try RickDatabase.migrator().migrate(queue)
+    #expect(try queue.read { try String.fetchAll($0, sql: "SELECT origin FROM tasks ORDER BY id") } == ["chat", "notch-task"])
+}

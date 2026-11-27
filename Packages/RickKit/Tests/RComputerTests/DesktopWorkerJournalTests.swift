@@ -41,17 +41,6 @@ private struct ClaimingWorker: ChatModel {
     #expect(try await session.checkpoints().contains(record.id))
 }
 
-@Test @MainActor func checkpointsLeaveOutTelegramTurns() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let store = TaskStore(database: try await RickDatabase.open(directory: root))
-    let journal = AgentTaskJournal(store: store)
-    let delegated = try await journal.start(goal: "Delegated")
-    let phone = try await store.create(TaskRecord(origin: TaskRecord.telegramOrigin, goal: "From the phone"), events: [.taskCreated(goal: "From the phone", origin: TaskRecord.telegramOrigin)])
-    let listed = try await DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: {}) { _ in ClaimingWorker() }.checkpoints()
-    #expect(listed.contains(delegated.id) && !listed.contains(phone.id))
-}
-
 @Test @MainActor func workerToolCallsCheckpointAndMarkInputOutwardBeforeDispatch() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

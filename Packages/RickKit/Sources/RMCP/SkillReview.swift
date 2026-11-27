@@ -3,26 +3,6 @@ import FoundationModels
 import RChat
 import RHome
 
-/// How a turn ended, for what the app learns from it.
-public struct TurnEnding: Sendable {
-    public var end: ReplyEnd
-    public var source: TurnSource
-    public var channel: TurnChannel
-    /// The person's own typed or spoken words (`isPersonsOwnRequest`, no mention), else nil.
-    public var goal: String?
-    /// `job.userWords` when not empty, else a routine's stored prompt (`storedPrompt`), else nil: never a brief a model wrote.
-    public var request: String?
-    public var steps: [ToolStep]
-    public var reply: String
-    public var conversation: String?
-    public var taskID: TaskID?
-
-    public init(end: ReplyEnd, source: TurnSource, channel: TurnChannel, goal: String?, request: String?, steps: [ToolStep], reply: String, conversation: String?, taskID: TaskID?) {
-        self.end = end; self.source = source; self.channel = channel; self.goal = goal; self.request = request
-        self.steps = steps; self.reply = reply; self.conversation = conversation; self.taskID = taskID
-    }
-}
-
 /// After a delivered reply, decides whether the work is worth keeping as a skill. It is cheap by construction: only a clean multi-step
 /// turn qualifies, at most once per `cooldown`, with one short model call over a digest of a few hundred tokens. A skill is saved with no approval, so
 /// the request must be a short single line: pasted text and mentions are not told apart from typed words, and a line this short leaves little room for an
@@ -49,13 +29,7 @@ public struct SkillReview: Sendable {
     static let patchTokens = 800
     private static let correction = NSRegularExpression.constant(#"^\s*(no|nope|wrong|actually|instead|i meant|not what|that'?s (not|wrong))\b"#, options: .caseInsensitive)
 
-    public struct Turn: Sendable {
-        public var request: String
-        public var steps: [ToolStep]
-        public var reply: String
-        public var end: ReplyEnd
-        public init(request: String, steps: [ToolStep], reply: String, end: ReplyEnd = .complete) { self.request = request; self.steps = steps; self.reply = reply; self.end = end }
-    }
+    public typealias Turn = SkillTurn
 
     let model: any LanguageModel
     let library: SkillLibrary
