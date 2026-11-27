@@ -11,15 +11,24 @@ public struct MemorySuggestion: Sendable, Equatable, Identifiable {
     public var until: String?
     /// The fact this one replaces, archived once it is saved.
     public var replacing: String?
+    /// Ids archived when the person says Yes (the other half of a merge, or the fact a pure archive retires).
+    public var archives: [String] = []
+    public var reason: MemoryArchiveReason = .superseded
+    /// For an archive proposal (`fact` empty): the text of the fact it retires, which the chip shows.
+    public var about: String? = nil
+    public var did: String? = nil
+    public var writer: MemoryWriter? = nil
 
-    public init(fact: String, source: String, kind: MemoryKind = .fact, status: MemoryStatus = .stated, on: String? = nil, until: String? = nil, replacing: String? = nil) {
+    public init(fact: String, source: String, kind: MemoryKind = .fact, status: MemoryStatus = .stated, on: String? = nil, until: String? = nil, replacing: String? = nil,
+                archives: [String] = [], reason: MemoryArchiveReason = .superseded, about: String? = nil, did: String? = nil, writer: MemoryWriter? = nil) {
         self.fact = fact; self.source = source; self.kind = kind; self.status = status; self.on = on; self.until = until; self.replacing = replacing
+        self.archives = archives; self.reason = reason; self.about = about; self.did = did; self.writer = writer
     }
 }
 
 /// The checks a fact a model proposed must pass before it is offered or saved: whether it needs the person's say, rests on their words, and is already known.
 public enum MemorySuggestions {
-    /// Longer messages are cut here before anything reads them.
+    /// A longer message is taken as pasted, and the reflect pass leaves it out.
     public static let maxCharacters = 1_200
     static let groundedShare = 0.6
     static let knownShare = 0.75

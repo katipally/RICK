@@ -289,6 +289,7 @@ public final class RickDatabase: Sendable {
                 )
                 """)
         }
+        migrator.registerMigration("routine_held_offline") { db in try RoutineStore.addHeldOffline(in: db) }
         return migrator
     }
 }

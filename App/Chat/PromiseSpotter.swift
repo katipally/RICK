@@ -54,12 +54,14 @@ enum PromiseSpotter {
         }.prefix(3).map { $0 }
     }
 
-    /// Nil when no model is selected or it cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
+    /// Nil when no model is selected, the background budget is spent, a billed model is offline, or it cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
     static func extract(from words: String) async -> [Found]? {
-        guard let backend = await SideModel.backend() else { return nil }
+        guard let backend = try? await SideModel.admit() else { return nil }
         let session = LanguageModelSession(model: backend.model, instructions: instructions)
+        let prompt = String(words.prefix(maxCharacters))
         do {
-            let found = try await session.respond(to: String(words.prefix(maxCharacters)), generating: StatedCommitments.self, options: backend.options(maximumResponseTokens: 300)).content
+            let found = try await session.respond(to: prompt, generating: StatedCommitments.self, options: backend.options(maximumResponseTokens: 300)).content
+            await SideModel.spent(session, metered: backend.metered, characters: instructions.count + prompt.count + found.commitments.reduce(0) { $0 + $1.task.count + $1.when.count + $1.quote.count })
             return found.commitments.map { Found(task: $0.task, when: $0.when, quote: $0.quote) }
         } catch { SideModel.failed(error, on: backend); return nil }
     }

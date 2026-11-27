@@ -165,6 +165,20 @@ private func store(_ home: RickHome) -> MemoryStore {
     #expect(pinned?.contains("Keep going.") == true && pinned?.contains("turn 1") == true)
 }
 
+@Test func aJobKeepsTheTokensItsTurnsSpentAcrossARelaunchAndAnOldFileReadsAsNone() throws {
+    let home = tempHome()
+    defer { discard(home) }
+    let folder = JobFolder(home: home, taskID: "t1")
+    var job = LongJob(taskID: "t1", minutes: 30)
+    try folder.begin(goal: "Sort the invoices.", job: job)
+    job.tokens += 120_000
+    job.tokens += 80_000
+    try folder.save(job)
+    #expect(JobFolder(home: home, taskID: "t1").job?.tokens == 200_000, "the next turn's allowance is what is left of one")
+    let old = #"{"taskID":"t","startedAt":0,"ceilingSeconds":1800,"turns":2,"failures":0,"finished":false}"#
+    #expect(try JSONDecoder().decode(LongJob.self, from: Data(old.utf8)).tokens == 0)
+}
+
 @Test func progressNotesNeverReachTheInstructions() throws {
     let home = tempHome()
     defer { discard(home) }

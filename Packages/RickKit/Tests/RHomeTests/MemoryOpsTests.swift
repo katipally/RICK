@@ -3,49 +3,53 @@ import Testing
 @testable import RHome
 
 private func message(_ text: String, attached: Bool = false) -> MemoryOps.Message { .init(id: UUID().uuidString, text: text, at: .now, hasAttachments: attached) }
+private func fact(_ id: String, _ text: String = "The user lives in Oslo.") -> MemoryFact { MemoryFact(id: id, text: text, source: "q", created: .distantPast, origin: "chat", status: .tentative) }
+private func replied(_ text: String, prior: String = "I added the dentist to your Work calendar.", end: String = "complete", withheld: Bool = false) -> MemoryOps.Message {
+    .init(id: UUID().uuidString, text: text, at: .now, prior: .init(text: prior, end: end, tools: "calendar add: done"), priorWithheld: withheld)
+}
 private func add(_ quote: String, text: String = "The user's cat is named Pixel.", m: Int = 1, target: String? = nil) -> MemoryOps.Op { .init(kind: .add, message: m, quote: quote, text: text, target: target) }
 
 struct MemoryOpsTests {
     @Test func aQuoteMustBeASubstringAfterFolding() throws {
         let window = [message("Hey, my cat’s name is  PIXEL, the café one")]
-        #expect(try MemoryOps.verify([add("my cat's name is pixel")], in: window, known: []).count == 1)
-        #expect(try MemoryOps.verify([add("CAFE ONE", text: "The user likes the cafe.")], in: window, known: []).count == 1)
-        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add("my dog is named rex")], in: window, known: []) }
-        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add("cat")], in: window, known: []) }
-        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add(String(repeating: "a", count: 241))], in: [message(String(repeating: "a", count: 300))], known: []) }
+        #expect(try MemoryOps.verify([add("my cat's name is pixel")], in: window, known: [:], lessons: []).count == 1)
+        #expect(try MemoryOps.verify([add("CAFE ONE", text: "The user likes the cafe.")], in: window, known: [:], lessons: []).count == 1)
+        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add("my dog is named rex")], in: window, known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add("cat")], in: window, known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([add(String(repeating: "a", count: 241))], in: [message(String(repeating: "a", count: 300))], known: [:], lessons: []) }
     }
 
     @Test func secretsAttachmentsAndUnknownMessagesAreRejected() {
         let secret = "my password is hunter2 and my cat is Pixel"
-        #expect(throws: MemoryOps.Rejection.secret(op: 1)) { try MemoryOps.verify([add("my password is hunter2")], in: [message(secret)], known: []) }
-        #expect(throws: MemoryOps.Rejection.secret(op: 1)) { try MemoryOps.verify([add("my cat is Pixel", text: "The key is sk-proj-abcdefghijklmnopqrstuvwx")], in: [message(secret)], known: []) }
-        #expect(throws: MemoryOps.Rejection.message(op: 1)) { try MemoryOps.verify([add("my cat is Pixel")], in: [message("my cat is Pixel", attached: true)], known: []) }
-        #expect(throws: MemoryOps.Rejection.message(op: 1)) { try MemoryOps.verify([add("my cat is Pixel", m: 2)], in: [message("my cat is Pixel")], known: []) }
+        #expect(throws: MemoryOps.Rejection.secret(op: 1)) { try MemoryOps.verify([add("my password is hunter2")], in: [message(secret)], known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.secret(op: 1)) { try MemoryOps.verify([add("my cat is Pixel", text: "The key is sk-proj-abcdefghijklmnopqrstuvwx")], in: [message(secret)], known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.message(op: 1)) { try MemoryOps.verify([add("my cat is Pixel")], in: [message("my cat is Pixel", attached: true)], known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.message(op: 1)) { try MemoryOps.verify([add("my cat is Pixel", m: 2)], in: [message("my cat is Pixel")], known: [:], lessons: []) }
         #expect(MemoryOps.window([message("my cat is Pixel", attached: true), message("my password is hunter2"), message("  "), message("fine words")]).map(\.text) == ["fine words"])
     }
 
     @Test func aBatchOverTheCapOrWithOneBadOpIsRejectedWhole() throws {
         let window = [message("my cat is Pixel and I live in Oslo")]
         let good = add("my cat is Pixel")
-        #expect(throws: MemoryOps.Rejection.tooMany) { try MemoryOps.verify(Array(repeating: good, count: 7), in: window, known: []) }
-        #expect(try MemoryOps.verify(Array(repeating: good, count: 6), in: window, known: []).count == 6)
-        #expect(throws: MemoryOps.Rejection.quote(op: 2)) { try MemoryOps.verify([good, add("nothing like this said")], in: window, known: []) }
-        #expect(throws: MemoryOps.Rejection.target(op: 2)) { try MemoryOps.verify([good, add("I live in Oslo", target: "ghost")], in: window, known: ["real"]) }
-        #expect(throws: MemoryOps.Rejection.invalid(op: 1)) { try MemoryOps.verify([.init(kind: .add, message: 1, quote: "my cat is Pixel", text: "x", until: "someday")], in: window, known: []) }
+        #expect(throws: MemoryOps.Rejection.tooMany) { try MemoryOps.verify(Array(repeating: good, count: 7), in: window, known: [:], lessons: []) }
+        #expect(try MemoryOps.verify(Array(repeating: good, count: 6), in: window, known: [:], lessons: []).count == 6)
+        #expect(throws: MemoryOps.Rejection.quote(op: 2)) { try MemoryOps.verify([good, add("nothing like this said")], in: window, known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.target(op: 2)) { try MemoryOps.verify([good, add("I live in Oslo", target: "ghost")], in: window, known: ["real": fact("real")], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.invalid(op: 1)) { try MemoryOps.verify([.init(kind: .add, message: 1, quote: "my cat is Pixel", text: "x", until: "someday")], in: window, known: [:], lessons: []) }
     }
 
     @Test func anArchiveNeedsAShownTargetAndAnAllowedReason() throws {
         let window = [message("I no longer live in Oslo")]
         let op = MemoryOps.Op(kind: .archive, message: 1, quote: "no longer live in Oslo", target: "a1", reason: .contradicted)
-        #expect(try MemoryOps.verify([op], in: window, known: ["a1"]).first?.sensitive == false)
-        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([op], in: window, known: []) }
+        #expect(try MemoryOps.verify([op], in: window, known: ["a1": fact("a1")], lessons: []).first?.sensitive == false)
+        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([op], in: window, known: [:], lessons: []) }
         var stale = op; stale.reason = .stale
-        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([stale], in: window, known: ["a1"]) }
+        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([stale], in: window, known: ["a1": fact("a1")], lessons: []) }
     }
 
     @Test func aSensitiveFactIsMarkedSoItNeedsAYes() throws {
         let window = [message("I take medication for anxiety every day")]
-        #expect(try MemoryOps.verify([add("take medication for anxiety", text: "The user takes medication for anxiety.")], in: window, known: []).first?.sensitive == true)
+        #expect(try MemoryOps.verify([add("take medication for anxiety", text: "The user takes medication for anxiety.")], in: window, known: [:], lessons: []).first?.sensitive == true)
     }
 
     @Test func theIndexIsBoundedAndHidesSensitiveFactsFromACloudModel() {
@@ -60,10 +64,69 @@ struct MemoryOpsTests {
     }
 
     @Test func theInputIsJSONWithTheMessagesNumbered() throws {
-        let text = MemoryOps.input(now: .now, index: [MemoryFact(id: "a", text: "say \"hi\"", source: "", created: .distantPast, until: "2999-01-01")], window: [message("one"), message("two")])
+        let text = MemoryOps.input(now: .now, index: [MemoryFact(id: "a", text: "say \"hi\"", source: "", created: .distantPast, until: "2999-01-01")], lessons: [], window: [message("one"), message("two")])
         let json = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         #expect((json["messages"] as? [[String: Any]])?.compactMap { $0["m"] as? Int } == [1, 2])
         #expect((json["memory"] as? [[String: Any]])?.first?["until"] as? String == "2999-01-01")
+    }
+
+    @Test func anUpdateNeedsAShownTargetAndAQuote() throws {
+        let window = [message("I moved, I live in Bergen now")]
+        let op = MemoryOps.Op(kind: .update, message: 1, quote: "I live in Bergen now", text: "The user lives in Bergen.", target: "a1")
+        #expect(try MemoryOps.verify([op], in: window, known: ["a1": fact("a1")], lessons: []).first?.text == "The user lives in Bergen.")
+        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([op], in: window, known: [:], lessons: []) }
+        var untargeted = op; untargeted.target = nil
+        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([untargeted], in: window, known: ["a1": fact("a1")], lessons: []) }
+    }
+
+    @Test func aMergeCitesNoMessageAndMustRestOnBothFacts() throws {
+        let known = ["a": fact("a", "The user drinks green tea."), "b": fact("b", "The user drinks tea every morning.")]
+        let merge = MemoryOps.Op(kind: .merge, message: 0, quote: "", text: "The user drinks green tea every morning.", target: "a", other: "b")
+        let verified = try #require(try MemoryOps.verify([merge], in: [], known: known, lessons: []).first)
+        #expect(verified.message.id.isEmpty && verified.quote.isEmpty)
+        var ungrounded = merge; ungrounded.text = "The user drinks coffee at the office."
+        #expect(throws: MemoryOps.Rejection.invalid(op: 1)) { try MemoryOps.verify([ungrounded], in: [], known: known, lessons: []) }
+        var same = merge; same.other = "a"
+        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([same], in: [], known: known, lessons: []) }
+        var quoted = merge; quoted.quote = "drinks green tea"
+        #expect(throws: MemoryOps.Rejection.quote(op: 1)) { try MemoryOps.verify([quoted], in: [], known: known, lessons: []) }
+    }
+
+    @Test func aLessonRestsOnAShownPriorAndTheWordsOfIt() throws {
+        let rule = "Ask which calendar before adding an event."
+        let lesson = MemoryOps.Op(kind: .lesson, message: 1, quote: "no, ask which calendar first", text: rule, did: "added the dentist to your Work calendar")
+        let window = [replied("no, ask which calendar first")]
+        #expect(try MemoryOps.verify([lesson], in: window, known: [:], lessons: []).first?.did == "added the dentist to your Work calendar")
+        #expect(throws: MemoryOps.Rejection.lesson(op: 1)) { try MemoryOps.verify([lesson], in: [message("no, ask which calendar first")], known: [:], lessons: []) }
+        #expect(throws: MemoryOps.Rejection.lesson(op: 1)) { try MemoryOps.verify([lesson], in: [replied("no, ask which calendar first", withheld: true)], known: [:], lessons: []) }
+        var invented = lesson; invented.did = "deleted every event in your calendar"
+        #expect(throws: MemoryOps.Rejection.lesson(op: 1)) { try MemoryOps.verify([invented], in: window, known: [:], lessons: []) }
+        var bare = lesson; bare.did = ""
+        #expect(throws: MemoryOps.Rejection.lesson(op: 1)) { try MemoryOps.verify([bare], in: window, known: [:], lessons: []) }
+        #expect(try MemoryOps.verify([bare], in: [replied("no, ask which calendar first", end: "failed")], known: [:], lessons: []).first?.did == "")
+        var replacing = lesson; replacing.target = "l1"
+        #expect(throws: MemoryOps.Rejection.target(op: 1)) { try MemoryOps.verify([replacing], in: window, known: ["l1": fact("l1")], lessons: []) }
+        #expect(try MemoryOps.verify([replacing], in: window, known: [:], lessons: ["l1"]).count == 1)
+    }
+
+    @Test func aPastedMessageIsLeftOutWholeNotCut() {
+        let pasted = message((1...6).map { "line \($0)" }.joined(separator: "\n"))
+        let long = message(String(repeating: "word ", count: 300))
+        #expect(MemoryOps.window([pasted, long, message("my cat is Pixel")]).map(\.text) == ["my cat is Pixel"])
+    }
+
+    @Test func theInputShowsAPriorOrThatItWasWithheld() throws {
+        let window = [replied("no, ask first"), replied("and again", withheld: true), message("plain")]
+        let lessons = [MemoryFact(id: "l1", text: "Ask first.", source: "q", created: .distantPast)]
+        let text = MemoryOps.input(now: .now, index: [], lessons: lessons, window: window)
+        let json = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        let messages = try #require(json["messages"] as? [[String: Any]])
+        #expect((messages[0]["prior"] as? [String: Any])?["end"] as? String == "complete")
+        #expect(messages[1]["prior"] as? String == "withheld")
+        #expect(messages[2]["prior"] == nil)
+        #expect((json["lessons"] as? [[String: Any]])?.first?["id"] as? String == "l1")
+        let long = MemoryOps.Message.Prior(text: String(repeating: "a", count: 1_000), end: "complete", tools: "")
+        #expect(long.text.count <= MemoryOps.priorCharacters && long.text.contains(" … "))
     }
 
     @Test func theNewFactIsWrittenBeforeTheOldOneIsArchived() async throws {

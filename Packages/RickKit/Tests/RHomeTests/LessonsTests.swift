@@ -7,6 +7,15 @@ struct LessonsTests {
         #expect(Lessons.vet("Use the key sk-proj-abcdefghijklmnopqrstuvwx for uploads.", from: "use the key sk-proj-abcdefghijklmnopqrstuvwx for uploads") == nil)
     }
 
+    @Test func whatRickDidIsKeptOnlyWhenItIsNeitherSecretNorSensitive() {
+        let words = "Next time ask which calendar before adding an event"
+        let rule = "Ask which calendar before adding an event."
+        #expect(Lessons.vet(rule, from: words, did: "added it to   Work")?.did == "added it to Work")
+        #expect(Lessons.vet(rule, from: words, did: "used the key sk-proj-abcdefghijklmnopqrstuvwx")?.did == nil)
+        #expect(Lessons.vet(rule, from: words, did: "sent it to your bank")?.did == nil)
+        #expect(Lessons.vet(rule, from: words)?.did == nil)
+    }
+
     @Test func aLessonMustRestOnTheUsersWords() {
         let words = "Next time ask which calendar before adding an event"
         #expect(Lessons.vet("Ask which calendar before adding an event.", from: words) != nil)

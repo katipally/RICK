@@ -26,6 +26,8 @@ public struct LearnedRoute: Codable, Sendable, Equatable, Identifiable {
     public var saved: Date
     /// Turns that were offered this route and did not end verified, since it last worked.
     public var failures = 0
+    /// Turns that were offered this route and tried it.
+    public var uses = 0
 
     public var demoted: Bool { failures >= LearnedRoutes.demoteAfter }
 }
@@ -40,11 +42,12 @@ extension LearnedRoute {
         steps = try values.decode([Step].self, forKey: .steps)
         saved = try values.decode(Date.self, forKey: .saved)
         failures = try values.decodeIfPresent(Int.self, forKey: .failures) ?? 0
+        uses = try values.decodeIfPresent(Int.self, forKey: .uses) ?? 0
     }
 }
 
 /// Routes Rick learned from its own verified runs, kept in one file under the Rick folder. A person lists and removes them in Settings or with `rick routes`.
-/// They are not skills: a skill joins the cached prompt index and a person reviews it before it is used, while a route is saved after every verified run and offered
+/// They are not skills: a learned skill joins the cached prompt index as soon as it is saved, with no review, while a route is saved after every verified run and offered
 /// per turn only when its apps and words match, so a hundred of them cost the prompt nothing. Callers hold one instance; the file is re-read when it changes on disk.
 public final class LearnedRoutes: Sendable {
     public static let maxRoutes = 40
@@ -174,12 +177,13 @@ public final class LearnedRoutes: Sendable {
     }
 
     /// Scores the routes a turn was offered once it ended: a verified run clears their misses, any other end counts one against each whose apps the turn's plan used (`used` holds the words of those apps; nil counts every route).
-    /// A route the plan never touched was not tried, so it is not missed. A newer verified run of a similar goal replaces a route in `save`.
+    /// A route the plan never touched was not tried, so it is not missed, nor counted in `uses`. A newer verified run of a similar goal replaces a route in `save`.
     public func finished(_ ids: [String], verified: Bool, used: Set<String>? = nil) {
         guard !ids.isEmpty else { return }
         change { routes in
             for at in routes.indices where ids.contains(routes[at].id) {
                 let tried = used.map { used in routes[at].apps.isEmpty || !Set(routes[at].apps.flatMap(Self.appTokens)).isDisjoint(with: used) } ?? true
+                if tried { routes[at].uses += 1 }
                 if verified { routes[at].failures = 0 } else if tried { routes[at].failures += 1 }
             }
         }

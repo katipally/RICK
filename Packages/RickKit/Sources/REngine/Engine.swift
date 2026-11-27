@@ -15,15 +15,16 @@ public struct PreparedTurn: Sendable {
     public var cleanup: @Sendable () async -> Void
     /// Told of a task's turn once it ended on its own, with the steps it took, so the app can review it for a skill.
     public var reviewed: (@Sendable (SkillReview.Turn) async -> Void)?
-    /// Told how any turn ended, with the person's own words when they typed the request, so the app can learn the route of a verified run and score the routes the turn was offered.
-    public var learned: (@Sendable (ReplyEnd, String?) async -> Void)?
+    /// Told how any turn ended, with the person's own words when they typed the request, so the app can learn the route of a verified run, score the routes the turn was offered
+    /// and look back at a run that went wrong.
+    public var learned: (@Sendable (TurnEnding) async -> Void)?
     /// Filled by `ask_user` during a background turn. A turn that ends with a question in it parks until the person answers.
     public var question: QuestionBox?
     /// The context lines the turn's message carried, which a conversation keeps on the message.
     public var context: String
     /// The newest message exactly as the model was sent it, when that holds more than the stored one does (a glance picture and its note ride only the request). The conversation keeps it in memory so a later turn replays it.
     public var sent: NeutralMessage?
-    public init(model: any ChatModel, request: ModelRequest, context: String = "", sent: NeutralMessage? = nil, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil, learned: (@Sendable (ReplyEnd, String?) async -> Void)? = nil) {
+    public init(model: any ChatModel, request: ModelRequest, context: String = "", sent: NeutralMessage? = nil, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil, learned: (@Sendable (TurnEnding) async -> Void)? = nil) {
         self.model = model; self.request = request; self.context = context; self.sent = sent; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question; self.learned = learned
     }
 }
@@ -89,6 +90,8 @@ public struct EngineHost: Sendable {
     public var routineBlocked: @Sendable (Routine, [BlockedGrant]) async -> Void = { _, _ in }
     /// The most background tasks, crew helpers and routine runs that work at once. The rest wait for a slot.
     public var fanOutLimit: @Sendable () async -> Int = { Engine.maxBackground }
+    /// The selected model needs the network and there is none. A routine due then waits for it instead of failing.
+    public var modelOffline: @Sendable () async -> Bool = { false }
     /// Where long jobs keep their notes and chain state. Without it a long job is refused.
     public var home: RickHome?
     /// The wall time a long job may use in all, in minutes, when its start names none.
@@ -139,7 +142,7 @@ extension WaitStore {
             NotificationCenter.default.announceScheduleChange()
             return true
         } catch {
-            RickLog.error("Could not park task \(id) on its wait: \(error.localizedDescription)")
+            RickLog.error("Could not park task \(id, privacy: .public) on its wait: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]")
             return false
         }
     }
@@ -245,7 +248,7 @@ public actor Engine: EngineBackend {
         await crew.stopAll()
         do {
             for record in try await host.store.queued() + host.store.parked() where runs[record.id] == nil { try await cancelIdle(record.id) }
-        } catch { RickLog.error("Could not cancel idle tasks: \(error.localizedDescription)") }
+        } catch { RickLog.error("Could not cancel idle tasks: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         let live = Array(runs.keys)
         live.forEach(cancel)
         await settle(live, within: Self.stopAllWait)
@@ -269,10 +272,10 @@ public actor Engine: EngineBackend {
     public func resumeQueued() async {
         await host.agents.ledger?.reapStale()
         do {
-            for record in try await host.store.queued() where record.parentID == nil && record.origin != TaskRecord.chatOrigin && record.origin != "subagent" && runs[record.id] == nil {
+            for record in try await host.store.queued() where record.parentID == nil && ![TaskRecord.chatOrigin, TaskRecord.telegramOrigin, "subagent"].contains(record.origin) && runs[record.id] == nil {
                 if record.origin == TaskRecord.crewOrigin { await crew.abandon(record) } else { await restartOrDefer(record.id, surface: record.origin) }
             }
-        } catch { RickLog.error("Could not read queued tasks: \(error.localizedDescription)") }
+        } catch { RickLog.error("Could not read queued tasks: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         await resumeLongJobs()
     }
 
@@ -400,7 +403,7 @@ public actor Engine: EngineBackend {
         case .approvals:
             return .approvals(await host.approver.pending.map { ApprovalCard(id: $0.id, taskID: $0.request.taskID, tool: $0.request.tool, action: $0.request.action, summary: $0.request.summary, risk: $0.request.risk, expiresAt: $0.expiresAt) })
         case .tasks(let limit):
-            return .tasks(try await host.store.recent(limit: min(max(limit, 1), 500), excluding: TaskRecord.chatOrigin).filter { $0.parentID == nil })
+            return .tasks(try await host.store.recent(limit: min(max(limit, 1), 500), excluding: TaskRecord.chatOrigin).filter { $0.parentID == nil && $0.origin != TaskRecord.telegramOrigin })
         case .task(let id):
             guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
             return .task(record)
@@ -640,6 +643,8 @@ public actor Engine: EngineBackend {
         await refreshLimit()
         guard record.origin != TaskRecord.crewOrigin else { throw EngineError(.unsupported, "A crew cannot be resumed. Ask for its helpers again.") }
         guard record.parentID == nil, record.origin != "subagent" else { throw EngineError(.unsupported, "A sub-agent task runs only inside its parent.") }
+        // A chat turn continues here only after its own wait ends; rerun any other way it would answer nobody.
+        guard afterWait != nil || ![TaskRecord.chatOrigin, TaskRecord.telegramOrigin].contains(record.origin) else { throw EngineError(.unsupported, "Task \(id) is a chat turn. Continue it in Rick's chat.") }
         guard runs[id] == nil, !record.status.isWorking, record.status != .completed else { throw EngineError(.usage, "Task \(id) is already \(record.status == .completed ? "completed" : "running").") }
         let background = record.origin == TaskRecord.backgroundOrigin
         if background {
@@ -697,9 +702,11 @@ public actor Engine: EngineBackend {
         var segment = segment
         // A named agent's turns join its one thread. A thread already replying to another task of the same agent gets this task's prompt and result once the reply ends.
         var lateThread: String?
+        // A brief the model wrote is kept quoted in the thread, so a later turn there never reads it as the person's words. A routine's prompt is the person's.
+        let threadPrompt = storedPrompt || prompt == userWords ? prompt : QuotedText.marker + prompt
         if segment == nil, let agent = record.role?.dropFirst(AgentProfiles.namespacePrefix.count), record.role?.hasPrefix(AgentProfiles.namespacePrefix) == true, let sessions = runner.sessions,
            let thread = try? await sessions.agentThread(id: String(agent)) {
-            segment = try? await runner.open(continuation ? .continuing(thread) : .existing(thread), content: [.text(prompt)], source: .task).segmentID
+            segment = try? await runner.open(continuation ? .continuing(thread) : .existing(thread), content: [.text(threadPrompt)], source: .task).segmentID
             if segment == nil { lateThread = thread }
         }
         let lateThreadID = lateThread
@@ -710,7 +717,7 @@ public actor Engine: EngineBackend {
         if role == nil, record.origin == Routine.origin, let routine = if let routine { routine } else { try? await host.routines?.routineID(of: id) } {
             role = AgentProfiles.current.first { $0.routineID == routine }.map { AgentProfiles.namespace(of: $0.id) }
         }
-        var budget = budget, lengthens = false
+        var budget = budget, lengthens = false, spentBefore = 0
         var pinned: String?, pinnedNotes: String?
         if record.origin == TaskRecord.backgroundOrigin, let home = host.home {
             let folder = JobFolder(home: home, taskID: id)
@@ -722,6 +729,7 @@ public actor Engine: EngineBackend {
                 limits.wallClock = min(limits.wallClock, .seconds(min(LongJob.turnSeconds, max(Int(chain.remaining(at: host.now())), 1))))
                 budget = limits
                 chain.turns += 1
+                spentBefore = chain.tokens
                 try? folder.save(chain)
             }
         }
@@ -747,8 +755,9 @@ public actor Engine: EngineBackend {
             job.trust = seed
             job.pinned = pinned
             job.pinnedNotes = pinnedNotes
+            job.spentBefore = spentBefore
             await execute(job, recorder: recorder, segment: segment)
-            if let lateThreadID { await appendLate(prompt: continuation ? nil : prompt, reply: recorder.latestText(), to: lateThreadID) }
+            if let lateThreadID { await appendLate(prompt: continuation ? nil : threadPrompt, reply: recorder.latestText(), to: lateThreadID) }
             denier?.cancel()
             await host.approver.setUnattended(id, false)
             if await continueJob(id) { return }
@@ -902,7 +911,7 @@ public actor Engine: EngineBackend {
     private func restartOrDefer(_ id: TaskID, surface: String, afterWait: String? = nil) async {
         do { _ = try await restart(id, surface: surface, unattended: false, afterWait: afterWait) }
         catch let error as EngineError where error == Self.backgroundFull { deferred.append((id, afterWait)) }
-        catch { RickLog.error("Could not continue task \(id): \(error.localizedDescription)") }
+        catch { RickLog.error("Could not continue task \(id, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
     }
 
     private func startDeferred() async {
@@ -993,7 +1002,7 @@ public actor Engine: EngineBackend {
     }
 
     private func execute(_ job: TurnJob, recorder: TurnRecorder, segment: String?) async {
-        _ = await runner.run(job, in: segment, recorder: recorder, beforeEnd: { [self] failed in await mayEnd(job, recorder: recorder, failed: failed) }) { _ in }
+        _ = await runner.run(job, in: segment, recorder: recorder, beforeEnd: { [self] failed, limit, tokens in await mayEnd(job, recorder: recorder, failed: failed, limit: limit, tokens: tokens) }) { _ in }
     }
 
     /// The next turn of a long job whose last turn left work open, on the same task. Its steer queue and approvals carry over; false when the job is not going on.
@@ -1006,14 +1015,17 @@ public actor Engine: EngineBackend {
     }
 
     /// A long job's turn ended: its reply is kept as a progress note, and the job goes on, ends, or stops at its time limit. False leaves the task running for its next turn.
-    private func chainTurn(_ id: TaskID?, _ recorder: TurnRecorder, failed: Bool) async -> Bool {
+    /// `spent` is a turn that stopped at a token limit, which ends the job: going on would spend past the limit with nobody there to say so.
+    /// `tokens` is what the turn was billed for; the job's turns share one allowance, so the next turn gets what is left of it.
+    private func chainTurn(_ id: TaskID?, _ recorder: TurnRecorder, failed: Bool, spent: Bool, tokens: Int) async -> Bool {
         guard let id, let home = host.home else { return true }
         let folder = JobFolder(home: home, taskID: id)
         guard var chain = folder.job, !chain.finished else { return true }
         let note = await recorder.latestText()
         try? folder.append(note.isEmpty ? (failed ? "The turn failed." : "No report.") : note, turn: chain.turns, at: host.now())
         chain.failures = failed ? chain.failures + 1 : 0
-        let step: LongJob.Step = Task.isCancelled ? .done : chain.step(after: note, failed: failed, at: host.now())
+        chain.tokens += tokens
+        let step: LongJob.Step = Task.isCancelled || spent ? .done : chain.step(after: note, failed: failed, at: host.now())
         if step == .next {
             chained.insert(id)
             try? folder.save(chain)
@@ -1029,16 +1041,22 @@ public actor Engine: EngineBackend {
     }
 
     /// False while the engine quits, which leaves the task running so the next launch resumes it. Otherwise says what the turn ended before applying.
-    private func mayEnd(_ job: TurnJob, recorder: TurnRecorder, failed: Bool) async -> Bool {
+    private func mayEnd(_ job: TurnJob, recorder: TurnRecorder, failed: Bool, limit: TurnLimit?, tokens: Int) async -> Bool {
         guard !shuttingDown else { return false }
-        guard await chainTurn(job.taskID, recorder, failed: failed) else { return false }
+        guard await chainTurn(job.taskID, recorder, failed: failed, spent: limit?.isTokens == true, tokens: tokens) else { return false }
         let late = job.steer.drain()
         if !late.isEmpty { await recorder.record(.notice(text: "Not applied, because the task ended first: " + SteerQueue.joined(late))) }
-        if job.source.unattended, let blocked = BlockedRun.note(await host.approver.refusals(of: recorder.taskID)) {
-            await recorder.lead(with: blocked)
-            await offerBlockedGrants(recorder.taskID)
-        }
+        var blocked: String?
+        if job.source.unattended { blocked = BlockedRun.note(await host.approver.refusals(of: recorder.taskID)) }
+        if blocked != nil { await offerBlockedGrants(recorder.taskID) }
+        let lead = [limit.flatMap { $0.isTokens ? Self.tokenStop($0) : nil }, blocked].compactMap { $0 }
+        if !lead.isEmpty { await recorder.lead(with: lead.joined(separator: "\n\n")) }
         return true
+    }
+
+    /// Why a task or routine run stopped at a token limit, at the head of its report in Activity. Nothing continues it on its own.
+    static func tokenStop(_ limit: TurnLimit) -> String {
+        limit == .dailyTokens ? "Stopped: today's token limit in Settings > Usage was reached. Run it again tomorrow, or raise the limit." : "Stopped: this run used its token limit in Settings > Usage. Run it again, or raise the limit."
     }
 
     private func launchTool(_ name: String, _ json: String, surface: String) async throws -> Payload {
@@ -1052,7 +1070,7 @@ public actor Engine: EngineBackend {
             var end = ReplyEnd.complete, result = ""
             do {
                 guard let tool = await host.tools(id).first(where: { $0.name == name }) else { throw EngineError(.notFound, "No tool named \(name).") }
-                result = try await Self.call(tool, json)
+                result = try await Self.call(tool, json, origin: surface.hasPrefix("mcp:") ? .mcpClient : .commandLine)
             } catch is CancellationError { end = .stopped } catch { end = .failed(error.localizedDescription) }
             let ms = Int((ContinuousClock.now - clock) / .milliseconds(1))
             await recorder.record(.toolFinished(name: name, id: "call", status: end == .complete ? .done : .failed, result: String(result.prefix(4000)), ms: ms))
@@ -1063,7 +1081,8 @@ public actor Engine: EngineBackend {
         return .task(record)
     }
 
-    private static func call<T: Tool>(_ tool: T, _ json: String) async throws -> String {
-        String(describing: try await tool.call(arguments: T.Arguments(GeneratedContent(json: json))))
+    private static func call<T: Tool>(_ tool: T, _ json: String, origin: CallOrigin) async throws -> String {
+        let arguments = try GeneratedContent(json: json)
+        return try await OutsideCall.run(tool.name, arguments, origin: origin) { String(describing: try await tool.call(arguments: T.Arguments(arguments))) }
     }
 }

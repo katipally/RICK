@@ -151,6 +151,8 @@ public struct LongJob: Codable, Sendable, Equatable {
 
     public var turns = 0
     public var failures = 0
+    /// Tokens the job's turns were billed for so far. They share one allowance, so each turn gets only what the earlier ones left.
+    public var tokens = 0
     public var finished = false
 
     public enum Step: Equatable, Sendable { case next, done, expired, paused }
@@ -159,7 +161,7 @@ public struct LongJob: Codable, Sendable, Equatable {
         self.taskID = taskID; self.agentID = agentID; self.startedAt = startedAt; ceilingSeconds = min(max(minutes, 1), Self.maxMinutes) * 60
     }
 
-    /// `failures` came after the first job.json files were written, so a file without it still reads.
+    /// `failures` and `tokens` came after the first job.json files were written, so a file without them still reads.
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         taskID = try values.decode(String.self, forKey: .taskID)
@@ -168,6 +170,7 @@ public struct LongJob: Codable, Sendable, Equatable {
         ceilingSeconds = try values.decode(Int.self, forKey: .ceilingSeconds)
         turns = try values.decode(Int.self, forKey: .turns)
         failures = try values.decodeIfPresent(Int.self, forKey: .failures) ?? 0
+        tokens = try values.decodeIfPresent(Int.self, forKey: .tokens) ?? 0
         finished = try values.decode(Bool.self, forKey: .finished)
     }
 

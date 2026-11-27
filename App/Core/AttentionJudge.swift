@@ -60,15 +60,17 @@ enum AttentionJudge {
     }
 
     /// The verdicts for `items`, which the caller has already limited to origins the model may read: empty when the model was asked and could not answer, and nil when it was never asked
-    /// (no model, or no power), so every item without a verdict keeps its code score. One call.
+    /// (no model, no power, the background budget spent, or a billed model offline), so every item without a verdict keeps its code score. One call.
     static func judge(_ items: [Item]) async -> [Verdict]? {
-        guard canSpendPower, let backend = await SideModel.backend() else { return nil }
+        guard canSpendPower, let backend = try? await SideModel.admit() else { return nil }
         let shown = items.prefix(batch)
         guard !shown.isEmpty else { return nil }
         let prompt = shown.map { "\($0.number). From \($0.sender), \($0.age): \(String($0.text.prefix(excerpt)))" }.joined(separator: "\n")
         let session = LanguageModelSession(model: backend.model, instructions: instructions)
         do {
             let found = try await session.respond(to: prompt, generating: AttentionVerdicts.self, options: backend.options(maximumResponseTokens: 300)).content
+            // About 40 characters of reply per verdict, for a backend that reports no usage.
+            await SideModel.spent(session, metered: backend.metered, characters: instructions.count + prompt.count + found.verdicts.count * 40)
             let numbers = Set(shown.map(\.number))
             return found.verdicts.filter { numbers.contains($0.number) }.map { Verdict(number: $0.number, needsReply: $0.needsReply, importance: $0.importance) }
         } catch {

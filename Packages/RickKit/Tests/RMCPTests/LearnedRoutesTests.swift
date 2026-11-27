@@ -133,10 +133,10 @@ private let ordinary: @Sendable (String) -> Bool = { _ in false }
     let route = try #require(routes.save(goal: "make a new note", completion: try done(plan()), isSensitive: ordinary))
     let calendar = plan(app: "Calendar")
     routes.ended(.complete, plan: calendar, offered: [route.id], goal: nil, isSensitive: ordinary)
-    #expect(routes.all().first?.failures == 0)
+    #expect(routes.all().first?.failures == 0 && routes.all().first?.uses == 0)
     let notes = plan(proof: .unverified("x"))
     routes.ended(.complete, plan: notes, offered: [route.id], goal: nil, isSensitive: ordinary)
-    #expect(routes.all().first?.failures == 1)
+    #expect(routes.all().first?.failures == 1 && routes.all().first?.uses == 1)
 }
 
 private func fileStore() -> (LearnedRoutes, URL) {
@@ -149,7 +149,7 @@ private func fileStore() -> (LearnedRoutes, URL) {
     try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
     let old = #"[{"id":"a","goal":"g","apps":[],"steps":[],"saved":0}]"#
     try Data(old.utf8).write(to: file)
-    #expect(routes.all().map(\.id) == ["a"] && routes.all().first?.failures == 0)
+    #expect(routes.all().map(\.id) == ["a"] && routes.all().first?.failures == 0 && routes.all().first?.uses == 0)
 }
 
 @Test func anUndecodableFileIsKeptAsBadBeforeAnyWrite() throws {

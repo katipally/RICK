@@ -4,13 +4,20 @@ Rick remembers what you tell it, saves some lasting facts on its own, and keeps 
 
 ```
  you say it ----------> memory tool (save) ---------------------+
+        asks when the chat holds outside content, or the fact    |
+        is not in your words, or is sensitive                    |
  your own words in chat -> reflect pass: selected model proposes |
-        low stakes: saved (origin chat), announced with Undo     +--> ~/.rick/memory/<id>.md
-        sensitive: offered, waits for Yes -----------------------+
+   (plus Rick's reply before each, unless it read outside        |
+    content: then "withheld")                                    |
+        add / update / merge / archive, low stakes: saved,       +--> ~/.rick/memory/<id>.md
+        announced with Undo; sensitive or yours: offered --------+
  a correction --------> reflect pass, one quoted rule -----------+--> ~/.rick/memory/lessons/<id>.md
- daily lint (no model) -> archive expired, stale, duplicate ------> ~/.rick/memory/archive/
+ a failed or stopped task -> retrospective, one tentative rule --+
+ daily lint (no model) -> archive expired, stale, duplicate,
+        unused or unhelpful lessons -------------------------------> ~/.rick/memory/archive/
                                                                  |
- every change -----> ~/.rick/memory/.journal (newest 200) -------+ Undo puts the old file back
+ every change -----> ~/.rick/memory/.journal (newest 200) -------+ Undo puts the old file back,
+                     a learning pass's changes share one group      one change or a whole pass
 ```
 
 ## Files
@@ -21,9 +28,10 @@ Rick remembers what you tell it, saves some lasting facts on its own, and keeps 
   profile.md       identity lines, "- Label: value", read first into every chat
   lessons/         rules kept from corrections, same format, its own journal
   archive/         facts that stopped holding or were replaced, with the reason
-  .journal/        undo copies, newest 200 entries
+  .journal/        undo copies, newest 200 entries, each with the learning pass (group) that made it
   .vectors         cached embeddings; rebuilt when missing or stale
   .reflected       how far the reflect pass has read (see below)
+  lessons/.usage.json   how often each lesson was shown and how often you corrected Rick after it
 ```
 
 - A fact is at most 300 characters, its source quote at most 240, the profile at most 1,200, a lesson at most 600.
@@ -44,7 +52,14 @@ Front matter always has `created` and `source` (your words). The rest are option
 | `confirmations` | how many times it was said | 1 |
 | `supersedes` | the id of the fact this one replaced | none |
 | `origin` | `chat`, or `agent:<id>`; empty for a hand-written file | empty |
+| `via` | who wrote it: `tool` (you asked), `reflect` (learned from chat), `retrospective` (learned after a task), `settings` (edited by you), `style` (how you write) | none |
+| `message` | the id of the chat message it came from | none |
+| `surface` | where you said it: `notch`, `voice`, `telegram`, `cli`, `task`, `routine` or `mcp` | none |
+| `did` | lessons only: Rick's words or end state the lesson corrects, at most 240 characters | none |
+| `written` | when Rick last wrote the file | none |
 
+- A file without `via` was written by hand or saved before writers were kept. A file whose modification date is more than 2 seconds after `written` was edited outside Rick.
+- **Yours.** A fact written by hand, edited outside Rick, or edited in Settings is never changed by a background pass. Rick only offers a change, and waits for Yes.
 - Saving the same thing again (same words in order, ignoring case, punctuation and filler) keeps the file and adds a confirmation instead of a second copy. The higher status wins.
 - A fact past its `until` date leaves search and prompts at once, even before the daily lint archives it.
 
@@ -52,13 +67,14 @@ Front matter always has `created` and `source` (your words). The rest are option
 
 | Source | How | Asks first |
 |---|---|---|
-| You ask | the `memory` tool's `save` action, with a sentence Rick writes | Yes, unless your message asked Rick to remember |
-| Your own words | the background reflect pass: the selected model proposes facts from your recent messages | Low-stakes facts are saved with origin `chat` when **Learn automatically** is on, and announced with Undo. Sensitive ones wait for Yes |
+| You ask | the `memory` tool's `save` action, with a sentence Rick writes | Yes, unless your message asked Rick to remember, the fact is in your own words and is not sensitive. Always asks when the chat holds a web page, mail or other outside content, even with Auto on |
+| Your own words | the background reflect pass: the selected model proposes facts from your recent messages | Low-stakes facts are saved with origin `chat` when **Learn automatically** is on, and announced with Undo. Sensitive ones, and changes to a fact that is yours, wait for Yes |
 | A correction | the same pass proposes one rule | Saved to `lessons/` and announced with Undo. Needs **Learn automatically** on |
+| A task that went wrong | the retrospective: a failed, stopped or limited routine, task or computer-use run, or one you corrected | One tentative lesson at most, from what Rick itself recorded (request, tool names and status, plan checks, your correction), never a tool result |
 | A meeting | offers from the meeting write-up | Each one needs Save |
 
 - **Sensitive.** Health, money, legal, religion, politics, sexual orientation, addresses, phone numbers, email, birthdays and details about other people always ask, even with **Learn automatically** on.
-- **Learn automatically** and **Suggest things to remember** are in Settings → General. Both are on by default. The pass runs when either is on.
+- **Learn automatically** and **Suggest things to remember** are in Routines → Memory → Learning. Both are on by default. The pass runs when either is on.
 - The selected model is the one chosen under Settings → Brain. It is the only model used and nothing falls back to another. If it is a cloud provider, your messages go to it like any cloud request, and facts about health, money, law, belief or where you live are left out of what it is shown.
 
 ## The `memory` tool
@@ -76,28 +92,38 @@ Front matter always has `created` and `source` (your words). The rest are option
 ## The reflect pass
 
 ```
- turn ends ---2 min quiet---> reflect          also once at launch
+ chat turn ends (notch, voice, Telegram) ---90 s quiet---> reflect     also once at launch
+ a long chat folds ------------------------------------------^ (skips the count rule)
                                |
-   skipped in Low Power Mode or serious heat, or with no model selected
+   skipped in Low Power Mode or serious heat, with no model selected,
+   offline, or past the day's background budget; one pass at a time
                                |
-   runs when >= 8 of your messages are waiting, or an hour passed since the last pass
+   never within 10 min of the last pass; then runs when >= 3 of your
+   messages wait, or >= 1 waits and 20 min passed since the last pass
                                |
    up to 3 windows of 40 messages, oldest first, since the mark in .reflected
+   each message with Rick's reply before it, or "withheld"
                                v
-   selected model: add / archive / lesson ops, each citing one message and quoting it
+   shown: up to 40 matching facts and 10 lessons (this is the snapshot)
+                               v
+   selected model: add / update / merge / archive / lesson ops, each citing one message and quoting it
                                v
    MemoryOps.verify: every quote is in that message, word for word  ---> any miss drops the whole batch
                                v
-   save low-stakes, offer sensitive, then move the mark
+   apply as one group: a fact changed since the snapshot -> op dropped
+                       yours, stated or sensitive -> offered, waits for Yes
+                       else saved; then move the mark
 ```
 
-- It reads only your own messages. Replies, tool results, pages and the screen are never read. A message with an attachment, or one that looks like a secret, is skipped.
-- Each op must quote 8 to 240 characters that appear in the cited message. One failed quote, an unknown fact id or text the store would refuse throws out the whole batch, so a model cannot save what you did not say. A fact must also share at least 60% of its content words with that message.
-- At most 6 ops a window. The model is shown up to 40 saved facts that match the messages, so it can archive one that is no longer true (superseded or contradicted) or mark a new fact as replacing one.
+- It reads your own typed or spoken words in chat, and the reply Rick gave just before each one: its text, how it ended and the tools it ran (names and status only). A reply is **withheld** when it, or an earlier reply in that chat, read a web page, mail, file or other outside content. Tool results, pages and the screen are never read. A message with an attachment, a pasted block (more than 4 line breaks or over 1,200 characters), or one that looks like a secret, is skipped whole.
+- Each op except merge must quote 8 to 240 characters that appear in the cited message. One failed quote, an unknown fact id or text the store would refuse throws out the whole batch, so a model cannot save what you did not say. A fact must also share at least 60% of its content words with that message. A merge must be grounded in the two facts it joins.
+- A lesson must come from a message right after a reply Rick can show, and quote what that reply did, or follow a reply that stopped or failed.
+- At most 6 ops a window. **update** corrects a fact, **merge** joins two that say the same thing, **archive** retires one that is no longer true (superseded or contradicted).
+- Every change a pass makes shares one journal group, so **Undo** on the notice, or **Undo this pass** in What Rick learned, reverts all of it at once. A fact someone changed since is left alone.
 - **Sensitive** facts are offered with Yes and No when **Suggest things to remember** is on. A No is remembered in `~/.rick/proactive/declined-facts.json`, so the same fact is not offered again.
 - **Lessons** come from a message where you corrected Rick or said how it should act. The rule must quote your words, must not be about a sensitive subject, and must not repeat a lesson Rick already has.
 - **Watermark.** `~/.rick/memory/.reflected` holds the newest message handled. Messages older than 30 days are skipped. A window that fails three times in a row is skipped so it cannot block the rest.
-- One notice per hour covers what was learned (`Learned: ...`, `Updated N memories` or `No longer true: ...`). Its **Review** opens Memory. Its **Undo** reverts that hour's items and keeps those facts from being offered again. Notices go through the nudge engine, so they follow volume and quiet hours (see [Proactive](proactive.md)).
+- One notice per hour covers what was learned (`Learned: ...`, `Updated N memories` or `No longer true: ...`). Its **Review** opens Memory. Its **Undo** reverts every pass in that hour, in facts and lessons, and keeps those facts from being offered again. Notices go through the nudge engine, so they follow volume and quiet hours (see [Proactive](proactive.md)).
 
 ## Maintenance
 
@@ -109,20 +135,46 @@ Once a day (and at launch) `MemoryStore.lint` moves facts to `~/.rick/memory/arc
 | stale | a plan whose date (or last seen day) is over 60 days ago, or a tentative fact from chat last seen over 60 days ago, with at most one confirmation |
 | duplicate | the same wording, kind and origin as a better copy. The kept copy takes on the confirmations |
 
-- A hand-written fact (no origin) is never touched. A `stated` fact is archived only when its own `until` has passed.
+- A fact that is yours (hand-written, edited outside Rick, or edited in Settings) is never touched. A `stated` fact is archived only when its own `until` has passed.
 - Archiving is journaled, so Undo works, and each archived fact shows its reason and date under **Archived** in the Memory pane, with **Restore**. A restored fact comes back as a plain fact.
+
+Lessons get their own daily rules, from how they were used (`lessons/.usage.json`). A lesson that is yours is never touched.
+
+| Archived as | When |
+|---|---|
+| stale | never shown and saved over 45 days ago, or last shown over 90 days ago |
+| contradicted | you corrected Rick after it at least 3 times, and at least half the times it was shown |
+| stale | past 60 live lessons, the ones shown least recently |
 
 ## Agent memory
 
 A named agent's facts carry the origin `agent:<id>`. It reads the shared memory plus its own namespace, and saves, updates and forgets only in its own. A chat or another agent never sees them, by search, recall or fact id. Deleting an agent leaves its facts on disk.
 
-## Learned today and Lessons
+## What Rick learned
 
 Routines > **Memory** shows:
 
-- **Learned today (N).** Facts saved on your own since midnight. **Undo** puts the file back as it was. **Forget** removes the fact.
-- **Lessons (N).** Rules kept from corrections. **Edit** rewrites the text in place and **Forget** removes it.
-- The memory settings.
+```
+ What Rick learned
+   Learned today (N)   grouped by learning pass: "3 changes at 10:32"  [Undo this pass]
+                         fact rows: [Undo] [Forget]
+   Lessons (N)         rule, "You said", "After Rick", used N times   [Edit] [Forget]
+   Learned skills (N)  name, from your request, saved, last used      [Undo change] [Forget]
+   Learned routes (N)  goal, apps, saved, used N times                [Forget...]
+ What Rick remembers   every fact, with who wrote it                  [Edit] [Forget]
+   [Export all as Markdown...]  [Forget all memories...]
+```
+
+- **Learned today (N).** Facts Rick saved on its own since midnight (from chat or after a task), under the pass that saved them. **Undo this pass** reverts every change of that pass in facts and lessons, skipping any you changed since. A row's **Undo** puts that file back as it was. **Forget** removes the fact.
+- **Lessons (N).** Rules kept from corrections or after a task. Each shows your words, what Rick did, how often it was used and how often you corrected Rick after it. **Edit** rewrites the text in place and makes the lesson yours. **Forget** removes it.
+- **Learned skills (N).** Skills Rick saved after a task you asked for. **Undo change** puts back the skill as it was before Rick last changed it. **Forget** moves it to Archived skills in Connections, where it can be restored.
+- **Learned routes (N).** Steps Rick saved after a checked task in your apps. **Forget** deletes the route after you confirm.
+- **What Rick remembers.** Each fact shows who wrote it: "You asked in chat", "Learned from chat", "Learned after a task", "Edited by you", "Written by hand", or "Saved from chat" for a fact from before writers were kept. **Edit** rewrites it in place, and Rick will not change it on its own after that.
+- **Export all as Markdown** writes every fact, then `## Lessons` and `## Archived` (with the reason and date) when they hold any.
+
+## Forget all
+
+**Forget all memories** in the Memory pane asks first, then deletes every fact, the profile, the lessons, `archive/`, `.journal/`, `.vectors` and the lesson use counts. It cannot be undone. `.reflected` is kept, so the reflect pass does not learn the same messages again, and `~/.rick/proactive/declined-facts.json` is kept, so declined facts are not offered again. Learned skills and routes are not touched; forget them in their own lists.
 
 ## What a chat reads
 
@@ -131,15 +183,18 @@ Routines > **Memory** shows:
                  profile lines, then your stated preferences, in id order
                  recomputed each turn; its bytes change only when one of them does
 
- each message --> recall block, in the turn's context
+ each message --> recall block, in the turn's context (spoken turns too)
                   facts that match the words, then facts saved in the last 4 hours, up to 10
-                  lessons that match the words, up to 3
+                    each as "<fact> [saved 2026-03-02, said 3 times]"
+                  lessons that match the words, up to 3 and 600 characters, as hints
                   facts the note or earlier messages already list are left out
 ```
 
 - The standing note and the recall block each get half of 1/40 of the context window, at most 2,000 characters, so a long chat cannot grow the prompt without limit.
-- The recall block is headed "Memory relevant to this message:" and, when lessons match, "Lessons from the user's past corrections, follow them:".
-- Dates show with the fact, as `(on 2026-12-01 until 2026-12-03)`, and a lesson ends with the day it was saved. A spoken turn reads no recall, so it reaches the model sooner.
+- The recall block is headed "Memory relevant to this message:" and, when lessons match, "Lessons inferred from the user's past corrections. Prefer them unless this request or a stated preference says otherwise:". Lessons are hints, not orders.
+- A recall line adds when the fact was saved, when it was last said (if over 30 days later), how many times it was said (if more than once), and "inferred" for a tentative fact. Dates show with the fact, as `(on 2026-12-01 until 2026-12-03)`, and a lesson ends with the day it was saved.
+- A spoken turn reads recall too, but with a 120 ms budget for matching by meaning, so the reply is not held up. Past it, keyword matches and cached vectors still count.
+- Each lesson shown is counted. When your next message in that chat opens with a correction, each lesson that chat was last shown counts one miss.
 - Facts a task recalled are noted, so the reply's **Used memory** note, shown with Show Details on, can name them.
 
 ## Code
@@ -151,6 +206,9 @@ Routines > **Memory** shows:
 - `Packages/RickKit/Sources/RHome/MemorySuggestions.swift`: grounding and the sensitive list.
 - `Packages/RickKit/Sources/RTools/MemoryTools.swift`: the `memory` and `memory_edit` tools.
 - `App/Chat/MemorySuggester.swift`: the reflect pass, automatic saves, lessons, the notice and the daily lint.
+- `Packages/RickKit/Sources/RStore/RickDatabase+Reflect.swift`: which messages the reflect pass reads, with Rick's prior reply or "withheld".
+- `Packages/RickKit/Sources/RMCP/Retrospective.swift`: the one lesson after a task that went wrong.
+- `Packages/RickKit/Sources/RMCP/SkillReviewer.swift`: when the skill review and the retrospective run.
 - `App/Core/TurnKit.swift` (`memoryNote`, `memoryRecall`): the standing note and the recall block.
-- `App/Views/MemoryConnectionsSettings.swift`: the Memory pane, Archived and Restore.
-- `App/Views/Routines/LearnedMemory.swift`: Learned today and Lessons.
+- `App/Views/MemoryConnectionsSettings.swift`: the Memory pane, Edit, Archived and Restore, export and Forget all.
+- `App/Views/Routines/LearnedMemory.swift`: What Rick learned: Learned today by pass, Lessons, Learned skills and Learned routes.

@@ -1,8 +1,10 @@
 import Foundation
 
 /// Decides what memory maintenance archives, from the facts alone. A hand-written file (no origin) is never touched, and a stated fact is archived only when its own `until` has passed.
+/// A fact edited outside Rick or in Settings (`isProtected`) is never archived as stale or a duplicate either.
 public enum MemoryLint {
     public static let staleDays = 60
+    public static let lessonUnusedDays = 45, lessonIdleDays = 90, lessonMisses = 3, maxLessons = 60
 
     public enum Action: Sendable, Equatable {
         case archive(id: String, reason: MemoryArchiveReason, by: String)
@@ -30,7 +32,26 @@ public enum MemoryLint {
         return actions
     }
 
-    private static func isTouchable(_ fact: MemoryFact) -> Bool { !fact.origin.isEmpty && fact.status != .stated }
+    /// Lessons only. Protected lessons are never touched. Archive `.stale` when never injected and created over 45 days ago, or last injected over 90 days ago;
+    /// `.contradicted` when misses >= 3 and misses * 2 >= injected; past 60 live lessons, the least recently injected go `.stale`. O(L log L).
+    public static func planLessons(_ lessons: [MemoryFact], usage: [String: MemoryUsage], now: Date) -> [Action] {
+        let day = 86_400.0
+        var actions: [Action] = [], live: [(fact: MemoryFact, last: Date)] = []
+        for lesson in lessons where !lesson.isProtected {
+            let use = usage[lesson.id] ?? MemoryUsage()
+            let unused = use.injected == 0 && now.timeIntervalSince(lesson.created) > Double(lessonUnusedDays) * day
+            let idle = use.lastInjected.map { now.timeIntervalSince($0) > Double(lessonIdleDays) * day } ?? false
+            if use.misses >= lessonMisses && use.misses * 2 >= use.injected { actions.append(.archive(id: lesson.id, reason: .contradicted, by: "lint")) }
+            else if unused || idle { actions.append(.archive(id: lesson.id, reason: .stale, by: "lint")) }
+            else { live.append((lesson, use.lastInjected ?? lesson.created)) }
+        }
+        let room = max(maxLessons - lessons.filter(\.isProtected).count, 0)
+        actions += live.sorted { $0.last != $1.last ? $0.last > $1.last : $0.fact.id < $1.fact.id }.dropFirst(room)
+            .map { .archive(id: $0.fact.id, reason: .stale, by: "lint") }
+        return actions
+    }
+
+    private static func isTouchable(_ fact: MemoryFact) -> Bool { !fact.isProtected && fact.status != .stated }
 
     private static func isStale(_ fact: MemoryFact, cutoff: String) -> Bool {
         guard isTouchable(fact), fact.confirmations <= 1 else { return false }

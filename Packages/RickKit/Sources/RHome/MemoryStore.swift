@@ -1,5 +1,25 @@
 import Foundation
 
+/// Who wrote a fact and from where. Kept in front matter as `via`, `message`, `surface`; a file without `via` has no writer (hand-written, or saved before provenance).
+public struct MemoryWriter: Sendable, Equatable {
+    public enum Path: String, Sendable, CaseIterable { case tool, reflect, retrospective, settings, style }
+    public var path: Path
+    /// The chat message the fact came from, when there is one.
+    public var messageID: String?
+    /// `notch`, `voice`, `telegram`, `cli`, `task`, `routine` or `mcp`.
+    public var surface: String?
+
+    public init(path: Path, messageID: String? = nil, surface: String? = nil) {
+        self.path = path; self.messageID = messageID; self.surface = surface
+    }
+
+    /// The message and surface of the turn running this code. Set by `TurnRunner.run` around every turn; `path` is ignored.
+    @TaskLocal public static var current: MemoryWriter?
+
+    /// `path` with `current`'s message and surface.
+    public static func turn(_ path: Path) -> MemoryWriter { MemoryWriter(path: path, messageID: current?.messageID, surface: current?.surface) }
+}
+
 public struct MemoryFact: Sendable, Equatable, Identifiable {
     public var id: String
     public var text: String
@@ -21,6 +41,26 @@ public struct MemoryFact: Sendable, Equatable, Identifiable {
     public var supersedes: String?
     /// Set only on a fact read from the archive.
     public var archive: Archive?
+    public var writer: MemoryWriter? = nil
+    /// Lessons only: Rick's words or end state the lesson corrects, at most `MemoryStore.maxSourceCharacters`. Key `did`, JSON-quoted like `source`.
+    public var did: String? = nil
+    /// When Rick last wrote the file. Key `written`. Nil on files from before this change.
+    public var written: Date? = nil
+    /// Set by `load`: the file's modification date is more than 2 s after `written`, so someone edited it outside Rick.
+    public var handEdited = false
+
+    /// Never changed by a background pass, only proposed: written by hand, edited outside Rick, or edited in Settings.
+    public var isProtected: Bool { origin.isEmpty || handEdited || writer?.path == .settings }
+
+    /// `labeled` plus age and confirmations, for per-message recall only:
+    /// "<labeled> [saved YYYY-MM-DD(, last said YYYY-MM-DD when > 30 days after saved)(, said N times when N > 1)(, inferred when tentative)]". Pure function of the fact.
+    public var recallLine: String {
+        var notes = ["saved " + MemoryStore.day(created)]
+        if let seen, seen > created.addingTimeInterval(30 * 86_400) { notes.append("last said " + MemoryStore.day(seen)) }
+        if confirmations > 1 { notes.append("said \(confirmations) times") }
+        if status == .tentative { notes.append("inferred") }
+        return labeled + " [" + notes.joined(separator: ", ") + "]"
+    }
 
     public struct Archive: Sendable, Equatable {
         public var date: Date
@@ -63,6 +103,29 @@ public struct MemoryJournalEntry: Sendable, Equatable, Codable, Identifiable {
     public var after: String?
     /// The fact's file in the archive before an `archive`, `restore` or the `undo` of one; nil when it had none.
     public var archived: String?
+    /// The learning pass that made this change, or nil. Synthesized Decodable reads a missing key as nil, so old entries load.
+    public var group: String? = nil
+
+    /// Set by a learning pass around its writes; `replace` stamps it on every entry it writes.
+    @TaskLocal public static var currentGroup: String?
+}
+
+/// One learning pass as the journal holds it.
+public struct MemoryPass: Sendable, Identifiable, Equatable {
+    /// The group.
+    public var id: String
+    /// The newest entry's date.
+    public var date: Date
+    /// Newest first.
+    public var entries: [MemoryJournalEntry]
+}
+
+/// How a lesson has been used. Kept in `<store>/.usage.json`, never journaled, so counting does not push real changes out of the 200-entry journal.
+public struct MemoryUsage: Codable, Sendable, Equatable {
+    public var injected = 0
+    public var lastInjected: Date?
+    public var misses = 0
+    public init(injected: Int = 0, lastInjected: Date? = nil, misses: Int = 0) { self.injected = injected; self.lastInjected = lastInjected; self.misses = misses }
 }
 
 public enum MemoryError: Error, LocalizedError, Equatable {
@@ -89,15 +152,15 @@ public enum MemoryError: Error, LocalizedError, Equatable {
 ///     ---
 ///     The user's cat is called Pixel.
 ///
-/// Optional keys: `origin`, `kind`, `status`, `on`, `until`, `seen`, `confirmations`, `supersedes`. A file without them takes the defaults, and an unknown key is ignored.
+/// Optional keys: `origin`, `kind`, `status`, `on`, `until`, `seen`, `confirmations`, `supersedes`, `via`, `message`, `surface`, `did`, `written`. A file without them takes the defaults, and an unknown key is ignored.
 /// A fact that stopped holding or was replaced moves to `archive/`, with `archived`, `reason` and `by` added, and `restore` brings it back.
 /// Every change is journaled in `.journal` first, so `forget`, `archive` and overwrites can be undone. A file that cannot be read is skipped, never deleted.
 /// Each fact's embedding is cached in `.vectors`, so search finds facts by meaning as well as by shared words; a cache that is missing or stale is rebuilt, never trusted.
 public actor MemoryStore {
     public static let maxFactCharacters = 300
     static let maxSourceCharacters = 240
-    /// Only this many of the newest files are read per search, so a huge folder costs a directory listing and a bounded read.
-    static let scanLimit = 300
+    /// Only this many of the newest files are indexed; past it a file stays on disk but out of search. 10,000 matches the point `similarities` names for an approximate index.
+    public static let scanLimit = 10_000
     static let maxFileBytes = 16_384
     static let journalLimit = 200
     static let contextShare = 40.0
@@ -169,6 +232,8 @@ public actor MemoryStore {
     /// The facts `memory search` returned, by the task that asked, oldest task first. In memory only: it tells a surface which memories shaped a reply.
     private var recalls: [(task: String, ids: [String])] = []
     static let recallTasksKept = 32
+    /// The lesson ids each conversation was last shown, oldest first, at most `recallTasksKept`. In memory only, for `noteCorrected`.
+    private var lastShown: [(conversation: String, ids: [String])] = []
     /// Journal ids sort by time, so two changes in one millisecond must still order the way they happened.
     private var lastStamp = 0
     private let now: @Sendable () -> Date
@@ -215,8 +280,10 @@ public actor MemoryStore {
     /// Saves a fact, or refreshes the one that already says the same thing (same words in order, ignoring case, punctuation and filler; a near match by meaning is not merged, since the embedding cutoff is untuned), and embeds it. O(S log S) for the S at most `scanLimit` indexed facts while the index is valid, else O(F log F) for F files in the folder; plus one embedding.
     /// An origin that is an agent's namespace keeps the fact private to that agent, and only a fact in the same namespace is refreshed, so an agent never overwrites another's or the shared memory.
     /// A repeat keeps its date, id and origin, and counts as one more confirmation seen today. `replacing` is the id of a fact this one corrects: the new fact is saved first, then the old one is archived as superseded.
+    /// A repeat keeps its writer unless the person confirmed it (`writer` is `.tool` or `.settings`), and its `did` unless a new one is given.
     @discardableResult
-    public func remember(_ fact: String, source: String, origin: String = "", kind: MemoryKind = .fact, status: MemoryStatus = .stated, on: String? = nil, until: String? = nil, replacing old: String? = nil) async throws -> MemoryFact {
+    public func remember(_ fact: String, source: String, origin: String = "", kind: MemoryKind = .fact, status: MemoryStatus = .stated,
+                         on: String? = nil, until: String? = nil, replacing old: String? = nil, did: String? = nil, writer: MemoryWriter? = nil) async throws -> MemoryFact {
         let (text, quote) = try Self.checked(fact: fact, source: source)
         let (on, until) = (try Self.checked(date: on), try Self.checked(date: until))
         let replaced = try old.map { id in
@@ -225,12 +292,15 @@ public actor MemoryStore {
         }
         let key = Self.dedupeKey(text), today = Self.day(now())
         let existing = scan().first { Self.dedupeKey($0.text) == key && Self.namespace(of: $0.origin) == Self.namespace(of: origin) && !$0.isExpired(on: today) && $0.id != replaced?.id }
-        var saved = MemoryFact(id: existing?.id ?? Self.newID(), text: text, source: quote, created: existing?.created ?? now(), origin: existing?.origin ?? origin, kind: kind, status: status, on: on, until: until, seen: now(), supersedes: replaced?.id)
+        var saved = MemoryFact(id: existing?.id ?? Self.newID(), text: text, source: quote, created: existing?.created ?? now(), origin: existing?.origin ?? origin, kind: kind, status: status, on: on, until: until, seen: now(), supersedes: replaced?.id,
+                               writer: writer, did: did.flatMap { $0.isEmpty ? nil : $0.clipped(characters: Self.maxSourceCharacters) })
         if let existing {
             (saved.kind, saved.status, saved.confirmations) = (kind == .fact ? existing.kind : kind, max(status, existing.status), existing.confirmations + 1)
             (saved.on, saved.until, saved.supersedes) = (on ?? existing.on, until ?? existing.until, replaced?.id ?? existing.supersedes)
+            if writer?.path != .tool && writer?.path != .settings { saved.writer = existing.writer }
+            (saved.did, saved.written, saved.handEdited) = (saved.did ?? existing.did, existing.written, existing.handEdited)
         }
-        try await write(saved, operation: existing == nil ? "remember" : "update")
+        saved = try await write(saved, operation: existing == nil ? "remember" : "update")
         if let replaced { try await archive(id: replaced.id, reason: .superseded, by: saved.id) }
         return saved
     }
@@ -256,15 +326,16 @@ public actor MemoryStore {
     public func archive(id: String, reason: MemoryArchiveReason, by: String) async throws -> MemoryFact {
         guard var fact = fact(id: id) else { throw MemoryError.unknown(id) }
         fact.archive = .init(date: now(), reason: reason, by: by)
+        fact = Self.stamped(fact)
         try replace(id, with: nil, operation: "archive", archive: .set(Self.render(fact)))
         return fact
     }
 
-    /// The archived facts, newest first. Reads at most `scanLimit` of the newest files.
-    public func archived() -> [MemoryFact] {
+    /// The archived facts, newest first. Reads at most `limit` of the newest files.
+    public func archived(limit: Int = MemoryStore.scanLimit) -> [MemoryFact] {
         files(in: archiveDirectory, ext: "md")
             .compactMap { url in (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map { (url, $0) } }
-            .sorted { $0.1 > $1.1 }.prefix(Self.scanLimit).compactMap { Self.load($0.0) }
+            .sorted { $0.1 > $1.1 }.prefix(max(limit, 0)).compactMap { Self.load($0.0) }
             .sorted { ($0.archive?.date ?? .distantPast) > ($1.archive?.date ?? .distantPast) }
     }
 
@@ -274,27 +345,41 @@ public actor MemoryStore {
         let url = archiveDirectory.appendingPathComponent(id + ".md")
         guard !id.contains("/"), var fact = Self.load(url), fact.archive != nil else { throw MemoryError.unknown(id) }
         fact.archive = nil
+        fact = Self.stamped(fact)
         try replace(id, with: Self.render(fact), operation: "restore", archive: .set(nil))
         return fact
     }
 
     /// Rewrites a fact's text in place, keeping its id, source, date and origin. An agent (`namespace` set) revises only its own facts, never the shared memory or another agent's.
+    /// `writer` nil keeps the fact's writer.
     @discardableResult
-    public func revise(id: String, text: String, namespace: String? = nil) async throws -> MemoryFact {
+    public func revise(id: String, text: String, namespace: String? = nil, writer: MemoryWriter? = nil) async throws -> MemoryFact {
         guard let old = fact(id: id), namespace == nil || old.origin == namespace else { throw MemoryError.unknown(id) }
         let (checked, _) = try Self.checked(fact: text, source: old.source.isEmpty ? text : old.source)
         var saved = old
         saved.text = checked
-        try await write(saved, operation: "update")
-        return saved
+        saved.writer = writer ?? old.writer
+        return try await write(saved, operation: "update")
     }
 
-    private func write(_ saved: MemoryFact, operation: String) async throws {
+    /// Returns the fact as written, with its `written` stamp.
+    @discardableResult
+    private func write(_ fact: MemoryFact, operation: String) async throws -> MemoryFact {
+        let saved = Self.stamped(fact)
         try replace(saved.id, with: Self.render(saved), operation: operation)
         if let vectors {
             vectors.prune { FileManager.default.fileExists(atPath: file($0).path) }
             _ = await MemoryVectors.within(embedBudget) { vectors.vector(id: saved.id, text: saved.text) }
         }
+        return saved
+    }
+
+    /// The fact about to be written: `written` is now, in the whole seconds the front matter keeps, unless it was edited by hand, which keeps the old stamp so it stays protected.
+    /// Wall-clock time, not `now`, because `load` compares it with the file's modification date.
+    private static func stamped(_ fact: MemoryFact) -> MemoryFact {
+        var fact = fact
+        if !fact.handEdited { fact.written = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)) }
+        return fact
     }
 
     /// The profile's `Label: value` lines, in file order.
@@ -318,8 +403,13 @@ public actor MemoryStore {
         try replace(Self.profileID, with: body, operation: "update")
     }
 
-    /// Facts Rick saved on its own since `date`, newest first. Without a `namespace`, an agent's private facts are left out.
-    public func learned(since date: Date, namespace: String? = nil) -> [MemoryFact] { visible(to: namespace).filter { !$0.origin.isEmpty && $0.created >= date } }
+    /// Facts Rick saved on its own since `date`, newest first: by a reflect pass or a retrospective, or from chat before writers were kept. Without a `namespace`, an agent's private facts are left out.
+    public func learned(since date: Date, namespace: String? = nil) -> [MemoryFact] {
+        visible(to: namespace).filter { fact in
+            let onItsOwn = fact.writer.map { $0.path == .reflect || $0.path == .retrospective } ?? !fact.origin.isEmpty
+            return onItsOwn && fact.created >= date
+        }
+    }
 
     /// Undoes the newest saved change to this fact: the fact it created goes, or the text it replaced comes back.
     public func undoChange(to id: String) async throws {
@@ -383,10 +473,11 @@ public actor MemoryStore {
     private static func namespace(of origin: String) -> String? { origin.hasPrefix("agent:") ? origin : nil }
 
     /// The fact with this id, else up to `limit` facts that match `query` by shared words or by meaning, best first. `namespace` is the agent asking, if any.
-    public func search(_ query: String, limit: Int, namespace: String? = nil) async -> [MemoryFact] {
+    /// `budget`, when set, replaces the store's embedding budget for this search.
+    public func search(_ query: String, limit: Int, namespace: String? = nil, budget: Duration? = nil) async -> [MemoryFact] {
         if let exact = fact(id: query.trimmingCharacters(in: .whitespaces)), Self.namespace(of: exact.origin).map({ $0 == namespace }) ?? true { return [exact] }
         let facts = visible(to: namespace)
-        let hits = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query))
+        let hits = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query, budget: budget ?? embedBudget))
         return hits.filter { $0.score > 0 }.prefix(max(limit, 0)).map(\.fact)
     }
 
@@ -437,18 +528,19 @@ public actor MemoryStore {
     }
 
     /// What `recall` chooses from, in its order: the matches for `query`, best first, then the facts saved since `since`. It does not depend on what `shown` lists, so it can be read while the standing note is.
-    public func recallCandidates(matching query: String, since: Date, namespace: String? = nil) async -> [MemoryFact] {
+    /// `budget`, when set, replaces the store's embedding budget for this read.
+    public func recallCandidates(matching query: String, since: Date, namespace: String? = nil, budget: Duration? = nil) async -> [MemoryFact] {
         let facts = visible(to: namespace)
-        let matched = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query)).filter { $0.score > 0 }.map(\.fact)
+        let matched = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query, budget: budget ?? embedBudget)).filter { $0.score > 0 }.map(\.fact)
         return matched + facts.filter { $0.created >= since }
     }
 
-    /// The first `limit` of `candidates` that `shown` does not list, once each, whose lines fit `characters`. O(candidates).
+    /// The first `limit` of `candidates` that `shown` does not list, once each, whose `recallLine`s fit `characters`. O(candidates).
     public static func recalled(from candidates: [MemoryFact], shown: String, characters: Int, limit: Int = recallFacts) -> [MemoryFact] {
         var used = 0, seen = Set<String>(), kept: [MemoryFact] = []
         for fact in candidates where kept.count < limit {
-            let line = fact.labeled
-            guard !shown.contains("- " + line), seen.insert(fact.id).inserted, used + line.count + 3 <= characters else { continue }
+            let line = fact.recallLine
+            guard !shown.contains("- " + fact.labeled), seen.insert(fact.id).inserted, used + line.count + 3 <= characters else { continue }
             kept.append(fact)
             used += line.count + 3
         }
@@ -458,8 +550,25 @@ public actor MemoryStore {
     /// Archives what has stopped holding and merges duplicates, by the rules of `MemoryLint`; no model reads anything. Reads every fact file, not just `scanLimit`: O(F) reads, then O(F) hashing, once a day off the hot path. Returns what it did.
     @discardableResult
     public func lint(now: Date = Date()) async -> [MemoryLint.Action] {
-        let facts = files(in: directory, ext: "md").filter { $0.deletingPathExtension().lastPathComponent != Self.profileID }.compactMap(Self.load)
-        let actions = MemoryLint.plan(facts, today: Self.day(now), now: now)
+        await apply(MemoryLint.plan(allFacts(), today: Self.day(now), now: now))
+    }
+
+    /// `MemoryLint.planLessons` applied to this store (the lessons store), then usage counts of lessons no longer here are dropped. Daily. O(L log L) for L lesson files.
+    @discardableResult
+    public func lintLessons(now: Date = Date()) async -> [MemoryLint.Action] {
+        let counts = usage()
+        let done = await apply(MemoryLint.planLessons(allFacts(), usage: counts, now: now))
+        let kept = counts.filter { fact(id: $0.key) != nil }
+        if kept.count != counts.count { saveUsage(kept) }
+        return done
+    }
+
+    /// Every fact file in the folder, not just the `scanLimit` newest. O(F) reads.
+    private func allFacts() -> [MemoryFact] {
+        files(in: directory, ext: "md").filter { $0.deletingPathExtension().lastPathComponent != Self.profileID }.compactMap(Self.load)
+    }
+
+    private func apply(_ actions: [MemoryLint.Action]) async -> [MemoryLint.Action] {
         var done: [MemoryLint.Action] = []
         for action in actions {
             do {
@@ -495,6 +604,82 @@ public actor MemoryStore {
         if entry.before == nil { for run in onRemoved { await run(entry.factID) } }
     }
 
+    /// Undoes every change journaled under `group`, newest first, skipping an entry whose fact file no longer reads as that entry's `after` (someone changed it since). Returns how many were undone. O(J * U) for J journal entries (at most `journalLimit`) and U undone, since each undo reads the journal.
+    @discardableResult
+    public func undoGroup(_ group: String) async -> Int {
+        var undone = 0
+        for entry in journal() where entry.group == group && entry.operation != "undo" {
+            guard (try? String(contentsOf: file(entry.factID), encoding: .utf8)) == entry.after else { continue }
+            do { try await undo(entry.id); undone += 1 } catch { RickLog.error("Memory could not undo a learned change: \(error.localizedDescription)") }
+        }
+        return undone
+    }
+
+    /// The passes in the journal since `date`, newest first. O(J).
+    public func passes(since date: Date) -> [MemoryPass] {
+        var passes: [String: MemoryPass] = [:]
+        for entry in journal() where entry.date >= date {
+            guard let group = entry.group else { continue }
+            passes[group, default: MemoryPass(id: group, date: entry.date, entries: [])].entries.append(entry)
+        }
+        return passes.values.sorted { $0.date != $1.date ? $0.date > $1.date : $0.id < $1.id }
+    }
+
+    /// Deletes every fact, the profile, `archive/`, `.journal/`, `.vectors` and `.usage.json`, keeping `.reflected` so the reflect pass does not learn the same messages again. Runs `whenRemoved` for each fact. No undo. Returns the count. O(F).
+    @discardableResult
+    public func forgetAll() async throws -> Int {
+        let facts = files(in: directory, ext: "md")
+        let ids = facts.map { $0.deletingPathExtension().lastPathComponent }.filter { $0 != Self.profileID }
+        let folders = [archiveDirectory, journalDirectory, directory.appendingPathComponent(".vectors", isDirectory: true), usageFile]
+        (indexed, vectorMemo, recalls, lastShown) = (nil, [:], [], [])
+        try locked { _ in
+            for url in facts + folders where FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+        for id in ids {
+            for run in onChanged { run(id) }
+            for run in onRemoved { await run(id) }
+        }
+        return ids.count
+    }
+
+    private var usageFile: URL { directory.appendingPathComponent(".usage.json") }
+
+    /// Use counts by lesson id; empty when the file is missing or does not decode.
+    public func usage() -> [String: MemoryUsage] {
+        (try? Data(contentsOf: usageFile)).flatMap { try? JSONDecoder().decode([String: MemoryUsage].self, from: $0) } ?? [:]
+    }
+
+    /// One atomic write. O(L).
+    private func saveUsage(_ counts: [String: MemoryUsage]) {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(counts).write(to: usageFile, options: .atomic)
+        } catch { RickLog.error("Memory could not save how lessons were used: \(error.localizedDescription)") }
+    }
+
+    /// Counts one injection for each id and remembers them as what `conversation` was last shown (in memory, newest 32 conversations). O(L).
+    public func noteInjected(_ ids: [String], conversation: String?) {
+        guard !ids.isEmpty else { return }
+        var counts = usage()
+        for id in ids {
+            counts[id, default: MemoryUsage()].injected += 1
+            counts[id]?.lastInjected = now()
+        }
+        saveUsage(counts)
+        guard let conversation else { return }
+        lastShown.removeAll { $0.conversation == conversation }
+        lastShown.append((conversation, ids))
+        if lastShown.count > Self.recallTasksKept { lastShown.removeFirst() }
+    }
+
+    /// The person opened a turn in `conversation` with a correction: each lesson that conversation was last shown counts one miss, once. O(L).
+    public func noteCorrected(conversation: String) {
+        guard let index = lastShown.firstIndex(where: { $0.conversation == conversation }) else { return }
+        var counts = usage()
+        for id in lastShown.remove(at: index).ids { counts[id, default: MemoryUsage()].misses += 1 }
+        saveUsage(counts)
+    }
+
     private enum ArchiveChange { case keep, set(String?) }
 
     /// Writes (or with nil text removes) the fact file and, for `archive`, sets or removes its copy in `archive/`, all under one lock and one journal entry.
@@ -507,7 +692,8 @@ public actor MemoryStore {
             let archivedBefore: String? = if case .set = archive { try? String(contentsOf: archiveURL, encoding: .utf8) } else { nil }
             let valid = held && indexed?.stamp == Self.stamp(of: directory, profile: file(Self.profileID))
             lastStamp = max(Int(now().timeIntervalSince1970 * 1000), lastStamp + 1)
-            let entry = MemoryJournalEntry(id: "\(lastStamp)-\(Self.newID())", date: now(), operation: operation, factID: id, before: before, after: text, archived: archivedBefore)
+            let entry = MemoryJournalEntry(id: "\(lastStamp)-\(Self.newID())", date: now(), operation: operation, factID: id, before: before, after: text, archived: archivedBefore,
+                                           group: MemoryJournalEntry.currentGroup)
             do {
                 try JSONEncoder().encode(entry).write(to: journalDirectory.appendingPathComponent(entry.id + ".json"), options: .atomic)
                 if case .set(let copy) = archive {
@@ -578,15 +764,15 @@ public actor MemoryStore {
 
     private func file(_ id: String) -> URL { directory.appendingPathComponent(id + ".md") }
 
-    /// Cosine similarity of `query` to each fact that could be embedded within `embedBudget`; facts that could not are left out. Empty, and logged once, when there is no embedder or it did not answer.
-    /// O(F * d) for F facts of d dimensions (F is at most `scanLimit`), with no file reads or embeddings once the facts are in `vectorMemo`. Past about 10,000 facts, raise `scanLimit` only together with an approximate nearest neighbor index.
-    private func similarities(of facts: [MemoryFact], to query: String) async -> [String: Float] {
+    /// Cosine similarity of `query` to each fact that could be embedded within `budget`; facts that could not are left out. Empty, and logged once, when there is no embedder or it did not answer.
+    /// O(F * d) for F facts of d dimensions (F is at most `scanLimit`, 10,000), with no file reads or embeddings once the facts are in `vectorMemo`. `scanLimit` sits where a linear scan stops being cheap: raise it only together with an approximate nearest neighbor index.
+    private func similarities(of facts: [MemoryFact], to query: String, budget: Duration) async -> [String: Float] {
         guard !facts.isEmpty, !Self.fold(query).isEmpty else { return [:] }
         let span = Perf.begin(.memorySearch)
         defer { Perf.end(span, "facts=\(facts.count)") }
-        let deadline = ContinuousClock.now + embedBudget
+        let deadline = ContinuousClock.now + budget
         guard let vectors else { return keywordsOnly("this Mac has no sentence embedding for the language") }
-        guard let asked = await MemoryVectors.within(embedBudget, { vectors.embed(query) }) else { return keywordsOnly("the embedding model gave no answer in time") }
+        guard let asked = await MemoryVectors.within(budget, { vectors.embed(query) }) else { return keywordsOnly("the embedding model gave no answer in time") }
         var found: [String: Float] = [:]
         if vectorMemo.count > Self.scanLimit { vectorMemo.removeAll() }
         for fact in facts where ContinuousClock.now < deadline {
@@ -655,8 +841,8 @@ public actor MemoryStore {
     }
 
     private static func render(_ fact: MemoryFact) -> String {
-        let quoted = (try? String(data: JSONEncoder().encode(fact.source), encoding: .utf8)) ?? "\"\""
-        var keys = ["created: \(fact.created.formatted(.iso8601))", "source: \(quoted)"]
+        let quote = { (text: String) in (try? String(data: JSONEncoder().encode(text), encoding: .utf8)) ?? "\"\"" }
+        var keys = ["created: \(fact.created.formatted(.iso8601))", "source: \(quote(fact.source))"]
         if !fact.origin.isEmpty { keys.append("origin: \(fact.origin)") }
         if fact.kind != .fact { keys.append("kind: \(fact.kind.rawValue)") }
         if fact.status != .stated { keys.append("status: \(fact.status.rawValue)") }
@@ -666,6 +852,13 @@ public actor MemoryStore {
         if fact.confirmations != 1 { keys.append("confirmations: \(fact.confirmations)") }
         if let supersedes = fact.supersedes { keys.append("supersedes: \(supersedes)") }
         if let archive = fact.archive { keys += ["archived: \(archive.date.formatted(.iso8601))", "reason: \(archive.reason.rawValue)", "by: \(archive.by)"] }
+        if let writer = fact.writer {
+            keys.append("via: \(writer.path.rawValue)")
+            if let message = writer.messageID, !message.isEmpty { keys.append("message: \(message)") }
+            if let surface = writer.surface, !surface.isEmpty { keys.append("surface: \(surface)") }
+        }
+        if let did = fact.did { keys.append("did: \(quote(did))") }
+        if let written = fact.written { keys.append("written: \(written.formatted(.iso8601))") }
         return "---\n" + keys.joined(separator: "\n") + "\n---\n\(fact.text)\n"
     }
 
@@ -683,8 +876,10 @@ public actor MemoryStore {
     private static func load(_ url: URL) -> MemoryFact? {
         guard let data = try? Data(contentsOf: url), data.count <= maxFileBytes, let content = String(data: data, encoding: .utf8) else { return nil }
         var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var fact = MemoryFact(id: url.deletingPathExtension().lastPathComponent, text: "", source: "", created: (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+        let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        var fact = MemoryFact(id: url.deletingPathExtension().lastPathComponent, text: "", source: "", created: modified ?? .distantPast)
         var archived: Date?, reason: MemoryArchiveReason?, by = ""
+        var via: MemoryWriter.Path?, message: String?, surface: String?
         if lines.first == "---" {
             guard let end = lines.dropFirst().firstIndex(of: "---") else { return nil }
             for line in lines[1..<end] {
@@ -704,12 +899,19 @@ public actor MemoryStore {
                 case "archived": archived = try? Date(value, strategy: .iso8601)
                 case "reason": reason = MemoryArchiveReason(rawValue: value)
                 case "by": by = value
+                case "via": via = MemoryWriter.Path(rawValue: value)
+                case "message": message = value.isEmpty ? nil : value
+                case "surface": surface = value.isEmpty ? nil : value
+                case "did": fact.did = value.isEmpty ? nil : (try? JSONDecoder().decode(String.self, from: Data(value.utf8))) ?? value
+                case "written": fact.written = try? Date(value, strategy: .iso8601)
                 default: break
                 }
             }
             lines.removeSubrange(...end)
         }
         if let archived, let reason { fact.archive = .init(date: archived, reason: reason, by: by) }
+        fact.writer = via.map { MemoryWriter(path: $0, messageID: message, surface: surface) }
+        if let written = fact.written, let modified { fact.handEdited = modified > written.addingTimeInterval(2) }
         fact.text = lines.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return fact.text.isEmpty ? nil : fact
     }

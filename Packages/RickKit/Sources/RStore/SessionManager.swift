@@ -754,11 +754,12 @@ public actor SessionManager {
         }) ?? []
     }
 
-    /// The newest `limit` active messages, oldest first. O(log N + limit).
-    public func recentMessages(inSegment id: String, limit: Int) async -> [StoredMessage] {
+    /// The newest `limit` active messages below `seq`, oldest first, so a transcript pages back from its oldest row. O(log N + limit).
+    public func recentMessages(inSegment id: String, before seq: Int = .max, limit: Int) async -> [StoredMessage] {
         (try? await database.reader.read { db -> [StoredMessage] in
             let records = try MessageRecord.readable(MessageRecord
                 .filter(Column("segment_id") == id)
+                .filter(Column("seq") < seq)
                 .filter(Column("active") == true)
                 .order(Column("seq").desc)
                 .limit(limit), in: db)

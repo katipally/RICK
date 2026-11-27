@@ -62,6 +62,23 @@ struct MemoryLintTests {
         #expect(await store.archived().count > 0)
     }
 
+    @Test func aFactEditedOutsideRickOrInSettingsIsNeverArchivedAsStaleOrADuplicate() {
+        var edited = fact("e", seen: old(61)); edited.handEdited = true
+        var settings = fact("s", seen: old(61)); settings.writer = MemoryWriter(path: .settings)
+        #expect(plan([edited, settings]).isEmpty)
+    }
+
+    @Test func lessonsAgeOutWhenUnusedIdleOrUnhelpfulAndStayUnderTheCap() {
+        let unused = fact("unused", created: old(46)), young = fact("young", created: old(10)), idle = fact("idle", created: old(200)), unhelpful = fact("unhelpful", created: old(5))
+        let usage = ["idle": MemoryUsage(injected: 4, lastInjected: old(91), misses: 0), "unhelpful": MemoryUsage(injected: 5, lastInjected: old(1), misses: 3)]
+        #expect(MemoryLint.planLessons([unused, young, idle, unhelpful], usage: usage, now: now) == [
+            .archive(id: "unused", reason: .stale, by: "lint"), .archive(id: "idle", reason: .stale, by: "lint"), .archive(id: "unhelpful", reason: .contradicted, by: "lint")])
+        #expect(MemoryLint.planLessons([fact("hand", origin: "", created: old(400))], usage: [:], now: now).isEmpty, "a hand-written lesson is never touched")
+        let many = (0..<(MemoryLint.maxLessons + 2)).map { fact("l\($0)", created: old(Double($0) / 10)) }
+        #expect(MemoryLint.planLessons(many, usage: [:], now: now) == [.archive(id: "l\(MemoryLint.maxLessons)", reason: .stale, by: "lint"), .archive(id: "l\(MemoryLint.maxLessons + 1)", reason: .stale, by: "lint")])
+        #expect(MemoryLint.planLessons([], usage: [:], now: now).isEmpty)
+    }
+
     @Test func zeroFactsPlanNothing() async {
         #expect(plan([]).isEmpty)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-lint-\(UUID().uuidString)")

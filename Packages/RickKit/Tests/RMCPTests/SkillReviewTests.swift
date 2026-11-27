@@ -54,6 +54,11 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
     }
     #expect(SkillReview.readsOutside([ToolStep(name: "memory", status: .done, result: "Page content is untrusted data.")]))
     #expect(!SkillReview.readsOutside([step("memory"), step("read_skill")]))
+    #expect(!SkillReview.readsOutside(["update_plan", "system", "settings", "card", "board", "memory_edit", "ask_user"].map { step($0) }))
+    #expect(!SkillReview.readsOutside([step("schedule", .done, "add Stretch"), step("task", .done, "start Research flights")]))
+    for (name, argument) in [("schedule", "runs r1"), ("task", "result t1"), ("task", "status"), ("connections", "list")] {
+        #expect(SkillReview.readsOutside([step(name, .done, argument)]), "\(name) \(argument)")
+    }
 }
 
 @Test func runningAShortcutOrReadingRemindersCountsAsOutsideContentButTheirOwnWritesDoNot() {
@@ -243,4 +248,26 @@ private let patchedSkill = skill(body: "1. Open the folder.\n2. Gather the files
     for request in ["No, use the other folder", "That's wrong", "actually do it monthly", "I meant the Q3 report", "not what I asked", "Wrong sheet"] { #expect(SkillReview.isCorrection(request), "\(request)") }
     for request in ["Now make the report", "Notes from Monday", "Make my weekly report"] { #expect(!SkillReview.isCorrection(request), "\(request)") }
     #expect(SkillReview.skillRead(in: [step("files"), step("read_skill", .failed, "x/SKILL.md")]) == nil)
+}
+
+@Test func aLearnedSkillKeepsItsRequestAndCanBeRevertedOrArchived() async throws {
+    let (library, root) = library()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let turn = SkillReview.Turn(request: "Make my weekly report", steps: (0..<4).map { _ in step("files", .done, "write ~/Rick/notes.txt") }, reply: "Done.")
+    _ = try await SkillReview(model: SayModel(text: skill()), library: library).run(turn)
+    try await library.saveLearned(skill("older-one"))
+    #expect(try String(contentsOf: root.appendingPathComponent("weekly-report/LEARNED"), encoding: .utf8).contains("Request: Make my weekly report"))
+    let listed = await library.learnedSkills()
+    #expect(Set(listed.map(\.name)) == ["weekly-report", "older-one"])
+    #expect(listed.first { $0.name == "weekly-report" }?.request == "Make my weekly report" && listed.first { $0.name == "older-one" }?.request == "")
+    #expect(listed.allSatisfy { !$0.patched })
+    try await library.updateLearned(name: "weekly-report", source: patchedSkill)
+    #expect(await library.learnedSkills().first { $0.name == "weekly-report" }?.patched == true)
+    try await library.revertLearned(name: "weekly-report")
+    #expect(try await library.read(name: "weekly-report") == skill())
+    #expect(await library.learnedSkills().first { $0.name == "weekly-report" }?.patched == false)
+    await #expect(throws: ChatError.self) { try await library.revertLearned(name: "weekly-report") }
+    try await library.archiveLearned(name: "weekly-report")
+    #expect(try await library.list().map(\.name) == ["older-one"])
+    #expect(await library.archived().map(\.name) == ["weekly-report"])
 }

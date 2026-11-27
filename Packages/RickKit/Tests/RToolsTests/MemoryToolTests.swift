@@ -53,6 +53,50 @@ struct MemoryToolTests {
         #expect(await store.facts().isEmpty)
     }
 
+    @Test func outsideContentInTheChatMakesEverySaveAskEvenWhenAskedToRememberOnAuto() async throws {
+        let (h, store) = memoryHarness([.deny, .deny], journal: true)
+        defer { h.cleanUp() }
+        try h.settings.update { $0.approvalMode = .auto }
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "Please remember that my sailboat is called Marigold.")
+        let (saved, profile) = try await TrustSeed.$current.withValue(["t:outside"]) {
+            (try await tool.call(arguments: .init(action: .save, text: "The user's sailboat is called Marigold.")),
+             try await tool.call(arguments: .init(action: .profile, text: "Boat: Marigold")))
+        }
+        #expect(saved.contains("Declined") && profile.contains("Declined"))
+        #expect(h.presenter.asked.count == 2 && h.presenter.asked.allSatisfy { $0.alwaysAsk && $0.summary.hasPrefix(MemoryTool.outsideReason) })
+        #expect(await store.facts().isEmpty && (await store.profileLines()).isEmpty)
+    }
+
+    @Test func rememberWithAFactNotInTheUsersWordsAsks() async throws {
+        let (h, store) = memoryHarness([.deny], journal: true)
+        defer { h.cleanUp() }
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "remember this for later")
+        #expect(try await tool.call(arguments: .init(action: .save, text: "The user's sailboat is called Marigold.")).contains("Declined"))
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].inWorkspace == false)
+        #expect(await store.facts().isEmpty)
+    }
+
+    @Test func rememberWithASensitiveFactAsks() async throws {
+        let (h, store) = memoryHarness([.deny], journal: true)
+        defer { h.cleanUp() }
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "Please remember that my bank is Northwind.")
+        #expect(try await tool.call(arguments: .init(action: .save, text: "The user's bank is Northwind.")).contains("Declined"))
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].inWorkspace == false)
+        #expect(await store.facts().isEmpty)
+    }
+
+    @Test func aSavedFactKeepsTheToolWriterWithTheTurnsMessageAndSurface() async throws {
+        let (h, store) = memoryHarness(journal: true)
+        defer { h.cleanUp() }
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "Please remember that my sailboat is called Marigold.")
+        _ = try await MemoryWriter.$current.withValue(MemoryWriter(path: .tool, messageID: "m42", surface: "voice")) {
+            try await tool.call(arguments: .init(action: .save, text: "The user's sailboat is called Marigold."))
+        }
+        #expect(h.presenter.asked.isEmpty)
+        let writer = try #require(await store.facts().first?.writer)
+        #expect(writer == MemoryWriter(path: .tool, messageID: "m42", surface: "voice"))
+    }
+
     @Test func aDeniedSaveWritesNothing() async throws {
         let (h, store) = memoryHarness([.deny])
         defer { h.cleanUp() }
@@ -191,7 +235,7 @@ func realAppleModelStoresAFactAndANewChatRecallsIt() async throws {
         let system = SystemPrompt.text(customInstructions: "") + (block.isEmpty ? "" : "\n" + block)
         let tools = RickTools.make(h.system, approver: h.approver, trace: h.trace, userWords: message)
         var answer = ""
-        for try await event in FoundationChatModel(tools: tools, trace: h.trace).stream(ModelRequest(
+        for try await event in FoundationChatModel(backend: .apple, tools: tools, trace: h.trace).stream(ModelRequest(
             system: system, messages: [.user(message)], maxTokens: 256,
             turnContext: RickTools.nowLine(now: h.system.now(), calendar: h.system.calendar))) {
             if case .textSnapshot(let text) = event { answer = text }

@@ -19,7 +19,7 @@ struct MemoryUsedNote: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: RickSpacing.xs) {
                     Label("Used memory", systemImage: "brain").symbolRenderingMode(.hierarchical)
-                    Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
+                    RickChevron(open: expanded)
                 }
                 .font(.rickFootnote)
                 .foregroundStyle(Color.rickTextTertiary)

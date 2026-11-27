@@ -23,7 +23,7 @@ private extension ToolGate {
 
 public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "memory"
-    public let description = "Save, search or delete what you remember about the user; search for anything they ask what they told you. Save only facts true in every session: the user's preferences and stable facts about them and their setup. Task procedures belong in skills, not here. Write facts, not instructions: \"User prefers short replies\", not \"Always reply short\". save, delete and profile ask. To forget, call delete with their words, no search first. Never secrets."
+    public let description = "Save, search or delete what you remember about the user; search for anything they ask what they told you. Save only facts true in every session: the user's preferences and stable facts about them and their setup. Task procedures belong in skills, not here. Write facts, not instructions: \"User prefers short replies\", not \"Always reply short\". To forget, call delete with their words, no search first; it forgets one fact, and memory_edit delete_all forgets every match. Never secrets."
     static let limit = 5
     let gate: ToolGate
     let store: MemoryStore
@@ -32,6 +32,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
     /// An agent's memory namespace: it reads that and the shared memory, and saves and deletes only in it.
     var namespace: String?
     private static let askedToRemember = ["remember", "forget", "keep in mind", "note that", "memorize", "memorise"]
+    static let outsideReason = "This chat holds a web page, mail or other outside content, so Rick asks before remembering anything."
 
     public func call(arguments a: MemoryArguments) async throws -> String {
         switch a.action {
@@ -64,11 +65,13 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
                 guard let found = await store.list(namespace: namespace).first(where: { $0.id == id }) else { throw ChatError.invalidRequest("No saved fact has the id \(id) to replace. Nothing was saved.") }
                 old = found
             }
-            // Nothing grounds the fact in the user's words, so only a message that asks to remember skips the prompt. Any other message may be read by a page that tells the model to save something.
+            // A page or mail in context can tell the model what to save, so only the person's own ask, for a fact in their words and not sensitive, skips the card, and never once outside content is in the chat.
+            let tainted = TrustSeed.isOutsideInContext
             let requested = Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) }
-            return Ask("Remember: \(fact)" + (a.until.nonEmpty.map { " (until \($0))" } ?? "") + (old.map { "\nReplaces: \($0.text)" } ?? "") + "\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: requested)
+            let skips = requested && MemorySuggestions.isGrounded(fact, in: userWords) && !MemorySuggestions.isSensitive(fact)
+            return Ask("Remember: \(fact)" + (a.until.nonEmpty.map { " (until \($0))" } ?? "") + (old.map { "\nReplaces: \($0.text)" } ?? "") + "\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: skips && !tainted, alwaysAsk: tainted ? Self.outsideReason : nil)
         }) {
-            let saved = try await store.remember(text, source: userWords, origin: namespace ?? "chat", kind: kind, until: a.until.nonEmpty, replacing: a.replaces.nonEmpty)
+            let saved = try await store.remember(text, source: userWords, origin: namespace ?? "chat", kind: kind, until: a.until.nonEmpty, replacing: a.replaces.nonEmpty, writer: .turn(.tool))
             if let change = await store.lastChange(of: saved.id) { await gate.keepUndo(name, "Remember: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
             return "Saved. It will show up in new chats."
         }
@@ -77,7 +80,8 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
     private func profile(_ text: String) async throws -> String {
         try await gate.run(name, "profile", Page.clip(text, 60), ask: {
             guard text.contains(":") else { throw MemoryError.profileLine }
-            return Ask("Update your profile: \(Page.clip(text, 200))", .reversibleWrite, workspace: Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) })
+            let tainted = TrustSeed.isOutsideInContext
+            return Ask("Update your profile: \(Page.clip(text, 200))", .reversibleWrite, workspace: !tainted && Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) }, alwaysAsk: tainted ? Self.outsideReason : nil)
         }) {
             try await store.updateProfile(text)
             if let change = await store.lastChange(of: MemoryStore.profileID) { await gate.keepUndo(name, "Profile: \(Page.clip(text, 80))", .revertMemory(entry: change.id)) }
@@ -99,7 +103,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
             let matches = await store.forgetCandidates(text, namespace: namespace).filter { namespace == nil || $0.origin == namespace }
             guard let only = matches.first else { throw ChatError.invalidRequest("No saved fact matches. Nothing was deleted.") }
             guard matches.count == 1 else {
-                throw ChatError.invalidRequest("Several saved facts match. Nothing was deleted. Ask the user which, or call delete again with one id:\n" + matches.map { "\($0.id): \($0.text)" }.joined(separator: "\n"))
+                throw ChatError.invalidRequest("Several saved facts match. Nothing was deleted. Ask the user which, call delete again with one id, or use memory_edit delete_all if they meant every one:\n" + matches.map { "\($0.id): \($0.text)" }.joined(separator: "\n"))
             }
             target = only
             return Ask("Forget: \(only.text)", .destructive)
@@ -125,7 +129,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
 /// Manages what Rick remembers beyond saving and forgetting one fact: list it, correct a fact in place, undo a change, or forget everything that matches. It stays apart from `memory`, which is in most prompts, so its schema is only paid for when it is used.
 public struct MemoryEditTool: Tool, ReadOnlyCall {
     public let name = "memory_edit"
-    public let description = "Manage what you remember about the user: list every saved fact, revise one in place, undo a memory change, delete_all that match. Changes ask."
+    public let description = "Manage what you remember about the user beyond one fact: list every saved fact, revise one in place, undo a memory change, delete_all that match. Saving, searching and forgetting one fact is memory."
     static let pageSize = 20
     static let deleteAllLimit = 20
     let gate: ToolGate
@@ -164,9 +168,10 @@ public struct MemoryEditTool: Tool, ReadOnlyCall {
         try await gate.run(name, "revise", Page.clip(text, 60), ask: {
             let old = try await ownFact(id)
             let (fact, _) = try MemoryStore.checked(fact: text, source: old.source.isEmpty ? text : old.source)
-            return Ask("Change: \(old.text)\nTo: \(fact)", .reversibleWrite, workspace: Self.askedToChange.contains { userWords.localizedCaseInsensitiveContains($0) })
+            let tainted = TrustSeed.isOutsideInContext
+            return Ask("Change: \(old.text)\nTo: \(fact)", .reversibleWrite, workspace: !tainted && Self.askedToChange.contains { userWords.localizedCaseInsensitiveContains($0) }, alwaysAsk: tainted ? MemoryTool.outsideReason : nil)
         }) {
-            let saved = try await store.revise(id: try await ownFact(id).id, text: text)
+            let saved = try await store.revise(id: try await ownFact(id).id, text: text, writer: .turn(.tool))
             if let change = await store.lastChange(of: saved.id) { await gate.keepUndo(name, "Revise: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
             gate.showMemoryChange("Changed to: \(Page.clip(saved.text, 120))")
             return "Changed. It will show up in new chats."

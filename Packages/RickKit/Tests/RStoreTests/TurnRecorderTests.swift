@@ -194,6 +194,13 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     #expect(try await store.recent(limit: 10).count == 2)
 }
 
+@Test func aTelegramTurnIsListedInActivityAndAChatTurnIsNot() async throws {
+    let store = TaskStore(database: try .inMemory())
+    _ = try await recorded([.textSnapshot(text: "Hi")], store: store)
+    let phone = try #require(await TurnRecorder.begin(goal: "From the phone", origin: TaskRecord.telegramOrigin, store: store))
+    #expect(try await store.inbox(limit: 10).map(\.id) == [phone.taskID])
+}
+
 @Test func aNoticeIsStoredInTheTaskSoTheCommandLineCanReadWhichModelAnswered() async throws {
     let store = TaskStore(database: try .inMemory())
     let recorder = try await recorded([.notice(text: "Answered by test-model (test).")], store: store)

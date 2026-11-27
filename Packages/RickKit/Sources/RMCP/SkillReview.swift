@@ -3,6 +3,26 @@ import FoundationModels
 import RChat
 import RHome
 
+/// How a turn ended, for what the app learns from it.
+public struct TurnEnding: Sendable {
+    public var end: ReplyEnd
+    public var source: TurnSource
+    public var channel: TurnChannel
+    /// The person's own typed or spoken words (`isPersonsOwnRequest`, no mention), else nil.
+    public var goal: String?
+    /// `job.userWords` when not empty, else a routine's stored prompt (`storedPrompt`), else nil: never a brief a model wrote.
+    public var request: String?
+    public var steps: [ToolStep]
+    public var reply: String
+    public var conversation: String?
+    public var taskID: TaskID?
+
+    public init(end: ReplyEnd, source: TurnSource, channel: TurnChannel, goal: String?, request: String?, steps: [ToolStep], reply: String, conversation: String?, taskID: TaskID?) {
+        self.end = end; self.source = source; self.channel = channel; self.goal = goal; self.request = request
+        self.steps = steps; self.reply = reply; self.conversation = conversation; self.taskID = taskID
+    }
+}
+
 /// After a delivered reply, decides whether the work is worth keeping as a skill. It is cheap by construction: only a clean multi-step
 /// turn qualifies, at most once per `cooldown`, with one short model call over a digest of a few hundred tokens. A skill is saved with no approval, so
 /// the request must be a short single line: pasted text and mentions are not told apart from typed words, and a line this short leaves little room for an
@@ -40,6 +60,8 @@ public struct SkillReview: Sendable {
     let model: any LanguageModel
     let library: SkillLibrary
     public var replyTokens = 450
+    /// Billed per token, so what the review spends counts toward the background budget. Set from the backend's `metered`.
+    public var metered = false
     public init(model: any LanguageModel, library: SkillLibrary) { self.model = model; self.library = library }
 
     /// A turn that ran enough tools, none of which failed or were declined, and ended on its own.
@@ -49,10 +71,10 @@ public struct SkillReview: Sendable {
     }
 
     /// Whether a request opens by saying the last answer was wrong. O(1): only the start is read.
-    static func isCorrection(_ request: String) -> Bool { correction.hasMatch(in: String(request.prefix(40))) }
+    public static func isCorrection(_ request: String) -> Bool { correction.hasMatch(in: String(request.prefix(40))) }
 
     /// The skill the turn last read, or nil when it read none.
-    static func skillRead(in steps: [ToolStep]) -> String? {
+    public static func skillRead(in steps: [ToolStep]) -> String? {
         steps.last { $0.name == "read_skill" && $0.status == .done }.map { String($0.argument.prefix { $0 != "/" }) }
     }
 
@@ -73,15 +95,16 @@ public struct SkillReview: Sendable {
         }
         let session = LanguageModelSession(model: model, instructions: name == nil ? Self.instructions : Self.patchInstructions)
         let answer = try await session.respond(to: prompt, options: GenerationOptions(maximumResponseTokens: name == nil ? replyTokens : max(replyTokens, Self.patchTokens))).content
+        await SideModel.spent(session, metered: metered, characters: prompt.count + answer.count)
         try Task.checkCancellation()
         guard let source = Self.skillSource(from: answer) else { return nil }
-        guard let name else { return try await library.saveLearned(source) }
+        guard let name else { return try await library.saveLearned(source, request: turn.request) }
         return try await library.updateLearned(name: name, source: source)
     }
 
     /// Arguments are written by the model and the reply summarizes what it read, so once a turn read outside content either could carry an injected instruction.
     /// Such a turn is digested as the request and the tool names only. Cost is O(steps).
-    static func digest(_ turn: Turn) -> String {
+    public static func digest(_ turn: Turn) -> String {
         let tainted = readsOutside(turn.steps)
         let steps = turn.steps.prefix(maxDigestSteps).map { step in
             let detail = tainted || privateTools.contains(step.name) || step.argument.isEmpty ? "" : ": " + String(step.argument.prefix(100))
@@ -105,12 +128,14 @@ extension SkillLibrary {
     public static let maxLearned = 30
     static let maxLearnedCharacters = 2_500
     private static let learnedMarker = "LEARNED"
+    private static let requestPrefix = "Request: "
     static let privateData = NSRegularExpression.constant(#"[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d ()-]{8,}\d|/Users/[^\s/]+|~/[^\s]+"#)
 
     /// Saves a skill the model wrote about a finished task. It must be new, short, and free of secrets and personal data (the memory
     /// store's guard, plus emails, phone numbers and paths under a home folder). At the cap, the least recently read learned skill is archived to make room; undo is `remove(name:)`.
+    /// `request`, the words it was learned from, goes in the marker as a `Request:` line.
     @discardableResult
-    public func saveLearned(_ source: String) throws -> RickSkill {
+    public func saveLearned(_ source: String, request: String = "") throws -> RickSkill {
         let skill = try checkedLearned(source)
         guard try !list().contains(where: { $0.name == skill.name }) else { throw ChatError.invalidRequest("A skill named \(skill.name) already exists.") }
         let folder = directory.appendingPathComponent(skill.name, isDirectory: true)
@@ -119,7 +144,9 @@ extension SkillLibrary {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         do {
             try Data(source.utf8).write(to: folder.appendingPathComponent("SKILL.md"), options: .atomic)
-            try Data("Written by Rick after a finished task. Remove this folder to undo.\n".utf8).write(to: folder.appendingPathComponent(Self.learnedMarker), options: .atomic)
+            let asked = request.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            let marker = "Written by Rick after a finished task. Remove this folder to undo.\n" + (asked.isEmpty ? "" : Self.requestPrefix + asked + "\n")
+            try Data(marker.utf8).write(to: folder.appendingPathComponent(Self.learnedMarker), options: .atomic)
         } catch { try? FileManager.default.removeItem(at: folder); throw error }
         return try RickSkill.parse(source, directory: folder)
     }
@@ -163,6 +190,34 @@ extension SkillLibrary {
 
     private var archive: URL { directory.appendingPathComponent(".archive", isDirectory: true) }
 
+    /// The skills Rick learned, newest saved first. O(n log n).
+    public func learnedSkills() -> [LearnedSkill] {
+        learnedFolders().compactMap { folder -> LearnedSkill? in
+            guard let source = try? safeRead(root: folder, relativePath: "SKILL.md"), let skill = try? RickSkill.parse(source, directory: folder) else { return nil }
+            let marker = folder.appendingPathComponent(Self.learnedMarker)
+            let dates = try? FileManager.default.attributesOfItem(atPath: marker.path)
+            let request = ((try? String(contentsOf: marker, encoding: .utf8)) ?? "").split(separator: "\n")
+                .first { $0.hasPrefix(Self.requestPrefix) }.map { String($0.dropFirst(Self.requestPrefix.count)) } ?? ""
+            return LearnedSkill(name: skill.name, description: skill.description, request: request,
+                                saved: dates?[.creationDate] as? Date ?? .distantPast, lastRead: dates?[.modificationDate] as? Date ?? .distantPast,
+                                patched: FileManager.default.fileExists(atPath: folder.appendingPathComponent("SKILL.md.prev").path))
+        }.sorted { $0.saved != $1.saved ? $0.saved > $1.saved : $0.name < $1.name }
+    }
+
+    /// Puts `SKILL.md.prev` back over `SKILL.md` and removes it, undoing the last patch.
+    public func revertLearned(name: String) throws {
+        let folder = directory.appendingPathComponent(name, isDirectory: true), previous = folder.appendingPathComponent("SKILL.md.prev")
+        guard !name.contains("/"), isLearned(name), FileManager.default.fileExists(atPath: previous.path) else { throw ChatError.invalidRequest("The skill \(name) has no earlier version to go back to.") }
+        try Data(contentsOf: previous).write(to: folder.appendingPathComponent("SKILL.md"), options: .atomic)
+        try FileManager.default.removeItem(at: previous)
+    }
+
+    /// Moves a learned skill to `.archive`, as the cap does.
+    public func archiveLearned(name: String) throws {
+        guard !name.contains("/"), isLearned(name) else { throw ChatError.invalidRequest("No skill Rick learned is named \(name).") }
+        try moveToArchive(directory.appendingPathComponent(name, isDirectory: true))
+    }
+
     private func checkedLearned(_ source: String) throws -> RickSkill {
         let skill = try RickSkill.parse(source)
         guard source.count <= Self.maxLearnedCharacters else { throw ChatError.invalidRequest("A learned skill is limited to \(Self.maxLearnedCharacters) characters.") }
@@ -184,9 +239,28 @@ extension SkillLibrary {
     private func archiveLeastRecentlyRead() throws {
         let read = { (folder: URL) in (try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(Self.learnedMarker).path)[.modificationDate] as? Date) ?? .distantPast }
         guard let oldest = learnedFolders().min(by: { (read($0), $0.lastPathComponent) < (read($1), $1.lastPathComponent) }) else { return }
-        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
-        var target = archive.appendingPathComponent(oldest.lastPathComponent, isDirectory: true)
-        if FileManager.default.fileExists(atPath: target.path) { target = archive.appendingPathComponent("\(oldest.lastPathComponent)-\(Int(Date().timeIntervalSince1970))", isDirectory: true) }
-        try FileManager.default.moveItem(at: oldest, to: target)
+        try moveToArchive(oldest)
     }
+
+    private func moveToArchive(_ folder: URL) throws {
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        var target = archive.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
+        if FileManager.default.fileExists(atPath: target.path) { target = archive.appendingPathComponent("\(folder.lastPathComponent)-\(Int(Date().timeIntervalSince1970))", isDirectory: true) }
+        try FileManager.default.moveItem(at: folder, to: target)
+    }
+}
+
+/// A skill Rick learned, as Settings lists it.
+public struct LearnedSkill: Sendable, Identifiable, Equatable {
+    public var id: String { name }
+    public var name: String
+    public var description: String
+    /// The request it was learned from; "" for one saved before requests were kept.
+    public var request: String
+    /// When the `LEARNED` marker was created.
+    public var saved: Date
+    /// The marker's modification date, which `markRead` stamps.
+    public var lastRead: Date
+    /// `SKILL.md.prev` exists, so `revertLearned` can undo the last patch.
+    public var patched: Bool
 }

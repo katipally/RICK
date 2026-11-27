@@ -88,7 +88,7 @@ Remote Streamable HTTP:
 
 For secrets, a header or env value can contain an environment reference in the form dollar sign + {VARIABLE_NAME}. The variable must exist in Rick's launch environment; a GUI-launched app does not automatically inherit shell startup settings.
 
-A header or env value can also be `keychain:NAME` (or `${keychain:NAME}` inside a longer value). Rick reads it from the Keychain when it connects. Set the secret under Settings > MCP > Keychain secrets. Literal headers/env values are stored unencrypted in ~/.rick/mcp.json; when one looks like a credential, Settings offers **Move to Keychain**, which rewrites it to a `keychain:` reference only when you press the button.
+A header or env value can also be `keychain:NAME` (or `${keychain:NAME}` inside a longer value). Rick reads it from the Keychain when it connects. Set the secret under Settings > MCP > Keychain secrets. A server added from Settings, pasted JSON or `rick mcp add` has every header or env value that looks like a credential saved to the Keychain as `<server>.<key>` before mcp.json is written, so the file holds only the `keychain:` reference; if that name is not 1-64 letters, numbers, dots, underscores or hyphens the add fails instead. A literal you type into mcp.json by hand stays unencrypted until you press **Move to Keychain** in Settings, which rewrites it the same way.
 
 To list one service twice, such as Work and Personal, add two entries with different names and an `"account"` label each. The label is shown in approvals and is part of the configuration identity and of the OAuth token key.
 

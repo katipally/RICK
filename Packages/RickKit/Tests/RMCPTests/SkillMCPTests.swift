@@ -372,7 +372,7 @@ func directToolSchemasStayWithinTheLocalContext() async throws {
     let plan = await fixture.registry.prepare([MCPDependency(server: "files", tools: ["write_file", "read_file"])])
     let tools: [any Tool] = plan.directTools(registry: fixture.registry, budget: MCPCallBudget(), approve: { _ in true }, trace: ToolTrace())
     var answer = ""
-    for try await event in FoundationChatModel(tools: tools).stream(ModelRequest(
+    for try await event in FoundationChatModel(backend: .apple, tools: tools).stream(ModelRequest(
         system: "This skill's MCP tools are listed as mcp_* tools. Call them directly with their fields.",
         messages: [.user("Append the tags urgent and home to /tmp/notes.txt using the write tool, then say done.")], maxTokens: 768)) {
         if case .textSnapshot(let text) = event { answer = text }

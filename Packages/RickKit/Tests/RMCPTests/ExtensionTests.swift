@@ -65,13 +65,13 @@ func checkComputerSkillSupportsNestedLocalInference() async throws {
     let tool = FixtureComputerTool(execute: { _ in
         await probe.call()
         var answer = ""
-        for try await event in FoundationChatModel().stream(ModelRequest(messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
+        for try await event in FoundationChatModel(backend: .apple).stream(ModelRequest(messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
             if case .textSnapshot(let text) = event { answer = text }
         }
         return "The fixture result is: " + answer
     })
     var answer = ""
-    for try await event in FoundationChatModel(tools: [tool]).stream(ModelRequest(
+    for try await event in FoundationChatModel(backend: .apple, tools: [tool]).stream(ModelRequest(
         system: "For this integration check, call computer_use for the user's fixture task, then report its result.",
         messages: [.user("Use computer_use to inspect the offline fixture app and report its result.")], maxTokens: 512)) {
         if case .textSnapshot(let text) = event { answer = text }
@@ -216,7 +216,7 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
     let probe = ComputerProbe()
     let tool = FixtureComputerTool(execute: { _ in await probe.call(); return "Unexpected desktop access" })
     var answer = ""
-    for try await event in FoundationChatModel(tools: [tool]).stream(ModelRequest(
+    for try await event in FoundationChatModel(backend: .apple, tools: [tool]).stream(ModelRequest(
         system: "Answer ordinary questions directly. Only use computer_use for an explicitly requested app task.",
         messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
         if case .textSnapshot(let text) = event { answer = text }
@@ -278,4 +278,12 @@ for line in sys.stdin:
     let notice = await registry.notice(of: "mixed")
     #expect(notice?.contains("noschema") == true && notice?.contains("good") == true && notice?.contains("Skipped 3 tools") == true)
     await registry.closeAll()
+}
+
+@Test func aSecretNameTooLongFailsTheImportBeforeAnythingIsSavedAndNamesTheServer() {
+    let long = String(repeating: "s", count: 60)
+    let servers = [MCPServerConfig(name: "ok", transport: .stdio, command: "/bin/true", env: ["API_KEY": "sk-first-value-1234567890"]),
+                   MCPServerConfig(name: long, transport: .stdio, command: "/bin/true", env: ["API_KEY": "sk-second-value-1234567890"])]
+    do { _ = try MCPSecrets.migrate(servers); Issue.record("Expected a refusal") }
+    catch { #expect(error.localizedDescription.contains("API_KEY credential of the MCP server \(long)")) }
 }
