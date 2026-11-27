@@ -1,0 +1,335 @@
+import AppKit
+import GRDB
+import Observation
+import RChat
+import RCore
+import REngine
+import RHome
+import RLink
+import RModels
+import RPhone
+import RStore
+import RSync
+import ServiceManagement
+
+/// This Mac, usable from the iPhone. It owns everything the link needs (iCloud sync, the work relay, approvals, presence, notices, thread leases) and builds all of it only while `phoneEnabled` is on.
+/// Away detection, quiet hours and Focus are not repeated here: `away` comes from `AwayMonitor`, and the caller of `nudge` has already passed the quiet-hours and Focus checks.
+@MainActor @Observable
+final class PhoneService: SettingsApplying, PhoneTaskLookup {
+    struct Phone: Identifiable, Sendable { let id: String, name: String, seen: Date }
+
+    private struct Running {
+        let sync: SyncCoordinator
+        let bridges: SyncBridges
+        let relay: MacWorkRelay
+        let approvals: PhoneApprovals
+        let publisher: PresencePublisher
+        let notices: NoticeWriter
+        let leases: LeaseService
+        let blobs: BlobTransfer
+        let link: LinkHost
+        let triggers: [(center: NotificationCenter, token: any NSObjectProtocol)]
+        let status: Task<Void, Never>
+    }
+
+    /// How iCloud sync stands, or nil while the iPhone link is off.
+    private(set) var link: SyncStatus?
+
+    @ObservationIgnored private let core: RickCore
+    @ObservationIgnored private let chat: ChatStore
+    @ObservationIgnored private let hub: KeeperHub
+    @ObservationIgnored private let curtain = CurtainController()
+    @ObservationIgnored private var phoneWork = false
+    @ObservationIgnored private let away: @MainActor () -> Bool
+    @ObservationIgnored private var running: Running?
+    @ObservationIgnored private var watching: Task<Void, Never>?
+    @ObservationIgnored private var transition: Task<Void, Never>?
+    @ObservationIgnored private var tracking = false
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var handling = Set<String>()
+    @ObservationIgnored private var draining: Task<Void, Never>?
+
+    init(core: RickCore, chat: ChatStore, hub: KeeperHub, away: @escaping @MainActor () -> Bool) {
+        self.core = core; self.chat = chat; self.hub = hub; self.away = away
+    }
+
+    // MARK: lifecycle
+
+    /// Watches the settings, and brings the link up when `phoneEnabled` is on. Call it after the engine is up, since the relay needs it to run tasks. Does nothing while the setting is off.
+    func start() {
+        guard watching == nil else { return }
+        watching = Task { [weak self] in
+            guard let edits = self?.core.settingsFile.changes() else { return }
+            for await _ in edits { self?.reconcile() }
+        }
+        reconcile()
+    }
+
+    /// Ends everything, writes nothing more and leaves the settings alone. `start` begins again.
+    func stop() async {
+        watching?.cancel()
+        watching = nil
+        let previous = transition
+        transition = Task { await previous?.value; await self.tearDown() }
+        await transition?.value
+        hub.stop()
+    }
+
+    private func reconcile() {
+        let previous = transition
+        transition = Task { await previous?.value; await self.apply() }
+    }
+
+    private func apply() async {
+        guard watching != nil else { return }
+        switch (core.settingsFile.value.phoneEnabled, running != nil) {
+        case (true, false): await bringUp()
+        case (false, true): await tearDown()
+        case (true, true): running?.publisher.changed()
+        case (false, false): break
+        }
+    }
+
+    private func bringUp() async {
+        guard let delegate = core.delegate, let memory = core.toolSystem.memory else { return RickLog.error("The iPhone link waited: Rick's task engine or memory is not ready.") }
+        let migrated = await Task.detached(priority: .utility) {
+            KeychainMigration.run([.init(service: "com.katipally.rick.provider-keys", accounts: CloudProvider.allCases.map(\.rawValue)),
+                                   .init(service: "com.katipally.rick.search-keys", accounts: ["tavily"])], phoneEnabled: true)
+        }.value
+        RickLog.info("Keys copied to iCloud Keychain: \(migrated.copied, privacy: .public), still held locally: \(migrated.leftLocal.count, privacy: .public)")
+        let device = Self.device, database = core.database, tasks = core.taskStore, away = away
+        let codecs = SyncCodecs.all(database: database, home: core.home, settings: core.settingsFile, memory: memory,
+                                    onScheduleChanged: { NotificationCenter.default.announceScheduleChange() },
+                                    onRunRequested: { [weak self] id in await self?.handleRunRequest(routine: id) })
+            + WorkCodecs.all(database: database, device: device.id, settings: self)
+        let sync = SyncCoordinator(database: database, home: core.home, codecs: codecs)
+        for sink in SyncCodecs.sinks(of: codecs) { await sync.addSink(sink) }
+        let bridges = SyncBridges(database: database, home: core.home, settings: core.settingsFile, memory: memory, lessons: core.lessons)
+        let relay = MacWorkRelay(sync: sync, database: database, delegate: delegate, tasks: tasks,
+                                 engineEvents: { id, since in try await tasks.subscribe(id, since: since) }, approver: core.approver, device: device)
+        let notify: @MainActor () -> Bool = { [core] in core.notifyTaskUpdates }
+        let publisher = PresencePublisher(sync: sync, database: database, device: device, platform: "mac", power: { [weak self] in self?.presenceInputs() ?? PresenceInputs() })
+        running = Running(sync: sync, bridges: bridges, relay: relay,
+                          approvals: PhoneApprovals(approver: core.approver, sync: sync, database: database, relay: relay, away: away, device: device, notify: notify),
+                          publisher: publisher, notices: NoticeWriter(sync: sync, database: database, enabled: notify, away: away),
+                          leases: LeaseService(sync: sync, database: database, deviceID: device.id, deviceName: device.name),
+                          blobs: BlobTransfer(database: database, directory: core.home.attachments),
+                          link: LinkHost(macID: device.id, name: device.name, containerID: SyncZone.containerID),
+                          triggers: fetchTriggers(sync: sync, bridges: bridges),
+                          status: Task { [weak self] in for await status in sync.status { self?.link = status; if case .idle = status { self?.drainBlobs() } } })
+        guard let running = self.running else { return }
+        chat.leases = running.leases
+        await sync.start()
+        await bridges.start()
+        await relay.start()
+        running.approvals.start()
+        running.link.start()
+        publisher.start()
+        NSApplication.shared.registerForRemoteNotifications()
+        tracking = true
+        generation += 1
+        await refreshPhoneWork()
+        track()
+        drainBlobs()
+        await sync.fetchNow(.launch)
+        await scanRunRequests()
+    }
+
+    private func tearDown() async {
+        guard let old = running else { return }
+        running = nil
+        tracking = false
+        generation += 1
+        syncCurtain()
+        chat.leases = nil
+        old.triggers.forEach { $0.center.removeObserver($0.token) }
+        old.status.cancel()
+        draining?.cancel()
+        draining = nil
+        old.approvals.stop()
+        old.link.stop()
+        old.publisher.stop()
+        await old.relay.stop()
+        await old.sync.stop()
+        link = nil
+        NSApplication.shared.unregisterForRemoteNotifications()
+    }
+
+    /// Uploads attachments a sent message names. One pass at a time; `BlobTransfer` keeps what it could not send for the next one.
+    private func drainBlobs() {
+        guard draining == nil, let blobs = running?.blobs else { return }
+        draining = Task(priority: .utility) { await blobs.drain(); self.draining = nil }
+    }
+
+    /// A deleted chat's attachments leave iCloud too. Nothing happens while the link is off.
+    func removeFromICloud(_ files: [String]) async { await running?.blobs.removeRemote(files) }
+
+    /// iCloud has news, from a push the app delegate received.
+    func pushed() async {
+        running?.link.nudge()
+        await running?.sync.fetchNow(.push)
+    }
+
+    /// The moments iCloud may have news (the app comes forward, the Mac wakes or unlocks) plus Low Power Mode, which presence shows. Removed in `tearDown`.
+    private func fetchTriggers(sync: SyncCoordinator, bridges: SyncBridges) -> [(center: NotificationCenter, token: any NSObjectProtocol)] {
+        func fetch(_ center: NotificationCenter, _ name: Notification.Name) -> (center: NotificationCenter, token: any NSObjectProtocol) {
+            (center, center.addObserver(forName: name, object: nil, queue: .main) { _ in Task { await sync.fetchNow(.activate); await bridges.activate() } })
+        }
+        let lowPower = (center: NotificationCenter.default, token: NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.running?.publisher.changed() }
+        })
+        return [fetch(.default, NSApplication.didBecomeActiveNotification), fetch(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+                fetch(DistributedNotificationCenter.default(), .init("com.apple.screenIsUnlocked")), lowPower]
+    }
+
+    // MARK: presence
+
+    /// Presence changes when the awake hold, the keeper's power report or a running task changes. Each change re-arms this, so nothing polls.
+    private func track() {
+        syncCurtain()
+        guard tracking else { return }
+        let armed = generation
+        withObservationTracking {
+            _ = hub.status
+            _ = core.backgroundTasks.items
+            _ = core.settingsFile.value
+            _ = curtain.state
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, armed == self.generation else { return }
+                self.running?.publisher.changed()
+                await self.refreshPhoneWork()
+                guard armed == self.generation else { return }
+                self.track()
+            }
+        }
+    }
+
+    /// The curtain is up only while the link is on, the keeper holds the Mac awake for the iPhone, and the iPhone has a task running (or a viewer open, which sets `curtain.phoneViewing`).
+    private func syncCurtain() {
+        let settings = core.settingsFile.value
+        curtain.update(held: tracking && settings.curtainMode && settings.stayReachable && hub.status?.isHolding == true, working: phoneWork, lidKept: hub.status?.lidAwake == true)
+    }
+
+    /// Whether a task the iPhone started is still running. O(active tasks) lookups, on each task change.
+    private func refreshPhoneWork() async {
+        for task in core.backgroundTasks.items where task.isActive {
+            if await owns(task.id) { return phoneWork = true }
+        }
+        phoneWork = false
+    }
+
+    /// The curtain's current state, for the Mac settings.
+    var curtainState: CurtainState { curtain.state }
+
+    /// App quit: the Mac is locked first if the curtain left it unlocked.
+    func lockCurtain() { curtain.update(held: false, working: false, lidKept: false) }
+
+    private func presenceInputs() -> PresenceInputs {
+        let settings = core.settingsFile.value, kept = hub.status
+        return PresenceInputs(plugged: kept.map { !$0.onBattery }, holding: kept?.isHolding ?? false, lowPower: kept?.lowPower ?? ProcessInfo.processInfo.isLowPowerModeEnabled,
+                              lidHelperReady: LidHelperControl.service.status == .enabled, stayReachable: settings.stayReachable, lidAwake: kept?.lidAwake ?? false, lidWanted: settings.lidAwake, holdRelease: kept?.holdRelease,
+                              activeTask: core.backgroundTasks.items.first(where: \.isActive)?.title, curtain: curtain.state)
+    }
+
+    /// Whether an iPhone asked for this task, for the "From iPhone" label.
+    func owns(_ task: TaskID) async -> Bool { await running?.relay.owns(task) ?? false }
+
+    /// The iPhones that have shown up, newest first.
+    func phones(limit: Int = 5) async -> [Phone] {
+        let phones = try? await core.database.reader.read { db in
+            try Row.fetchAll(db, sql: "SELECT device, name, heartbeat_at FROM presence WHERE platform = 'ios' ORDER BY heartbeat_at DESC LIMIT ?", arguments: [limit])
+                .map { Phone(id: $0["device"], name: $0["name"], seen: $0["heartbeat_at"]) }
+        }
+        return phones ?? []
+    }
+
+    /// False when this build cannot share the link secret through iCloud Keychain, so no iPhone could trust this Mac.
+    var linkSharesTrust: Bool { running?.link.sharesTrust ?? true }
+
+    /// A new link secret and Mac key. Connected iPhones drop and trust the new ones once iCloud Keychain delivers them.
+    func resetLink() async throws {
+        try await running?.link.resetTrust()
+    }
+
+    /// Removes Rick's iCloud copy. This Mac's own data stays.
+    func eraseFromICloud() async throws {
+        guard let running else { throw ChatError.invalidRequest(String(localized: "The iPhone link is not connected yet, so nothing was removed from iCloud.")) }
+        try await running.sync.eraseRemote()
+        try await running.blobs.eraseRemote()
+    }
+
+    // MARK: from the phone
+
+    /// The phone's "Your Mac" sheet changed one of the two settings that keep this Mac reachable.
+    func applyMacPreference(stayReachable: Bool?, lidAwake: Bool?) async {
+        do { try core.settingsFile.update { if let stayReachable { $0.stayReachable = stayReachable }; if let lidAwake { $0.lidAwake = lidAwake } } } catch {
+            return RickLog.error("Could not apply the iPhone's Mac setting: \(RickLog.kind(error), privacy: .public)")
+        }
+        if stayReachable == true { hub.push(.rearm) }
+    }
+
+    /// Starts a routine the phone asked to run now, once, and marks the request handled. A request older than a queued task may wait is dropped without running.
+    func handleRunRequest(routine id: String) async {
+        guard running != nil, handling.insert(id).inserted else { return }
+        defer { handling.remove(id) }
+        let database = core.database
+        let times = try? await database.reader.read { db in
+            try Row.fetchOne(db, sql: "SELECT run_requested_at, run_handled_at FROM routines WHERE id = ?", arguments: [id]).map { ($0["run_requested_at"] as Date?, $0["run_handled_at"] as Date?) }
+        }
+        guard let times, let requested = times.0, requested > (times.1 ?? .distantPast) else { return }
+        if Date.now.timeIntervalSince(requested) < WorkLimits.queueExpiry {
+            guard await run(routine: id) else { return }
+        }
+        try? await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE routines SET run_handled_at = run_requested_at WHERE id = ?", arguments: [id]) }
+    }
+
+    /// False when the run could not be tried yet, so the request stays open.
+    private func run(routine id: String) async -> Bool {
+        guard let routine = try? await core.routineStore.routine(id) else { return true }
+        do {
+            if routine.action == .prompt {
+                guard let delegate = core.delegate else { return false }
+                _ = try await core.routineStore.startNow(id, via: delegate)
+            } else {
+                try await core.routineStore.runNow(id)
+            }
+        } catch { RickLog.error("Could not run the routine the iPhone asked for: \(RickLog.kind(error), privacy: .public)") }
+        return true
+    }
+
+    /// Requests the sink missed because they arrived before this launch.
+    private func scanRunRequests() async {
+        let ids = (try? await core.database.reader.read { db in
+            try String.fetchAll(db, sql: "SELECT id FROM routines WHERE run_requested_at IS NOT NULL AND (run_handled_at IS NULL OR run_requested_at > run_handled_at)")
+        }) ?? []
+        for id in ids { await handleRunRequest(routine: id) }
+    }
+
+    // MARK: notices
+
+    /// A question from a task goes to the iPhone when it is in hand or the person is away. Finished and failed notices travel with the task's own records.
+    func consider(_ notice: BackgroundNotice) {
+        guard case .question = notice.kind, let notices = running?.notices else { return }
+        Task { await notices.question(title: notice.title, task: notice.taskID) }
+    }
+
+    /// A proactive suggestion goes to the iPhone under three a day. The quiet-hours and Focus checks were the caller's.
+    func nudge(_ line: String) {
+        guard let notices = running?.notices else { return }
+        Task { await notices.nudge(line) }
+    }
+
+    // MARK: this Mac
+
+    private static var device: MacDeviceInfo {
+        let key = "phoneDeviceID", defaults = UserDefaults.standard
+        let id = defaults.string(forKey: key) ?? UUID().uuidString
+        defaults.set(id, forKey: key)
+        var size = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        var model = [UInt8](repeating: 0, count: size)
+        sysctlbyname("hw.model", &model, &size, nil, 0)
+        return MacDeviceInfo(id: id, name: Host.current().localizedName ?? "Mac", model: String(decoding: model.prefix { $0 != 0 }, as: UTF8.self), appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+    }
+}

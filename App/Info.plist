@@ -31,6 +31,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_rick._tcp</string>
+	</array>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Rick finds, reads and changes files on your Desktop when you ask it to.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
@@ -40,7 +44,7 @@
 	<key>NSFocusStatusUsageDescription</key>
 	<string>Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Rick connects to a device on your network only when you give it that address, such as a model server or a tool server you set up.</string>
+	<string>Rick uses your local network so your iPhone can reach this Mac directly.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.</string>
 	<key>NSLocationUsageDescription</key>
@@ -55,6 +59,8 @@
 	<array>
 		<string>com.katipally.rick.chat</string>
 	</array>
+	<key>RickKeychainGroup</key>
+	<string>$(RICK_TEAM_ID).com.katipally.rick.shared</string>
 	<key>SUFeedURL</key>
 	<string>$(RICK_APPCAST_URL)</string>
 	<key>SUPublicEDKey</key>
