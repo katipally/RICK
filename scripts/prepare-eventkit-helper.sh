@@ -8,7 +8,7 @@ cat > "$plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.rick.eval-eventkit</string>
+<key>CFBundleIdentifier</key><string>com.katipally.rick.eval-eventkit</string>
 <key>NSCalendarsFullAccessUsageDescription</key><string>The Rick benchmark seeds and checks the Rick Eval calendar.</string>
 <key>NSRemindersFullAccessUsageDescription</key><string>The Rick benchmark seeds and checks the Rick Eval reminders list.</string>
 </dict></plist>

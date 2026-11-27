@@ -46,7 +46,7 @@ public struct CLIEnvironment: Sendable {
         self.surface = surface; self.launchApp = launchApp; self.appRunning = appRunning; self.interrupts = interrupts; self.socketPath = socketPath; self.variables = variables
     }
 
-    /// The real process: stdout, stderr, stdin, Ctrl-C and `open -g` on the app that contains this command (`open -gb com.rick.app` when run from elsewhere).
+    /// The real process: stdout, stderr, stdin, Ctrl-C and `open -g` on the app that contains this command (`open -gb com.katipally.rick` when run from elsewhere).
     public static func live(environment: [String: String] = ProcessInfo.processInfo.environment) -> CLIEnvironment {
         let tty = isatty(1) == 1
         var size = winsize()
@@ -119,7 +119,7 @@ public struct CLIEnvironment: Sendable {
         await withCheckedContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = embeddingApp.map { ["-g", $0.path] } ?? ["-gb", "com.rick.app"]
+            process.arguments = embeddingApp.map { ["-g", $0.path] } ?? ["-gb", "com.katipally.rick"]
             process.terminationHandler = { continuation.resume(returning: $0.terminationStatus == 0) }
             do { try process.run() } catch { continuation.resume(returning: false) }
         }

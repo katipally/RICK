@@ -4,7 +4,7 @@ import RHome
 import RStore
 
 extension SpotlightItem {
-    static let chatDomain = "com.rick.chat", memoryDomain = "com.rick.memory", routineDomain = "com.rick.routine", appDomain = "com.rick.app-cli"
+    static let chatDomain = "com.katipally.rick.chat", memoryDomain = "com.katipally.rick.memory", routineDomain = "com.katipally.rick.routine", appDomain = "com.katipally.rick.app-cli"
 
     /// A chat as one search result: its name, or its first message. Nil for one with nothing to show, an archived one, and one whose words look like a secret, which stay out of the index.
     static func chat(_ summary: SessionManager.SegmentSummary) -> SpotlightItem? {

@@ -81,7 +81,7 @@ private final class MCPPeer: NSObject, URLSessionTaskDelegate, @unchecked Sendab
 /// OAuth 2.1 for one MCP server entry, following the MCP authorization spec: RFC 9728 and 8414 discovery, PKCE S256,
 /// RFC 8707 `resource`, RFC 9207 `iss`, and a client that is pre-registered, else from a Client ID Metadata Document, else Dynamic Client Registration.
 public actor MCPOAuth {
-    public static let keychain = Keychain(service: "com.rick.mcp")
+    public static let keychain = Keychain(service: "com.katipally.rick.mcp")
     /// An HTTPS URL of a hosted client metadata document. When set and the authorization server supports it, it is the client_id.
     public static let clientMetadataURL: URL? = nil
 

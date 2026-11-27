@@ -6,7 +6,7 @@ import ServiceManagement
 /// Rick Keeper, the launch agent that keeps Telegram answering while Rick is not running. It is registered only while Telegram is on.
 /// Registering is never taken as proof: the job is read back from launchd.
 enum KeeperControl {
-    static let label = "com.rick.keeper"
+    static let label = "com.katipally.rick.keeper"
     private static var service: SMAppService { .agent(plistName: label + ".plist") }
 
     /// Which copy of the app last registered the keeper, so a moved copy registers it again.
@@ -38,18 +38,18 @@ enum KeeperControl {
         case .enabled: try? await service.unregister()
         default: break
         }
-        do { try service.register() } catch { return RickLog.error("Could not register the keeper: \(error.localizedDescription)") }
+        do { try service.register() } catch { return RickLog.error("Could not register the keeper: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         defaults.set(here, forKey: registeredPathKey)
         defaults.set(signed, forKey: registeredSignatureKey)
         for _ in 0..<25 {
             if LoginItem.job(label).isHealthy { return }
             try? await Task.sleep(for: .milliseconds(200))
         }
-        RickLog.error("The keeper is registered but \(LoginItem.job(label).summary).")
+        RickLog.error("The keeper is registered but \(LoginItem.job(label).summary, privacy: .public).")
     }
 
     @concurrent static func unregister() async {
-        do { try await service.unregister() } catch { RickLog.error("Could not unregister the keeper: \(error.localizedDescription)") }
+        do { try await service.unregister() } catch { RickLog.error("Could not unregister the keeper: \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         UserDefaults.standard.removeObject(forKey: registeredPathKey)
         UserDefaults.standard.removeObject(forKey: registeredSignatureKey)
     }

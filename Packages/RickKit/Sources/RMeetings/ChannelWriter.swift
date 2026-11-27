@@ -60,7 +60,7 @@ final class ChannelWriter: @unchecked Sendable {
         self.origin = origin
         self.device = device
         self.opened = opened
-        queue = DispatchQueue(label: "com.rick.meetings.writer.\(channel.rawValue)", qos: .utility)
+        queue = DispatchQueue(label: "com.katipally.rick.meetings.writer.\(channel.rawValue)", qos: .utility)
     }
 
     var lastSound: Date { sound.withLock(\.last) }

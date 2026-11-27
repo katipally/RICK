@@ -26,14 +26,14 @@ private func ncReply(_ path: String) async throws -> String {
 }
 
 @Test @MainActor func aProcessWithTheWrongIdentityIsRefusedBeforeAnyByteIsRead() async throws {
-    let rig = try Rig(policy: .identifier("com.rick.app"))
+    let rig = try Rig(policy: .identifier("com.katipally.rick"))
     #expect(try await ncReply(rig.path).isEmpty)
     await #expect(throws: ClientError.self) { try await EngineClient.connect(path: rig.path, name: "test") }
     await rig.stop()
 }
 
 @Test @MainActor func anUnsignedOrAdHocClientFailsTheTeamRequirement() async throws {
-    let team = PeerPolicy.requirement(#"anchor apple generic and certificate leaf[subject.OU] = "A9P2388PHM" and identifier "com.rick.cli""#, description: "team")
+    let team = PeerPolicy.requirement(#"anchor apple generic and certificate leaf[subject.OU] = "A9P2388PHM" and identifier "com.katipally.rick.cli""#, description: "team")
     let rig = try Rig(policy: team)
     await #expect(throws: ClientError.self) { try await EngineClient.connect(path: rig.path, name: "test") }
     await rig.stop()
@@ -41,7 +41,7 @@ private func ncReply(_ path: String) async throws -> String {
 
 @Test @MainActor func aBuildWithoutATeamRefusesEveryoneAndSaysSo() async throws {
     // swift test runs unsigned, so the same-team policy has no team to match. A signed build needs the real check.
-    let policy = await PeerPolicy.sameTeam(identifiers: ["com.rick.app", "com.rick.cli"])
+    let policy = await PeerPolicy.sameTeam(identifiers: ["com.katipally.rick", "com.katipally.rick.cli"])
     if PeerPolicy.ownTeam() == nil { #expect(policy.description == PeerPolicy.unsignedBuild && policy.description.contains("unsigned or ad-hoc") && policy.description.contains("signed build")) } else { #expect(policy.description.hasPrefix("team ")) }
     let rig = try Rig(policy: PeerPolicy.ownTeam() == nil ? policy : .denyAll)
     await #expect(throws: ClientError.self) { try await EngineClient.connect(path: rig.path, name: "test") }

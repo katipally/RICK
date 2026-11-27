@@ -100,7 +100,7 @@ tagged $tag_err < $work/err & helpers+=($!)
 tagged $tag_log < $work/log & helpers+=($!)
 # Info level, not debug: debug floods the log at around 10 MB a minute. Subsystem covers Rick's own loggers. The process names catch what its helpers log, and the messages catch what macOS itself logs about Rick, such as privacy checks.
 command log stream --level info --style compact \
-  --predicate 'subsystem BEGINSWITH "com.rick" OR process == "Rick" OR process == "rick" OR eventMessage CONTAINS "com.rick.app" OR eventMessage CONTAINS "com.rick.cli"' \
+  --predicate 'subsystem BEGINSWITH "com.katipally.rick" OR process == "Rick" OR process == "rick" OR eventMessage CONTAINS "com.katipally.rick" OR eventMessage CONTAINS "com.katipally.rick.cli"' \
   > $work/log 2>&1 &
 helpers+=($!)
 

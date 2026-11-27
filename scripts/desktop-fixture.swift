@@ -10,7 +10,7 @@ final class FixtureWindow: NSWindow {
 
 @MainActor
 final class Fixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
-    private let sentinel = Bundle.main.bundleIdentifier == "com.rick.focus-fixture"
+    private let sentinel = Bundle.main.bundleIdentifier == "com.katipally.rick.focus-fixture"
     var window: NSWindow!
     let input = NSTextField(frame: NSRect(x: 80, y: 320, width: 400, height: 32))
     let result = NSTextField(labelWithString: "Clicks: 0")

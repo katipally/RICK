@@ -6,7 +6,7 @@ import RHome
 @testable import RModels
 
 private func makeRouter(_ provider: CloudProvider, session: URLSession = .shared, key: String? = nil, consent: Bool = true, online: Bool = true, entered: String? = nil, model: String? = nil, catalog: CloudModelList = CloudModelList()) throws -> (ModelRouter, Keychain) {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     if let key { try keychain.save(key, for: provider.rawValue) }
     var router = ModelRouter(selection: .cloud(provider, id: model ?? testModels[provider] ?? "m"), consent: ConsentLedger(consent ? [provider] : []),
                              baseURLs: entered.map { [provider.rawValue: $0] } ?? [:], keychain: keychain, session: session)
@@ -459,7 +459,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
 @Test func withdrawingConsentHidesAnEarlierListToo() async throws {
     let key = stubKey(), consent = ConsentLedger([.openrouter])
     let session = StubCloud.session(key: key) { _, _ in json(["data": [["id": "live"]]]) }
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "openrouter")
     defer { try? keychain.delete("openrouter") }
     var router = ModelRouter(selection: .cloud(.openrouter, id: "live"), consent: consent, keychain: keychain, session: session)
@@ -470,7 +470,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
 }
 
 @Test func forgettingAllKeysClearsEveryProviderAndNothingElse() throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     for provider in CloudProvider.allCases { try keychain.save("key-\(provider.rawValue)", for: provider.rawValue) }
     try keychain.save("kept", for: "not-a-provider")
     try CloudProvider.forgetAllKeys(keychain: keychain)

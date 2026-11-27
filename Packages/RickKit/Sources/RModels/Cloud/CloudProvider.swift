@@ -91,7 +91,7 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
         return "Rick will send your messages, the text of files, pages and tool results it reads, and screenshots it takes while working on your request to \(company) (\(address))\(keyRequired ? ", using your own API key" : ""). \(owner) handles that data under its own terms and privacy policy, not Apple’s. Nothing is sent until you agree, and you can withdraw at any time."
     }
     public var disclosure: String { disclosure(entered: nil) }
-    public static let keychain = Keychain(service: "com.rick.provider-keys")
+    public static let keychain = Keychain(service: "com.katipally.rick.provider-keys")
 }
 
 /// Why a reply is not coming from the model the user asked for, or what a missing piece blocks.

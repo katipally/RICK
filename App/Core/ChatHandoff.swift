@@ -10,7 +10,7 @@ import RStore
 /// It is not offered to other devices: chats stay on this Mac, so another Mac has nothing to open, and the title would leave it for nothing.
 @MainActor
 final class ChatHandoff {
-    nonisolated static let activityType = "com.rick.app.chat"
+    nonisolated static let activityType = "com.katipally.rick.chat"
     nonisolated static let idKey = "chat"
 
     private var activity: NSUserActivity?

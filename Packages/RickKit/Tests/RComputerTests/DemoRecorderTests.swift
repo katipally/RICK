@@ -26,7 +26,7 @@ private func record(_ events: [DemoRecorder.Raw], focus: DemoFocus = DemoFocus(c
     let (stream, feed) = AsyncStream.makeStream(of: DemoRecorder.Raw.self)
     let steps = Steps()
     let reads = DemoReads(hit: { _ in hit }, focus: { focus }, pageAddress: { _ in address })
-    let consumer = Task { await DemoRecorder.consume(stream, sensitive: SensitiveAppList(extra: sensitive), own: "com.rick.app", reads: reads) { await steps.add($0) } }
+    let consumer = Task { await DemoRecorder.consume(stream, sensitive: SensitiveAppList(extra: sensitive), own: "com.katipally.rick", reads: reads) { await steps.add($0) } }
     for event in events {
         feed.yield(event)
         if gap > .zero { try? await Task.sleep(for: gap) }
@@ -59,7 +59,7 @@ private func record(_ events: [DemoRecorder.Raw], focus: DemoFocus = DemoFocus(c
 }
 
 @Test func nothingIsRecordedInAPasswordManagerBankOrRicksOwnWindows() async {
-    let own = DemoApp(name: "Rick", bundleID: "com.rick.app", pid: 1)
+    let own = DemoApp(name: "Rick", bundleID: "com.katipally.rick", pid: 1)
     let steps = await record([.activated(vault), .click(.zero, vault), .activated(own)] + keys("anything", in: vault) + keys("anything", in: own),
                              hit: DemoHit(app: vault, landed: .control(role: "button", title: "Unlock")))
     #expect(steps.isEmpty)
@@ -99,7 +99,7 @@ private func record(_ events: [DemoRecorder.Raw], focus: DemoFocus = DemoFocus(c
     let (stream, feed) = AsyncStream.makeStream(of: DemoRecorder.Raw.self)
     let steps = Steps()
     let reads = DemoReads(hit: { DemoHit(app: editor, landed: .control(role: "text field", title: $0.y < 10 ? "a.pdf" : "b.pdf")) }, focus: { DemoFocus(capturable: false, label: "") }, pageAddress: { _ in nil })
-    let consumer = Task { await DemoRecorder.consume(stream, sensitive: SensitiveAppList(extra: []), own: "com.rick.app", reads: reads) { await steps.add($0) } }
+    let consumer = Task { await DemoRecorder.consume(stream, sensitive: SensitiveAppList(extra: []), own: "com.katipally.rick", reads: reads) { await steps.add($0) } }
     feed.yield(.click(CGPoint(x: 1, y: 5), editor)); feed.yield(.click(CGPoint(x: 1, y: 50), editor)); feed.finish()
     await consumer.value
     let kinds = await steps.kinds

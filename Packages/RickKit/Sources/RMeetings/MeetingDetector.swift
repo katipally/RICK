@@ -118,7 +118,7 @@ final class MeetingDetector: Sendable {
     let signals: AsyncStream<MeetingSignal>
     private let output: AsyncStream<MeetingSignal>.Continuation
     private let core = Mutex(Core())
-    private let queue = DispatchQueue(label: "com.rick.meetings.detector", qos: .utility)
+    private let queue = DispatchQueue(label: "com.katipally.rick.meetings.detector", qos: .utility)
     private let windows: CallWindowWatcher?
     private let calendar: @Sendable () async -> [UpcomingEvent]
     private let focusedURL: @Sendable () -> URL?

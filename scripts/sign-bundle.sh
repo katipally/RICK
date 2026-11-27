@@ -13,8 +13,8 @@ codesign $nested $framework/Versions/B/Autoupdate
 codesign $nested $framework/Versions/B/Updater.app
 codesign $nested $framework
 # The CLI needs the team identity for the engine's peer check.
-codesign $nested --identifier com.rick.cli $app/Contents/Helpers/rick
+codesign $nested --identifier com.katipally.rick.cli $app/Contents/Helpers/rick
 # The keeper socket and the lid helper's XPC listener accept only these team-signed identifiers.
-codesign $nested --identifier com.rick.keeper $app/Contents/Helpers/rick-keeper
-codesign $nested --identifier com.rick.lidhelper $app/Contents/Helpers/rick-lidhelper
+codesign $nested --identifier com.katipally.rick.keeper $app/Contents/Helpers/rick-keeper
+codesign $nested --identifier com.katipally.rick.lidhelper $app/Contents/Helpers/rick-lidhelper
 codesign --force --sign "$identity" --entitlements App/Rick.entitlements "$@" $app

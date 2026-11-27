@@ -86,7 +86,7 @@ func titles(id: String, title: String) { #expect(ModelName(id).title == title) }
 private struct Refused: Error {}
 
 @Test func connectSavesTheKeyAndRecordsTheOKTogether() throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     var consent: [Bool] = []
     try CloudProvider.openai.connect(key: "  sk-test \n", keychain: keychain) { consent.append($0) }
     #expect(try keychain.read("openai") == "sk-test")
@@ -94,7 +94,7 @@ private struct Refused: Error {}
 }
 
 @Test func aFailedConsentWriteRestoresTheEarlierKey() throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     try keychain.save("old", for: "google")
     #expect(throws: Refused.self) { try CloudProvider.google.connect(key: "new", keychain: keychain) { _ in throw Refused() } }
     #expect(try keychain.read("google") == "old")
@@ -103,7 +103,7 @@ private struct Refused: Error {}
 }
 
 @Test func connectNeedsAKeyExceptForAServerThatTakesNone() throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     var consent: [Bool] = []
     #expect(throws: (any Error).self) { try CloudProvider.anthropic.connect(key: "   ", keychain: keychain) { consent.append($0) } }
     #expect(consent.isEmpty)
@@ -113,7 +113,7 @@ private struct Refused: Error {}
 }
 
 @Test func disconnectWithdrawsTheOKAndDeletesTheKey() throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     try keychain.save("sk", for: "minimax")
     var consent: [Bool] = []
     try CloudProvider.minimax.disconnect(keychain: keychain) { consent.append($0) }

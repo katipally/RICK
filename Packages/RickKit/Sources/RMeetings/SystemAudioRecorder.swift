@@ -25,7 +25,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
     private let format: AVAudioFormat
     private let tapID: AudioObjectID
     private let tapUUID: UUID
-    private let queue = DispatchQueue(label: "com.rick.meetings.tap", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.katipally.rick.meetings.tap", qos: .userInitiated)
 
     // Confined to `queue` once running.
     private var aggregate = AudioObjectID(kAudioObjectUnknown)

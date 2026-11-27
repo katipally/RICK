@@ -1,12 +1,12 @@
 import Foundation
 import os
 
-/// `os.Logger` plus an append-only file at `logs/rick.log`, rotated to `rick.log.1` past 5 MB.
+/// `os.Logger` plus an append-only file at `logs/rick.log`, rotated to `rick.log.1` past 5 MB. Interpolated text is private unless marked public (see `Message`).
 /// File lines are batched and written every 200 ms; an error or fault, `flush()` and a normal exit write at once, so a hard crash loses at most 200 ms of lower levels (os.Logger still has them).
 /// Each message is filed under the module that logged it (`RChat`, `REngine`, ...) as its os category.
 public enum RickLog {
     /// The one subsystem for every logger and signposter in the app.
-    public static let subsystem = "com.rick.app"
+    public static let subsystem = "com.katipally.rick"
 
     private enum Level: String {
         case debug = "DEBUG", info = "INFO", notice = "NOTICE", error = "ERROR", fault = "FAULT"
@@ -43,15 +43,60 @@ public enum RickLog {
         recentErrors.withLock { state in Array(state.lines.suffix(max(min(state.logged - count, state.lines.count), 0))) }
     }
     /// Detail for tracing a problem; kept out of the way of the levels below.
-    public static func debug(_ message: @autoclosure () -> String, from source: StaticString = #fileID) { write(.debug, message(), source) }
+    public static func debug(_ message: @autoclosure () -> Message, from source: StaticString = #fileID) { write(.debug, message().text, source) }
     /// What happened in the normal course of things.
-    public static func info(_ message: String, from source: StaticString = #fileID) { write(.info, message, source) }
+    public static func info(_ message: Message, from source: StaticString = #fileID) { write(.info, message.text, source) }
     /// A change worth finding later, such as data moved or a setting applied, but not a problem.
-    public static func notice(_ message: String, from source: StaticString = #fileID) { write(.notice, message, source) }
+    public static func notice(_ message: Message, from source: StaticString = #fileID) { write(.notice, message.text, source) }
     /// Something failed and Rick carried on.
-    public static func error(_ message: String, from source: StaticString = #fileID) { write(.error, message, source) }
+    public static func error(_ message: Message, from source: StaticString = #fileID) { write(.error, message.text, source) }
     /// Something failed that Rick relies on to be safe or whole, such as the audit trail.
-    public static func fault(_ message: String, from source: StaticString = #fileID) { write(.fault, message, source) }
+    public static func fault(_ message: Message, from source: StaticString = #fileID) { write(.fault, message.text, source) }
+
+    // A message already built as a `String` cannot say which of its parts are safe, so all of it is private. Write it as a literal instead.
+    @_disfavoredOverload public static func debug(_ message: @autoclosure () -> String, from source: StaticString = #fileID) { write(.debug, redacted, source) }
+    @_disfavoredOverload public static func info(_ message: String, from source: StaticString = #fileID) { write(.info, redacted, source) }
+    @_disfavoredOverload public static func notice(_ message: String, from source: StaticString = #fileID) { write(.notice, redacted, source) }
+    @_disfavoredOverload public static func error(_ message: String, from source: StaticString = #fileID) { write(.error, redacted, source) }
+    @_disfavoredOverload public static func fault(_ message: String, from source: StaticString = #fileID) { write(.fault, redacted, source) }
+
+    static let redacted = "<private>"
+
+    /// Who may read an interpolated value.
+    public enum Privacy: Sendable { case `public`, `private` }
+
+    /// One log line. As with `os.Logger`, interpolated numbers and booleans are shown and every other value is `<private>`, in the system log and the file alike,
+    /// unless it is marked `privacy: .public`. A public URL loses its query, fragment and credentials.
+    public struct Message: ExpressibleByStringInterpolation, Sendable {
+        public struct StringInterpolation: StringInterpolationProtocol {
+            var text = ""
+            public init(literalCapacity: Int, interpolationCount: Int) { text.reserveCapacity(literalCapacity) }
+            public mutating func appendLiteral(_ literal: String) { text += literal }
+            public mutating func appendInterpolation<T>(_ value: T, privacy: Privacy = .private) {
+                text += privacy == .private ? RickLog.redacted : (value as? URL).map(RickLog.stripped) ?? String(describing: value)
+            }
+            public mutating func appendInterpolation<T: BinaryInteger>(_ value: T, privacy: Privacy = .public) { text += privacy == .private ? RickLog.redacted : String(value) }
+            public mutating func appendInterpolation<T: BinaryFloatingPoint>(_ value: T, privacy: Privacy = .public) { text += privacy == .private ? RickLog.redacted : String(describing: value) }
+            public mutating func appendInterpolation(_ value: Bool, privacy: Privacy = .public) { text += privacy == .private ? RickLog.redacted : String(value) }
+        }
+
+        let text: String
+        public init(stringLiteral value: String) { text = value }
+        public init(stringInterpolation: StringInterpolation) { text = stringInterpolation.text }
+    }
+
+    /// An error's type, domain and code, which hold no content and so may be logged `privacy: .public` beside its private description.
+    public static func kind(_ error: any Error) -> String {
+        let bridged = error as NSError
+        return "\(type(of: error)) \(bridged.domain) \(bridged.code)"
+    }
+
+    /// Scheme, host, port and path only: a query or fragment often carries a token, and a URL can carry a password.
+    static func stripped(_ url: URL) -> String {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return redacted }
+        (parts.user, parts.password, parts.query, parts.fragment) = (nil, nil, nil, nil)
+        return parts.string ?? redacted
+    }
 
     private static func write(_ level: Level, _ message: String, _ source: StaticString) {
         let category = String(source.description.prefix { $0 != "/" })
@@ -61,6 +106,7 @@ public enum RickLog {
             cache[category] = made
             return made
         }
+        // Private values were already replaced, so what is left is safe to show.
         logger.log(level: level.type, "\(message, privacy: .public)")
         let file = sink.withLock { $0 }
         let now = Date.now
@@ -76,7 +122,7 @@ public enum RickLog {
     /// The open log file. It is opened once and kept, with all state on one serial queue; `O_APPEND` keeps another process's writes whole.
     /// A flush is one `write` plus one `fstat` and one `stat`, which notice a rotation or removal made by someone else. O(1) amortized per line.
     final class Sink: @unchecked Sendable {  // every stored property is touched only on `queue`
-        private let queue = DispatchQueue(label: "com.rick.log", qos: .utility)
+        private let queue = DispatchQueue(label: "com.katipally.rick.log", qos: .utility)
         private let url: URL
         private let limit: Int
         private var fd: Int32 = -1

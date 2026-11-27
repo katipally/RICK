@@ -10,7 +10,7 @@ public enum ExtensionHost {
     public static let maxToBrowser = 1 << 20
     /// Chrome allows 64 MiB from the extension; a page snapshot is capped far below that, so a bigger message is refused, not read.
     public static let maxFromBrowser = 8 << 20
-    public static let hostName = "com.rick.app.browser"
+    public static let hostName = "com.katipally.rick.browser"
 
     public static func run(directory: URL, input: Int32 = 0, output: Int32 = 1) -> Int32 {
         guard let token = try? String(contentsOf: directory.appendingPathComponent(ExtensionBridge.tokenName), encoding: .utf8),

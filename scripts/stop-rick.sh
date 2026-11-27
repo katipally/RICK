@@ -25,8 +25,8 @@ alive() { local pid; for pid in "$@"; do kill -0 $pid 2>/dev/null && return 0; d
 wait_gone() { local i; for (( i = 0; i < $1 * 5; i++ )); do alive "${@:2}" || return 0; sleep 0.2; done; return 1 }
 
 # launchd labels Rick registered: loaded jobs plus agent plists left in ~/Library/LaunchAgents.
-plists=(~/Library/LaunchAgents/com.rick.*.plist(N:t:r))
-labels=(${(u)${(f)"$(launchctl list 2>/dev/null | awk '$3 ~ /^com\.rick\./ { print $3 }')"}} $plists)
+plists=(~/Library/LaunchAgents/com.katipally.rick.*.plist(N:t:r))
+labels=(${(u)${(f)"$(launchctl list 2>/dev/null | awk '$3 ~ /^com\.katipally\.rick\./ { print $3 }')"}} $plists)
 labels=(${(u)labels})
 
 roots=(${(f)"$(pgrep -f "$running")"})

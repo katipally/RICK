@@ -164,7 +164,7 @@ private func cacheMarks(_ body: [String: Any]) -> Int {
 
 // MARK: Real failures reach the loop's recovery
 
-/// `times` is how many requests fail before one succeeds; the transport's own retry takes the first of a 5xx or a drop.
+/// `times` is how many requests fail before one succeeds. The transport sends once, so every retry is the loop's, with its backoff.
 private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [String] = claudeText("Recovered."), pauses: CloudPauses, context: ContextCompactor? = nil, history: [Transcript.Entry] = [], seen: Seen = Seen()) async throws -> TurnLoop.Outcome {
     let key = freshKey()
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return seen.count <= times ? first : StubCloud.Reply(chunks: then) }
@@ -180,10 +180,10 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
 @Test func anOverloadedProviderIsRetriedWithBackoff() async throws {
     let pauses = CloudPauses()
     _ = try await claudeFailing(claudeError(529, "overloaded_error", "Overloaded"), times: 2, pauses: pauses)
-    #expect(isJittered(pauses.delays, from: [.seconds(1)]))
+    #expect(isJittered(pauses.delays, from: [.seconds(1), .seconds(2)]))
 }
 
-@Test func aFailureBeforeTheFirstByteIsSentOnceMoreWithoutTheTurnNoticing() async throws {
+@Test func aFailureBeforeTheFirstByteIsRetriedOnceByTheLoopAndNeverByTheTransportToo() async throws {
     let replies: [(String, StubCloud.Reply, Int)] = [
         ("5xx", claudeError(503, "api_error", "down"), 1),
         ("overloaded", claudeError(529, "overloaded_error", "Overloaded"), 1),
@@ -195,7 +195,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     for (name, reply, _) in replies {
         let pauses = CloudPauses(), seen = Seen()
         let outcome = try await claudeFailing(reply, pauses: pauses, seen: seen)
-        #expect(seen.count == 2 && pauses.delays.isEmpty && !outcome.added.isEmpty, "\(name)")
+        #expect(seen.count == 2 && pauses.delays.count == 1 && !outcome.added.isEmpty, "\(name)")
     }
 }
 
@@ -215,8 +215,8 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     _ = try await claudeFailing(claudeError(429, "rate_limit_error", "slow", headers: ["retry-after": "30"]), pauses: pauses, seen: seen)
     #expect(seen.count == 2 && isJittered(pauses.delays, from: [.seconds(30)]), "the transport did not wait 30 seconds itself")
     seen = Seen(); pauses = CloudPauses()
-    _ = try await claudeFailing(StubCloud.Reply(failure: .notConnectedToInternet), pauses: pauses, seen: seen)
-    #expect(seen.count == 2 && isJittered(pauses.delays, from: [.seconds(1)]), "offline is not retried at once")
+    await #expect(throws: (any Error).self) { _ = try await claudeFailing(StubCloud.Reply(failure: .notConnectedToInternet), pauses: pauses, seen: seen) }
+    #expect(seen.count == 1 && pauses.delays.isEmpty, "offline fails at once and is never retried")
     seen = Seen(); pauses = CloudPauses()
     _ = try? await claudeFailing(claudeError(400, "invalid_request_error", "bad parameter"), pauses: pauses, seen: seen)
     #expect(seen.count == 1)
@@ -228,7 +228,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     let quick = AnthropicModel(transport: CloudTransport(session: session, firstLineTimeout: .milliseconds(150)) { key }, modelID: "claude-sonnet-5-5")
     let pauses = CloudPauses(), emitted = CloudEmitted()
     _ = try await runCloud(cloudLoop(quick, tools: [], pauses: pauses, emitted))
-    #expect(seen.count == 2 && pauses.delays.isEmpty && emitted.texts.last == "Back.")
+    #expect(seen.count == 2 && pauses.delays.count == 1 && emitted.texts.last == "Back.")
 
     let slowKey = freshKey(), slowSeen = Seen()
     let pings = Array(repeating: ": " + String(repeating: "p", count: 3_000) + "\nevent: ping\ndata: {\"type\": \"ping\"}\n\n", count: 8) + claudeText("Worth the wait.")
@@ -272,11 +272,11 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
     #expect(pauses.delays.isEmpty && seen.count == 1)
 }
 
-@Test func aNetworkDropIsRetriedAndAnOfflineMacIsToo() async throws {
-    for code in [URLError.Code.networkConnectionLost, .notConnectedToInternet, .timedOut] {
+@Test func aNetworkDropIsRetriedWithBackoffAndAnOfflineMacIsNot() async throws {
+    for code in [URLError.Code.networkConnectionLost, .timedOut] {
         let pauses = CloudPauses()
-        _ = try await claudeFailing(StubCloud.Reply(failure: code), times: [.networkConnectionLost, .timedOut].contains(code) ? 2 : 1, pauses: pauses)
-        #expect(isJittered(pauses.delays, from: [.seconds(1)]))
+        _ = try await claudeFailing(StubCloud.Reply(failure: code), times: 2, pauses: pauses)
+        #expect(isJittered(pauses.delays, from: [.seconds(1), .seconds(2)]))
     }
 }
 
@@ -392,7 +392,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
 
 /// The real login Keychain, off by default so a test run never touches it. Run with RICK_REAL_KEYCHAIN_TESTS=1.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_REAL_KEYCHAIN_TESTS"] == "1")) func keysAreStoredInTheRealKeychainAndRemovedWhenDeleted() throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)", inMemory: false)
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)", inMemory: false)
     defer { try? keychain.delete("anthropic") }
     #expect(try keychain.read("anthropic") == nil)
     try keychain.save("first", for: "anthropic")
@@ -403,7 +403,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
 }
 
 @Test func underTestsKeysStayInMemoryAndNeverReachTheRealKeychain() throws {
-    let service = "com.rick.tests.\(UUID().uuidString)"
+    let service = "com.katipally.rick.tests.\(UUID().uuidString)"
     let keychain = Keychain(service: service)
     #expect(TestRun.isActive)
     #expect(try keychain.read("anthropic") == nil)
@@ -425,7 +425,7 @@ private func router(_ selection: SelectedModel?, keys: Set<CloudProvider> = [], 
 private let claude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
 
 @Test func withoutConsentNothingIsSentAndTheBlockIsSaidPlainly() async throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)"), key = freshKey(), seen = Seen()
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)"), key = freshKey(), seen = Seen()
     try keychain.save(key, for: "anthropic")
     defer { try? keychain.delete("anthropic") }
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("leaked")) }
@@ -444,7 +444,7 @@ private let claude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
 }
 
 @Test func withoutAKeyTheRequestIsNeverBuilt() async throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)"), seen = Seen()
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)"), seen = Seen()
     let session = StubCloud.session(key: freshKey()) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("x")) }
     let backend = try await ModelRouter(selection: .cloud(.google, id: "gemini-3.8-flash"), consent: ConsentLedger([.google]), keychain: keychain, session: session).backend(local: DeferredBackend(localBackend()), box: FailureBox())
     let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, pause: { _ in }) { _ in }
@@ -495,7 +495,7 @@ private let claude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
 // MARK: A failure ends the turn
 
 private func routed(key: String, session: URLSession, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), local: EchoModel = EchoModel()) async throws -> (RoutedChatModel, Keychain) {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "anthropic")
     var r = ModelRouter(selection: claude, consent: ConsentLedger([.anthropic]), keychain: keychain, session: session)
     r.online = { true }; r.pccReady = { false }
@@ -536,7 +536,7 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
 
 @Test func offlineWithNoKeyTheTurnFailsInsteadOfAnsweringOnThisMac() async throws {
     let local = EchoModel()
-    var r = ModelRouter(selection: claude, consent: ConsentLedger(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+    var r = ModelRouter(selection: claude, consent: ConsentLedger(), keychain: Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)"))
     r.online = { false }; r.pccReady = { false }
     let made = await RoutedChatModel.make(router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0) }
     let result = await drain(made)
@@ -580,7 +580,7 @@ func realGeminiAnswers() async throws {
 
 @Test func aWireThatPingsGetsNinetySecondsOfSilenceOneThatDoesNotGetFiveMinutesAndALocalOneNinety() async throws {
     func stall(_ selection: SelectedModel) async throws -> Duration {
-        let router = ModelRouter(selection: selection, consent: ConsentLedger([.anthropic, .openrouter, .openai]), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+        let router = ModelRouter(selection: selection, consent: ConsentLedger([.anthropic, .openrouter, .openai]), keychain: Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)"))
         return try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox()).modelStall
     }
     #expect(try await stall(.cloud(.anthropic, id: "claude-sonnet-5-5")) == ModelRouter.cloudKeepAliveStall)

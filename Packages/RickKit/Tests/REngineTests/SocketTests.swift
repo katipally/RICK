@@ -79,10 +79,10 @@ private func mode(_ path: String) -> mode_t { var info = stat(); stat(path, &inf
 }
 
 @Test func theLoginItemJobIsJudgedFromWhatLaunchdSaysNotFromRegistration() {
-    #expect(LaunchdJob.parse("Could not find service \"com.rick.app.engine\" in domain for user gui: 501") == .notLoaded)
+    #expect(LaunchdJob.parse("Could not find service \"com.katipally.rick.engine\" in domain for user gui: 501") == .notLoaded)
     #expect(LaunchdJob.parse("") == .notLoaded)
-    #expect(LaunchdJob.parse("com.rick.app.engine = {\n\tstate = running\n\tpid = 4242\n\truns = 1\n}") == .running(pid: 4242))
-    #expect(LaunchdJob.parse("com.rick.app.engine = {\n\tstate = not running\n\truns = 0\n}") == .neverRan)
+    #expect(LaunchdJob.parse("com.katipally.rick.engine = {\n\tstate = running\n\tpid = 4242\n\truns = 1\n}") == .running(pid: 4242))
+    #expect(LaunchdJob.parse("com.katipally.rick.engine = {\n\tstate = not running\n\truns = 0\n}") == .neverRan)
     #expect(LaunchdJob.parse("x = {\n\tstate = not running\n\truns = 1\n\tlast exit code = 0\n}") == .exitedCleanly)
     #expect(LaunchdJob.parse("x = {\n\tstate = not running\n\truns = 2\n\tlast exit code = 78\n}") == .failed(code: 78))
     #expect(LaunchdJob.parse("x = {\n\truns = 1\n\tlast terminating signal = Killed: 9\n\tspawn failed OS_REASON_CODESIGNING | Launch Constraint Violation\n}") == .killed(reason: "OS_REASON_CODESIGNING"))

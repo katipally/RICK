@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.rick.lidhelper</string>
+    <string>com.katipally.rick.lidhelper</string>
     <key>BundleProgram</key>
     <string>Contents/Helpers/rick-lidhelper</string>
     <key>ProgramArguments</key>
@@ -12,11 +12,11 @@
     </array>
     <key>AssociatedBundleIdentifiers</key>
     <array>
-        <string>com.rick.app</string>
+        <string>com.katipally.rick</string>
     </array>
     <key>MachServices</key>
     <dict>
-        <key>com.rick.lidhelper</key>
+        <key>com.katipally.rick.lidhelper</key>
         <true/>
     </dict>
     <key>RunAtLoad</key>

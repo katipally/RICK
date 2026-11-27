@@ -6,7 +6,7 @@ import os
 @testable import RComputer
 
 @Test func driverDiagnosticsReportRicksOwnGrantsAndIdentity() {
-    let identity = ComputerAppIdentity(path: "/fixture/current/Rick.app", bundleID: "com.rick.app", adHoc: true, codeHash: "abc", teamID: "")
+    let identity = ComputerAppIdentity(path: "/fixture/current/Rick.app", bundleID: "com.katipally.rick", adHoc: true, codeHash: "abc", teamID: "")
     let healthy = JSONValue.object(["structuredContent": .object(["overall": .string("ok"), "checks": .array([])])])
     func grants(_ ax: Bool, _ capture: Bool) -> JSONValue {
         .object(["structuredContent": .object(["accessibility": .bool(ax), "screen_recording": .bool(capture)])])

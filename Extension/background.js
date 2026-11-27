@@ -1,4 +1,4 @@
-const HOST = 'com.rick.app.browser';
+const HOST = 'com.katipally.rick.browser';
 const GROUP = 'Rick';
 const LOAD_LIMIT = 15000;
 const RESULT_LIMIT = 4 << 20;

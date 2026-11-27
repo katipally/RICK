@@ -6,7 +6,7 @@ import Foundation
 public final class FileWatcher: @unchecked Sendable {
     private let url: URL
     private let onChange: @Sendable () -> Void
-    private let queue = DispatchQueue(label: "com.rick.file-watcher")
+    private let queue = DispatchQueue(label: "com.katipally.rick.file-watcher")
     private var source: (any DispatchSourceFileSystemObject)?
     private var pending: DispatchWorkItem?
     private var timer: (any DispatchSourceTimer)?

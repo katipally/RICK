@@ -172,8 +172,11 @@ private enum KeeperError: Error, LocalizedError {
     }
 
     /// Returns once the app has the update, however long it takes to wake it. Returns early only when polling is stopped.
+    /// Once paired, anyone but the owner is dropped here: they never wake Rick or get a file downloaded. Unpaired, only text can carry a pairing code, so nothing is downloaded.
     private func deliver(_ update: TelegramUpdate, via telegram: TelegramClient) async {
-        let media = await fetch(update.message, via: telegram)
+        let owner = store.owner()
+        if let owner, !update.isFrom(owner: owner.id, chat: owner.chat) { return }
+        let media = if owner == nil { Media() } else { await fetch(update.message, via: telegram) }
         var wait = 1
         while !Task.isCancelled {
             if !linked {
@@ -252,9 +255,10 @@ private enum KeeperError: Error, LocalizedError {
     }
 
     private func sendPhoto(chat: Int64, path: String, mediaType: String) async throws {
+        // Checked before the delete is armed, so a path outside the outbox is never removed.
+        guard TelegramFiles.isInside(path, folder: store.outbox) else { throw KeeperError.outsideOutbox }
         let url = URL(fileURLWithPath: path).standardizedFileURL
         defer { try? FileManager.default.removeItem(at: url) }
-        guard url.path.hasPrefix(store.outbox.standardizedFileURL.path + "/") else { throw KeeperError.outsideOutbox }
         try await client().sendPhoto(chat: chat, data: Data(contentsOf: url), mediaType: mediaType)
     }
 

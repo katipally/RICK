@@ -12,7 +12,7 @@ final class LidHelperControl {
     @ObservationIgnored private var failure: String?
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
 
-    nonisolated static var service: SMAppService { .daemon(plistName: "com.rick.lidhelper.plist") }
+    nonisolated static var service: SMAppService { .daemon(plistName: "com.katipally.rick.lidhelper.plist") }
 
     init() {
         refresh()

@@ -20,7 +20,7 @@ private struct Rig {
 
 private func rig(_ provider: ImageProvider, model: String = "", consent: Bool = true, keyed: Bool = true, reply: @escaping @Sendable (URLRequest, [String: Any]) -> StubCloud.Reply) throws -> Rig {
     let key = "stub-" + UUID().uuidString, seen = Seen(lists: true)
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     if keyed, let cloud = provider.cloud { try keychain.save(key, for: cloud.rawValue) }
     let session = StubCloud.session(key: key) { request, body in
         seen.add(request, body)
@@ -119,7 +119,7 @@ private func rig(_ provider: ImageProvider, model: String = "", consent: Bool = 
 
 private func listRig(_ provider: ImageProvider, consent: Bool = true, keyed: Bool = true, page: Any) throws -> (models: @Sendable (Bool) async -> [String], seen: Seen) {
     let key = "stub-" + UUID().uuidString, seen = Seen(lists: true)
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     if keyed, let cloud = provider.cloud { try keychain.save(key, for: cloud.rawValue) }
     let reply = json(page)
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return reply }

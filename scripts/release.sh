@@ -13,6 +13,9 @@ updates=dist/updates
 sparkle_bin=build/SourcePackages/artifacts/sparkle/Sparkle/bin
 
 step 'Checking tools and credentials'
+placeholder=FILL-BEFORE-RELEASE
+unfilled=$(grep -rlFI -- "$placeholder" App Shared CLI Keeper LidHelper Packages/RickKit/Sources docs || true)
+[[ -z $unfilled ]] || die "Unfilled $placeholder placeholders (the support address in App/Core/Diagnostics.swift, the EULA in docs/EULA.md, anything else listed) in: ${unfilled//$'\n'/, }"
 (( $+commands[xcodegen] )) || die 'xcodegen is not installed (brew install xcodegen).'
 [[ -n ${RICK_NOTARY_PROFILE:-} ]] || die 'RICK_NOTARY_PROFILE is not set. Store credentials once with: xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team>, then export RICK_NOTARY_PROFILE=<profile>.'
 profile=$RICK_NOTARY_PROFILE
@@ -86,6 +89,13 @@ PLIST
 xcodebuild -exportArchive -archivePath $out/Rick.xcarchive -exportPath $out/export -exportOptionsPlist $out/ExportOptions.plist
 app=$out/export/Rick.app
 
+step 'Removing copyleft data Rick does not use'
+# FluidAudio's TTS trait, which PocketTTS needs, also bundles the LuxTTS G2P lexicon (GPL-3.0-or-later and CC-BY-SA-4.0).
+# Only LuxTtsManager.englishG2p() opens that bundle and Rick never creates a LuxTtsManager. Strip it before signing so the seal covers the result.
+rm -rf $app/Contents/Resources/FluidAudio_LuxTtsG2pResources.bundle
+copyleft=($app/**/*([Ll]ux[Tt]ts|[Ee]speak)*(N))
+(( ! $#copyleft )) || die "GPL or CC-BY-SA data is still in the app: ${copyleft[*]}"
+
 step 'Signing nested code, then the app'
 # Export signs the bundle once; this pins the rick identifier and the order Sparkle's own components need.
 ./scripts/sign-bundle.sh $app "$identity" --options runtime --timestamp
@@ -96,7 +106,7 @@ signed_by_team $app
 signed_by_team $app/Contents/Helpers/rick
 codesign -dv $app 2>&1 | grep -q 'flags=.*runtime' || die 'The app is not signed with the hardened runtime.'
 # The same requirement the engine applies to its clients (PeerPolicy.sameTeam), so a Developer ID build still authenticates the rick command.
-codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.OU] = \"$team\" and identifier \"com.rick.cli\"" $app/Contents/Helpers/rick \
+codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.OU] = \"$team\" and identifier \"com.katipally.rick.cli\"" $app/Contents/Helpers/rick \
   || die 'The rick command would be refused by the engine.'
 
 step 'Notarizing the app'

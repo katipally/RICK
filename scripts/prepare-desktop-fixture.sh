@@ -9,7 +9,7 @@ cat > "$fixture_dir/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>RickDesktopFixture</string>
-<key>CFBundleIdentifier</key><string>com.rick.desktop-fixture</string>
+<key>CFBundleIdentifier</key><string>com.katipally.rick.desktop-fixture</string>
 <key>CFBundleName</key><string>Rick Desktop Fixture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
@@ -23,7 +23,7 @@ cat > "$sentinel_dir/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>RickDesktopFixture</string>
-<key>CFBundleIdentifier</key><string>com.rick.focus-fixture</string>
+<key>CFBundleIdentifier</key><string>com.katipally.rick.focus-fixture</string>
 <key>CFBundleName</key><string>Rick Focus Fixture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>

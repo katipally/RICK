@@ -1,14 +1,14 @@
 import Foundation
 import os
+import RPower
 
 /// Whether a closed lid keeps the Mac awake. It stays on only while a caller keeps renewing it, and never past the ceiling.
 final class Arm: @unchecked Sendable {
     static let ceiling: TimeInterval = 8 * 3600 + 15 * 60
-    static let longestLease = 300
 
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "com.rick.lidhelper.lease")
-    private let log = Logger(subsystem: "com.rick.lidhelper", category: "arm")
+    private let queue = DispatchQueue(label: "com.katipally.rick.lidhelper.lease")
+    private let log = Logger(subsystem: "com.katipally.rick.lidhelper", category: "arm")
     private var on = false
     private var armedAt: Date?
     private var leaseEnds: Date?
@@ -24,7 +24,7 @@ final class Arm: @unchecked Sendable {
                 return (reset(), nil)
             }
             guard !capped else { return (false, "The 8 hour limit was reached. Turn it off first.") }
-            guard (1...Self.longestLease).contains(lease) else { return (false, "A lease is 1 to \(Self.longestLease) seconds.") }
+            guard LidHelperRules.acceptsLease(lease) else { return (false, "A lease is 1 to \(LidHelperRules.longestLease) seconds.") }
             if !on {
                 guard Pmset.setSleepDisabled(true) else { return (false, "pmset did not turn it on.") }
                 (on, armedAt) = (true, .now)

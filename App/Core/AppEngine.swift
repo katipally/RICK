@@ -5,6 +5,7 @@ import RComputer
 import RHome
 import REngine
 import RMCP
+import RModels
 import RSources
 import RStore
 import RTools
@@ -12,8 +13,8 @@ import RTools
 /// The engine inside Rick.app. The Notch and the `rick` command are both clients of the same tasks, approvals and events.
 @MainActor
 final class AppEngine {
-    static let clientIdentifiers = ["com.rick.app", "com.rick.cli", "rick"]
-    static let keeperIdentifiers = ["com.rick.keeper"]
+    static let clientIdentifiers = ["com.katipally.rick", "com.katipally.rick.cli", "rick"]
+    static let keeperIdentifiers = ["com.katipally.rick.keeper"]
     /// What the model reads when computer use hits a locked screen. `wait_until` resumes the turn's task when the Mac unlocks, and a Telegram reply goes back to the phone the same way as any task result.
     nonisolated static let lockedLine = "The Mac is locked. Tell the user: the Mac is locked; unlock it or I'll do it when you're back. Then park the work with wait_until screen_unlocked and end your reply."
     let engine: Engine
@@ -21,6 +22,7 @@ final class AppEngine {
     private let server: EngineServer
     private let awake = StayAwake()
     private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
+    private var networkReturns: Task<Void, Never>?
 
     init(core: RickCore, policy: PeerPolicy, keeper: (hub: KeeperHub, policy: PeerPolicy)? = nil) throws {
         self.core = core
@@ -40,6 +42,7 @@ final class AppEngine {
         host.followUpResumed = { id, note in await core.followUpResumed(id, note) }
         host.routineBlocked = { routine, asked in await core.routineBlocked(routine, asked) }
         host.fanOutLimit = { await core.fanOutLimit }
+        host.modelOffline = { await core.modelOffline }
         host.home = core.home
         host.longJobMinutes = { await core.settingsFile.value.longJobMinutes }
         AgentProfiles.open(home: core.home)
@@ -108,6 +111,8 @@ final class AppEngine {
         observers = [(workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: nudge))]
             + [NSNotification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange].map { (center, center.addObserver(forName: $0, object: nil, queue: nil, using: nudge)) }
             + ScreenAway.watch().map { (workspace, $0) }
+        // Routines that came due while the model was offline run as soon as the network is back.
+        networkReturns = Task { [engine] in for await _ in ModelRouter.networkReturns() { await engine.tick() } }
         if let socketFailure { throw socketFailure }
     }
 
@@ -115,6 +120,7 @@ final class AppEngine {
     func stop() async {
         observers.forEach { $0.center.removeObserver($0.token) }
         observers = []
+        networkReturns?.cancel()
         awake.off()
         server.stop()
         await engine.shutdown()

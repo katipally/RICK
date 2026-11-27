@@ -1,4 +1,5 @@
 import Foundation
+import RPower
 
 /// The only thing the helper ever runs: `pmset` with a fixed argument list, no shell, no environment.
 enum Pmset {
@@ -16,15 +17,7 @@ enum Pmset {
         return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 
-    /// `pmset -g` prints a `SleepDisabled` line with 1 or 0.
-    static func sleepDisabled() -> Bool? {
-        guard let text = run(["-g"]) else { return nil }
-        for line in text.split(separator: "\n") {
-            let words = line.split(whereSeparator: \.isWhitespace)
-            if words.first == "SleepDisabled" { return words.dropFirst().first == "1" }
-        }
-        return false
-    }
+    static func sleepDisabled() -> Bool? { run(["-g"]).map { LidHelperRules.sleepDisabled(pmsetOutput: $0) } }
 
     /// True only when `pmset -g` then reports the requested state.
     static func setSleepDisabled(_ on: Bool) -> Bool {

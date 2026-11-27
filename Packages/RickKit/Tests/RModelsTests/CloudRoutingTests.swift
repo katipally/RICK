@@ -27,7 +27,7 @@ private final class QuietProbe: Tool, @unchecked Sendable {
 private let selectedClaude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
 
 private func route(key: String, session: URLSession, local: DeferredBackend, tools: [any Tool] = [], selection: SelectedModel? = selectedClaude, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 }) async throws -> (RoutedChatModel, Keychain) {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "anthropic")
     var router = ModelRouter(selection: selection, consent: ConsentLedger([.anthropic]), keychain: keychain, session: session)
     router.online = { true }; router.pccReady = { false }

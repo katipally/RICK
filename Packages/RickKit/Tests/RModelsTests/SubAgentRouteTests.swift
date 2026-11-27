@@ -11,7 +11,7 @@ private struct Setup {
     let keychain: Keychain
 
     init(_ selection: SelectedModel? = .cloud(.anthropic, id: "claude-sonnet-5-5"), key: String?, consent: Bool = true, online: Bool = true, session: URLSession = .shared) throws {
-        keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+        keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)")
         if let key { try keychain.save(key, for: "anthropic") }
         var router = ModelRouter(selection: selection, consent: ConsentLedger(consent ? [.anthropic] : []), keychain: keychain, session: session)
         router.online = { online }; router.pccReady = { false }

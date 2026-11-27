@@ -59,10 +59,9 @@ struct KeeperStore: Sendable {
 
     /// A file for the app to read, in its own owner-only folder.
     func stage(_ data: Data, named name: String) throws -> URL {
-        let clean = (name as NSString).lastPathComponent
         let folder = inbox.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let url = folder.appendingPathComponent(clean.isEmpty || clean == "." || clean == ".." ? "file" : clean)
+        let url = folder.appendingPathComponent(TelegramFiles.stagedName(name))
         try data.write(to: url)
         chmod(url.path, 0o600)
         return url

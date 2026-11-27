@@ -7,7 +7,7 @@ import XCTest
 /// This check never requests permissions, captures pixels, opens a browser, or injects input.
 final class ComputerDriverHostTests: XCTestCase {
     func testNativeDriverReportsTheRunningHostWithoutRequestingPermissions() async {
-        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.rick.app")
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.katipally.rick")
         DriverHost.install(backend: RickComputerNative())
         let result = await ComputerDriverDiagnostics.check()
         print(result)

@@ -26,8 +26,8 @@ enum VisibilityChecks {
             precondition(value, message)
             checks += 1
         }
-        func compact(on screen: CGRect = main, windows: [Window], physical: Bool = false, external: Bool = true, fullscreen: Bool = true) -> Bool {
-            NotchVisibilityPolicy.shouldCompact(isExternalDisplay: external, hasPhysicalNotch: physical, hasFullscreenPresentation: fullscreen,
+        func compact(on screen: CGRect = main, windows: [Window], physical: Bool = false, strip: CGFloat = 25, fullscreen: Bool = true) -> Bool {
+            NotchVisibilityPolicy.shouldCompact(hasPhysicalNotch: physical, menuBarStrip: strip, hasFullscreenPresentation: fullscreen,
                                                screenFrame: NotchVisibilityPolicy.quartzFrame(screen, primaryScreenTop: main.maxY),
                                                windows: windows, ownPID: ownPID)
         }
@@ -37,7 +37,7 @@ enum VisibilityChecks {
         let fullAboveLeft = window(NotchVisibilityPolicy.quartzFrame(aboveLeft, primaryScreenTop: main.maxY))
         expect(compact(windows: [fullMain]), "Fullscreen must compact the resting virtual notch")
         expect(!compact(windows: [fullMain], physical: true), "Physical notch behavior must remain unchanged")
-        expect(!compact(windows: [fullMain], external: false), "Built-in displays without a notch must also retain normal mode")
+        expect(compact(windows: [], strip: 0), "A display with no menu bar strip must rest as the handle")
         expect(!compact(windows: [fullMain], fullscreen: false),
                "A fullscreen-sized ordinary desktop window must not compact Rick")
         expect(!compact(windows: []), "Unobstructed desktop must show the resting notch")

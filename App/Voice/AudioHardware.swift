@@ -3,7 +3,7 @@ import Accelerate
 
 /// `AVAudioEngine` behind `AudioGraph`. Everything touches the engine on one serial queue, so calls keep their order and starting, which takes up to a second with voice processing, never blocks the main actor.
 final class AudioHardware: AudioGraph, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.rick.voice.audio", qos: .default)
+    private let queue = DispatchQueue(label: "com.katipally.rick.voice.audio", qos: .default)
     private let playbackFormat: AVAudioFormat
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?

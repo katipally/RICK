@@ -6,23 +6,39 @@ import ServiceManagement
 /// Start at login, as a launch agent that runs this same executable, so there is one app identity for permissions.
 /// Registering is never taken as proof: the job is read back from launchd.
 enum LoginItem {
-    static let label = "com.rick.app.engine"
+    static let label = "com.katipally.rick.engine"
     private static var service: SMAppService { .agent(plistName: label + ".plist") }
 
     /// Which copy of the app last registered, kept per install so a login turned off stays off and a moved copy is registered again.
     private static let registeredPathKey = "loginItemBundlePath"
 
-    /// Registers on the first launch of an install, and afterwards only follows the app when its bundle moves.
+    /// Only follows the app when its bundle moves. Nothing registers until the person turns it on in setup or Settings.
     /// An enabled item with no recorded path predates this key and is adopted, since unregistering it could stop the job that is running this process.
     static func ensureRegistered() async {
         let seen = UserDefaults.standard.string(forKey: registeredPathKey), here = Bundle.main.bundleURL.path
         switch service.status {
-        case .notRegistered where seen == nil: break
         case .enabled where seen == nil: UserDefaults.standard.set(here, forKey: registeredPathKey); return
         case .enabled where seen != here: try? await service.unregister()
         default: return
         }
         do { try register() } catch { RickLog.error("Could not register the login item: \(error.localizedDescription)") }
+    }
+
+    enum Status: Equatable { case on, off, needsApproval, missing }
+
+    static var status: Status {
+        switch service.status {
+        case .enabled: .on
+        case .requiresApproval: .needsApproval
+        case .notFound: .missing
+        case .notRegistered: .off
+        @unknown default: .off
+        }
+    }
+
+    /// The person's answer from setup or Settings.
+    static func set(_ on: Bool) async throws {
+        if on { try register() } else if service.status != .notRegistered { try await service.unregister() }
     }
 
     private static func register() throws {

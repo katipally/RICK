@@ -3,28 +3,24 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.rick.keeper</string>
+    <string>com.katipally.rick.engine</string>
     <key>BundleProgram</key>
-    <string>Contents/Helpers/rick-keeper</string>
+    <string>Contents/MacOS/Rick</string>
     <key>ProgramArguments</key>
     <array>
-        <string>rick-keeper</string>
-    </array>
-    <key>AssociatedBundleIdentifiers</key>
-    <array>
-        <string>com.rick.app</string>
+        <string>Rick</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
+    <!-- A crash or any nonzero exit relaunches Rick. Quit ends through NSApp.terminate with status 0, which launchd leaves down. -->
     <key>KeepAlive</key>
     <dict>
         <key>SuccessfulExit</key>
         <false/>
     </dict>
-    <key>ProcessType</key>
-    <string>Adaptive</string>
+    <!-- A Rick that crashes at launch is started at most once every 30 seconds, not in a tight loop. -->
     <key>ThrottleInterval</key>
-    <integer>10</integer>
+    <integer>30</integer>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
 </dict>

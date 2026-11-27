@@ -5,7 +5,7 @@ target=/Applications/Rick.app
 ./scripts/build.sh
 if pgrep -f 'Rick.app/Contents/MacOS/Rick' >/dev/null; then
   print 'Quitting the running Rick'
-  dist/Rick.app/Contents/Helpers/rick app stop >/dev/null 2>&1 || osascript -e 'tell application id "com.rick.app" to quit' >/dev/null 2>&1 || true
+  dist/Rick.app/Contents/Helpers/rick app stop >/dev/null 2>&1 || osascript -e 'tell application id "com.katipally.rick" to quit' >/dev/null 2>&1 || true
   for _ in {1..50}; do pgrep -f 'Rick.app/Contents/MacOS/Rick' >/dev/null || break; sleep 0.3; done
   ! pgrep -f 'Rick.app/Contents/MacOS/Rick' >/dev/null || { print -u2 'error: Rick did not quit. Quit it from its menu bar icon and run this again.'; exit 1; }
 fi

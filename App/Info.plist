@@ -15,12 +15,12 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.rick.app</string>
+			<string>com.katipally.rick</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>rick</string>
@@ -28,22 +28,32 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Rick finds, reads and changes files on your Desktop when you ask it to.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Rick finds, reads and changes files in your Documents folder when you ask it to.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Rick finds, reads and changes files in your Downloads folder when you ask it to.</string>
 	<key>NSFocusStatusUsageDescription</key>
 	<string>Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.</string>
-	<key>NSHealthShareUsageDescription</key>
-	<string>When you turn on Health in Privacy, Rick reads daily steps, sleep and workouts into a summary that stays on this Mac.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Rick connects to a device on your network only when you give it that address, such as a model server or a tool server you set up.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Rick finds, reads and changes files on network drives when you ask it to.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Rick finds, reads and changes files on external drives when you ask it to.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Rick looks at an app's window when you ask it to, so it can see what you see.</string>
+	<string>Rick looks at app windows to see what you see when you ask about your screen, when it uses an app for you, and with a message about your screen while Tell Rick what I am looking at is on.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
-		<string>com.rick.app.chat</string>
+		<string>com.katipally.rick.chat</string>
 	</array>
 	<key>SUFeedURL</key>
 	<string>$(RICK_APPCAST_URL)</string>

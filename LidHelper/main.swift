@@ -3,7 +3,7 @@ import os
 import RPower
 import Security
 
-private let log = Logger(subsystem: "com.rick.lidhelper", category: "listener")
+private let log = Logger(subsystem: "com.katipally.rick.lidhelper", category: "listener")
 
 final class Session: NSObject, LidHelperProtocol, @unchecked Sendable {
     private let arm: Arm
