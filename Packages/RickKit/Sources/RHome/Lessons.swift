@@ -14,7 +14,7 @@ public enum Lessons {
         guard !MemorySuggestions.isSensitive(lesson), MemorySuggestions.isGrounded(lesson, in: words),
               let checked = try? MemoryStore.checked(fact: lesson, source: words) else { return nil }
         let did = did.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let kept = did.isEmpty || SecretGuard.looksSecret(did) || MemorySuggestions.isSensitive(did) ? nil : did.clipped(characters: MemoryStore.maxSourceCharacters)
+        let kept = did.isEmpty || SecretGuard.looksSecret(MemorySuggestions.plain(did)) || MemorySuggestions.isSensitive(did) ? nil : did.clipped(characters: MemoryStore.maxSourceCharacters)
         return (checked.fact, checked.source, kept)
     }
 }
