@@ -240,6 +240,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     let safe = try await rig.store.create(TaskRecord(origin: "cli:t1", goal: "Check the calendar"), events: [.taskCreated(goal: "Check the calendar", origin: "cli:t1")])
     let acted = try await rig.store.create(TaskRecord(id: "acted", origin: "cli:t2", goal: "Move the file", outwardAt: .now), events: [.taskCreated(goal: "Move the file", origin: "cli:t2")])
     let chat = try await rig.store.create(TaskRecord(origin: TaskRecord.chatOrigin, goal: "Hello"), events: [.taskCreated(goal: "Hello", origin: "chat")])
+    let phone = try await rig.store.create(TaskRecord(origin: TaskRecord.telegramOrigin, goal: "Hi"), events: [.taskCreated(goal: "Hi", origin: TaskRecord.telegramOrigin)])
     try await rig.store.recoverInterrupted()
     #expect(try await rig.store.task(safe.id)?.status == .queued)
     #expect(try await rig.store.task(acted.id)?.status == .failed)
@@ -247,6 +248,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     #expect(await waitUntil { (try? await rig.store.task(safe.id))?.status == .completed })
     #expect(try await rig.store.task(acted.id)?.status == .failed)
     #expect(try await rig.store.task(chat.id)?.status == .queued)
+    #expect(try await rig.store.task(phone.id)?.status == .queued)
     #expect(rig.book.prompts.count == 1 && rig.book.prompts[0].contains("Check the calendar") && rig.book.prompts[0].contains("Resuming"))
     #expect(try await rig.store.task(safe.id)?.restarts == 1)
     await rig.stop()
@@ -262,6 +264,19 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     #expect(await waitUntil { (try? await rig.store.task(record.id))?.status == .completed })
     #expect(rig.book.prompts.first?.contains("Already done, do not repeat: files.move") == true)
     await #expect(throws: EngineError.self) { try await client.request(.resume(task: record.id, surface: "cli")) }
+    await rig.stop()
+}
+
+@Test @MainActor func chatAndTelegramTurnsStayOutOfTheTaskListAndAreNeverRerunHeadless() async throws {
+    let rig = try Rig()
+    let chat = try await rig.store.create(TaskRecord(origin: TaskRecord.chatOrigin, goal: "Hello", status: .failed, outcome: .interrupted), events: [.taskCreated(goal: "Hello", origin: TaskRecord.chatOrigin)])
+    let phone = try await rig.store.create(TaskRecord(origin: TaskRecord.telegramOrigin, goal: "Hi", status: .failed, outcome: .interrupted), events: [.taskCreated(goal: "Hi", origin: TaskRecord.telegramOrigin)])
+    let client = try await connect(rig)
+    guard case .tasks(let listed) = try await client.request(.tasks(limit: 10)) else { Issue.record("Expected a task list"); return }
+    #expect(!listed.contains { $0.id == chat.id || $0.id == phone.id })
+    for id in [chat.id, phone.id] { await #expect(throws: EngineError.self) { try await client.request(.resume(task: id, surface: "cli:t")) } }
+    #expect(rig.book.prompts.isEmpty)
+    #expect(try await rig.store.task(phone.id)?.status == .failed)
     await rig.stop()
 }
 

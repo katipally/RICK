@@ -21,10 +21,17 @@ extension RickCore {
     func prepareTurn(_ job: TurnJob) async throws -> PreparedTurn {
         let span = Perf.begin(.turnPrep)
         defer { Perf.end(span, "source=\(job.source)") }
+        let chatTurn = (job.source == .notch || job.source == .voice) && job.channel == .notch
+        if chatTurn { sharedContext = nil }
         await keysReady()
         refreshModelStatus()
         if let blocker = modelBlocker { throw ChatError.unavailable(blocker.noted().message) }
         skillReviewer.cancel()
+        // Counted before this turn's recall notes what it shows, so the miss lands on the lessons the corrected reply had.
+        if job.source.isPersonsOwnRequest, SkillReview.isCorrection(job.userWords), let conversation = job.conversation, !job.content.contains(where: { if case .mention = $0 { true } else { false } }) {
+            await lessons.noteCorrected(conversation: conversation)
+            skillReviewer.noteCorrection(job.userWords, in: conversation)
+        }
         let local = deferredModel()
         let skill = try pickedSkill(named: job.skill)
         let role = WorkerRole(id: job.role)
@@ -33,12 +40,12 @@ extension RickCore {
         var plan: SkillMCPPlan?
         if !readOnly, let skill, !skill.mcp.isEmpty { plan = await mcp.prepare(skill.mcp) }
         // A greeting or a plain question never reads the screen: nothing is captured and no front-window line rides the turn, so the model has nothing to narrate. A tour of the screen always does.
-        let glanceOn = (job.source == .notch || job.source == .voice) && job.channel == .notch && settingsFile.value.frontContext
+        let glanceOn = chatTurn && settingsFile.value.frontContext
             && (job.explain || TurnIntent.mayNeedScreen(.init(job.intentWords ?? job.userWords), history: job.history, desktop: readOnly || skill != nil || plan != nil, apps: .init(runningAppNames())))
         var front = "", frontApp = ""
         if glanceOn {
             let line = if let held = job.front { held } else { await frontLine() }
-            frontApp = String(line.dropFirst("Front app now: ".count).prefix { $0 != "," && $0 != "(" })
+            frontApp = FrontSnapshot.Shared(line: line).app
             front = line
         }
         let pending = job.source.isChat ? backgroundTasks.openQuestion(in: job.conversation).map(TurnContext.pendingQuestionNote) ?? "" : ""
@@ -56,17 +63,24 @@ extension RickCore {
         request.budget = job.budget ?? request.budget
         if job.lengthens { request.lengthens = true }
         request.haltsOnLoop = job.source.haltsOnLoop
+        // Work nobody watches gets the tighter run limit: a task, a routine, or a message from the phone.
+        let limits = settingsFile.value, unwatched = job.source.reportsBack || job.channel == .telegram
+        // A long job's turns share one allowance: what its earlier turns spent is gone for this one.
+        request.allowance = TokenAllowance(turn: max(0, (unwatched ? limits.unattendedUsageLimit : limits.turnUsageLimit) - job.spentBefore), day: limits.dailyUsageLimit, ledger: usage)
         if glanceOn, let glance = job.glance, !request.messages.isEmpty {
             let shown = capabilities?.vision == true ? Self.attaching(glance, to: request, controls: job.glanceControls, explain: job.explain) : Self.noting(TurnContext.glanceUnsentNote, in: request)
             request = shown
             sent = shown.messages.last.map { var message = $0; message.context = shown.turnContext; return message }
         }
+        let pictured = glanceOn && job.glance != nil && capabilities?.vision == true
+        if chatTurn, !front.isEmpty || pictured { sharedContext = SharedContext(shared: FrontSnapshot.Shared(line: front), picture: pictured) }
         let review: @Sendable (SkillReview.Turn) async -> Void = { [self, remote = kit.remote] turn in
-            guard let backend = await remote() else { return }
+            guard let backend = await remote(), (try? await SideModel.admits(backend)) != nil else { return }
             await skillReviewer.schedule(turn, end: turn.end, backend: backend)
         }
-        let learn: @Sendable (ReplyEnd, String?) async -> Void = { [routes = routes, plan = kit.plan, offered = kit.routes] end, goal in
-            routes.ended(end, plan: plan, offered: offered, goal: goal) { SensitiveApps.covers(bundleID: $0, name: $0) }
+        let learn: @Sendable (TurnEnding) async -> Void = { [routes = routes, plan = kit.plan, offered = kit.routes, lessons = lessons, skillReviewer = skillReviewer] ending in
+            routes.ended(ending.end, plan: plan, offered: offered, goal: ending.goal) { SensitiveApps.covers(bundleID: $0, name: $0) }
+            await skillReviewer.retrospect(ending, plan: plan, lessons: lessons)
         }
         let cleanup: @Sendable () async -> Void = { kit.rememberLoadedTools(); await kit.computer.finish() }
         if capabilities?.canUseTools == false, job.resuming != nil || role?.claimsComputer == true {

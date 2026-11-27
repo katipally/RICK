@@ -6,9 +6,6 @@ import os
 public final class TaskControl: Sendable {
     public static let shared = TaskControl()
 
-    /// Seconds without the person's keyboard or mouse after which a hold made by their own hands lifts by itself. Take over never lifts by itself.
-    public static let handQuiet: TimeInterval = 20
-
     /// The id a plain chat turn is held under. Unlike a delegated task it has no record, so it is always holdable: `pause(TaskControl.chat, .hand)` stops the turn at its
     /// next pause point, `hold(for: TaskControl.chat)` and `observe` show that, and `release(TaskControl.chat)` resumes it. Ending the turn (Stop) cancels the wait.
     public static let chat: TaskID = "chat"

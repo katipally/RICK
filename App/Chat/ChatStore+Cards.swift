@@ -34,7 +34,7 @@ extension ChatStore {
         }
         guard Self.inFlight.insert(card.id).inserted else { return Self.busy(run.action) }
         defer { Self.inFlight.remove(card.id) }
-        let result = await core.cardActions.run(run.action)
+        let result = await core.cardActions.run(run.action, origin: .cardTap)
         if let next = Self.replacement(for: card, after: result, run) { await replace(with: next, undoing: run.key == "undo" ? card : nil) }
         await keep(result.step, label: run.label)
         return result.step
@@ -46,7 +46,7 @@ extension ChatStore {
         guard phase == .idle else { errorText = String(localized: "Rick is replying. Try again when it is done."); return false }
         guard Self.inFlight.insert(action.summary + line).inserted else { errorText = Self.busy(action).result; return false }
         defer { Self.inFlight.remove(action.summary + line) }
-        let result = await core.cardActions.run(action)
+        let result = await core.cardActions.run(action, origin: .composer)
         guard result.step.status == .done else {
             errorText = result.step.status == .denied ? String(localized: "Declined. Nothing was changed.") : result.step.result
             return false

@@ -108,9 +108,12 @@ public enum Perf {
         guard over || logAll || elapsed >= RickLimits.Budget.logFloor else { return nil }
         var line = "perf \(span.name) \(milliseconds(elapsed)) ms"
         if let budget = span.budget { line += " budget \(milliseconds(budget))" }
+        let timing = line
         let extra = detail()
         if !extra.isEmpty { line += " " + extra }
-        if over { RickLog.notice(line) } else { RickLog.info(line) }
+        // evals/latency.py reads the span, timing and budget back. The detail can name a server, a tool or SQL, so it stays private.
+        let logged: RickLog.Message = extra.isEmpty ? "\(timing, privacy: .public)" : "\(timing, privacy: .public) \(extra)"
+        if over { RickLog.notice(logged) } else { RickLog.info(logged) }
         return line
     }
 

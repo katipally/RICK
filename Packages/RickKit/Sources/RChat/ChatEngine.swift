@@ -23,7 +23,7 @@ public struct ChatEngine: Sendable {
         }
     }
     public static let contextTrimmedNotice = "Using recent turns to fit the model’s context. Full conversation saved in Chats."
-    public init(model: any ChatModel = FoundationChatModel()) { self.model = model }
+    public init(model: any ChatModel) { self.model = model }
     /// Cancels the run and waits until the model's work has unwound. Returns false when `timeout` passes first,
     /// so a stuck tool cannot hold the caller forever.
     public func stop(timeout: Duration) async -> Bool {

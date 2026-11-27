@@ -14,6 +14,8 @@ public enum PersonalSource: String, Codable, Sendable, CaseIterable, Identifiabl
     case browser, messages, mail, location, health
     public var id: String { rawValue }
     public var origin: PersonalOrigin { PersonalOrigin(rawValue: rawValue) ?? .browser }
+    /// The sources the person and the model are shown. Health stays out because HealthKit gives a Mac app no data; its case stays so stored settings and masks keep their meaning.
+    public static let offered = allCases.filter { $0 != .health }
 }
 
 public enum PersonalKind: String, Sendable, CaseIterable { case person, place, topic, habit, history }

@@ -1,12 +1,14 @@
 import AppKit
 import Foundation
 import Observation
+import RApps
 import RHome
 import RModels
 import RTools
 import Synchronization
 
-/// Apps in the usual folders. The names are read once and read again each time the panel opens.
+/// Installed apps, one row per name. Each open of the panel asks again, which costs a scan only after something in the app folders changed (see `InstalledAppsCache`),
+/// and the list is replaced only when it differs, so an unchanged list never redraws the composer.
 @MainActor @Observable
 final class AppCatalog {
     static let shared = AppCatalog()
@@ -16,26 +18,11 @@ final class AppCatalog {
     func refresh() {
         guard scan == nil else { return }
         scan = Task {
-            apps = await Task.detached { Self.scanFolders() }.value
+            var seen = Set<String>()
+            let fresh = await RickCore.installedApps.apps().compactMap { app in seen.insert(app.name).inserted ? MentionItem(group: .apps, title: app.name, detail: app.path) : nil }
+            if fresh != apps { apps = fresh }
             scan = nil
         }
-    }
-
-    nonisolated private static let folders = ["/Applications", "/System/Applications", "/Applications/Utilities",
-                                              "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
-
-    nonisolated private static func scanFolders() -> [MentionItem] {
-        var seen = Set<String>()
-        var found: [MentionItem] = []
-        for folder in folders {
-            let urls = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
-                                                                     options: .skipsHiddenFiles)) ?? []
-            for url in urls where url.pathExtension == "app" {
-                let name = url.deletingPathExtension().lastPathComponent
-                if seen.insert(name).inserted { found.append(MentionItem(group: .apps, title: name, detail: url.path)) }
-            }
-        }
-        return found.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 }
 

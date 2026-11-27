@@ -195,6 +195,7 @@ final class ChatStore {
     init(core: RickCore, sessions: SessionManager) {
         self.core = core; self.sessions = sessions
         suggester = MemorySuggester(core: core)
+        core.memoryPass = suggester
         core.runner.attach(sessions)
         core.backgroundTasks.onAllSettled = { [weak self] in self?.closeBrowserWhenIdle() }
         core.backgroundTasks.onChatNote = { [weak self] task, step in self?.keepNote(step, for: task) }
@@ -235,6 +236,22 @@ final class ChatStore {
     var endedAtLimit: Bool {
         guard let last = lastTurnMessage, last.role == .assistant else { return false }
         return last.reply.end == .limited
+    }
+    /// The newest reply stopped at a token limit in Settings > Usage, which Continue lifts.
+    /// A reply read back after a relaunch no longer knows its limit, so it counts while today's tokens are spent, since only Continue goes past that; any other stop is picked up by saying continue.
+    var endedAtBudget: Bool {
+        guard endedAtLimit, let reply = lastTurnMessage?.reply else { return false }
+        if let limit = reply.limit { return limit.isTokens }
+        return core.usage.isSpent(limit: core.settingsFile.value.dailyUsageLimit)
+    }
+    /// Carries on after a token limit: a spent day allows one more turn's tokens, and the new turn has its own.
+    func continueAfterBudget() {
+        guard phase == .idle, endedAtBudget else { return }
+        let limits = core.settingsFile.value
+        core.usage.extendIfSpent(by: limits.turnUsageLimit, limit: limits.dailyUsageLimit)
+        guard core.canChat else { return }
+        onUserSend?()
+        start(content: [.text(String(localized: "Continue", comment: "The message Continue sends after a token limit stopped a reply"))])
     }
     /// The newest reply ended with text to read: cleanly, or at its limit.
     var endedWithAnswer: Bool { (endedCleanly || endedAtLimit) && latestAssistant?.hasText == true }
@@ -593,12 +610,13 @@ final class ChatStore {
                 lastSource = source
                 lastExplain = explains
                 lastResumeCheckpointID = resumeID
-                let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
+                let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), origin: channel == .telegram ? TaskRecord.telegramOrigin : TaskRecord.chatOrigin, conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
                 var job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID)
                 job.channel = channel
+                job.messageID = opened.userMessageID
                 let glance = await Self.settled(shot, needed: needsScreen)
                 (job.glance, job.front) = (glance?.image, glance?.front)
                 job.glanceControls = glance?.controls.map(\.prompt).flatMap { $0.isEmpty ? nil : $0 }
@@ -826,6 +844,13 @@ final class ChatStore {
         interrupt()
     }
 
+    /// Stop for one task's row: ends the run only while it is the turn recorded as `id`.
+    func stop(turn id: TaskID) -> Bool {
+        guard phase == .responding, turnID == id else { return false }
+        stop()
+        return true
+    }
+
     /// Stops the voice, freezes the reply at the words already shown, and ends the run. A reply that had finished but was still being shown is cut where it was.
     func interrupt() {
         let revealing = isRevealing
@@ -888,11 +913,38 @@ final class ChatStore {
         closeBrowser()
     }
 
-    /// The newest messages of a conversation, which is all the chat shows at once; History pages through the rest.
+    /// The newest messages of a conversation, which the chat opens on; `showEarlier` pages back through the rest.
     func shownRows(of segment: String) async -> [DisplayMessage] {
-        DisplayMessage.rows(from: await sessions.recentMessages(inSegment: segment, limit: Self.shownMessages))
+        let stored = await sessions.recentMessages(inSegment: segment, limit: Self.shownMessages)
+        noteEarlier(stored, of: segment)
+        return DisplayMessage.rows(from: stored)
     }
-    private static let shownMessages = 100
+    static let shownMessages = 100
+
+    /// Where the transcript's oldest loaded row sits while older messages of that conversation may remain. Nil once the start is loaded.
+    private(set) var earlier: (segment: String, before: Int)?
+    /// The live conversation has messages above the transcript's first row.
+    var hasEarlier: Bool { earlier != nil && earlier?.segment == activeSegmentID }
+    @ObservationIgnored private var pagingEarlier = false
+
+    /// A page shorter than `shownMessages` reached the conversation's start.
+    private func noteEarlier(_ stored: [SessionManager.StoredMessage], of segment: String) {
+        earlier = stored.count < Self.shownMessages ? nil : stored.first.map { (segment: segment, before: $0.seq) }
+    }
+
+    /// Pages the `shownMessages` stored before the oldest loaded row into the top of the transcript.
+    /// Each page is one indexed read, O(log N + page) for N messages, and one prepend, O(rows shown), so a long history costs only what is paged in.
+    func showEarlier() async {
+        guard let page = earlier, page.segment == activeSegmentID, !pagingEarlier else { return }
+        pagingEarlier = true
+        defer { pagingEarlier = false }
+        let stored = await sessions.recentMessages(inSegment: page.segment, before: page.before, limit: Self.shownMessages)
+        // The conversation switched or reloaded meanwhile, so this page belongs to rows no longer shown.
+        guard page.segment == activeSegmentID, earlier?.before == page.before else { return }
+        let shown = Set(messages.map(\.id))
+        messages.insert(contentsOf: DisplayMessage.rows(from: stored).filter { !shown.contains($0.id) }, at: 0)
+        noteEarlier(stored, of: page.segment)
+    }
 
     func continueConversation(segmentID: String) {
         guard phase == .idle else { return }
@@ -905,6 +957,7 @@ final class ChatStore {
             resetConversation()
             runner.forget(segmentID)
             messages = DisplayMessage.rows(from: stored)
+            noteEarlier(stored, of: segmentID)
             activeSegmentID = segmentID
             lastPrompt = stored.compactMap(\.transcriptMessage).last(where: { $0.role == .user })?.content
             lastSkillName = nil

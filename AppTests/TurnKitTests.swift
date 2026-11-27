@@ -203,6 +203,26 @@ final class TurnKitTests: XCTestCase {
         XCTAssertTrue(moved.contains("com.apple.Safari") && !moved.contains("Pixel"))
     }
 
+    func testASpokenTurnRecallsAMatchingFactAndShowsAtMostThreeLessonsAsHintsAndCountsThem() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await core.toolSystem.memory?.remember("The user cat is named Pixel.", source: "remember cat")
+        for rule in ["Keep cat answers short.", "Mention the cat vet first.", "Ask before booking the cat groomer.", "Give the cat age in years.", "Check the cat food stock weekly."] {
+            _ = try await core.lessons.remember(rule, source: rule, origin: "chat", status: .tentative)
+        }
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
+        let words = "tell me about my cat"
+        let spoken = await core.turnKit(source: .voice, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, conversation: "c_voice").request.turnContext
+        XCTAssertTrue(spoken.contains("Memory relevant to this message:") && spoken.contains("Pixel"), spoken)
+        let header = "Lessons inferred from the user's past corrections. Prefer them unless this request or a stated preference says otherwise:"
+        let lessonBlock = try XCTUnwrap(spoken.components(separatedBy: header).last.map { $0.split(separator: "\n").prefix { $0.hasPrefix("- ") } }, spoken)
+        XCTAssertTrue(spoken.contains(header) && (1...3).contains(lessonBlock.count), spoken)
+        XCTAssertTrue(lessonBlock.allSatisfy { $0.contains("(learned ") })
+        let usage = await core.lessons.usage()
+        XCTAssertEqual(usage.count, lessonBlock.count)
+        XCTAssertTrue(usage.values.allSatisfy { $0.injected == 1 })
+    }
+
     func testAnAppPlaybookFollowsALearnedRouteAndASelectedSkillAndLeavesTheCachedPromptAlone() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }

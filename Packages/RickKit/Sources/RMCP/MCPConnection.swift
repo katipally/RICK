@@ -514,8 +514,10 @@ public enum MCPSecrets {
     static func account(_ name: String) -> String { "secret:" + name }
     private static let credentialName = NSRegularExpression.constant(#"(?i)authorization|secret|token|api[_-]?key|passw|credential"#)
 
+    private static func valid(_ name: String) -> Bool { name.range(of: "^[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil }
+
     public static func set(_ value: String, named name: String) throws {
-        guard name.range(of: "^[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil, !value.isEmpty else {
+        guard valid(name), !value.isEmpty else {
             throw ChatError.invalidRequest("Secret names use 1-64 letters, numbers, dots, underscores or hyphens, and the value cannot be empty.")
         }
         try keychain.save(value, for: account(name))
@@ -532,16 +534,28 @@ public enum MCPSecrets {
         servers.flatMap { server in fields(server).filter { isLiteralSecret($0.key, $0.value) }.map { "\(server.name).\($0.key)" } }.sorted()
     }
 
-    /// Saves each plaintext credential to the Keychain and returns the servers with `keychain:NAME` in its place.
+    /// Saves each plaintext credential to the Keychain and returns the servers with `keychain:NAME` in its place. Every name is checked before anything is saved,
+    /// and a save that fails puts back what the earlier ones replaced, so a failed import leaves the Keychain as it was.
     public static func migrate(_ servers: [MCPServerConfig]) throws -> [MCPServerConfig] {
-        try servers.map { server in
-            var next = server
-            for (key, value) in fields(server) where isLiteralSecret(key, value) {
-                let name = "\(server.name).\(key)"
-                try set(value, named: name)
-                if server.transport == .http { next.headers[key] = "keychain:" + name } else { next.env[key] = "keychain:" + name }
-            }
-            return next
+        let moves: [(index: Int, key: String, value: String, name: String)] = servers.indices.flatMap { index in fields(servers[index]).filter { isLiteralSecret($0.key, $0.value) }.map { (index: index, key: $0.key, value: $0.value, name: "\(servers[index].name).\($0.key)") } }
+        if let bad = moves.first(where: { !valid($0.name) }) {
+            throw ChatError.invalidRequest("The \(bad.key) credential of the MCP server \(servers[bad.index].name) cannot move to the Keychain: the server name, a dot and the key must fit in 64 letters, numbers, dots, underscores or hyphens. Rename the server and add it again.")
         }
+        var replaced: [(name: String, old: String?)] = []
+        do {
+            for move in moves {
+                let old = try keychain.read(account(move.name))
+                replaced.append((move.name, old))
+                try set(move.value, named: move.name)
+            }
+        } catch {
+            for (name, old) in replaced.reversed() { if let old { try? keychain.save(old, for: account(name)) } else { try? keychain.delete(account(name)) } }
+            throw error
+        }
+        var next = servers
+        for move in moves {
+            if next[move.index].transport == .http { next[move.index].headers[move.key] = "keychain:" + move.name } else { next[move.index].env[move.key] = "keychain:" + move.name }
+        }
+        return next
     }
 }

@@ -181,6 +181,7 @@ final class DelegateInbox {
     func reply(_ id: TaskID, _ text: String) { core?.backgroundTasks.answer(id, text: text) }
 
     func stop(_ id: TaskID) async throws {
+        if core?.stopChatTurn?(id) == true { return await refresh() }
         guard let delegate = core?.delegate else { throw ChatError.unavailable(String(localized: "Rick is still starting. Try again in a moment.")) }
         try await delegate.stop(id)
         await refresh()

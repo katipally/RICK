@@ -28,6 +28,21 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(RickHome.resolved(environment: ["RICK_HOME": "~/elsewhere"]).root.path == NSHomeDirectory() + "/elsewhere")
 }
 
+@MainActor @Test func prepareTightensAnOpenHomeAndConfigFilesAreOwnerOnly() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try FileManager.default.createDirectory(at: home.logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.root.path)
+    try home.prepare()
+    for folder in [home.root, home.logs, home.data, home.history, home.memory] {
+        #expect(try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int == 0o700, "\(folder.lastPathComponent)")
+    }
+    let settings = settingsFile(home)
+    settings.start()
+    try settings.update { $0.longJobMinutes = 5 }
+    #expect(try FileManager.default.attributesOfItem(atPath: home.settings.path)[.posixPermissions] as? Int == 0o600)
+}
+
 @Test func settingsDecodeUsesDefaultsForMissingKeys() throws {
     let partial = try RickSettings.decode(Data(#"{"long_job_minutes": 5}"#.utf8))
     var expected = RickSettings()
@@ -44,14 +59,33 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(s.fanOutLimit == 1 && s.longJobMinutes == 1440)
 }
 
-@Test func frontContextDefaultsOnAndRoundTripsAsSnakeCase() throws {
-    #expect(try RickSettings.decode(Data("{}".utf8)).frontContext)
+@Test func frontContextStartsOffOnANewInstallAndRoundTripsAsSnakeCase() throws {
+    #expect(!RickSettings().frontContext, "a new install has no settings file and shares nothing until setup asks")
+    let fresh = try RickSettings().encoded()
+    #expect(String(decoding: fresh, as: UTF8.self).contains("\"front_context\" : false"), "the first write stores the choice")
+    #expect(try !RickSettings.decode(fresh).frontContext)
+    var on = RickSettings()
+    on.frontContext = true
+    #expect(try RickSettings.decode(on.encoded()).frontContext)
+}
+
+@Test func frontContextIsOffUnlessTheFileSaysOn() throws {
+    #expect(try !RickSettings.decode(Data(#"{"voice_key": "fn"}"#.utf8)).frontContext, "a hand-written or trimmed file never turns sharing on")
+    #expect(try !RickSettings.decode(Data("{}".utf8)).frontContext)
     #expect(try !RickSettings.decode(Data(#"{"front_context": false}"#.utf8)).frontContext)
-    var off = RickSettings()
-    off.frontContext = false
-    let data = try off.encoded()
-    #expect(String(decoding: data, as: UTF8.self).contains("\"front_context\" : false"))
-    #expect(try !RickSettings.decode(data).frontContext)
+    #expect(try RickSettings.decode(Data(#"{"front_context": true}"#.utf8)).frontContext, "an install that has the key keeps its value")
+    #expect(try !RickSettings.decode(Data(#"{"front_context": "yes"}"#.utf8)).frontContext, "a value of the wrong type is not consent")
+}
+
+@Test func theCommandLineToolIsUnansweredUntilThePersonAnswers() throws {
+    #expect(RickSettings().commandLineTool == nil)
+    #expect(try RickSettings.decode(Data("{}".utf8)).commandLineTool == nil)
+    var yes = RickSettings()
+    yes.commandLineTool = true
+    let data = try yes.encoded()
+    #expect(String(decoding: data, as: UTF8.self).contains("\"command_line_tool\" : true"))
+    #expect(try RickSettings.decode(data).commandLineTool == true)
+    #expect(try RickSettings.decode(Data(#"{"command_line_tool": false}"#.utf8)).commandLineTool == false)
 }
 
 @Test func cancelWindowDefaultsOnAndRoundTripsAsSnakeCase() throws {
@@ -329,6 +363,28 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(written["context_tokens_"] as? Bool == true && written["Model"] as? String == "x")
 }
 
+@Test func interpolatedTextIsPrivateUnlessMarkedPublicAndNumbersAreShown() {
+    let secret = "sk-ant-api03-abcdefghijklmnop", typed = "my bank pin is 4821"
+    let url = URL(string: "https://user:pw@example.com/a/b?token=abc#frag")!
+    let message: RickLog.Message = "key \(secret), said \(typed), \(3) tools, ok \(true), \(1.5) s, model \("haiku", privacy: .public), url \(url, privacy: .public), raw \(url)"
+    #expect(message.text == "key <private>, said <private>, 3 tools, ok true, 1.5 s, model haiku, url https://example.com/a/b, raw <private>")
+    let optional: URL? = url
+    #expect(("\(optional, privacy: .public)" as RickLog.Message).text == "https://example.com/a/b")
+    #expect(("count \(7, privacy: .private)" as RickLog.Message).text == "count <private>")
+}
+
+// The recent error lines are the same text the file and the system log get. The sink itself is global, so this reads them instead of swapping it.
+@Test func loggedLinesNeverHoldPrivateValuesEvenWhenBuiltAsAString() {
+    let mark = RickLog.errorCount
+    let transcript = "call mom about the lawyer", built = "built " + transcript
+    RickLog.error("heard \(transcript) in \(2) parts")
+    RickLog.error(built)
+    let lines = RickLog.errors(since: mark)
+    #expect(lines.contains { $0.hasSuffix("ERROR heard <private> in 2 parts") })
+    #expect(lines.contains { $0.hasSuffix("ERROR <private>") })
+    #expect(!lines.contains { $0.contains(transcript) })
+}
+
 @Test func errorsLoggedAfterAMarkAreReadBackAndOtherLevelsAreNot() {
     let mark = RickLog.errorCount
     RickLog.error("marker failure one")
@@ -424,4 +480,11 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(DiskFull.matches(posix) && DiskFull.matches(cocoa))
     #expect(!DiskFull.matches(NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))))
     #expect((DiskFull.mapped(cocoa, saving: "settings.json") as? DiskFullError)?.errorDescription == "Disk is full: Rick couldn't save settings.json. Free some space and try again.")
+}
+
+@Test func anErrorsKindIsItsTypeDomainAndCodeWithNoContent() {
+    let kind = RickLog.kind(URLError(.notConnectedToInternet, userInfo: [NSURLErrorFailingURLStringErrorKey: "https://bank.test/?pin=1234"]))
+    #expect(kind == "URLError NSURLErrorDomain -1009" && !kind.contains("bank"))
+    let line: RickLog.Message = "failed: \(URLError(.timedOut).localizedDescription) [\(RickLog.kind(URLError(.timedOut)), privacy: .public)]"
+    #expect(line.text == "failed: <private> [URLError NSURLErrorDomain -1001]")
 }

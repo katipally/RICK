@@ -48,7 +48,7 @@ struct RickSelfControl: SelfControlling {
         let apps = await core.appConnector.current().flatMap { map in map.commands.map { Connection(kind: .app, name: "\(map.bundleID)/\($0.name)", enabled: $0.enabled, detail: map.appName) } }
         return core.mcpServers.map { Connection(kind: .mcp, name: $0.name, enabled: $0.enabled, detail: $0.transport.rawValue) }
             + core.skillCatalog.map { Connection(kind: .skill, name: $0.name, enabled: !off.contains($0.name)) }
-            + PersonalSource.allCases.map { Connection(kind: .source, name: $0.rawValue, enabled: core.settingsFile.value.sources.isOn($0)) }
+            + PersonalSource.offered.map { Connection(kind: .source, name: $0.rawValue, enabled: core.settingsFile.value.sources.isOn($0)) }
             + apps
     }
 
@@ -57,7 +57,7 @@ struct RickSelfControl: SelfControlling {
         case .mcp: try await core.setMCPEnabled(name, enabled)
         case .skill: try await core.setSkillEnabled(name, enabled)
         case .source:
-            guard let source = PersonalSource(rawValue: name) else { throw ChatError.invalidRequest("No source is named \(name).") }
+            guard let source = PersonalSource(rawValue: name), PersonalSource.offered.contains(source) else { throw ChatError.invalidRequest("No source is named \(name).") }
             try core.setSources { $0.set(source, on: enabled) }
         case .app:
             let parts = name.split(separator: "/", maxSplits: 1).map(String.init)

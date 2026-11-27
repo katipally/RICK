@@ -41,7 +41,7 @@ final class SideChatOffer {
     func consider(words: String, chatID: String, now: Date = .now) async {
         guard isOn(), !offered.contains(chatID), let chat = await sessions.segment(chatID), !chat.side else { return }
         let keywords = Self.keywords(in: words)
-        let ranTasks = ((try? await tasks.recent(limit: 50, excluding: TaskRecord.chatOrigin)) ?? []).filter { $0.conversation == chatID }.count >= Self.taskThreshold
+        let ranTasks = ((try? await tasks.recent(limit: 50, excluding: TaskRecord.chatOrigin)) ?? []).filter { $0.conversation == chatID && $0.origin != TaskRecord.telegramOrigin }.count >= Self.taskThreshold
         var acrossDays = false
         if !ranTasks, keywords.count >= 2, Self.mayWake, searched[chatID].map({ ContinuousClock.now - $0 >= Self.searchCooldown }) ?? true {
             if searched.count > Self.offeredLimit { searched.removeAll() }

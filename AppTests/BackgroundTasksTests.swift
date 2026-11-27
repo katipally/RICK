@@ -144,6 +144,7 @@ final class BackgroundTasksTests: XCTestCase {
     func testOtherTasksAndReplayedEventsAreIgnored() async throws {
         try await begin("chat1", origin: TaskRecord.chatOrigin)
         try await begin("cli1", origin: "cli")
+        try await begin("tg1", origin: TaskRecord.telegramOrigin)
         XCTAssertTrue(tasks.items.isEmpty)
         try await begin("bg1")
         try await end("bg1", .completed, outcome: .completed, report: "Done.")
@@ -180,6 +181,23 @@ final class BackgroundTasksTests: XCTestCase {
         tasks.stop("bg1")
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(heard.stopped, ["bg1"])
+    }
+
+    func testStopOnARowGoesToTheChatTurnItNamesAndElseToTheDelegate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-stop-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = RickHome(root: root)
+        try home.prepare()
+        let database = try RickDatabase.inMemory()
+        let core = RickCore(database: database, home: home)
+        core.delegate = RecordingDelegate(heard: heard)
+        var chatStopped: [TaskID] = []
+        core.stopChatTurn = { id in guard id == "tg1" else { return false }; chatStopped.append(id); return true }
+        try await core.inbox.stop("tg1")
+        try await core.inbox.stop("bg1")
+        XCTAssertEqual(chatStopped, ["tg1"])
+        XCTAssertEqual(heard.stopped, ["bg1"])
+        XCTAssertFalse(ChatStore(core: core, sessions: SessionManager(database: database)).stop(turn: "tg1"), "an idle chat has no turn to stop")
     }
 
     func testTheStripShowsActiveTasksAndRecentlyFinishedOnesOnly() async throws {

@@ -4,6 +4,15 @@
     "%@ made no picture. %@" : {
       "comment" : "Chat error banner"
     },
+    "%@ web search" : {
+      "comment" : "Names where search results came from"
+    },
+    "%@ has no web search of its own." : {
+      "comment" : "Why web search is off; the argument is a model id"
+    },
+    "A server you run has no web search Rick can use." : {
+      "comment" : "Why web search is off"
+    },
     "Apple on-device model" : {
       "comment" : "Names the selected model in a sentence"
     },
@@ -12,6 +21,9 @@
     },
     "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
+    },
+    "Apple's models have no web search." : {
+      "comment" : "Why web search is off"
     },
     "Claude declined this request. Rephrase it, or switch models." : {
       "comment" : "Chat error banner"
@@ -28,11 +40,17 @@
     "Gemini stopped this reply (%@). Rephrase the request, or switch models." : {
       "comment" : "Chat error banner"
     },
+    "Gemini's search terms require Google's own search suggestions beside each answer, which Rick cannot show." : {
+      "comment" : "Why web search is off"
+    },
     "Image Playground made no picture. Try a different description." : {
       "comment" : "Chat error banner"
     },
     "Image Playground offers no styles on this Mac right now." : {
       "comment" : "Chat error banner"
+    },
+    "No model is selected." : {
+      "comment" : "Why web search is off"
     },
     "Private Cloud Compute is not ready yet. Check Apple Intelligence in System Settings." : {
       "comment" : "Settings note about Apple Private Cloud Compute"

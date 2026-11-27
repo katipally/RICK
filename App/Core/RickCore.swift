@@ -69,12 +69,20 @@ final class RickCore {
     let proactive: ProactiveCenter
     /// The memory block each turn read, until the chat takes it to show which memories shaped the reply.
     let turnMemory = TurnMemoryLog()
+    /// The chat's reflect pass, set by the chat once it builds it, so a fold in a long chat can start a pass.
+    @ObservationIgnored weak var memoryPass: MemorySuggester?
     /// What Memory > Lessons lists: rules kept from the person's corrections, one file each in `memory/lessons`.
     /// Counts what Rick learned or unlearned, so the Memory lists reload.
     var memoryChanges = 0
     @ObservationIgnored private(set) lazy var lessons = MemoryStore(directory: home.memory.appendingPathComponent(Lessons.folderName, isDirectory: true))
     /// Routes learned from verified runs, which Settings > Connections lists and `rick routes` reads.
     @ObservationIgnored private(set) lazy var routes = LearnedRoutes(file: home.routes)
+    /// The tokens the selected model used today, which every turn's allowance and Settings > Usage read.
+    @ObservationIgnored private(set) lazy var usage = TokenLedger(url: home.usage)
+    /// The tokens background learning used today, held to the unattended limit.
+    @ObservationIgnored private(set) lazy var backgroundUsage = TokenLedger(url: home.backgroundUsage)
+    /// Whether this Mac has a network path. Only a model that needs the network cares (`modelOffline`); speech and local tools work without it.
+    private(set) var online = true
     /// The app the person used before Rick, for a turn about the desktop. A test replaces it, since the front app of the machine running it is no part of what a turn builds.
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
@@ -91,6 +99,7 @@ final class RickCore {
     @ObservationIgnored private(set) lazy var runner: TurnRunner = {
         let made = TurnRunner(store: taskStore, waits: waitStore) { [unowned self] job in try await self.prepareTurn(job) }
         made.whenTaskEnds { [approver] id in await approver.endTask(id) }
+        made.whenFolded { [weak self] _ in await MainActor.run { self?.memoryPass?.folded() } }
         return made
     }()
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
@@ -112,7 +121,10 @@ final class RickCore {
     /// The front app's line, read by `warmForTurn` for the app with this pid.
     @ObservationIgnored private var warming: Task<Void, Never>?
     @ObservationIgnored var frontRead: (line: Task<String, Never>, pid: pid_t, at: ContinuousClock.Instant)?
+    /// What the newest chat turn handed the model from the screen, nil when nothing; the pill shows an eye for it.
+    var sharedContext: SharedContext?
     @ObservationIgnored private var networkWatch: Task<Void, Never>?
+    @ObservationIgnored private var onlineWatch: Task<Void, Never>?
     private var appleContextSize: Int?
     private var appleSupportsImages = false
     /// What the selected model can do, or nil with none selected. Read from the provider's model list, so it is set once that arrives.
@@ -137,6 +149,8 @@ final class RickCore {
     @ObservationIgnored var followUpResumed: @MainActor @Sendable (TaskID, String) async -> Void = { _, _ in }
     /// Stops everything Rick is doing, set by the app.
     @ObservationIgnored var stopEverything: (@MainActor () async -> Void)?
+    /// Stops the chat turn recorded as this task, set by the app. False when no chat turn with that id is running.
+    @ObservationIgnored var stopChatTurn: (@MainActor (TaskID) -> Bool)?
     /// The personal sources and the graph built from them, set by the app once their index opens. Nil when it could not.
     @ObservationIgnored var sources: SourcesService?
     /// Draft a reply and proofread the selection, in the app the person is using. Set once voice exists, since it speaks through the pill.
@@ -147,6 +161,8 @@ final class RickCore {
     /// Set by the app once the meetings store opens; nil when it could not. Settings changes reach the service through `onMeetingsChange`.
     @ObservationIgnored var meetings: MeetingController?
     @ObservationIgnored var onMeetingsChange: (() -> Void)?
+    /// Set by the app once voice exists, so Settings can show what the wake word is doing.
+    @ObservationIgnored var wakeWord: WakeWord?
     @ObservationIgnored private var servicesSeen = ServiceSettings(RickSettings())
     @ObservationIgnored private var voiceSeen = VoiceSettings(RickSettings())
     /// What `chat_search` reads, set once the conversation store exists.
@@ -167,6 +183,8 @@ final class RickCore {
         return keysPending ? nil : router().blocker() // the launch Keychain read is still landing; prepareTurn waits for it before judging
     }
     var canChat: Bool { modelBlocker == nil }
+    /// The selected model needs the network and there is none. The model on this Mac, speech and local tools carry on.
+    var modelOffline: Bool { modelBlocker?.kind == .offline }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
 
     init(database: RickDatabase, home: RickHome, meetings: (any MeetingManaging)? = nil, onDeviceGate: OnDeviceGate = .shared, appMapDefaults: [AppMap] = AppMapStore.bundled) {
@@ -199,6 +217,7 @@ final class RickCore {
             try await ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: nil).undo(id)
         }
         system.scheduler = ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: nil)
+        system.search = WebSearch(online: { ModelRouter.isOnline })
         system.extensionAllowed = { await MainActor.run { Set(settings.value.browserExtension) } }
         system.agreeToExtension = { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "own browser", summary: card, risk: .system, caller: "browser")) }
         system.meetings = meetings
@@ -402,6 +421,9 @@ final class RickCore {
         networkWatch = Task { [weak self] in
             for await _ in ModelRouter.networkReturns() { await self?.prefetchModels(retryingFailures: true) }
         }
+        onlineWatch = Task { [weak self] in
+            for await online in ModelRouter.networkChanges() { self?.online = online }
+        }
     }
     /// What the provider listed, and whether the provider gave it or these are built-in names.
     func listing(_ provider: CloudProvider, refresh: Bool = false) async -> ModelListing {
@@ -476,6 +498,11 @@ final class RickCore {
         return await router().sideBackend(local: deferredModel().backend)
     }
 
+    /// What background learning may spend now: the unattended limit per day, the shared day count, and the network.
+    func sideAllowance() -> SideAllowance {
+        SideAllowance(background: backgroundUsage, backgroundLimit: settingsFile.value.unattendedUsageLimit, day: usage, dayLimit: settingsFile.value.dailyUsageLimit, online: ModelRouter.isOnline)
+    }
+
     /// Where the desktop worker, its checker and the screen reader run, and where a side job such as the skill review runs: the selected model and no other.
     /// `backend` refuses with the reason when that model cannot start; `remote` is nil then, so a side job simply does not run.
     /// `window` is the selected model's context window, which sizes what the worker reads (screenshots, results); nil falls back to this Mac's.
@@ -491,6 +518,7 @@ final class RickCore {
         if let choice { chosen = selection(of: choice) }
         var router = ModelRouter(selection: chosen, consent: consent, baseURLs: settingsFile.value.cloudBaseURLs, hasKey: { keyed.contains($0) })
         router.efforts = settingsFile.value.reasoningEffort
+        router.online = { [online] in online }
         return router
     }
 
@@ -685,12 +713,15 @@ final class RickCore {
         guard imported.allSatisfy({ server in !mcpServers.contains(where: { $0.name == server.name }) }) else {
             throw ChatError.invalidRequest("A server with this name already exists. Remove it before adding a replacement.")
         }
-        try await saveMCPs { $0 += imported }
+        let migrated = try MCPSecrets.migrate(imported)
+        try await saveMCPs { $0 += migrated }
     }
+    /// Plaintext credentials go to the Keychain before the file is written, so mcp.json only ever holds `keychain:NAME` for them.
     func addMCP(_ server: MCPServerConfig) async throws {
         try server.validate()
         guard !mcpServers.contains(where: { $0.name == server.name }) else { throw ChatError.invalidRequest("A server named \(server.name) already exists. Remove it first.") }
-        try await saveMCPs { $0.append(server) }
+        let migrated = try MCPSecrets.migrate([server])
+        try await saveMCPs { $0 += migrated }
     }
     /// Reconnects and lists what the server offers. No tool is called.
     func mcpTools(_ name: String) async throws -> [MCPToolInfo] {

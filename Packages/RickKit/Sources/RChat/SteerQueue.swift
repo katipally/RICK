@@ -1,5 +1,6 @@
 import Foundation
 import os
+import RCore
 
 /// Messages sent while a turn runs. They wait here, off the transcript, until the loop reaches a safe boundary
 /// between rounds, so a message never lands inside a running tool. Nothing here is lost by Stop: the owner drains what is left.
@@ -79,6 +80,6 @@ public final class SteerQueue: Sendable {
 
     public var pending: [Item] { state.withLock { $0.items } }
 
-    /// One message for the model, in the order the person sent them.
-    public static func joined(_ items: [Item]) -> String { items.map(\.text).joined(separator: "\n\n") }
+    /// One message for the model, in the order the person sent them. The model's own items are quoted, since the message is kept as the person's and later turns read it back.
+    public static func joined(_ items: [Item]) -> String { items.map { ($0.fromModel ? QuotedText.marker : "") + $0.text }.joined(separator: "\n\n") }
 }

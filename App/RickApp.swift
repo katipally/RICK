@@ -134,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     await history.reconcile()
                 }
                 core.chatSearch = sessions
-                SideModel.use { await core.sideBackend() }
+                SideModel.use({ await core.sideBackend() }, allowance: { await core.sideAllowance() })
                 async let recovered: Void = sessions.recoverOrphanedSegments()
                 try await Perf.measure(.launchCoreLoad) { try await core.load() }
                 self.core = core
@@ -161,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: canHear,
                                          micFree: { [weak self] in (self?.voice?.phase ?? .idle) == .idle }, isSpoken: { $0.caller == "chat" && chat.lastTurnWasSpoken }, keyLabel: { core.voiceKey.label })
                 let replies = SpokenReplies(speech: speech, enabled: { core.voiceReady && approvals.status == .idle }, progress: { core.spokenProgress }, turn: { chat.turnID })
+                audio.replyUnderWay = { replies.isUnderWay }
                 approvals.start()
                 core.voiceApprovals = approvals
                 chat.onVoiceRun = { replies.sentByVoice(during: $0) }
@@ -208,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
                 chat.onWalkthroughStopped = { replies.announce($0) }
                 chat.onStopLeftWork = { replies.announce(String(localized: "Say stop everything to stop the background tasks.")) }
+                core.stopChatTurn = { [weak chat] id in chat?.stop(turn: id) ?? false }
                 pushToTalk.onPress = { core.warmForTurn(); if core.voiceReady { speech.prewarm() } }
                 chat.onUserSend = { replies.cutOff() }
                 chat.onInterrupt = { replies.cutOff() }
@@ -226,15 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel(); audio.coolDown() }
                 }
                 core.onVoiceChange?()
-                let accessible = OSAllocatedUnfairLock(initialState: ComputerPermissions.cached.accessibility)
-                NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-                    Task { @MainActor in
-                        let granted = await ComputerPermissions.refreshed().accessibility
-                        let was = accessible.withLock { let before = $0; $0 = granted; return before }
-                        guard granted, !was else { return }
-                        pushToTalk.reinstall()
-                    }
-                }
+                AccessWatch.shared.start { pushToTalk.reinstall() }
                 let manager = NotchScreenManager()
                 self.manager = manager
                 pushToTalk.onTap = { [weak manager, unowned core] in if core.settingsFile.value.voiceTapToType { manager?.openChat() } }
@@ -266,6 +260,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 manager.start(core: core, chat: chat, voice: voice, pushToTalk: pushToTalk)
                 manager.speechLevel = { speech.level }
+                // The wake word opens the notch as a hover or click does, keyboard included; it never starts voice input.
+                let wake = WakeWord(audio: audio, conditions: { [weak manager] in
+                    let activity = RickActivity.shared
+                    return WakeConditions(enabled: core.voiceEnabled && core.settingsFile.value.wakeWord, lowPower: activity.lowPower,
+                                          meeting: { if case .recording? = core.meetings?.state { true } else { false } }(),
+                                          talking: voice.phase != .idle, speaking: speech.isSpeaking, dormant: activity.dormant,
+                                          notchOpen: manager?.isNotchOpen ?? false, computerUse: core.computerUse.app != nil, turnRunning: chat.phase != .idle)
+                }, open: { [weak manager] in manager?.openChat() })
+                core.wakeWord = wake
+                wake.start()
                 if let launchSpan {
                     let ready = Int(-Self.processStart.timeIntervalSinceNow * 1_000)
                     Perf.end(launchSpan, "since_process_start_ms=\(ready)")
@@ -324,14 +328,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 watchSpeaking(of: speech) { manager.isSpeaking = $0 }
                 let policy = await peers
-                if policy.description.hasPrefix("unsigned") { RickLog.error(policy.description) }
+                if policy.description.hasPrefix("unsigned") { RickLog.error("\(policy.description, privacy: .public)") }
                 let engine = try AppEngine(core: core, policy: policy, keeper: (keeperHub, await keeperPeers))
                 self.engine = engine
                 do {
                     try await engine.start()
-                    let keeperWanted = core.settingsFile.value.telegramEnabled
+                    let keeperWanted = core.settingsFile.value.telegramEnabled, commandWanted = core.settingsFile.value.commandLineTool == true
                     Task.detached(priority: .utility) {
-                        CommandLineTool.installAndExposeOnPath()
+                        // Only keeps the link on this copy of the app; the PATH line was settled when the person said yes, so no shell runs here.
+                        if commandWanted {
+                            do { try CommandLineTool.install() } catch { RickLog.error("Could not link the rick command: \(error.localizedDescription)") }
+                        }
                         await LoginItem.ensureRegistered()
                         if keeperWanted { await KeeperControl.ensureRegistered() }
                     }
@@ -406,10 +413,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         demoItem?.title = DemoSession.shared.isRecording ? String(localized: "Stop Showing Rick") : String(localized: "Show Rick How…")
     }
 
-    /// Setup opens while no model is selected, until it is finished or closed. Anyone who already picked a model is marked finished.
+    /// Setup opens while no model is selected, or when a quit or crash left it part way, until it is finished or closed. Anyone else who already picked a model is marked finished.
     private func presentSetupIfNoModel(core: RickCore) {
         OnboardingLauncher.shared.attach { [weak self] in self?.manager?.openOnboarding() }
-        if OnboardingPolicy.shouldShow(settings: core.settingsFile.value) {
+        if OnboardingPolicy.shouldShow(settings: core.settingsFile.value, resuming: OnboardingProgress.saved() != nil) {
             OnboardingLauncher.shared.show()
         } else if !core.onboardingCompleted {
             do { try core.completeOnboarding() } catch { RickLog.error("Could not save that setup is finished: \(error.localizedDescription)") }

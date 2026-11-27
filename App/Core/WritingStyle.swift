@@ -44,15 +44,22 @@ enum WritingStyle {
 
     static func existing(in memory: MemoryStore?) async -> MemoryFact? { await memory?.facts().first { $0.text.hasPrefix(lead) } }
 
-    /// One selected-model call, then the fact. Does nothing when a note is already kept, when there is no memory, or when the model cannot answer. Throws what the model or the store throws.
+    /// One selected-model call, then the fact. Does nothing when a note is already kept, when there is no memory, when no model may run now (none selected, the background budget spent, a billed model offline)
+    /// or the network drops mid-call. Throws what else the model or the store throws.
     static func learn(_ samples: [WritingSample], into memory: MemoryStore?) async throws {
-        guard let memory, await existing(in: memory) == nil, let backend = await SideModel.backend() else { return }
+        guard let memory, await existing(in: memory) == nil, let backend = try? await SideModel.admit() else { return }
         let session = LanguageModelSession(model: backend.model, instructions: instructions)
+        let prompt = Self.prompt(samples)
         let reply: String
-        do { reply = try await session.respond(to: prompt(samples), options: backend.options(maximumResponseTokens: replyTokens)).content }
-        catch { SideModel.failed(error, on: backend); throw error }
+        do { reply = try await session.respond(to: prompt, options: backend.options(maximumResponseTokens: replyTokens)).content }
+        catch {
+            SideModel.failed(error, on: backend)
+            if ErrorClassifier.classify(error) == .offline { return }
+            throw error
+        }
+        await SideModel.spent(session, metered: backend.metered, characters: instructions.count + prompt.count + reply.count)
         guard let note = fact(from: reply) else { return }
-        try await memory.remember(note, source: source, origin: "style")
+        try await memory.remember(note, source: source, origin: "style", writer: MemoryWriter(path: .style))
     }
 
     private static func flattened(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }

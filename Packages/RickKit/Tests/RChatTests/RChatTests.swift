@@ -211,7 +211,7 @@ private func pngBase64(width: Int, height: Int, seed: Int = 0) -> String {
 func checkAppleLocalGeneration() async throws {
     #expect(AppleSystemModel.status.isAvailable)
     var text = ""
-    for try await event in FoundationChatModel().stream(ModelRequest(system: "Answer briefly.", messages: [.user("What is two plus two?")], maxTokens: 128)) {
+    for try await event in FoundationChatModel(backend: .apple).stream(ModelRequest(system: "Answer briefly.", messages: [.user("What is two plus two?")], maxTokens: 128)) {
         if case .textSnapshot(let snapshot) = event { text = snapshot }
     }
     #expect(!text.isEmpty)

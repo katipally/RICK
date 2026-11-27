@@ -38,9 +38,11 @@ extension ChatStore {
             message.transcriptMessage?.plainText.nonBlank.map { (message.role == .user, String($0.prefix(Self.moveCharacters))) }
         }
         let about = lines.filter { line in keywords.contains { line.text.localizedCaseInsensitiveContains($0) } }
-        let brief = "Moved from an earlier chat. The lines that matter:\n" + (about.isEmpty ? lines : about).suffix(Self.moveMessages).map { ($0.user ? "You: " : "Rick: ") + $0.text }.joined(separator: "\n")
+        // Rick's lines are quoted blocks of their own, so the side chat never reads an address Rick repeated from a page as one the person typed.
+        let brief: [ContentBlock] = [.text("Moved from an earlier chat. The lines that matter:")] + (about.isEmpty ? lines : about).suffix(Self.moveMessages).map { .text($0.user ? "You: " + $0.text : QuotedText.marker + "Rick: " + $0.text) }
         do {
-            let side = try await sessions.createSideChat(title: topic, brief: brief, parent: segment)
+            let side = try await sessions.createSideChat(title: topic, parent: segment)
+            try await sessions.append(role: .user, content: brief, status: .complete, to: side)
             let link = "Moved [\(topic)](\(DeepLink.chat(side).url.absoluteString)) to its own side chat."
             let id = try await sessions.append(role: .assistant, content: [.text(link)], status: .complete, to: segment)
             if segment == activeSegmentID { messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(text: link))) }
