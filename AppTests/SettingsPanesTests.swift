@@ -53,7 +53,37 @@ final class SettingsPanesTests: XCTestCase {
         let text = await model.exportText()
         XCTAssertTrue(text.contains("\n## Lessons\n\n- Ask which calendar before adding an event.\n  Saved 20") && text.contains("\n  After Rick: Added it to Work\n"))
         XCTAssertTrue(text.contains("\n## Archived\n\n- Lives in Porto\n  Saved 20") && text.contains("\n  Archived 20") && text.contains(": No longer true\n"))
-        XCTAssertFalse(MemoryPaneModel.exported(await store.facts()).contains("## "))
+        let factsOnly = MemoryPaneModel.exported(await store.facts())
+        XCTAssertFalse(factsOnly.contains("## "))
+    }
+
+    func testExportPutsTheProfileFirstSinceForgetAllDeletesIt() async throws {
+        let root = folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MemoryStore(directory: root)
+        try await store.updateProfile("Name: Sam")
+        _ = try await store.remember("Prefers short answers", source: "keep it short")
+        let text = await MemoryPaneModel(store: store).exportText()
+        XCTAssertTrue(text.hasPrefix("# What Rick remembers\n\n## Profile\n\n- Name: Sam\n\n## Memories\n\n- Prefers short answers\n"))
+    }
+
+    func testUndoingOneLearnedUpdateBringsBackTheFactItReplaced() async throws {
+        let root = folder()
+        let home = RickHome(root: root)
+        try home.prepare()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = RickCore(database: try RickDatabase.inMemory(), home: home)
+        let memory = try XCTUnwrap(core.toolSystem.memory)
+        let old = try await memory.remember("The user's dog Max is 4 years old.", source: "Max is 4", origin: "chat")
+        let new = try await MemoryJournalEntry.$currentGroup.withValue("reflect-update") {
+            try await memory.remember("The user's dog Max is 5 years old.", source: "Max turned 5 today", origin: "chat", replacing: old.id, writer: MemoryWriter(path: .reflect))
+        }
+        let model = LearnedModel(core: core)
+        await model.undo(new)
+        let (live, archived) = await (memory.facts().map(\.text), memory.archived().map(\.id))
+        XCTAssertEqual(live, [old.text])
+        XCTAssertTrue(archived.isEmpty)
+        XCTAssertNil(model.error)
     }
 
     func testEditingAMemoryInSettingsMarksItAsTheUsersOwn() async throws {
@@ -65,7 +95,8 @@ final class SettingsPanesTests: XCTestCase {
         let model = MemoryPaneModel(store: store)
         await model.load()
         await model.revise(fact, to: "The user has a cat called Pixel and a dog called Rex.")
-        let saved = try XCTUnwrap(await store.fact(id: fact.id))
+        let found = await store.fact(id: fact.id)
+        let saved = try XCTUnwrap(found)
         XCTAssertEqual(saved.text, "The user has a cat called Pixel and a dog called Rex.")
         XCTAssertEqual(saved.writer?.path, .settings)
         XCTAssertTrue(saved.isProtected)

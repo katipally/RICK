@@ -236,13 +236,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     // The service reads settings from its own threads, so it gets a locked copy and nothing here hops to the main actor.
                     let settings = OSAllocatedUnfairLock(initialState: core.settingsFile.value)
                     let events = core.toolSystem.events
+                    let dayUsage = core.usage
                     // Reading events must never raise the Calendar prompt, so events are read only once the person has allowed it.
                     let service = MeetingService(store: meetingStore, home: home, settings: { settings.withLock { $0 } }, calendar: {
                         guard SystemAccess.calendar.status == .allowed else { return [] }
                         let now = Date()
                         let found = (try? await events.events(from: now.addingTimeInterval(-3_600), to: now.addingTimeInterval(86_400))) ?? []
                         return found.map { UpcomingEvent(id: $0.id, title: $0.title, start: $0.start, end: $0.end, allDay: $0.allDay, location: $0.location, notes: $0.notes) }
-                    }, summarize: { try await MeetingSummarizer.summarize($0) })
+                    }, summarize: { try await MeetingSummarizer.summarize($0, day: dayUsage) })
                     let controller = MeetingController(service: service, audio: audio)
                     controller.onOffer = { [weak manager] offer in if manager?.needsBanner ?? true { notifier.offer(offer) } }
                     controller.onWithdrawn = { notifier.withdraw($0) }
@@ -455,7 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         chat.core.approvals.cancelAll()
         chat.core.approver.endSessionPass()
         chat.core.proactive.clearPending()
-        chat.core.skillReviewer.cancel()
+        chat.core.skillReviewer.stop()
         let (meeting, mcp, tools) = (meetingService, chat.core.mcp, chat.core.toolSystem)
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await meeting?.stopRecording() }
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await mcp.closeAll() }

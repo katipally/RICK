@@ -20,6 +20,8 @@ final class LearnedModel {
     private(set) var skills: [LearnedSkill] = []
     private(set) var routes: [LearnedRoute] = []
     var error: String?
+    /// True for the first load after the pane appears, which rescans the folders so edits made by hand show; a store's own saves keep its index current.
+    var rescan = true
     private let core: RickCore
 
     init(core: RickCore) { self.core = core }
@@ -27,14 +29,18 @@ final class LearnedModel {
     func load() async {
         let memory = core.toolSystem.memory
         let start = Calendar.current.startOfDay(for: .now)
-        await memory?.refresh()
-        await core.lessons.refresh()
+        if rescan {
+            rescan = false
+            await memory?.refresh()
+            await core.lessons.refresh()
+        }
         today = await memory?.learned(since: start) ?? []
         batches = Self.batches(today.prefix(Self.rowLimit), passes: Self.merged(await memory?.passes(since: start) ?? [], await core.lessons.passes(since: start)))
         lessons = await core.lessons.facts()
         usage = await core.lessons.usage()
         skills = await core.skillLibrary.learnedSkills()
-        routes = core.routes.all()
+        let saved = core.routes
+        routes = await Task.detached(priority: .utility) { saved.all() }.value
     }
 
     /// A pass that wrote to both stores comes back from each under the same group, so the two halves become one pass. O(P log P).
@@ -80,7 +86,17 @@ final class LearnedModel {
         skills = await core.skillLibrary.learnedSkills()
     }
 
-    func undo(_ fact: MemoryFact) async { await change(core.toolSystem.memory) { try await $0.undoChange(to: fact.id) } }
+    /// Undoes the fact's newest change, then brings back each fact that change archived into it (an update's old fact, both halves of a merge).
+    /// An archive file written since that change has a newer journal entry, so the newest `index` archive files hold them all. O(J + A log A) for J journal entries and A archive files.
+    func undo(_ fact: MemoryFact) async {
+        await change(core.toolSystem.memory) { store in
+            let journal = await store.journal()
+            guard let index = journal.firstIndex(where: { $0.factID == fact.id && $0.operation != "undo" }) else { throw MemoryError.unknown(fact.id) }
+            var replaced = Set(await store.archived(limit: index).filter { $0.archive?.by == fact.id }.map(\.id))
+            try await store.undo(journal[index].id)
+            for entry in journal[..<index] where entry.operation == "archive" && replaced.remove(entry.factID) != nil { try await store.undo(entry.id) }
+        }
+    }
     func forget(_ fact: MemoryFact, lesson: Bool) async { await change(lesson ? core.lessons : core.toolSystem.memory) { _ = try await $0.forget(id: fact.id) } }
     func revise(_ fact: MemoryFact, to text: String) async { await change(core.lessons) { _ = try await $0.revise(id: fact.id, text: text, writer: MemoryWriter(path: .settings)) } }
 
@@ -190,6 +206,7 @@ struct LearnedMemory: View {
             }
         }
         .task(id: core.memoryChanges) { await model.load() }
+        .onDisappear { model.rescan = true }
         .onChange(of: model.error) { if let message = model.error { report.fail(message); model.error = nil } }
         .heldConfirmationDialog("Forget this route?", item: $routeToForget) { route in
             Button("Forget route", role: .destructive) { model.forgetRoute(route) }
