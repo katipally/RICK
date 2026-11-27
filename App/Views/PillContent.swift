@@ -133,7 +133,13 @@ struct PillContent: View {
             row(action: noticeAction) { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         // One branch, so the mark keeps its identity between the three and only the label changes.
         case .thinking, .working, .replying:
-            row(stop: stop, markLed: true) { statusLabel(spoken) }
+            let shared = chat.core.sharedContext?.label
+            row(stop: stop, markLed: true, shared: shared) {
+                HStack(spacing: RickSpacing.xs) {
+                    statusLabel(spoken)
+                    if shared != nil { SharedContextMark() }
+                }
+            }
         case .speaking:
             row(stop: stop ?? speakingStop, markLed: true, alone: true) { markSlot(side: markSide) }
         case .reply(let text):
@@ -165,6 +171,12 @@ struct PillContent: View {
             row(markLed: true) { markLabel() }
         case .limited:
             row { stateLabel("exclamationmark.circle", tint: .rickTextSecondary) }
+        case .budget:
+            budget
+        case .offline:
+            row { stateLabel("wifi.slash", tint: .rickWarning) }
+        case .access(let need):
+            row(action: need.action) { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         case .couldNot:
             row { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         case .meetingPrompt:
@@ -222,7 +234,7 @@ struct PillContent: View {
     }
 
     /// Where a run in an app can be stopped without the pill: the shortcut works from anywhere.
-    private var stopTip: String { (state == .working || state == .paused) && working.onMac && chat.core.computerUse.app != nil ? ComputerUseStatus.stopTip : "" }
+    private var stopTip: String { (state == .working || state == .paused) && working.onMac ? chat.core.computerUse.hint ?? "" : "" }
 
     private var stop: PillStop? { chat.canStop ? PillStop(help: "Stop", esc: escStops) { chat.interrupt() } : nil }
 
@@ -243,14 +255,15 @@ struct PillContent: View {
     /// A label and, when there is one, a Stop beside it. The label gives way to Stop, never the other way round.
     /// An `action` is a button after the label; its `help` is the label's full explanation, for the tooltip and for assistive tech.
     /// `markLed` is a label that starts with Rick's mark, which then sits in the left cap; `alone` is the mark and nothing else, which sits in the right cap too, so the pill is as wide as it is tall.
-    private func row(stop: PillStop? = nil, action: NoticeAction? = nil, markLed: Bool = false, alone: Bool = false, @ViewBuilder label: () -> some View) -> some View {
+    /// `shared` says what the turn handed the model from the screen; it joins the row's label and tooltip.
+    private func row(stop: PillStop? = nil, action: NoticeAction? = nil, markLed: Bool = false, alone: Bool = false, shared: String? = nil, @ViewBuilder label: () -> some View) -> some View {
         let slot = shown(stop)
         return HStack(spacing: 0) {
             statusTap {
                 label()
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(action?.help ?? spoken)
-                    .help(action?.help ?? stopTip)
+                    .accessibilityLabel([action?.help ?? spoken, shared ?? ""].filter { !$0.isEmpty }.joined(separator: ". "))
+                    .help([action?.help ?? stopTip, shared ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .padding(.leading, markLed ? capInset : RickSpacing.lg)
@@ -449,6 +462,33 @@ struct PillContent: View {
             Image(systemName: "record.circle.fill").symbolEffect(.pulse, isActive: !reduceMotion && !sizing).foregroundStyle(Color.rickError)
         }
         .font(.rickStatus)
+    }
+
+    /// Budget reached and Continue, which allows one more turn's tokens and carries on.
+    private var budget: some View {
+        HStack(spacing: 0) {
+            statusTap {
+                stateLabel("gauge.with.needle", tint: .rickWarning)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(spoken)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
+                    .contentShape(Rectangle())
+            }
+            .layoutPriority(1)
+            if chat.endedAtBudget {
+                Button("Continue") { chat.continueAfterBudget() }
+                    .accessibilityHint("Lets this work use one more turn of tokens and carries on")
+                    .buttonStyle(.rick(.ghost, size: .bare))
+                    .font(.rickRow)
+                    .foregroundStyle(Color.rickTextPrimary)
+                    .fixedSize()
+                    .padding(.leading, RickSpacing.sm).padding(.trailing, RickSpacing.lg).padding(.vertical, RickSpacing.md)
+                    .contentShape(Capsule())
+                    .pointerStyle(.link)
+            }
+        }
     }
 
     private var failure: some View {

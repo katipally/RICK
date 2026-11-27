@@ -45,7 +45,8 @@ final class NotchViewModel {
     private(set) var screenFrame: CGRect
     private(set) var visibleFrame: CGRect
     private(set) var isCompactResting = false
-    private(set) var isExternalDisplay: Bool
+    /// A pill is out under the closed notch, from the moment it starts out until it is home again.
+    private(set) var pillOut = false
     private(set) var displayID: CGDirectDisplayID
     private(set) var hasPhysicalNotch: Bool
     /// True from the first animated resting change until the shape settles; the window stays large meanwhile.
@@ -94,17 +95,18 @@ final class NotchViewModel {
     @ObservationIgnored private var transition = 0
 
     init(screen: NSScreen) {
-        isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
         displayID = screen.rickDisplayID
         screenFrame = screen.frame
         visibleFrame = screen.visibleFrame
         hasPhysicalNotch = screen.safeAreaInsets.top > 0
         closedNotchSize = Self.closedSize(for: screen)
+        // Decided here too, so a cold start on a display with no strip never draws the tab before the first visibility pass.
+        isCompactResting = NotchVisibilityPolicy.shouldCompact(hasPhysicalNotch: hasPhysicalNotch, menuBarStrip: screen.frame.maxY - screen.visibleFrame.maxY,
+                                                               hasFullscreenPresentation: false, screenFrame: screen.frame, windows: [], ownPID: 0)
         home.attach(to: self)
         attachCard.notch = self
     }
-    private static let homeMinWidth: CGFloat = 480
-    private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat { min(max(value, lower), upper) }
+    private func clamp(_ value: CGFloat, _ range: ClosedRange<CGFloat>) -> CGFloat { min(max(value, range.lowerBound), range.upperBound) }
     /// What the display leaves below the menu bar less the tray under the panel, the open `@` list and the shadow margin. The panel hangs from the top edge, so this keeps it clear of the Dock.
     private var panelRoom: CGFloat {
         let list = mentionOpen ? NotchMetrics.mentionMaxHeight + RickSpacing.xs : 0
@@ -122,7 +124,7 @@ final class NotchViewModel {
         if !open { positionWindow() } // closing grows the canvas now; opening shrinks it once the panel settles
     }
     /// Widest Home panel: 40% of the display, the share the other tabs take, and never narrower than the minimum.
-    var homeMaxWidth: CGFloat { max(Self.homeMinWidth, screenFrame.width * 0.4) }
+    var homeMaxWidth: CGFloat { max(NotchMetrics.Panel.homeMinWidth, screenFrame.width * NotchMetrics.Panel.widthShare) }
     func setHomeHistoryExtra(_ extra: CGFloat) {
         guard extra != homeHistoryExtra else { return }
         animateResting { homeHistoryExtra = extra }
@@ -135,24 +137,30 @@ final class NotchViewModel {
     /// `chats` overrides the Chats tab's current mode, for a closed notch whose drop is sized from the live chat.
     func openContentSize(for tab: Tab, chats: ChatsMode? = nil) -> CGSize {
         if isOnboarding { return onboardingSize }
-        let w = screenFrame.width, h = screenFrame.height
+        typealias Panel = NotchMetrics.Panel
+        let w = screenFrame.width * Panel.widthShare, h = screenFrame.height
         switch tab {
         case .chats where (chats ?? chatsMode) == .live:
-            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? NotchMetrics.greetingHeight) + homeHistoryExtra + chatsBarHeight + closedNotchSize.height + 24,
+            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? NotchMetrics.greetingHeight) + homeHistoryExtra + chatsBarHeight + closedNotchSize.height + Panel.homeBodyPad,
                                              floor: closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom, maximum: panelMaxHeight)
-            let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Self.homeMinWidth, homeMaxWidth)
+            let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Panel.homeMinWidth...homeMaxWidth)
             return CGSize(width: width, height: height)
-        case .chats: return CGSize(width: clamp(w * 0.4, 540, 680), height: min(clamp(h * 0.42, 300, 480), panelMaxHeight))
-        case .routines, .connections, .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: min(clamp(h * 0.48, 380, 560), panelMaxHeight))
+        case .chats: return CGSize(width: clamp(w, Panel.chatsWidth), height: min(clamp(h * Panel.chatsHeightShare, Panel.chatsHeight), panelMaxHeight))
+        case .routines, .connections, .settings: return CGSize(width: clamp(w, Panel.paneWidth), height: min(clamp(h * Panel.paneHeightShare, Panel.paneHeight), panelMaxHeight))
         }
     }
     var currentOpenContentSize: CGSize { openContentSize(for: selectedTab) }
     var restingSize: CGSize { isCompactResting ? NotchVisibilityPolicy.compactHandleSize : closedNotchSize }
     func setCompactResting(_ compact: Bool) {
-        let compact = compact && isExternalDisplay && !hasPhysicalNotch
+        let compact = compact && !hasPhysicalNotch
         guard isCompactResting != compact else { return }
         cancelHoverTasks()
         animateResting { isCompactResting = compact }
+    }
+    func setPillOut(_ out: Bool) {
+        guard pillOut != out else { return }
+        pillOut = out
+        positionWindow()
     }
     var trayHeight: CGFloat { measuredTrayHeight ?? NotchMetrics.trayHeight }
     /// Only grows, so the fixed canvas never shrinks under a tray that was already shown.
@@ -168,9 +176,10 @@ final class NotchViewModel {
     /// How far a list in the panel stops short of its bottom edge so its last row scrolls clear of the composer, with the fade's own inset beyond it.
     var listBottomInset: CGFloat { composerHeight + RickSize.fadeEdge }
     var windowSize: CGSize {
-        // Keep the original fixed animation canvas in normal mode. Resize the
-        // native panel only for the external-display fullscreen handle, and only once its shape has settled.
-        if state == .closed && isCompactResting && !isTransitioning { return restingSize }
+        // Keep the fixed animation canvas while the notch rests in a strip. Shrink the native panel to the compact handle,
+        // once its shape has settled, so no pixel of the canvas sits over the content of a display with no strip.
+        // A pill out under the handle gets the canvas until it is home; only its own shape takes clicks, as under a notch in a strip.
+        if state == .closed && isCompactResting && !isTransitioning && !pillOut { return restingSize }
         var sizes = Tab.allCases.map { openContentSize(for: $0) }
         sizes.append(openContentSize(for: .chats, chats: chatsMode == .live ? ChatsMode.list : ChatsMode.live))
         let size = sizes.reduce(CGSize(width: homeMaxWidth, height: min(screenFrame.height * RickLimits.Panel.maxScreenShare, panelRoom))) { result, next in
@@ -218,12 +227,15 @@ final class NotchViewModel {
         composer.unmarkText()
         window.makeFirstResponder(nil)
     }
+    /// How far the display's visible frame stops below its top: the menu bar's strip, or nothing when the menu bar hides or lives on another display.
+    var menuBarStrip: CGFloat { screenFrame.maxY - visibleFrame.maxY }
+    /// Called on every display, Space, fullscreen and menu bar change, so it writes only what moved and an unchanged display redraws nothing.
     func refresh(for screen: NSScreen) {
-        isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
-        hasPhysicalNotch = screen.safeAreaInsets.top > 0
-        if hasPhysicalNotch || !isExternalDisplay { isCompactResting = false }
-        closedNotchSize = Self.closedSize(for: screen)
-        fit(frame: screen.frame, visibleFrame: screen.visibleFrame)
+        let notch = screen.safeAreaInsets.top > 0, closed = Self.closedSize(for: screen)
+        if hasPhysicalNotch != notch { hasPhysicalNotch = notch }
+        if hasPhysicalNotch, isCompactResting { isCompactResting = false }
+        if closedNotchSize != closed { closedNotchSize = closed }
+        if screenFrame != screen.frame || visibleFrame != screen.visibleFrame { fit(frame: screen.frame, visibleFrame: screen.visibleFrame) }
     }
     /// The display's size changed, so every height capped by it follows, and an open panel is resized to the new cap.
     func fit(frame: CGRect, visibleFrame: CGRect) {
@@ -311,9 +323,9 @@ final class NotchViewModel {
         openedAt = nil
         onStateChange?()
     }
-    var canAutoClose: Bool { state == .open && !isOnboarding && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
+    var canAutoClose: Bool { state == .open && !isOnboarding && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > RickTiming.openGrace }
     /// `peek` says, when the delay is over, whether the open is a peek at a busy notch; see `isPeeking`.
-    func hoverEntered(delay: TimeInterval = 0.28, peek: @escaping @MainActor () -> Bool = { false }, isStillHovering: @escaping @MainActor () -> Bool) {
+    func hoverEntered(delay: TimeInterval = RickTiming.hoverOpen, peek: @escaping @MainActor () -> Bool = { false }, isStillHovering: @escaping @MainActor () -> Bool) {
         guard state == .closed, !hoverSuppressed, isStillHovering() else { return }
         hoverTask?.cancel()
         hoverTask = Task { [weak self] in
@@ -328,16 +340,18 @@ final class NotchViewModel {
     }
     /// SwiftUI can miss the exit while the notch shrinks under the pointer, so the close checks again when it settles.
     func releaseHover(pointer: CGPoint = NSEvent.mouseLocation) {
-        if !visibleRect(open: false).insetBy(dx: -8, dy: -8).contains(pointer) { hoverSuppressed = false }
+        if !visibleRect(open: false).insetBy(dx: -NotchMetrics.Panel.clickZoneInset, dy: -NotchMetrics.Panel.clickZoneInset).contains(pointer) { hoverSuppressed = false }
     }
     func cancelHoverTasks() { hoverTask?.cancel() }
     deinit { hoverTask?.cancel() }
+    /// The camera housing on a notched display; elsewhere a notch drawn into the menu bar strip. With no strip the notch rests as the compact handle
+    /// (see `NotchVisibilityPolicy.shouldCompact`), and this height is only the open panel's header.
     private static func closedSize(for screen: NSScreen) -> CGSize {
         var width = NotchMetrics.fallbackClosedSize.width
         if let left = screen.auxiliaryTopLeftArea?.width, let right = screen.auxiliaryTopRightArea?.width {
-            width = screen.frame.width - left - right + 4
+            width = screen.frame.width - left - right + NotchMetrics.notchOverlap
         }
-        let height = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : max(30, screen.frame.maxY - screen.visibleFrame.maxY - 1)
+        let height = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : max(NotchMetrics.minClosedHeight, screen.frame.maxY - screen.visibleFrame.maxY - 1)
         return CGSize(width: width, height: height)
     }
 }

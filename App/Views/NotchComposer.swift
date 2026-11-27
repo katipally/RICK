@@ -400,7 +400,7 @@ struct NotchComposer: View {
         let away = rest || reduceMotion
         return Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: NotchMetrics.composerGlyph, weight: .medium))
+                .font(.rickInputGlyph)
                 .contentTransition(.symbolEffect(.replace))
                 .rickAnimation(.snap, value: symbol)
                 .foregroundStyle(Color.rickTextPrimary.opacity(enabled ? 1 : RickOpacity.disabled))
@@ -957,13 +957,14 @@ final class ClosedPill {
     }
 
     /// The state a closed notch floats for these facts: voice only on its own display, the rest on every other display unless a panel is open elsewhere.
-    static func floating(_ pill: PillState, closed: Bool, handle: Bool, voiceHere: Bool, otherOpen: Bool) -> PillState? {
-        closed && !handle && pill.floatsWhenClosed && (voiceHere || !otherOpen) ? pill : nil
+    /// A compact handle floats it too: its window grows to the canvas while the pill is out (`NotchViewModel.pillOut`).
+    static func floating(_ pill: PillState, closed: Bool, voiceHere: Bool, otherOpen: Bool) -> PillState? {
+        closed && pill.floatsWhenClosed && (voiceHere || !otherOpen) ? pill : nil
     }
 
     /// A reply that ends cleanly while its pill floats becomes what `answer` says (Done without one) and a reply that stopped at its limit becomes Stopped at its limit; each holds, then goes.
     /// A reply that was said aloud and is too long for the pill goes at once. Anything else that takes the pill away lets it go at once, and anything new replaces either.
-    func follow(_ floating: PillState?, finishedCleanly: Bool, atLimit: Bool = false, answer: @autoclosure () -> PillState? = nil) {
+    func follow(_ floating: PillState?, finishedCleanly: Bool, atLimit: Bool = false, atBudget: Bool = false, answer: @autoclosure () -> PillState? = nil) {
         hold?.cancel()
         (drain, hint) = (nil, false)
         let wasReplying = replying
@@ -972,7 +973,7 @@ final class ClosedPill {
         let ended = floating == nil && (finishedCleanly || atLimit) && (target?.isRunning == true || wasReplying && (target == .speaking || target?.isAnswer == true))
         target = floating
         if ended {
-            let held = atLimit ? PillState.limited : answer() ?? .done
+            let held = atLimit ? (atBudget ? PillState.budget : .limited) : answer() ?? .done
             target = said && held.isChip ? nil : held
         }
         if let target { shown = target }

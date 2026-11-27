@@ -35,6 +35,12 @@ enum PillState: Equatable {
     case taskDone
     /// The reply stopped at its limit while the notch stayed closed. Neutral: the answer is there, maybe unfinished.
     case limited
+    /// The reply stopped at a token limit in Settings > Usage while the notch stayed closed: Continue lets it go on.
+    case budget
+    /// The selected model needs the network and there is none, while the notch stays closed. It goes when the network returns.
+    case offline
+    /// A grant a feature in use lacks, with a button to its System Settings pane, while the notch stays closed. It goes when the grant returns.
+    case access(AccessNeeded)
     /// A run that used the computer ended with the model saying it could not finish, and why when it said. Neutral like `limited`: the reply says the rest, and there is nothing to retry.
     case couldNot(String?)
     /// A call was found: "Record 'Standup'?" with Record and Not now.
@@ -104,6 +110,9 @@ enum PillState: Equatable {
         case .cardReady: String(localized: "Open chat", comment: "Pill: a card too big for the pill waits in the chat; a tap opens it")
         case .taskDone: detail ?? String(localized: "Task done")
         case .limited: String(localized: "Stopped at its limit", comment: "Pill: the reply used up its budget")
+        case .budget: String(localized: "Budget reached", comment: "Pill: the reply stopped at a token limit set in Settings > Usage")
+        case .offline: String(localized: "Offline", comment: "Pill: the selected model needs the internet and this Mac has no connection")
+        case .access(let need): need.title
         case .couldNot(let reason): reason.map { String(localized: "Couldn’t finish: \($0)") } ?? String(localized: "Couldn’t finish")
         }
     }
@@ -144,6 +153,10 @@ enum PillState: Equatable {
         var meeting: Meeting?
         /// What the nudge engine asks of the pill; nil when nothing is waiting.
         var suggestion: Offer?
+        /// The selected model needs the network and there is none. Only a closed notch says so; the open panel has its banner.
+        var offline = false
+        /// A grant the talk key or the latest reply needed and does not have. Only a closed notch says so; Settings and the reply note say it in the panel.
+        var access: AccessNeeded?
     }
 
     enum Meeting { case prompt, recording, processing }
@@ -182,6 +195,8 @@ enum PillState: Equatable {
             if input.speaking, !input.open { return input.glance.map(PillState.reply) ?? .speaking }
             if input.meeting == .recording { return .meetingRecording }
             if input.meeting == .processing { return .meetingProcessing }
+            if input.offline { return .offline }
+            if let access = input.access { return .access(access) }
             return input.suggestion.map { $0 == .card ? PillState.suggestionCard : .suggestion } ?? .composer
         case .routines, .connections, .settings: return .hidden
         }

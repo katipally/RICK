@@ -53,14 +53,7 @@ final class NotchWindow: NSPanel {
         didSet {
             guard oldValue != keyboardCaptureAllowed else { return }
             if keyboardCaptureAllowed {
-                guard !yieldsKeyboard() else { return }
-                if !NSApp.isActive {
-                    previousApp = NSWorkspace.shared.frontmostApplication
-                    ComputerTrace.focus("NotchWindow open NSApp.activate")
-                    NSApp.activate()
-                }
-                makeKey()
-                focusComposer()
+                takeKeyboard()
             } else if isKeyWindow {
                 // Give up key + first responder so the frontmost app's window
                 // reclaims the keyboard (the notch stays on top at its level).
@@ -71,6 +64,18 @@ final class NotchWindow: NSPanel {
         }
     }
     private var previousApp: NSRunningApplication?
+
+    /// Activates Rick, remembering the app to hand back to, and puts the keyboard in the composer. Also for a panel that already may capture but lost key, as when the summon shortcut reaches it.
+    func takeKeyboard() {
+        guard keyboardCaptureAllowed, !yieldsKeyboard() else { return }
+        if !NSApp.isActive {
+            previousApp = NSWorkspace.shared.frontmostApplication
+            ComputerTrace.focus("NotchWindow open NSApp.activate")
+            NSApp.activate()
+        }
+        makeKey()
+        focusComposer()
+    }
 
     /// The composer asks for focus while the panel can't yet become key, and never asks again.
     private func focusComposer() {

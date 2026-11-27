@@ -50,7 +50,7 @@ struct NotchView: View {
     private var awaitingAnswer: Bool { core?.backgroundTasks.activeQuestion != nil }
     private var awaitingMeetingAnswer: Bool { core?.meetings?.prompt != nil }
     private var awaitingSuggestion: Bool { core?.proactive.current != nil }
-    /// A request, a task's question, an offer to record or a suggestion is waiting that no floating pill shows (a compact handle, or dictation holding the pill): the notch pulses and shows a badge.
+    /// A request, a task's question, an offer to record or a suggestion is waiting that no floating pill shows (dictation holding the pill, or a panel open on another display): the notch pulses and shows a badge.
     private func needsAttention(floating: PillState?) -> Bool {
         vm.state == .closed && (awaitingApproval || awaitingAnswer || (awaitingMeetingAnswer || awaitingSuggestion) && floating == nil) && floating?.isCard != true
     }
@@ -87,7 +87,8 @@ struct NotchView: View {
                                 approval: awaitingApproval, countdown: core?.cancelWindow.current != nil, question: awaitingAnswer, paused: chat?.handHeld ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .chats, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
                                 failed: !isOpen && chat?.showsFailure == true, speaking: vm.isSpeaking, open: isOpen, glance: glanceReply,
-                                meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer))
+                                meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer, offline: !isOpen && core?.modelOffline == true,
+                                access: isOpen ? nil : AccessWatch.shared.need(talkKey: core?.voiceEnabled == true, latest: chat?.messages.last?.reply.parts)))
     }
     /// Dictation that starts while a pill is out takes that pill over at once, so it never goes home and comes back when audio arrives.
     private var voicePhase: VoiceController.Phase {
@@ -106,7 +107,7 @@ struct NotchView: View {
     }
     private var resolved: Resolved {
         let pill = pill
-        let floating = ClosedPill.floating(pill, closed: !isOpen, handle: handleShown, voiceHere: voiceHere, otherOpen: vm.otherPanelOpen)
+        let floating = ClosedPill.floating(pill, closed: !isOpen, voiceHere: voiceHere, otherOpen: vm.otherPanelOpen)
         return Resolved(pill: pill, floating: floating, spoken: isOpen ? pill : closedPill.target ?? .hidden,
                         composerShown: isOpen ? pill != .hidden && !vm.isOnboarding : dropper.visible, needsAttention: needsAttention(floating: floating))
     }
@@ -174,7 +175,9 @@ struct NotchView: View {
                         // Open, the pointer crossing the tabs and rows above this layer toggles it on every move, and each toggle would rebuild the whole panel; `vm.state` resyncs it on close.
                         guard !isOpen else { return }
                         hovering = value
-                        if value, !voiceHere { vm.hoverEntered(delay: vm.isCompactResting ? 0.65 : 0.28, peek: { peeking }, isStillHovering: { hovering }) } else { vm.hoverExited() }
+                        if value, !voiceHere, core?.settingsFile.value.notchHoverOpens ?? true {
+                            vm.hoverEntered(delay: vm.isCompactResting ? RickTiming.hoverOpenCompact : RickTiming.hoverOpen, peek: { peeking }, isStillHovering: { hovering })
+                        } else { vm.hoverExited() }
                     }
                     .onTapGesture { if vm.state == .closed { vm.open() } }
                     .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
@@ -229,13 +232,14 @@ struct NotchView: View {
             vm.bindKeys(keys)
         }
         .onChange(of: now.floating, initial: true) { _, floating in
-            closedPill.follow(floating, finishedCleanly: !isOpen && chat?.endedCleanly == true, atLimit: !isOpen && chat?.endedAtLimit == true, answer: finishedReply)
+            closedPill.follow(floating, finishedCleanly: !isOpen && chat?.endedCleanly == true, atLimit: !isOpen && chat?.endedAtLimit == true, atBudget: chat?.endedAtBudget == true, answer: finishedReply)
         }
         .onChange(of: hovering || pillHovered, initial: true) { _, over in closedPill.pointerOver = over }
         .onChange(of: now.composerShown) { pillHovered = false; dragOver.remove(.composer) }
         .onChange(of: closedPill.target, initial: true) { _, target in
             if !isOpen { dropper.go(target != nil, reduceMotion: reduceMotion) }
         }
+        .onChange(of: dropper.visible, initial: true) { _, out in vm.setPillOut(out) }
         .onChange(of: vm.state) { _, state in
             pillHovered = false
             if state == .open {
@@ -266,7 +270,7 @@ struct NotchView: View {
         }
         .task(id: taskDoneShown ? core?.backgroundTasks.unseenFinished ?? 0 : 0) {
             guard taskDoneShown else { return }
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(RickTiming.taskDoneHold))
             if !Task.isCancelled { core?.backgroundTasks.markSeen() }
         }
         .onChange(of: vm.chatsMode) { _, mode in
@@ -312,7 +316,7 @@ struct NotchView: View {
     private func escape() { keys.escape(on: vm) }
 
     private func closeForSend() {
-        if let pill = ClosedPill.floating(pill, closed: true, handle: vm.isCompactResting, voiceHere: voiceHere, otherOpen: vm.otherPanelOpen) {
+        if let pill = ClosedPill.floating(pill, closed: true, voiceHere: voiceHere, otherOpen: vm.otherPanelOpen) {
             closedPill.follow(pill, finishedCleanly: false)
             dropper.rest()
         }

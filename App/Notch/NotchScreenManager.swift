@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Owns one panel per display. Only external fullscreen displays use compact resting handles;
-/// physical notches and explicitly opened panels remain available.
+/// Owns one panel per display. A display without a camera notch rests as the compact handle when it has no menu bar strip or shows fullscreen content;
+/// physical notches and explicitly opened panels remain available. The Show on setting orders out the panels of the displays it leaves out.
 @MainActor
 final class NotchScreenManager {
     private struct Panel {
@@ -14,6 +14,10 @@ final class NotchScreenManager {
     private var screenObserver: NSObjectProtocol?
     private var appActivationObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
+    private var menuBarObserver: NSObjectProtocol?
+    private var settingsTask: Task<Void, Never>?
+    /// The display that last held the front app's window, kept while Rick itself is in front so opening the notch never moves it.
+    private var activeDisplay: CGDirectDisplayID?
     private var presentationObserver: NSKeyValueObservation?
     private var visibilityTask: Task<Void, Never>?
     private var fullscreenPresentation = false
@@ -110,10 +114,25 @@ final class NotchScreenManager {
             }
         }
 
+        // A Space or fullscreen change can report the old visible frame for a moment, so the geometry is read again once it settles.
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.refreshNotchVisibility() }
+            Task { @MainActor in self?.refreshNotchVisibility(); self?.scheduleRebuild() }
+        }
+        // Undocumented, posted when "Automatically hide and show the menu bar" changes; the screen parameters notification may not follow.
+        menuBarObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceMenuBarHidingChangedNotification"), object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.scheduleRebuild() }
+        }
+        SummonShortcut.shared.action = { [weak self] in self?.summon() }
+        SummonShortcut.shared.apply(core.settingsFile.value.summonShortcut)
+        settingsTask = Task { [weak self] in
+            for await _ in core.settingsFile.changes() {
+                self?.refreshNotchVisibility()
+                SummonShortcut.shared.apply(core.settingsFile.value.summonShortcut)
+            }
         }
         presentationObserver = NSApp.observe(\.currentSystemPresentationOptions) { [weak self] _, _ in
             Task { @MainActor in self?.refreshNotchVisibility() }
@@ -221,7 +240,7 @@ final class NotchScreenManager {
             // clearly off the panel, not the generous "still aiming" margin.
             let zone = panel.vm.visibleRect(open: true)
                 .union(panel.vm.trayRect(open: true))
-                .insetBy(dx: -8, dy: -8)
+                .insetBy(dx: -NotchMetrics.Panel.clickZoneInset, dy: -NotchMetrics.Panel.clickZoneInset)
             guard !zone.contains(pointer), canAutoClose(panel, deliberate: true) else { continue }
             outsideSince[id] = nil
             panel.vm.close()
@@ -258,6 +277,14 @@ final class NotchScreenManager {
         preferredPanel?.vm.open(on: .chats)
     }
 
+    /// The summon shortcut: closes a panel that is open and holds the keyboard, gives the keyboard to one that is open without it, and otherwise opens the chat to type.
+    func summon() {
+        guard let open = panels.values.first(where: { $0.vm.state == .open && $0.window.isVisible }) else { return openChat() }
+        if open.window.isKeyWindow, NSApp.isActive { return open.vm.close() }
+        open.vm.open(on: .chats)
+        open.window.takeKeyboard()
+    }
+
     func openSettings() {
         preferredPanel?.vm.open(on: .settings)
     }
@@ -271,8 +298,8 @@ final class NotchScreenManager {
     /// A notch is open on Chats, which shows approvals, questions and the task strip, or on Routines, which holds Activity.
     var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && ($0.vm.selectedTab == .chats || $0.vm.selectedTab == .routines) } }
 
-    /// No notch is open or floating a pill (none exists, or every one is a compact handle), so an offer needs a notification to be seen.
-    var needsBanner: Bool { !isNotchOpen && panels.values.allSatisfy { $0.vm.isCompactResting } }
+    /// No notch is open or can float a pill (none is shown), so an offer needs a notification to be seen. A compact handle floats pills too.
+    var needsBanner: Bool { !isNotchOpen && panels.values.allSatisfy { !$0.window.isVisible } }
 
     func openTask(_ id: String) {
         guard let vm = preferredPanel?.vm else { return }
@@ -304,6 +331,9 @@ final class NotchScreenManager {
     }
 
     func stop() {
+        settingsTask?.cancel()
+        SummonShortcut.shared.apply(nil)
+        if let menuBarObserver { DistributedNotificationCenter.default().removeObserver(menuBarObserver) }
         presentationObserver?.invalidate()
         presentationObserver = nil
         visibilityTask?.cancel()
@@ -334,7 +364,7 @@ final class NotchScreenManager {
     private func scheduleRebuild() {
         rebuildTask?.cancel()
         rebuildTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(0.5))
+            try? await Task.sleep(for: .seconds(RickTiming.rebuildDebounce))
             guard !Task.isCancelled else { return }
             self?.rebuild()
         }
@@ -354,17 +384,8 @@ final class NotchScreenManager {
         }
 
         for (id, panel) in panels where !seen.contains(id) {
-            panel.vm.cancelHoverTasks()
-            panel.window.orderOut(nil)
             panels.removeValue(forKey: id)
-            outsideSince.removeValue(forKey: id)
-            if panel.vm.isOnboarding, let target = preferredPanel?.vm, !target.isOnboarding {
-                let step = panel.vm.onboardingStep
-                target.beginOnboarding()
-                target.onboardingStep = step
-            }
-            // Dictation shown only on the display that went away would otherwise keep the microphone on unseen.
-            if voice?.displayID == id { voice?.cancel() }
+            hide(panel, id: id)
         }
         // A panel that went away may have been the only open one, and a new display needs to know about one that is.
         updateMouseMonitors()
@@ -400,22 +421,38 @@ final class NotchScreenManager {
         return Panel(window: window, vm: vm)
     }
 
-    /// Menu actions open Rick on the display where the user invoked them.
+    /// Takes a panel off its display. Setup moves to a display that still shows a notch, at its step.
+    private func hide(_ panel: Panel, id: CGDirectDisplayID) {
+        panel.vm.cancelHoverTasks()
+        panel.window.orderOut(nil)
+        panel.vm.close()
+        outsideSince.removeValue(forKey: id)
+        if panel.vm.isOnboarding, let target = preferredPanel?.vm, target !== panel.vm, !target.isOnboarding {
+            let step = panel.vm.onboardingStep
+            target.beginOnboarding()
+            target.onboardingStep = step
+        }
+        // Dictation shown only on that display would otherwise keep the microphone on unseen.
+        if voice?.displayID == id { voice?.cancel() }
+    }
+
+    /// Menu actions open Rick on the display where the user invoked them, among the displays that show a notch.
     private var preferredPanel: Panel? {
         let pointer = NSEvent.mouseLocation
-        return panels.values.first { $0.vm.screenFrame.contains(pointer) }
-            ?? panels[CGMainDisplayID()] ?? panels.values.first
+        let shown = panels.filter { $0.value.window.isVisible }
+        return shown.values.first { $0.vm.screenFrame.contains(pointer) }
+            ?? shown[CGMainDisplayID()] ?? shown.values.first ?? panels.values.first
     }
 
     private func updateVisibilityMonitoring() {
-        guard fullscreenPresentation, panels.values.contains(where: { $0.vm.isExternalDisplay && !$0.vm.hasPhysicalNotch }) else {
+        guard fullscreenPresentation, panels.values.contains(where: { !$0.vm.hasPhysicalNotch }) else {
             visibilityTask?.cancel()
             visibilityTask = nil
             return
         }
         guard visibilityTask == nil else { return }
-        // Entering or leaving fullscreen is announced by the presentation, space and activation observers, and a panel is compact only
-        // while fullscreen, so the poll runs only then, for a window that moves or resizes within it.
+        // Entering or leaving fullscreen is announced by the presentation, space and activation observers, and a missing strip by the screen and
+        // menu bar ones, so the poll runs only while fullscreen, for a window that moves or resizes within it.
         visibilityTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -428,7 +465,8 @@ final class NotchScreenManager {
         let fullscreen = NSApp.currentSystemPresentationOptions.contains(.fullScreen)
         fullscreenPresentation = fullscreen
         updateVisibilityMonitoring()
-        let needsSnapshot = fullscreen && panels.values.contains { $0.vm.isExternalDisplay && !$0.vm.hasPhysicalNotch }
+        let choice = core?.settingsFile.value.notchDisplays ?? .all
+        let needsSnapshot = choice == .active || fullscreen && panels.values.contains { !$0.vm.hasPhysicalNotch }
         // Read geometry only. No window names, image capture, Accessibility
         // control, or Screen Recording permission is needed for these fields.
         let snapshot = needsSnapshot
@@ -443,21 +481,36 @@ final class NotchScreenManager {
                          alpha: item[kCGWindowAlpha as String] as? Double ?? 1)
         } ?? []
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
-        for panel in panels.values {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        // The live geometry, since a Space, fullscreen or menu bar change moves the visible frame without changing the display.
+        for screen in NSScreen.screens { panels[screen.rickDisplayID]?.vm.refresh(for: screen) }
+        if choice == .active, let found = frontDisplay(in: windows, primaryTop: primaryTop, ownPID: ownPID) { activeDisplay = found }
+        let notched = Set(panels.filter { $0.value.vm.hasPhysicalNotch }.keys)
+        for (id, panel) in panels {
             let screenFrame = NotchVisibilityPolicy.quartzFrame(panel.vm.screenFrame,
                                                                primaryScreenTop: primaryTop)
             // Update even while expanded: leaving fullscreen must restore normal
             // resting geometry before the next close. Missing metadata keeps the
             // normal mode; overlap alone is never enough to select compact mode.
-            let compact = NotchVisibilityPolicy.shouldCompact(isExternalDisplay: panel.vm.isExternalDisplay,
-                                                              hasPhysicalNotch: panel.vm.hasPhysicalNotch,
+            let compact = NotchVisibilityPolicy.shouldCompact(hasPhysicalNotch: panel.vm.hasPhysicalNotch,
+                                                              menuBarStrip: panel.vm.menuBarStrip,
                                                               hasFullscreenPresentation: fullscreen,
                                                               screenFrame: screenFrame, windows: windows,
-                                                              ownPID: ProcessInfo.processInfo.processIdentifier)
+                                                              ownPID: ownPID)
             panel.vm.setCompactResting(compact)
-            if !panel.window.isVisible { panel.window.orderFrontRegardless() }
-
+            // An open panel stays where the person is using it until it closes.
+            let shows = panel.vm.state == .open || NotchVisibilityPolicy.shows(id, choice: choice, notched: notched, main: CGMainDisplayID(), active: activeDisplay)
+            if shows, !panel.window.isVisible { panel.window.orderFrontRegardless() }
+            else if !shows, panel.window.isVisible { hide(panel, id: id) }
         }
+    }
+
+    /// The display holding the front app's frontmost window, read from window bounds alone. Nil while Rick or no window is in front.
+    private func frontDisplay(in windows: [NotchVisibilityPolicy.Window], primaryTop: CGFloat, ownPID: Int32) -> CGDirectDisplayID? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != ownPID,
+              let front = windows.first(where: { $0.ownerPID == pid && $0.layer == 0 && $0.alpha > 0 }) else { return nil }
+        let center = CGPoint(x: front.bounds.midX, y: front.bounds.midY)
+        return panels.first { NotchVisibilityPolicy.quartzFrame($0.value.vm.screenFrame, primaryScreenTop: primaryTop).contains(center) }?.key
     }
 
     /// The single auto-close authority. The close zone is the SOLID region from
@@ -520,7 +573,8 @@ final class NotchScreenManager {
     /// The solid body∪tray region, generously inset so the body↔tray gap and
     /// small overshoots stay "inside".
     static func closeZone(_ vm: NotchViewModel) -> CGRect {
-        vm.visibleRect(open: true).union(vm.trayRect(open: true)).insetBy(dx: -48, dy: -44)
+        let inset = NotchMetrics.Panel.closeZoneInset
+        return vm.visibleRect(open: true).union(vm.trayRect(open: true)).insetBy(dx: -inset.width, dy: -inset.height)
     }
 
     /// Apple's "menu aim" intent, in velocity-cone form: the pointer counts as

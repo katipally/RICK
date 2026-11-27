@@ -21,6 +21,13 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve(), .composer)
     }
 
+    func testAClosedNotchSaysOfflineUntilTheNetworkReturnsAndWorkStillWins() {
+        XCTAssertEqual(resolve { $0.offline = true }, .offline)
+        XCTAssertEqual(resolve { $0.offline = false }, .composer, "the network came back")
+        XCTAssertEqual(resolve { $0.offline = true; $0.responding = true; $0.status = .thinking }, .thinking, "a turn on the model on this Mac still shows its work")
+        XCTAssertEqual(resolve { $0.offline = true; $0.approval = true }, .approval)
+    }
+
     func testVoiceWinsOverEverythingElse() {
         let busy: (inout PillState.Inputs) -> Void = { $0.approval = true; $0.scrolledUp = true; $0.responding = true; $0.status = .replying; $0.failed = true }
         XCTAssertEqual(resolve { busy(&$0); $0.voice = .preparing }, .preparing)
@@ -161,15 +168,15 @@ final class PillStateTests: XCTestCase {
         XCTAssertFalse([PillState.approval, .failure, .done, .listening(stop: false)].contains(where: \.isRunning))
     }
 
-    private func floating(_ pill: PillState, closed: Bool = true, handle: Bool = false, voiceHere: Bool = false, otherOpen: Bool = false) -> PillState? {
-        ClosedPill.floating(pill, closed: closed, handle: handle, voiceHere: voiceHere, otherOpen: otherOpen)
+    private func floating(_ pill: PillState, closed: Bool = true, voiceHere: Bool = false, otherOpen: Bool = false) -> PillState? {
+        ClosedPill.floating(pill, closed: closed, voiceHere: voiceHere, otherOpen: otherOpen)
     }
 
     func testPresenceFollowsTheNotchTheHandleAndOtherDisplays() {
         XCTAssertEqual(floating(.thinking), .thinking)
         XCTAssertNil(floating(.composer))
         XCTAssertNil(floating(.thinking, closed: false), "the open panel holds it")
-        XCTAssertNil(floating(.approval, handle: true), "no pill on the compact handle")
+        XCTAssertEqual(floating(.approval), .approval, "a compact handle floats an approval too; it is never invisible")
         XCTAssertNil(floating(.thinking, otherOpen: true), "another display's panel already shows it")
         XCTAssertEqual(floating(.listening(stop: false), voiceHere: true, otherOpen: true), .listening(stop: false), "dictation stays on its own display")
     }
@@ -385,7 +392,6 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(NotchMetrics.composerButton, 48)
         XCTAssertEqual(NotchMetrics.composerRadius, NotchMetrics.composerButton / 2, "a capsule at one line, keeping that radius as a draft grows")
         XCTAssertEqual(NotchMetrics.cardRadius, 22, "a card keeps the status pill's corner, not the composer's")
-        XCTAssertEqual(NotchMetrics.composerGlyph, 17, "a composer button's glyph is a little over a third of its height")
         XCTAssertEqual(ComposerNSTextView.firstLineHeight, NotchMetrics.composerButton, accuracy: 0.5, "one line fills the row exactly")
         let working = PillFit.size(.working, ideal: CGSize(width: 180, height: 30), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
         XCTAssertEqual(working.height, PillFit.size(.composer, ideal: .zero, fieldHeight: 0, maxWidth: 504, maxHeight: 400).height, "only the width changes between one-line states")

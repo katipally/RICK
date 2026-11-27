@@ -4,7 +4,7 @@ import SwiftUI
 extension NotchViewModel {
     /// Opens the panel on setup. Nothing auto-closes it until `finishOnboarding`, so a system prompt or System Settings taking focus loses no progress.
     func beginOnboarding() {
-        onboardingStep = .welcome
+        onboardingStep = OnboardingProgress.saved() ?? .welcome
         isOnboarding = true
         open(on: .chats)
     }
@@ -14,12 +14,16 @@ extension NotchViewModel {
         if let core, !core.onboardingCompleted {
             do { try core.completeOnboarding() } catch { RickLog.error("Could not save that setup is finished: \(error.localizedDescription)") }
         }
+        OnboardingProgress.save(nil)
         isOnboarding = false
     }
 
     /// Setup fits the display like the other tabs, and never grows past what the display leaves below the menu bar.
     var onboardingSize: CGSize {
-        CGSize(width: min(max(screenFrame.width * 0.4, 520), 680), height: min(max(screenFrame.height * 0.62, 420), 640, panelMaxHeight))
+        typealias Panel = NotchMetrics.Panel
+        let width = screenFrame.width * Panel.widthShare, height = screenFrame.height * Panel.onboardingHeightShare
+        return CGSize(width: min(max(width, Panel.onboardingWidth.lowerBound), Panel.onboardingWidth.upperBound),
+                      height: min(max(height, Panel.onboardingHeight.lowerBound), Panel.onboardingHeight.upperBound, panelMaxHeight))
     }
 }
 
