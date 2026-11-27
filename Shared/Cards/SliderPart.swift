@@ -99,8 +99,8 @@ struct SliderPart: View {
             let position = { (value: Double) in thumbSize / 2 + CGFloat((value - low) / span) * run }
             let value = { (x: CGFloat) in low + Double((x - thumbSize / 2) / run) * span }
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.rickStroke).frame(height: 4)
-                Capsule().fill(Color.rickAccent).frame(width: max(position(now.high) - position(now.low), 0), height: 4).offset(x: position(now.low))
+                Capsule().fill(Color.rickStroke).frame(height: RickSize.track)
+                Capsule().fill(Color.rickAccent).frame(width: max(position(now.high) - position(now.low), 0), height: RickSize.track).offset(x: position(now.low))
                 handle(.lower, value: now.low).position(x: position(now.low), y: geometry.size.height / 2)
                 handle(.upper, value: now.high).position(x: position(now.high), y: geometry.size.height / 2)
             }
@@ -148,7 +148,7 @@ private struct StepButton: View {
             .foregroundStyle(Color.rickTextPrimary)
             .frame(width: size, height: size)
             .background(Circle().fill(Color.rickSurface))
-            .overlay(Circle().strokeBorder(Color.rickStroke, lineWidth: 1))
+            .overlay(Circle().strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline))
             .opacity(enabled ? 1 : RickOpacity.disabled)
             .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { _ in begin() }.onEnded { _ in end() })

@@ -193,6 +193,12 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity)
                         .measuringAbove(hidden: hidden, steady: readings.steadyAbove, report: ui.measured(above:))
                 } else {
+                    if chat.hasEarlier {
+                        Button("Show earlier messages", action: showEarlier)
+                            .buttonStyle(.rick(.ghost, size: .compact))
+                            .frame(maxWidth: .infinity)
+                            .padding(.bottom, RickSpacing.md)
+                    }
                     if split > 0 {
                         // Lazy, so opening a long chat measures the rows near the latest reply and not the whole history.
                         LazyVStack(alignment: .leading, spacing: RickSpacing.md) {
@@ -227,7 +233,7 @@ struct HomeView: View {
             .coordinateSpace(.named(turnsSpace))
             .scrollTargetLayout()
             .padding(.top, RickSpacing.xxs)
-            .padding(.bottom, 10)
+            .padding(.bottom, RickSpacing.md)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.top, for: .initialOffset)
@@ -294,11 +300,21 @@ struct HomeView: View {
                        onRetry: (message.role == .assistant && chat.canRetry
                                  && message.id == latestID)
                            ? { chat.retryLast() } : nil,
+                       onContinue: message.id == latestID && chat.endedAtBudget && chat.phase == .idle ? { chat.continueAfterBudget() } : nil,
                        onWidgetPress: { chat.sendWidgetPress($0) },
                        onPaste: { if let text = NSPasteboard.general.string(forType: .string) { chat.appendText(text) } })
                 .equatable()
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
+        }
+    }
+
+    /// The row that was first stays where the person is reading: once the older page lands above it, the transcript scrolls back to it.
+    private func showEarlier() {
+        let anchor = chat.messages.first?.id
+        Task {
+            await chat.showEarlier()
+            if let anchor { position.scrollTo(id: anchor, anchor: .top) }
         }
     }
 
@@ -383,11 +399,14 @@ private struct ErrorBanner: View {
     @State private var maxTextHeight: CGFloat = .infinity
     /// The most of the panel's height an expanded message takes before it scrolls.
     private static let expandedShare: CGFloat = 0.4
+    /// No network is a warning, as in the closed pill: Rick is fine and on-device work carries on, only the model waits for the connection.
+    private var offline: Bool { failure?.kind == .offline }
+    private var tone: RickTone { offline ? .warning : .error }
 
     var body: some View {
         HStack(spacing: RickSpacing.sm) {
             HStack(alignment: .firstTextBaseline, spacing: RickSpacing.xs) {
-                Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.hierarchical).accessibilityHidden(true)
+                Image(systemName: offline ? "wifi.slash" : "exclamationmark.triangle.fill").symbolRenderingMode(.hierarchical).accessibilityHidden(true)
                 if expanded {
                     ScrollView {
                         Text(error).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -405,7 +424,7 @@ private struct ErrorBanner: View {
                 }
             }
             .font(.rickCaption)
-            .foregroundStyle(Color.rickError)
+            .foregroundStyle(tone.color)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { expanded.toggle() }
@@ -429,19 +448,12 @@ private struct ErrorBanner: View {
                     .font(.rickCaption.weight(.semibold))
                     .foregroundStyle(Color.rickTextPrimary)
             }
-            Button { chat.errorText = nil } label: {
-                Image(systemName: "xmark")
-                    .font(.rickFootnote.weight(.bold))
-                    .foregroundStyle(Color.rickTextTertiary)
-                    .frame(width: RickSize.iconButton, height: RickSize.iconButton)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.rick(.ghost, size: .bare))
-            .accessibilityLabel("Dismiss error")
+            RickCloseButton(Text("Dismiss error")) { chat.errorText = nil }
+                .foregroundStyle(Color.rickTextTertiary)
         }
         .padding(.horizontal, RickSpacing.md)
         .padding(.vertical, RickSpacing.sm)
-        .background(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(Color.rickError.opacity(RickOpacity.wash)))
+        .background(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(tone.color.opacity(RickOpacity.wash)))
         .rickAnimation(.reveal, value: expanded)
         .onChange(of: error) { expanded = false }
     }
@@ -451,7 +463,7 @@ private struct ErrorBanner: View {
         copied = true
         AccessibilityNotification.Announcement(String(localized: "Copied")).post()
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(RickTiming.copiedHold))
             copied = false
         }
     }
@@ -505,6 +517,8 @@ struct MessageRow: View, @preconcurrency Equatable {
     let message: DisplayMessage
     /// "Try again": re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
+    /// Continue after a token limit; only set on Home's last assistant row while it stopped at one.
+    var onContinue: (() -> Void)? = nil
     /// Sends a card's button press as a message. Nil where the chat is only being read, which leaves the buttons off.
     var onWidgetPress: ((String) -> Bool)? = nil
     /// Puts the clipboard text in the composer. Nil where there is no composer, which leaves Paste off the menu.
@@ -512,7 +526,7 @@ struct MessageRow: View, @preconcurrency Equatable {
 
     /// The closures act on the same chat every time, so only whether each is offered changes what is drawn.
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
-        lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil)
+        lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil) && (lhs.onContinue == nil) == (rhs.onContinue == nil)
             && (lhs.onWidgetPress == nil) == (rhs.onWidgetPress == nil) && (lhs.onPaste == nil) == (rhs.onPaste == nil)
     }
 
@@ -553,11 +567,18 @@ struct MessageRow: View, @preconcurrency Equatable {
                 let steps = LatestReply.steps(in: message.reply.parts)
                 if steps > 0 { ReplyNote("Stopped after \(steps) steps", symbol: "stop.circle") } else { ReplyNote("Interrupted", symbol: "stop.circle") }
             case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "stop.circle")
-            case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
-            case .limited: ReplyNote("Stopped at its limit before finishing. Say continue to pick up from there.", symbol: "exclamationmark.circle")
-            case .failed(let error), .unavailable(let error): ReplyNote("\(error)", symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
+            case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors", tone: .warning)
+            // A stored reply has no limit, so after a relaunch the Continue the chat offers for a spent day is what says it stopped at its budget.
+            case .limited where message.reply.limit?.isTokens == true || onContinue != nil:
+                ReplyNote("Budget reached: this work used its token limit in Settings > Usage. Continue lets it use one more turn of tokens.", symbol: "gauge.with.needle", tone: .warning, action: "Continue", onRetry: onContinue)
+            case .limited: ReplyNote("Stopped at its limit before finishing. Say continue to pick up from there.", symbol: "exclamationmark.circle", tone: .warning)
+            case .failed(let error), .unavailable(let error): ReplyNote("\(error)", symbol: "exclamationmark.triangle.fill", tone: .error, onRetry: onRetry)
             case .complete, nil: EmptyView()
             }
+        }
+        if let need = AccessWatch.shared.need(talkKey: false, latest: message.reply.parts) {
+            ReplyNote("\(need.title)", symbol: "exclamationmark.circle", tone: .warning, action: "Open System Settings") { _ = NSWorkspace.shared.open(need.action.url) }
+                .help(need.action.help)
         }
     }
 
@@ -887,14 +908,11 @@ private struct ToolStepRow: View {
                             .foregroundStyle(Color.rickTextTertiary)
                             .layoutPriority(1)
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.rickFootnote.weight(.semibold))
-                        .foregroundStyle(Color.rickTextTertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    RickChevron(open: expanded)
                 }
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextSecondary)
-                .contentShape(Rectangle())
+                .rickHitTarget()
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
@@ -920,11 +938,14 @@ private struct ToolStepRow: View {
 private struct ReplyNote: View {
     let text: LocalizedStringKey
     let symbol: String
-    var isError = false
+    /// A warning or error takes its tone's color; a plain note, such as where Rick stopped, stays tertiary.
+    var tone: RickTone?
     var onRetry: (() -> Void)?
+    /// What the button says: Retry, or Continue after a token limit.
+    var action: LocalizedStringKey = "Retry"
 
-    init(_ text: LocalizedStringKey, symbol: String, isError: Bool = false, onRetry: (() -> Void)? = nil) {
-        self.text = text; self.symbol = symbol; self.isError = isError; self.onRetry = onRetry
+    init(_ text: LocalizedStringKey, symbol: String, tone: RickTone? = nil, action: LocalizedStringKey = "Retry", onRetry: (() -> Void)? = nil) {
+        self.text = text; self.symbol = symbol; self.tone = tone; self.action = action; self.onRetry = onRetry
     }
 
     var body: some View {
@@ -932,10 +953,10 @@ private struct ReplyNote: View {
             Label(text, systemImage: symbol)
                 .symbolRenderingMode(.hierarchical)
                 .font(.rickFootnote)
-                .foregroundStyle(isError ? Color.rickError : Color.rickTextTertiary)
+                .foregroundStyle(tone?.color ?? Color.rickTextTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let onRetry {
-                Button("Retry", action: onRetry)
+                Button(action, action: onRetry)
                     .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickFootnote.weight(.semibold))
                     .foregroundStyle(Color.rickTextSecondary)
@@ -951,7 +972,7 @@ struct AttachmentChip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: RickSpacing.xxs) {
+        RickChip(remove: Text("Remove \(attachment.filename)"), onRemove: onRemove) {
             if let image = attachment.image {
                 ImageThumbnail(image: image, cacheKey: attachment.id, size: 22)
             } else {
@@ -963,20 +984,8 @@ struct AttachmentChip: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 120)
-            Button(action: onRemove) {
-                Image(systemName: "xmark")
-                    .font(.rickClose)
-                    .frame(width: RickSize.iconButton, height: RickSize.iconButton)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.rick(.ghost, size: .bare))
-            .accessibilityLabel("Remove \(attachment.filename)")
         }
         .foregroundStyle(Color.rickTextSecondary)
-        .padding(.leading, RickSpacing.sm)
-        .padding(.trailing, RickSpacing.hair)
-        .padding(.vertical, RickSpacing.xxs)
-        .background(Capsule().fill(Color.rickSurface))
         .transition(reduceMotion ? .opacity : .asymmetric(
             insertion: .scale(scale: 0.5).combined(with: .offset(y: RickSpacing.sm)).combined(with: .opacity), removal: .opacity))
     }
@@ -1010,7 +1019,6 @@ private struct ThinkingDisclosure: View {
             .defaultScrollAnchor(isStreaming ? .bottom : .top, for: .sizeChanges)
             .rickScrollEdges()
             .frame(maxHeight: 160)
-            .padding(.top, RickSpacing.xxs)
         } label: {
             HStack(spacing: RickSpacing.xxs) {
                 Image(systemName: "brain")
@@ -1020,36 +1028,7 @@ private struct ThinkingDisclosure: View {
             }
             .foregroundStyle(Color.rickTextTertiary)
         }
-        .disclosureGroupStyle(ThinkingDisclosureStyle())
-    }
-}
-
-/// A rotating chevron instead of the platform disclosure triangle, matching the
-/// notch's tool rows.
-private struct ThinkingDisclosureStyle: DisclosureGroupStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(RickMotion.micro) { configuration.isExpanded.toggle() }
-            } label: {
-                HStack(spacing: RickSpacing.xxs) {
-                    configuration.label
-                    Image(systemName: "chevron.right")
-                        .font(.rickGlyph)
-                        .foregroundStyle(Color.rickTextTertiary)
-                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-            .accessibilityValue(configuration.isExpanded ? Text("Expanded") : Text("Collapsed"))
-
-            if configuration.isExpanded {
-                configuration.content
-                    .transition(.opacity)
-            }
-        }
+        .disclosureGroupStyle(RickDisclosureStyle())
     }
 }
 
@@ -1107,8 +1086,7 @@ private struct SteerRow: View {
                 HStack(spacing: RickSpacing.xs) {
                     Image(systemName: "clock")
                     Text(item.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    Button { chat.withdrawQueued(item.id) } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).accessibilityLabel("Take back queued message")
+                    RickCloseButton(Text("Take back queued message")) { chat.withdrawQueued(item.id) }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Queued, sends after the current step: \(item.text)")
@@ -1123,7 +1101,7 @@ private struct SteerRow: View {
                     .accessibilityLabel("Add to this reply")
                     .onSubmit { if chat.queue(draft) { draft = "" } }
                 Button { chat.stop() } label: { Image(systemName: "stop.circle.fill") }
-                    .buttonStyle(.plain).help("Stop (Esc)").accessibilityLabel("Stop")
+                    .buttonStyle(.rick(.ghost, size: .bare)).help("Stop (Esc)").accessibilityLabel("Stop")
             }
         }
         .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)

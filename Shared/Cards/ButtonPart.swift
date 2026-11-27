@@ -35,7 +35,7 @@ struct ButtonPart: View {
             }
             .clipShape(shape)
         }
-        .overlay(shape.strokeBorder(tint.opacity(RickOpacity.outline), lineWidth: 1))
+        .overlay(shape.strokeBorder(tint.opacity(RickOpacity.outline), lineWidth: RickSize.hairline))
         .contentShape(shape)
         .opacity(enabled || done ? 1 : RickOpacity.disabled)
         .onLongPressGesture(minimumDuration: Self.holdSeconds, maximumDistance: 24, perform: complete, onPressingChanged: holding)

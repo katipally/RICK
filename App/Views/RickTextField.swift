@@ -102,7 +102,7 @@ struct RickTextField: View {
             if field.font != font { field.font = font }
             if field.stringValue != text { field.stringValue = text }
             field.setAccessibilityLabel(String(localized: title))
-            field.placeholderAttributedString = NSAttributedString(string: String(localized: prompt ?? title), attributes: [.font: font, .foregroundColor: NSColor(.rickTextTertiary)])
+            field.placeholderAttributedString = NSAttributedString(string: String(localized: prompt ?? title), attributes: [.font: font, .foregroundColor: NSColor(.rickPlaceholder)])
         }
 
         /// Width is what the parent offers; height is the text wrapped to that width, kept between the line limits.

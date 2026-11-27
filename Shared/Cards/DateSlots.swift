@@ -40,7 +40,7 @@ struct DateSlots: View {
         let zone = all.contains { slot in slot.moment.instant.map { TimeZone.current.secondsFromGMT(for: $0) != slot.moment.offset } ?? false }
 
         if openDays.isEmpty {
-            Text("No times left").font(Font.rickBody).foregroundStyle(Color.rickTextSecondary)
+            RickEmptyState(inline: "No times left")
         } else {
             VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 if days.count > 1 { DayStrip(days: days, selected: day, isEnabled: openDays.contains) { chosenDay = $0 } }
@@ -53,7 +53,7 @@ struct DateSlots: View {
                                 .foregroundStyle(on ? Color.rickOnAccent : Color.rickTextPrimary)
                                 .frame(maxWidth: .infinity).padding(.vertical, RickSpacing.sm)
                                 .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))
-                                .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
+                                .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: RickSize.hairline))
                                 .opacity(slot.open ? 1 : RickOpacity.disabled)
                                 .contentShape(Rectangle())
                         }

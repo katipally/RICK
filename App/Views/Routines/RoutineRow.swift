@@ -21,6 +21,8 @@ struct RoutineRow: View {
     let onRemove: () -> Void
     /// False when the last run's task is already a row of its own, so it is not told twice.
     var showsLastRun = true
+    /// The selected model needs the network and there is none, so a due run waits for it.
+    var offline = false
     @Binding var edit: RoutineEdit?
     @State private var runs: [RoutineRun] = []
 
@@ -72,7 +74,7 @@ struct RoutineRow: View {
 
     /// A once item says when it happens; one that repeats says how often too.
     private var scheduleLine: String {
-        let next = RoutinesModel.nextLine(routine)
+        let next = offline && isDue && routine.action != .remind ? String(localized: "Due, waits for the network", comment: "Routine row: a run came due while this Mac is offline and starts when the connection returns") : RoutinesModel.nextLine(routine)
         return routine.repeats ? routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent)) + " · " + next : next
     }
 
@@ -120,7 +122,7 @@ struct RoutineRow: View {
         let live = routine.grants.filter { $0.isLive(at: .now) }
         return VStack(alignment: .leading, spacing: RickSpacing.xs) {
             RickSectionHeader(title: "Allowed while you’re away", actionTitle: live.isEmpty ? nil : "Remove all") { Task { await model.revoke(routine) } }
-            if live.isEmpty { Text("Nothing allowed yet. Routines stop when they need you.").settingsFootnote() }
+            if live.isEmpty { RickEmptyState(inline: "Nothing allowed yet. Routines stop when they need you.") }
             ForEach(live) { grant in GrantChip(grant: grant) { Task { await model.revoke(routine, grant: grant) } } }
         }
     }
@@ -153,23 +155,14 @@ private struct GrantChip: View {
     let grant: ApprovalGrant
     let onRemove: () -> Void
 
-    private var tone: SettingsTone { if case .until = grant.lifetime { .warning } else { .neutral } }
+    private var tone: RickTone { if case .until = grant.lifetime { .warning } else { .neutral } }
 
     var body: some View {
-        HStack(spacing: RickSpacing.xxs) {
+        RickChip(remove: Text("Remove \(grant.title)"), onRemove: onRemove) {
             Text(grant.title).font(.rickCaption).lineLimit(2).truncationMode(.middle)
             if case .until(let end) = grant.lifetime { Text("until \(end.formatted(date: .omitted, time: .shortened))").font(.rickFootnote) }
-            Button(action: onRemove) {
-                Image(systemName: "xmark").font(.rickClose).frame(width: RickSize.iconButton, height: RickSize.iconButton).contentShape(Circle())
-            }
-            .buttonStyle(.rick(.ghost, size: .bare))
-            .accessibilityLabel("Remove \(grant.title)")
         }
         .foregroundStyle(tone.color)
-        .padding(.leading, RickSpacing.sm)
-        .padding(.trailing, RickSpacing.hair)
-        .padding(.vertical, RickSpacing.xxs)
-        .background(Capsule().fill(Color.rickSurface))
     }
 }
 

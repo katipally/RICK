@@ -39,6 +39,7 @@ struct RickTabs<ID: Hashable>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.layoutDirection) private var direction
 
     /// `gapAfter` leaves `gapWidth` of room after that item, centered in the row, and the indicator travels across it.
     init(_ items: [RickTabItem<ID>], selection: Binding<ID>, style: RickTabsStyle = .segment, gapAfter: ID? = nil, gapWidth: CGFloat = 0) {
@@ -183,12 +184,12 @@ struct RickTabs<ID: Hashable>: View {
         let height = metrics.height
         let shown = selectedIndex == nil ? 0.0 : 1.0
         return ZStack(alignment: .topLeading) {
-            edges { lo, hi in indicatorFill.frame(width: max(hi - lo, 0), height: height).offset(x: lo) }
+            edges { lo, hi in indicatorFill.frame(width: max(hi - lo, 0), height: height).offset(x: lead(lo)) }
                 .opacity(shown)
             row(plan, flipped: false)
             row(plan, flipped: true)
                 .mask {
-                    edges { lo, hi in Capsule().frame(width: max(hi - lo, 0), height: height).offset(x: lo) }
+                    edges { lo, hi in Capsule().frame(width: max(hi - lo, 0), height: height).offset(x: lead(lo)) }
                         .opacity(shown)
                         .frame(width: plan.total, height: height, alignment: .topLeading)
                 }
@@ -210,6 +211,9 @@ struct RickTabs<ID: Hashable>: View {
         }
     }
 
+    /// An offset from the leading edge: `offset` is not mirrored right to left, the `topLeading` frames around it are.
+    private func lead(_ x: CGFloat) -> CGFloat { direction == .rightToLeft ? -x : x }
+
     /// The indicator's two edges, each animated on its own. One value holding both would put them on one spring.
     private func edges<Content: View>(@ViewBuilder _ content: @escaping (CGFloat, CGFloat) -> Content) -> some View {
         RickEdge(value: lower) { lo in
@@ -230,7 +234,7 @@ struct RickTabs<ID: Hashable>: View {
                         cell(item, width: plan.widths[index], labeled: plan.labeled[index])
                     }
                 }
-                .offset(x: plan.origins[index])
+                .offset(x: lead(plan.origins[index]))
             }
         }
         .frame(width: plan.total, height: metrics.height, alignment: .topLeading)
@@ -259,7 +263,7 @@ struct RickTabs<ID: Hashable>: View {
                 face(Color.rickTextSecondary)
                     .overlay { face(Color.rickTextPrimary).opacity(lit ? 1 : 0).accessibilityHidden(true) }
                     .background { Capsule().fill(Color.rickSurfaceHover).opacity(lit && !selected ? 1 : 0) }
-                    .contentShape(Capsule())
+                    .rickHitTarget()
             }
             .buttonStyle(.plain)
             .onHover { lit = $0 }
@@ -338,6 +342,7 @@ private struct RickSwap<V: Hashable>: ViewModifier {
     let forward: Bool
     let animated: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
 
     func body(content: Content) -> some View {
         content
@@ -347,7 +352,9 @@ private struct RickSwap<V: Hashable>: ViewModifier {
     }
 
     private var transition: AnyTransition {
-        let slide = forward ? RickMotion.swapSlide : -RickMotion.swapSlide
+        // A later tab arrives from the trailing side, which is the left right to left, and `offset` is not mirrored.
+        let fromRight = forward != (direction == .rightToLeft)
+        let slide = fromRight ? RickMotion.swapSlide : -RickMotion.swapSlide
         let insertion = reduceMotion ? AnyTransition.opacity : AnyTransition(SwapIn(slide: slide))
         return .asymmetric(insertion: insertion.animation(RickMotion.animation(.reveal, reduceMotion: reduceMotion)),
                            removal: AnyTransition.opacity.animation(RickMotion.animation(.dismiss, reduceMotion: reduceMotion)))
@@ -373,6 +380,7 @@ private struct RickKept: ViewModifier {
     let shown: Bool
     let slide: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
     /// Out of sight for good: the fade-out is over, so the AppKit views behind it can leave the accessibility tree.
     @State private var retired = false
     @State private var fence = AppKitFence()
@@ -381,7 +389,7 @@ private struct RickKept: ViewModifier {
         content
             .transformEnvironment(\.rickContentHidden) { $0 = $0 || !shown }
             .opacity(shown ? 1 : 0)
-            .offset(x: shown || reduceMotion ? 0 : slide)
+            .offset(x: shown || reduceMotion ? 0 : (direction == .rightToLeft ? -slide : slide))
             .allowsHitTesting(shown)
             // Never `accessibilityHidden(false)`: an enclosing false un-hides everything hidden beneath it.
             .accessibilityHidden(true, isEnabled: !shown)

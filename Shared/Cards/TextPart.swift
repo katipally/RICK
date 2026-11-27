@@ -30,7 +30,7 @@ struct TextPart: View {
                 .background { if clampable { measure(text) } }
             if overflows {
                 Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                    .buttonStyle(.plain).font(Font.rickCaption.weight(.medium)).foregroundStyle(Color.rickAccent)
+                    .buttonStyle(.rick(.ghost, size: .bare)).font(Font.rickCaption.weight(.medium)).foregroundStyle(Color.rickAccent)
                     .accessibilityHint(expanded ? "Collapses the text" : "Shows all the text")
             }
         }

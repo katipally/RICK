@@ -15,7 +15,7 @@ struct ChartPart: View {
         VStack(alignment: .leading, spacing: RickSpacing.xxs) {
             if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             if points.isEmpty {
-                Text("No data").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary).frame(maxWidth: .infinity, minHeight: 60)
+                RickEmptyState(inline: "No data").frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 readout
                 chart
@@ -47,7 +47,7 @@ struct ChartPart: View {
             }
             if points.count == 1 { PointMark(x: .value("Item", 0), y: .value("Value", points[0].value)).symbolSize(60) }
             if let selected {
-                RuleMark(x: .value("Item", selected)).foregroundStyle(Color.rickTextTertiary).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                RuleMark(x: .value("Item", selected)).foregroundStyle(Color.rickTextTertiary).lineStyle(StrokeStyle(lineWidth: RickSize.hairline, dash: [3, 3]))
                 if node.chart == .line { PointMark(x: .value("Item", selected), y: .value("Value", points[min(selected, points.count - 1)].value)).symbolSize(60) }
             }
         }

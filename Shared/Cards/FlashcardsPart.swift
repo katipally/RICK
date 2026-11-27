@@ -19,7 +19,7 @@ struct FlashcardsPart: View {
                 face(card)
                 controls
             } else {
-                Text("No cards").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
+                RickEmptyState(inline: "No cards")
             }
         }
         .rickCard(.tile)
@@ -58,7 +58,7 @@ struct FlashcardsPart: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: 280)
-        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(RickOpacity.wash)).strokeBorder(Color.rickStroke, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(RickOpacity.wash)).strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline))
     }
 
     private var controls: some View {

@@ -105,7 +105,7 @@ struct ChoicePart: View {
                     TextField(node.text ?? "Add", text: $draft, prompt: Text(node.placeholder ?? ""))
                         .textFieldStyle(.plain).font(Font.rickBody)
                         .onSubmit(addDraft)
-                    Button(action: addDraft) { Image(systemName: "plus.circle.fill").foregroundStyle(Color.rickAccent) }
+                    Button(action: addDraft) { Image(systemName: "plus.circle.fill").foregroundStyle(Color.rickAccent).rickHitTarget() }
                         .buttonStyle(.plain).disabled(newTag == nil).accessibilityLabel("Add")
                 }
                 .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
@@ -124,7 +124,7 @@ struct ChoicePart: View {
             .foregroundStyle(on ? Color.rickAccent : Color.rickTextPrimary)
             .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
             .background(Capsule().fill(on ? Color.rickAccent.opacity(RickOpacity.tint) : Color.rickSurface))
-            .overlay(Capsule().strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
+            .overlay(Capsule().strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: RickSize.hairline))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

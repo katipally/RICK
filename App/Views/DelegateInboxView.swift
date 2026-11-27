@@ -25,6 +25,7 @@ struct InboxRow: View {
                         Group { if let routineName { Text("Routine: \(routineName)") } else { Text("Routine") } }
                             .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1)
                     }
+                    if record.origin == TaskRecord.telegramOrigin { Text("From Telegram").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1) }
                     Text(InboxText.statusLine(record, inbox: inbox)).font(.rickCaption).foregroundStyle(statusColor).lineLimit(2)
                     if let doneWhen = record.doneWhen { Text("Done when \(doneWhen)").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(2) }
                 }
@@ -223,7 +224,7 @@ struct TakeoverBanner: View {
                 Image(systemName: "hand.raised.fill").foregroundStyle(Color.rickWarning).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     Text(hold.parked ? "You have control" : "Pausing after this step").font(.rickCaption.weight(.semibold))
-                    Text(hold.reason == .hand ? "Rick saw your keyboard or mouse and stopped. It carries on after \(Int(TaskControl.handQuiet)) quiet seconds or when you hand back." : "Rick does nothing until you hand it back.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                    Text(hold.reason == .hand ? "Rick saw your keyboard or mouse and stopped. It waits until you hand back." : "Rick does nothing until you hand it back.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Hand back") { inbox.handBack(id) }.buttonStyle(.rick(.primary)).accessibilityHint("Rick looks at the screen again, then carries on")

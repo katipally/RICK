@@ -182,7 +182,7 @@ struct AttachCardView: View {
         .clipShape(shape)
         .overlay(alignment: .topLeading) {
             Image(systemName: "plus")
-                .font(.system(size: NotchMetrics.composerGlyph, weight: .medium))
+                .font(.rickInputGlyph)
                 .frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)
                 .opacity(full ? 0 : 1)
         }
@@ -199,17 +199,9 @@ struct AttachCardView: View {
             HStack {
                 Text("Attach files").font(.rickRow).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
                 Spacer(minLength: 0)
-                Button { card.close() } label: {
-                    Image(systemName: "xmark")
-                        .font(.rickClose)
-                        .foregroundStyle(Color.rickTextSecondary)
-                        .frame(width: RickSize.iconButton, height: RickSize.iconButton)
-                        .background(Circle().fill(Color.rickSurface))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.rick(.ghost, size: .bare))
-                .help("Close (Esc)")
-                .accessibilityLabel("Close attach card")
+                RickCloseButton(Text("Close attach card"), filled: true) { card.close() }
+                    .foregroundStyle(Color.rickTextSecondary)
+                    .help("Close (Esc)")
             }
             VStack(spacing: RickSpacing.sm) {
                 Image(systemName: "arrow.down.doc").font(.rickTitle)

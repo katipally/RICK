@@ -37,8 +37,8 @@ struct CalloutPart<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             let shape = RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
-            if tone == .neutral { shape.fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: 1) }
-            else { shape.fill(tone.color.opacity(RickOpacity.wash)).strokeBorder(tone.color.opacity(RickOpacity.edge), lineWidth: 1) }
+            if tone == .neutral { shape.fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline) }
+            else { shape.fill(tone.color.opacity(RickOpacity.wash)).strokeBorder(tone.color.opacity(RickOpacity.edge), lineWidth: RickSize.hairline) }
         }
     }
 }

@@ -73,7 +73,7 @@ extension MarkdownUI.Theme {
                 config.label
                     .padding(.leading, RickSpacing.sm)
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(Color.rickSurfaceActive).frame(width: 2)
+                        Rectangle().fill(Color.rickSurfaceActive).frame(width: RickSize.rule)
                     }
             }
     }
@@ -137,6 +137,7 @@ private struct RickCodeBlock: View {
                 .foregroundStyle(Color.rickTextSecondary)
                 .padding(RickSpacing.xs)
                 .background(Color.rickSurfaceActive, in: RoundedRectangle(cornerRadius: RickRadius.chip, style: .continuous))
+                .rickHitTarget()
         }
         .buttonStyle(.plain)
         .focused($focused)
@@ -148,7 +149,7 @@ private struct RickCodeBlock: View {
         .help("Copy code")
         .accessibilityLabel("Copy code")
         .task(id: copied) {
-            guard copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            guard copied, (try? await Task.sleep(for: .seconds(RickTiming.copiedHold))) != nil else { return }
             copied = false
         }
     }

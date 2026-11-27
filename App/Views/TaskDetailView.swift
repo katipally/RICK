@@ -103,7 +103,7 @@ struct TaskDetailView: View {
     @ViewBuilder private var timeline: some View {
         let rows = TimelineRow.rows(from: events)
         SettingsSection("Timeline") {
-            if rows.isEmpty { Text("Nothing yet.").settingsFootnote() }
+            if rows.isEmpty { RickEmptyState(inline: "Nothing yet.") }
             ForEach(rows) { row in
                 HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
                     Text(row.at, style: .time).font(.rickFootnote).monospacedDigit().foregroundStyle(Color.rickTextTertiary)
@@ -165,12 +165,12 @@ struct TimelineRow: Identifiable {
     let id: UInt64
     let at: Date
     let symbol: String
-    let tone: SettingsTone
+    let tone: RickTone
     let text: String
 
     static func rows(from events: [EventEnvelope]) -> [TimelineRow] {
         events.compactMap { envelope -> TimelineRow? in
-            func row(_ symbol: String, _ text: String, _ tone: SettingsTone = .neutral) -> TimelineRow {
+            func row(_ symbol: String, _ text: String, _ tone: RickTone = .neutral) -> TimelineRow {
                 TimelineRow(id: envelope.seq, at: envelope.at, symbol: symbol, tone: tone, text: String(text.prefix(220)))
             }
             switch envelope.event {

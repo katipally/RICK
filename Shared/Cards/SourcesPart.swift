@@ -24,7 +24,7 @@ struct SourcesPart: View {
                 }
                 if items.count > Self.collapsedCount {
                     Button(showAll ? "Show fewer" : "Show \(items.count - Self.collapsedCount) more") { showAll.toggle() }
-                        .buttonStyle(.plain).font(Font.rickCaption.weight(.medium)).foregroundStyle(Color.rickAccent)
+                        .buttonStyle(.rick(.ghost, size: .bare)).font(Font.rickCaption.weight(.medium)).foregroundStyle(Color.rickAccent)
                 }
             }
             .rickCard(.tile)
@@ -110,7 +110,7 @@ private struct LinkCard: View {
         }
         .padding(RickSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline))
         .contentShape(Rectangle())
         if let link = item.link {
             Button { openURL(link) } label: { content }.buttonStyle(.plain)

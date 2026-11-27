@@ -184,14 +184,8 @@ private struct MeetingListView: View {
     }
 
     private var none: some View {
-        VStack(spacing: RickSpacing.xs) {
-            Image(systemName: "person.2.wave.2").font(Font.rickIcon.weight(.light)).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true)
-            Text("No meetings yet").font(.rickRow).foregroundStyle(Color.rickTextSecondary)
-            Text("When a call starts in a call app, Rick asks if you want it recorded. It never records without a yes.")
-                .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, RickSpacing.xl)
+        RickEmptyState(symbol: "person.2.wave.2", title: "No meetings yet", message: "When a call starts in a call app, Rick asks if you want it recorded. It never records without a yes.")
+            .padding(.vertical, RickSpacing.xl)
     }
 }
 

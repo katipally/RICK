@@ -69,7 +69,7 @@ private struct GalleryView: View {
             if let enlarged, items.indices.contains(enlarged) {
                 enlargedView(items[enlarged])
             } else if items.isEmpty {
-                Text("No pictures").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
+                RickEmptyState(inline: "No pictures")
             } else {
                 strip
                 if items.count > 1 { pager }
@@ -105,7 +105,7 @@ private struct GalleryView: View {
                     .overlay { PictureView(item: item) }
                     .background(Color.rickSurface)
                     .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(Color.rickStroke, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline))
                 if !item.title.isEmpty { Text(item.title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(2) }
             }
             .frame(width: width, alignment: .leading)
@@ -161,7 +161,7 @@ private struct PeopleView: View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             if people.isEmpty {
-                Text("No people").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
+                RickEmptyState(inline: "No people")
             } else if wide {
                 HStack(alignment: .top, spacing: RickSpacing.lg) { stack; names }
             } else {

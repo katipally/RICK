@@ -143,6 +143,7 @@ private struct DemoReviewView: View {
         }
         .padding(RickSpacing.lg)
         .toggleStyle(RickToggleStyle())
+        .buttonStyle(.rick())
     }
 
     @ViewBuilder private var schedule: some View {

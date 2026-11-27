@@ -58,6 +58,14 @@ struct RoutinesTabView: View {
             case .meetings: MeetingsPane(core: core)
             case .memory:
                 SettingsPage {
+                    SettingsSection("Learning") {
+                        SettingsToggle("Suggest things to remember",
+                                       footnote: "After a reply, Rick may offer to remember a lasting fact you stated about yourself, such as a pet's name. It reads only your own typed or spoken words and Rick's reply before them, never a page, mail, file or tool result, using the model you selected, which may be a cloud model. With Learn automatically off, nothing is saved until you say Yes.",
+                                       isOn: Binding(get: { core.memorySuggestions }, set: { value in report.attempt { try core.setMemorySuggestions(value) } }))
+                        SettingsToggle("Learn automatically",
+                                       footnote: "Rick saves everyday facts you state about yourself without asking, and with a model selected, keeps rules from your corrections as hints, not orders. Health, money, legal, home location and other people's private details still ask first. Anything you wrote or edited yourself is never changed without asking. See and undo it all below.",
+                                       isOn: Binding(get: { core.learnAutomatically }, set: { value in report.attempt { try core.setLearnAutomatically(value) } }))
+                    }
                     LearnedMemory(core: core)
                     MemorySettingsView(core: core)
                 }

@@ -19,18 +19,13 @@ struct MentionList: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if rows.isEmpty {
-                        Text("No matches")
-                            .font(.rickCaption)
-                            .foregroundStyle(Color.rickTextTertiary)
+                        RickEmptyState(inline: "No matches")
                             .frame(maxWidth: .infinity)
                             .padding(RickSpacing.sm)
                     }
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         if index == 0 || rows[index - 1].item.group != row.item.group {
-                            Text(row.item.group.title.localizedUppercase)
-                                .font(.rickFootnote.weight(.semibold))
-                                .tracking(0.5)
-                                .foregroundStyle(Color.rickTextTertiary)
+                            RickSectionHeader(title: LocalizedStringKey(row.item.group.title), size: .compact)
                                 .padding(.horizontal, RickSpacing.sm)
                                 .padding(.top, index == 0 ? RickSpacing.xxs : RickSpacing.sm)
                         }

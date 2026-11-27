@@ -79,7 +79,7 @@ struct RingPart: View {
                         if total > 0 { Text(share(slice.value / total)).font(Font.rickCaption).monospacedDigit().foregroundStyle(Color.rickTextSecondary).frame(minWidth: 34, alignment: .trailing) }
                     }
                 }
-                if total <= 0 { Text("No data").font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
+                if total <= 0 { RickEmptyState(inline: "No data") }
             }
             .frame(minWidth: 140)
         }

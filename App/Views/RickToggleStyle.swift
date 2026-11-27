@@ -11,7 +11,7 @@ struct RickToggleStyle: ToggleStyle {
             HStack(alignment: .center, spacing: RickSpacing.md) {
                 if showsLabel { configuration.label.frame(maxWidth: .infinity, alignment: .leading) }
                 RickSwitch(isOn: configuration.isOn)
-            }.contentShape(Rectangle())
+            }.rickHitTarget()
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isToggle)
@@ -26,6 +26,7 @@ private struct RickSwitch: View {
     @State private var movingUp = true
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
 
     private static let thumb = RickSize.switchTrack.height - 2 * RickSize.switchInset
 
@@ -43,7 +44,7 @@ private struct RickSwitch: View {
                 .rickAnimation(.snap, value: isOn)
             RickEdge(value: lower) { lo in
                 RickEdge(value: upper) { hi in
-                    Capsule().fill(Color.rickOnAccent).frame(width: max(hi - lo, 0), height: Self.thumb).offset(x: lo)
+                    Capsule().fill(Color.rickOnAccent).frame(width: max(hi - lo, 0), height: Self.thumb).offset(x: direction == .rightToLeft ? -lo : lo)
                 }.animation(RickMotion.edge(leading: movingUp, reduceMotion: reduceMotion), value: upper)
             }.animation(RickMotion.edge(leading: !movingUp, reduceMotion: reduceMotion), value: lower)
         }

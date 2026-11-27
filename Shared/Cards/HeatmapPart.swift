@@ -51,7 +51,7 @@ struct HeatmapPart: View {
                 Text(readout(model)).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
                 legend
             } else {
-                Text("No activity").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
+                RickEmptyState(inline: "No activity")
             }
         }
         .rickCard(.tile)

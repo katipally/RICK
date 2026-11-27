@@ -52,7 +52,7 @@ struct StepsPart: View {
             Text("Step \(current + 1) of \(items.count)" + (items[current].title.isEmpty ? "" : ": " + items[current].title))
                 .font(Font.rickRow).foregroundStyle(Color.rickTextPrimary)
                 .lineLimit(3)
-            Capsule().fill(Color.rickStroke).frame(height: 4)
+            Capsule().fill(Color.rickStroke).frame(height: RickSize.track)
                 .overlay(alignment: .leading) {
                     GeometryReader { Capsule().fill(WidgetNode.Tone.accent.color).frame(width: $0.size.width * Double(current + 1) / Double(items.count)) }
                 }
@@ -62,7 +62,7 @@ struct StepsPart: View {
     private struct Bar: View {
         let on: Bool
         var body: some View {
-            Capsule().fill(on ? WidgetNode.Tone.success.color.opacity(RickOpacity.outline) : Color.rickStroke).frame(height: 2).frame(maxWidth: .infinity)
+            Capsule().fill(on ? WidgetNode.Tone.success.color.opacity(RickOpacity.outline) : Color.rickStroke).frame(height: RickSize.rule).frame(maxWidth: .infinity)
         }
     }
 

@@ -37,7 +37,7 @@ struct InputPart: View {
                     .onChange(of: text) { _, _ in commit() }
             }
             .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
-            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface).strokeBorder(focused ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface).strokeBorder(focused ? Color.rickAccent : Color.rickStroke, lineWidth: RickSize.hairline))
             if clamped {
                 Text("The most is \(limit.formatted(.currency(code: code))).").font(Font.rickCaption).foregroundStyle(Color.rickWarning)
             } else if let amount {

@@ -53,7 +53,8 @@ struct ChatsTabView: View {
             .accessibilityHidden(!shown)
             .rickAnimation(.snap, value: shown)
             if let blocker = core.modelBlocker, chat.messages.isEmpty {
-                RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: blocker.kind == .noModelSelected ? "Choose a model" : "Model not ready",
+                RickEmptyState(symbol: blocker.kind == .offline ? "wifi.slash" : "bubble.left.and.text.bubble.right",
+                    title: blocker.kind == .noModelSelected ? "Choose a model" : blocker.kind == .offline ? "Offline" : "Model not ready",
                     message: "\(blocker.message)",
                     actionTitle: "Open Settings", action: { vm.select(.settings) })
                     .onAppear { vm.homeBodyHeight = NotchMetrics.greetingHeight; vm.homeBodyWidth = nil; homeUI.followLatest() }

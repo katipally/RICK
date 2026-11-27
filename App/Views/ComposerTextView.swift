@@ -63,7 +63,7 @@ final class ComposerNSTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     var onFocusChange: (() -> Void)?
-    private let placeholder = NSAttributedString(string: String(localized: "Ask Rick…"), attributes: [.font: NSFont.rickInput, .foregroundColor: NSColor.white.withAlphaComponent(0.45)])
+    private let placeholder = NSAttributedString(string: String(localized: "Ask Rick…"), attributes: [.font: NSFont.rickInput, .foregroundColor: NSColor(.rickPlaceholder)])
 
     static let font = NSFont.rickInput
     static let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]

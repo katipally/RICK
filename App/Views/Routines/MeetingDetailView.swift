@@ -176,10 +176,8 @@ struct MeetingDetailView: View {
             } else {
                 Button("Remind me (Rick)") { report.perform { try await model.remindMe([item]) } }.buttonStyle(.rick(.secondary, size: .compact))
                 Button("Add to Reminders") { report.perform { try await model.addReminders([item]) } }.buttonStyle(.rick(.secondary, size: .compact))
-                Button { report.perform { try await model.dismiss(item) } } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.rick(.ghost, size: .compact))
+                RickCloseButton(Text("Dismiss this action item")) { report.perform { try await model.dismiss(item) } }
                     .help("Dismiss")
-                    .accessibilityLabel("Dismiss this action item")
             }
         }
         .rickCard()
@@ -243,7 +241,7 @@ struct MeetingDetailView: View {
                     RickTextField("Search this transcript", text: $model.query, font: .rickCaption)
                 }
                 if shown.isEmpty {
-                    Text("No line says “\(model.query)”.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
+                    RickEmptyState(inline: "No line says “\(model.query)”.")
                 }
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, line in lineRow(line) }
             }

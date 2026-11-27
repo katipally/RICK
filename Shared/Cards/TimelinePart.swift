@@ -38,7 +38,7 @@ struct TimelinePart: View {
             }
             .background(alignment: .topLeading) {
                 if !last {
-                    Capsule().fill(linked ? WidgetNode.Tone.success.color.opacity(RickOpacity.outline) : Color.rickStroke).frame(width: 2)
+                    Capsule().fill(linked ? WidgetNode.Tone.success.color.opacity(RickOpacity.outline) : Color.rickStroke).frame(width: RickSize.rule)
                         .padding(.top, markerSize + RickSpacing.hair).padding(.leading, markerSize / 2 - 1)
                 }
             }

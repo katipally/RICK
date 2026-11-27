@@ -61,7 +61,7 @@ struct HistoryView: View {
         conversationList
             .overlay(alignment: .bottom) {
                 if let error = ui.browser?.failure {
-                    Text(error).font(.rickCaption).foregroundStyle(Color.rickError).padding(RickSpacing.sm)
+                    StatusLabel(text: "\(error)", tone: .error).padding(RickSpacing.sm)
                 }
             }
             .rickAnimation(RickMotion.content, value: inline)
@@ -186,7 +186,7 @@ struct HistoryView: View {
                         if searching {
                             if matches.isEmpty { RickEmptyState(symbol: "magnifyingglass", title: "No matches") }
                             ForEach(matches) { card($0, running: runningIn[$0.id] ?? 0) }
-                            if browser.hasMore { Color.clear.frame(height: 1).onAppear { browser.loadMore() } }
+                            if browser.hasMore { Color.clear.frame(height: RickSize.hairline).onAppear { browser.loadMore() } }
                         } else {
                             mainRow(browser.main)
                             if sides.isEmpty {
@@ -240,20 +240,7 @@ struct HistoryView: View {
             Section {
                 if ui.archivedOpen { ForEach(entries) { card($0, running: runningIn[$0.id] ?? 0) } }
             } header: {
-                Button { withAnimation(RickMotion.content) { ui.archivedOpen.toggle() } } label: {
-                    HStack(spacing: RickSpacing.xs) {
-                        Text("Archived (\(entries.count))").textCase(.uppercase).font(.rickCaption.weight(.semibold)).tracking(0.5).lineLimit(1)
-                        Image(systemName: "chevron.right").font(.rickCaption).rotationEffect(.degrees(ui.archivedOpen ? 90 : 0))
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundStyle(Color.rickTextTertiary)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .padding(.top, RickSpacing.xs)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityValue(Text(ui.archivedOpen ? "Expanded" : "Collapsed"))
+                RickSectionHeader(title: "Archived (\(entries.count))", isExpanded: $ui.archivedOpen).padding(.top, RickSpacing.xs)
             }
         }
     }
@@ -393,7 +380,7 @@ private struct ConversationCard: View {
                         if let segment { Text(segment.lastActivityAt.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))) }
                         if running > 0 {
                             Button("\(running) running", action: showRunning)
-                                .buttonStyle(.plain)
+                                .buttonStyle(.rick(.ghost, size: .bare))
                                 .foregroundStyle(Color.rickLink)
                                 .pointerStyle(.link)
                                 .accessibilityHint("Shows the running tasks in Routines")
@@ -431,7 +418,7 @@ private struct ConversationCard: View {
         .background(
             RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
                 .fill(isHovering ? Color.rickSurfaceHover : Color.rickSurface)
-                .strokeBorder(Color.rickStroke, lineWidth: 1)
+                .strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline)
         )
         .contextMenu {
             if let rename { Button("Rename…", action: rename) }

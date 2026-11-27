@@ -99,7 +99,7 @@ struct DayStrip: View {
             anchor = min(max(anchor + direction * 4, 0), days.count - 1)
             scroll(proxy, to: anchor)
         } label: {
-            Image(systemName: symbol).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickTextSecondary).frame(width: RickSize.iconAction, height: cell).contentShape(Rectangle())
+            Image(systemName: symbol).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickTextSecondary).frame(width: RickSize.iconAction, height: cell).rickHitTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -125,7 +125,7 @@ private struct DayCell: View {
             .frame(width: width)
             .padding(.vertical, RickSpacing.sm)
             .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))
-            .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: RickSize.hairline))
             .opacity(enabled ? 1 : RickOpacity.disabled)
             .contentShape(Rectangle())
         }

@@ -72,6 +72,26 @@ struct ActivityModel {
     }
 }
 
+/// Holds the Activity model between redraws, so a redraw for a row's own state, a form being typed in or a dialog reuses it.
+/// It is built again when the query or the done limit changes, or when anything it read in the inbox or the routines changes.
+@MainActor @Observable
+final class ActivityKeep {
+    /// Bumped when what the kept model read changes. The body reads it, which is what redraws the view after a reuse read nothing else.
+    private var generation = 0
+    @ObservationIgnored private var kept: (generation: Int, query: String, doneLimit: Int?, model: ActivityModel)?
+
+    func model(inbox: DelegateInbox, routines: RoutinesModel, query: String, doneLimit: Int?) -> ActivityModel {
+        if let kept, kept.generation == generation, kept.query == query, kept.doneLimit == doneLimit { return kept.model }
+        let model = withObservationTracking { ActivityModel(inbox: inbox, routines: routines, query: query, doneLimit: doneLimit) } onChange: { [weak self] in
+            // Inbox and routines change on the main actor; dropping the model at once keeps a body that runs before the bump from reusing it.
+            MainActor.assumeIsolated { self?.kept = nil }
+            Task { @MainActor in self?.generation += 1 }
+        }
+        kept = (generation, query, doneLimit, model)
+        return model
+    }
+}
+
 /// Routines > Activity: what needs you, what Rick is doing, what waits, what is scheduled and what finished, for delegated tasks and routines alike.
 /// A task opens in place, and a notification or the task strip lands here with its task open.
 struct ActivityView: View {
@@ -88,6 +108,7 @@ struct ActivityView: View {
     @State private var expanded: String?
     @State private var edits: [String: RoutineEdit] = [:]
     @State private var removing: Routine?
+    @State private var keep = ActivityKeep()
     @Environment(\.rickContentHidden) private var hidden
 
     private var inbox: DelegateInbox { core.inbox }
@@ -121,7 +142,7 @@ struct ActivityView: View {
     }
 
     @ViewBuilder private var content: some View {
-        let activity = ActivityModel(inbox: inbox, routines: model, query: query, doneLimit: showAllDone ? nil : Self.doneShown)
+        let activity = keep.model(inbox: inbox, routines: model, query: query, doneLimit: showAllDone ? nil : Self.doneShown)
         ListSearchField(title: "Filter", prompt: "Filter tasks and routines", text: $query)
         RoutineNotices(model: model)
         if !model.loaded {
@@ -129,7 +150,7 @@ struct ActivityView: View {
         } else if activity.isEmpty {
             if query.isEmpty {
                 RickEmptyState(symbol: "clock.arrow.2.circlepath", title: "Nothing going on", message: "Ask Rick to start a task and carry on, or type /routine in the composer. Remind me at 5 to call mom works too.")
-                    .frame(minHeight: 180)
+                    .frame(minHeight: RickSize.emptyPane)
             } else {
                 RickEmptyState(symbol: "magnifyingglass", title: "No matches")
             }
@@ -175,7 +196,7 @@ struct ActivityView: View {
         case .routine(let routine):
             RoutineRow(routine: routine, model: model, expanded: expanded == routine.id, onToggle: { expanded = expanded == routine.id ? nil : routine.id },
                        onOpenTask: { inbox.opened = $0 }, onOpenChat: openChat, onRemove: { removing = routine },
-                       showsLastRun: !(routine.lastRun?.taskID.map(activity.shownTasks.contains) ?? false),
+                       showsLastRun: !(routine.lastRun?.taskID.map(activity.shownTasks.contains) ?? false), offline: core.modelOffline,
                        edit: Binding(get: { edits[routine.id] }, set: { edits[routine.id] = $0 }))
         }
     }
