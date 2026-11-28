@@ -4,7 +4,7 @@ import RChat
 import RHome
 import RStore
 
-@Generable public enum GoalsAction: String, Sendable { case list, create, update, check_in, complete }
+@Generable public enum GoalsAction: String, Sendable { case list, create, update, check_in, complete, step, work }
 
 @Generable public struct GoalsArguments: Sendable {
     @Guide(description: "list first for any id. update only proposes a plan change; the user accepts it in Goals") public var action: GoalsAction
@@ -18,12 +18,15 @@ import RStore
     @Guide(description: "check_in: progress from 0 to 100, only for a goal with no steps") public var percent: Int?
     @Guide(description: "check_in: the steps the user finished, as numbers from 1 or words of their titles, separated by semicolons") public var done: String?
     @Guide(description: "create: the id of the promise or follow-up this goal comes from") public var from: String?
+    @Guide(description: "step: the step, as a number from 1 or words of its title") public var step: String?
+    @Guide(description: "step: done, blocked or open. note says what happened or what is in the way") public var state: String?
+    @Guide(description: "work: how often a routine works on the goal, one step each time: daily, weekdays, weekly, every 6h, or off to stop it") public var repeats: String?
 }
 
 /// What the user is working toward over weeks. The user's own words create a goal, record a check-in and finish it; the model's plan changes only wait on the goal for the user to accept, so it never rewrites the steps itself.
 public struct GoalsTool: Tool, ReadOnlyCall {
     public let name = "goals"
-    public let description = "Goals the user works toward over weeks. create when they say make this a goal; check_in records progress they report; complete when finished. To change a plan, update proposes it and the user accepts it in the Goals tab."
+    public let description = "Goals the user works toward over weeks. create when they say make this a goal; check_in records progress they report; complete when finished. To change a plan, update proposes it and the user accepts it in the Goals tab. step marks one step done or blocked with a note. work schedules a routine that advances the goal one step at a time."
     static let outsideReason = "This chat holds a web page, mail, file, screen text or other outside content, so Rick asks before changing the user's goals."
     let gate: ToolGate
     let store: GoalStore
@@ -53,6 +56,14 @@ public struct GoalsTool: Tool, ReadOnlyCall {
             case .complete:
                 let finished = try await store.setStatus(try needID(a), .done, now: now())
                 return "Marked done: \(Page.clip(finished.title, 120))."
+            case .step:
+                let marked = try await store.markStep(try needID(a), a.step.nonEmpty ?? "", as: try stepState(a), note: a.note.nonEmpty, now: now())
+                return "Recorded for \(summary(marked))"
+            case .work:
+                let id = try needID(a)
+                if a.repeats.nonEmpty?.lowercased() == "off" { try await store.stopWork(id); return "Stopped the routine that works on \(id)." }
+                let routine = try await store.startWork(id, schedule: try schedule(a), now: now(), system: calendar.timeZone)
+                return "Routine \(routine.id) works on goal \(id), one step each time it runs and only while the user is idle. Tell the user."
             }
         }
     }
@@ -85,6 +96,15 @@ public struct GoalsTool: Tool, ReadOnlyCall {
         case .complete:
             let goal = try await found(a)
             return Ask("Mark goal “\(Page.clip(goal.title, 120))” done", .reversibleWrite, alwaysAsk: outside)
+        case .step:
+            let goal = try await found(a)
+            guard a.step.nonEmpty != nil else { throw ChatError.invalidRequest("Give step, a number from 1 or words of its title.") }
+            return Ask("Mark a step of goal “\(Page.clip(goal.title, 120))” \(try stepState(a).rawValue)\n\(Page.clip(a.note.nonEmpty ?? a.step.nonEmpty ?? "", 300))", .reversibleWrite, alwaysAsk: outside)
+        case .work:
+            let goal = try await found(a)
+            if a.repeats.nonEmpty?.lowercased() == "off" { return Ask("Stop working on goal “\(Page.clip(goal.title, 120))” on a schedule", .reversibleWrite) }
+            let schedule = try schedule(a)
+            return Ask("Add a routine that works on goal “\(Page.clip(goal.title, 120))”, one step each time, \(schedule.summary(in: calendar.timeZone)).\nIt runs on its own, only while you are idle and outside quiet hours, marks steps done or blocked, and only proposes plan changes. Anything that needs an approval waits for you.", .system, askEveryTime: true)
         }
     }
 
@@ -125,6 +145,18 @@ public struct GoalsTool: Tool, ReadOnlyCall {
         let date = span.hasTime ? span.start : span.end
         guard date > now() else { throw ChatError.invalidRequest("That date has already passed.") }
         return date
+    }
+
+    private func stepState(_ a: GoalsArguments) throws -> GoalStepState {
+        guard let state = GoalStepState(rawValue: a.state.nonEmpty?.lowercased() ?? "done") else { throw ChatError.invalidRequest("state takes done, blocked or open.") }
+        return state
+    }
+
+    /// The words `schedule` reads for a repeat, at 10:00 in the person's zone, so work lands in the day and not at midnight.
+    private func schedule(_ a: GoalsArguments) throws -> RoutineSchedule {
+        guard let words = a.repeats.nonEmpty else { throw ChatError.invalidRequest("Give repeats: daily, weekdays, weekly or every 6h.") }
+        let start = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: now()) ?? now()
+        return try RoutineSchedule.fromWords(words, at: start, zone: calendar.timeZone)
     }
 
     private func cadence(_ a: GoalsArguments) throws -> GoalCadence? {

@@ -145,14 +145,17 @@ struct GoalDetail: View {
             if !goal.milestones.isEmpty {
                 Section {
                     ForEach(Array(goal.milestones.enumerated()), id: \.offset) { index, step in
-                        Button { app.choose { Task { await app.goals.toggle(goal, step: index) } } } label: {
-                            Label { Text(verbatim: step.title).strikethrough(step.done).multilineTextAlignment(.leading) } icon: { Image(systemName: step.done ? "checkmark.circle.fill" : "circle") }
-                                .font(.rickRow)
-                                .foregroundStyle(step.done ? Color.rickTextSecondary : Color.rickTextPrimary)
-                                .frame(minHeight: RickSize.hitTarget, alignment: .leading)
+                        VStack(alignment: .leading, spacing: RickSpacing.hair) {
+                            Button { app.choose { Task { await app.goals.toggle(goal, step: index) } } } label: {
+                                Label { Text(verbatim: step.title).strikethrough(step.done).multilineTextAlignment(.leading) } icon: { Image(systemName: step.done ? "checkmark.circle.fill" : step.blocked ? "exclamationmark.circle.fill" : "circle") }
+                                    .font(.rickRow)
+                                    .foregroundStyle(step.done ? Color.rickTextSecondary : step.blocked ? Color.rickWarning : Color.rickTextPrimary)
+                                    .frame(minHeight: RickSize.hitTarget, alignment: .leading)
+                            }
+                            .disabled(goal.status == .done)
+                            .accessibilityValue(step.done ? Text("Done") : step.blocked ? Text("Blocked") : Text("Not done"))
+                            if let note = step.note { Text(verbatim: note).font(.rickCaption).foregroundStyle(Color.rickTextTertiary) }
                         }
-                        .disabled(goal.status == .done)
-                        .accessibilityValue(step.done ? Text("Done") : Text("Not done"))
                     }
                 } header: { RickSectionHeader(title: "Steps").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
                     .listRowBackground(Color.rickSurface)
@@ -191,7 +194,7 @@ struct GoalDetail: View {
 private extension Goal {
     /// The next step, "Paused", or nil: the line a row shows under the title.
     var summaryLine: String? {
-        status == .paused ? String(localized: "Paused") : nextMilestone.map { String(localized: "Next: \($0.title)", comment: "Goal row: the next step that is not done yet") }
+        status == .paused ? String(localized: "Paused") : (nextWorkable ?? nextMilestone).map { String(localized: "Next: \($0.title)", comment: "Goal row: the next step that is not done yet") }
     }
 }
 

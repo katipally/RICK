@@ -20,8 +20,21 @@ public enum GoalCadence: String, Codable, Sendable, CaseIterable {
 public struct GoalMilestone: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var done: Bool
-    public init(_ title: String, done: Bool = false) { self.title = title; self.done = done }
+    /// Something outside the step stops it. A blocked step is not the next one to work on, and `note` says what is in the way.
+    public var blocked: Bool
+    /// What was done or what blocks it, in a line, written by a run or the person.
+    public var note: String?
+    public init(_ title: String, done: Bool = false, blocked: Bool = false, note: String? = nil) { self.title = title; self.done = done; self.blocked = blocked && !done; self.note = note }
+
+    /// `blocked` and `note` came after the first goals were stored, so a step without them still reads.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(try c.decode(String.self, forKey: .title), done: try c.decode(Bool.self, forKey: .done), blocked: try c.decodeIfPresent(Bool.self, forKey: .blocked) ?? false, note: try c.decodeIfPresent(String.self, forKey: .note))
+    }
 }
+
+/// What a run does to one step of a goal.
+public enum GoalStepState: String, Sendable, CaseIterable { case done, blocked, open }
 
 /// A plan change Rick suggests. It waits on the goal until the person accepts or rejects it; a nil field stays as it is, and `milestones` replaces the whole list.
 public struct GoalProposal: Codable, Sendable, Equatable {
@@ -96,6 +109,8 @@ public struct Goal: Sendable, Equatable, Identifiable {
     }
 
     public var nextMilestone: GoalMilestone? { milestones.first { !$0.done } }
+    /// The step a run works on: the first that is neither finished nor blocked.
+    public var nextWorkable: GoalMilestone? { milestones.first { !$0.done && !$0.blocked } }
 
     public func deadline(now: Date) -> GoalDeadline {
         guard status == .active || status == .paused, let targetAt else { return .none }
@@ -132,14 +147,22 @@ public actor GoalStore {
     public static let maxOpen = 50, maxTitle = 120, maxWhy = 500, maxMilestones = 12, maxMilestone = 120, maxNote = 500, maxLinks = 5
     /// The hour a check-in comes up, in the person's own zone. Weekly ones come up on Sunday.
     static let checkInHour = 18
+    /// The hour a goal's daily work routine runs, when the person is likely to be working but may be idle.
+    public static let workHour = 10
 
     private let writer: any DatabaseWriter
     private let routines: RoutineStore
+    private var stopTask: (@Sendable (TaskID) async throws -> Void)?
 
     public init(database: RickDatabase) {
         writer = database.writer
         routines = RoutineStore(database: database)
     }
+
+    /// Where a goal's routine runs still going are stopped when the routine goes. Set on the Mac, where they run.
+    public func stopRuns(with stop: @escaping @Sendable (TaskID) async throws -> Void) { stopTask = stop }
+
+    private func removeRoutine(_ id: String) async throws { try await routines.remove(id, stopping: stopTask) }
 
     static func install(in db: Database) throws {
         try db.execute(sql: """
@@ -205,6 +228,7 @@ public actor GoalStore {
         try await change(id, now: now) { goal in
             guard goal.milestones.indices.contains(index) else { throw GoalError("That goal has no step \(index + 1).") }
             goal.milestones[index].done.toggle()
+            goal.milestones[index].blocked = false
         }
     }
 
@@ -255,8 +279,8 @@ public actor GoalStore {
             if let target = proposal.targetAt { goal.targetAt = target }
             if let cadence = proposal.cadence { goal.cadence = cadence }
             if let steps = proposal.milestones {
-                let done = Set(goal.milestones.filter(\.done).map { $0.title.lowercased() })
-                goal.milestones = steps.map { GoalMilestone($0, done: done.contains($0.lowercased())) }
+                let kept = Dictionary(goal.milestones.map { ($0.title.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+                goal.milestones = steps.map { title in kept[title.lowercased()].map { GoalMilestone(title, done: $0.done, blocked: $0.blocked, note: $0.note) } ?? GoalMilestone(title) }
             }
         }
     }
@@ -264,8 +288,66 @@ public actor GoalStore {
     public func remove(_ id: String) async throws {
         guard let goal = try await self.goal(id) else { throw GoalError("No goal \(id).") }
         try await writer.shieldedWrite { db in try db.execute(sql: "DELETE FROM goals WHERE id = ?", arguments: [id]) }
-        if let routine = goal.routineID, try await routines.routine(routine) != nil { try await routines.remove(routine) }
+        if let routine = goal.routineID, try await routines.routine(routine) != nil { try await removeRoutine(routine) }
+        if let work = try await workRoutine(of: id) { try await removeRoutine(work.id) }
         NotificationCenter.default.post(name: .rickGoalsChanged, object: nil)
+    }
+
+    /// Marks one step by its number (from 1) or words of its title: finished, blocked or open again, with a line saying what happened. A step that is finished is never blocked.
+    /// Only a step changes; the plan itself is changed through `propose`.
+    public func markStep(_ id: String, _ name: String, as state: GoalStepState, note: String?, now: Date = .now) async throws -> Goal {
+        try await change(id, now: now) { goal in
+            guard goal.status == .active else { throw GoalError("That goal is not active.") }
+            let wanted = name.trimmingCharacters(in: .whitespaces)
+            guard let at = Int(wanted).map({ $0 - 1 }).flatMap({ goal.milestones.indices.contains($0) ? $0 : nil }) ?? goal.milestones.firstIndex(where: { $0.title.localizedCaseInsensitiveContains(wanted) }) else {
+                throw GoalError("No step matches “\(wanted)”.")
+            }
+            goal.milestones[at].done = state == .done
+            goal.milestones[at].blocked = state == .blocked
+            goal.milestones[at].note = note.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxNote)) }.flatMap { $0.isEmpty ? nil : $0 }
+            goal.checkedAt = now
+        }
+    }
+
+    /// The routine that does work toward a goal, nil when it has none. O(R) over the live routines, at most `RoutineStore.maxRoutines` of them.
+    public func workRoutine(of id: String) async throws -> Routine? {
+        try await routines.list(promptsOnly: true).first { $0.options.goalID == id }
+    }
+
+    /// Makes the goal own a routine that advances it by one step each time it runs, replacing its schedule when it has one. The runs may mark steps done or blocked and propose plan changes; the plan is never rewritten.
+    /// They start only while the person is idle and outside quiet hours (the scheduler's goal gate). The routine is allowed to record its own step marks and proposals.
+    @discardableResult
+    public func startWork(_ id: String, schedule: RoutineSchedule, now: Date = .now, system: TimeZone = .autoupdatingCurrent) async throws -> Routine {
+        guard let goal = try await self.goal(id), goal.status == .active else { throw GoalError("Only an active goal can have work scheduled.") }
+        var options = RoutineOptions(notify: .worthIt, minutes: GoalWork.minutes, goalID: id)
+        options.retries = 1
+        let draft = RoutineDraft(name: String(localized: "Work on: \(goal.title)", bundle: .module, comment: "Name of the routine that advances a goal; the argument is the goal").clipped(characters: RoutineStore.maxName),
+                                 prompt: GoalWork.prompt(for: goal), schedule: schedule, missed: .skip, options: options)
+        let routine: Routine
+        if let existing = try await workRoutine(of: id) { routine = try await routines.update(existing.id, draft, enabled: true, now: now, system: system) }
+        else { routine = try await routines.add(draft, now: now, system: system) }
+        let grants = ["step", "update"].map { ApprovalGrant(tool: "goals", action: $0, ceiling: .reversibleWrite, lifetime: .thisRoutine(routine.id), createdAt: now, source: "creation") }
+        try await routines.grant(routine.id, grants, now: now)
+        return routine
+    }
+
+    /// The goals that have a work routine, from one read of the live routines.
+    public func workingGoals() async throws -> Set<String> {
+        Set(try await routines.list(promptsOnly: true).compactMap(\.options.goalID))
+    }
+
+    public func stopWork(_ id: String) async throws {
+        if let work = try await workRoutine(of: id) { try await removeRoutine(work.id) }
+    }
+
+    /// A finished or dropped goal has no more work to do and a paused one waits, so its work routine follows the goal's status.
+    private func reconcileWork(_ goal: Goal) async throws {
+        guard let work = try await workRoutine(of: goal.id) else { return }
+        switch goal.status {
+        case .done, .dropped: try await removeRoutine(work.id)
+        case .paused: if work.enabled { try await routines.setEnabled(work.id, false) }
+        case .active: break
+        }
     }
 
     // MARK: rows
@@ -275,6 +357,7 @@ public actor GoalStore {
         try edit(&goal)
         goal.updatedAt = now
         goal.routineID = try await reconcile(goal, now: now)
+        try await reconcileWork(goal)
         return try await store(goal)
     }
 
@@ -289,7 +372,7 @@ public actor GoalStore {
         var existing: Routine?
         if let id = goal.routineID { existing = try await routines.routine(id) }
         guard goal.status == .active, goal.cadence != .none else {
-            if let existing { try await routines.remove(existing.id) }
+            if let existing { try await removeRoutine(existing.id) }
             return nil
         }
         let draft = Self.checkInDraft(for: goal)
@@ -359,5 +442,25 @@ public actor GoalStore {
         return Goal(id: row["id"], title: row["title"], why: row["why"], targetAt: row["target_at"], status: status, manualProgress: row["progress"], milestones: json("milestones_json", [GoalMilestone].self) ?? [],
                     cadence: GoalCadence(rawValue: row["cadence"]) ?? .none, routineID: row["routine_id"], links: json("links_json", [String].self) ?? [], proposal: json("proposal_json", GoalProposal.self),
                     checkedAt: row["checked_at"], checkNote: row["check_note"], createdAt: row["created_at"], updatedAt: row["updated_at"])
+    }
+}
+
+
+/// What a goal's routine tells the model to do each run.
+public enum GoalWork {
+    /// A run's time limit in minutes: one step, not a long job.
+    public static let minutes = 8
+
+    /// The routine's own prompt: it names the goal, and each run reads the goal fresh through the tool.
+    static func prompt(for goal: Goal) -> String {
+        "Advance the goal \"\(goal.title)\" (id \(goal.id)) by exactly one step, then stop."
+    }
+
+    /// What a run is told about how to treat the goal, added to its brief.
+    public static func brief(_ id: String) -> String {
+        "This routine advances goal \(id). Read it with the goals tool (list). Work on the first step that is not done and not blocked, and do only that one step, using the tools you have. "
+            + "Then record it with goals step: state done when it is finished, blocked when something outside it stops it, with a note of one line saying what happened. "
+            + "If the plan itself looks wrong, say so with goals update, which only proposes a change for the person to accept; never rewrite the steps yourself. "
+            + "If every step is done or blocked, say so in your reply and change nothing."
     }
 }

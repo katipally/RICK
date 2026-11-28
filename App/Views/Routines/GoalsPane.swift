@@ -74,20 +74,23 @@ private struct GoalRow: View {
 
     private var subtitle: String? {
         if goal.status == .paused { return String(localized: "Paused") }
-        return goal.nextMilestone.map { String(localized: "Next: \($0.title)", comment: "Goal row: the next step that is not done yet") }
+        return (goal.nextWorkable ?? goal.nextMilestone).map { String(localized: "Next: \($0.title)", comment: "Goal row: the next step that is not done yet") }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             if let why = goal.why { Text(why).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true) }
             ForEach(Array(goal.milestones.enumerated()), id: \.offset) { index, step in
-                Button { Task { await model.toggle(goal, step: index) } } label: {
-                    Label { Text(step.title).strikethrough(step.done).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: step.done ? "checkmark.circle.fill" : "circle") }
-                        .font(.rickBody).foregroundStyle(step.done ? Color.rickTextSecondary : Color.rickTextPrimary)
+                VStack(alignment: .leading, spacing: RickSpacing.hair) {
+                    Button { Task { await model.toggle(goal, step: index) } } label: {
+                        Label { Text(step.title).strikethrough(step.done).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: step.done ? "checkmark.circle.fill" : step.blocked ? "exclamationmark.circle.fill" : "circle") }
+                            .font(.rickBody).foregroundStyle(step.done ? Color.rickTextSecondary : step.blocked ? Color.rickWarning : Color.rickTextPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(goal.status == .done)
+                    .accessibilityValue(step.done ? Text("Done") : step.blocked ? Text("Blocked") : Text("Not done"))
+                    if let note = step.note { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true) }
                 }
-                .buttonStyle(.plain)
-                .disabled(goal.status == .done)
-                .accessibilityValue(step.done ? Text("Done") : Text("Not done"))
             }
             if let note = goal.checkNote, let at = goal.checkedAt {
                 Text("Last check-in \(at.formatted(date: .abbreviated, time: .omitted)): \(note)").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
@@ -99,6 +102,11 @@ private struct GoalRow: View {
                 } else {
                     Button("Done") { Task { await model.setStatus(goal, .done) } }.buttonStyle(.rick(.secondary, size: .compact))
                     Button(goal.status == .paused ? "Resume" : "Pause") { Task { await model.setStatus(goal, goal.status == .paused ? .active : .paused) } }.buttonStyle(.rick(.secondary, size: .compact))
+                    if goal.status == .active {
+                        let working = model.working.contains(goal.id)
+                        Button(working ? "Stop working on it" : "Work on it daily") { Task { await model.work(goal, on: !working) } }.buttonStyle(.rick(.secondary, size: .compact))
+                            .help(working ? "" : String(localized: "Rick takes one step toward it each day while you are idle, and only proposes plan changes."))
+                    }
                 }
                 Spacer(minLength: 0)
                 Button("Delete") { Task { await model.remove(goal) } }.buttonStyle(.rick(.destructive, size: .compact))

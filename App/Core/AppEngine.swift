@@ -44,6 +44,9 @@ final class AppEngine {
         host.fanOutLimit = { await core.fanOutLimit }
         host.modelOffline = { await core.modelOffline }
         host.home = core.home
+        host.goalGate = { await MainActor.run { core.proactive.workHold().map { $0 == .quietHours ? RunSkip.quietHours : .notIdle } } }
+        host.scheduleWake = { _ = await WakeScheduler.shared.schedule($0) }
+        host.confirmSlot = { routine, slot in await core.phone?.confirmSlot(routine: routine, slot: slot) ?? true }
         host.longJobMinutes = { await core.settingsFile.value.longJobMinutes }
         AgentProfiles.open(home: core.home)
         host.crewBackend = { await core.crewBackend() }
@@ -91,7 +94,9 @@ final class AppEngine {
         host.peers = policy.description
         DriverHost.shared.onLocked = { Self.lockedLine }
         engine = Engine(host: host)
-        core.delegate = EngineTaskDelegate(engine: engine, store: core.taskStore, waits: core.waitStore)
+        let delegate = EngineTaskDelegate(engine: engine, store: core.taskStore, waits: core.waitStore)
+        core.delegate = delegate
+        Task { [goals = core.goalStore] in await goals.stopRuns { task in try await delegate.stop(task) } }
         server = EngineServer(location: try SocketLocation.resolve(home: core.home), policy: policy, keeperPolicy: keeper?.policy, keeper: keeper?.hub, backend: engine)
         keeper?.hub.sender = { [server] seq, push in server.pushToKeeper(seq: seq, push) }
         core.onQuiesce { [weak self] in await self?.stop() }
