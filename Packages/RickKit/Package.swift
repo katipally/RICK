@@ -12,7 +12,7 @@ let package = Package(
         .target(name: "RHome"),
         .target(name: "REngineWire"),
         .target(name: "RPower"),
-        .target(name: "RDesign"),
+        .target(name: "RDesign", dependencies: ["RCore"]),
         .target(name: "RCore", dependencies: ["RHome"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RChat", dependencies: ["RHome", "RCore"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RMCP", dependencies: ["RHome", "RCore", "RChat"], resources: [.process("Localizable.xcstrings")]),

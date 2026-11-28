@@ -293,6 +293,8 @@ public enum RickTiming {
     public static let rebuildDebounce: TimeInterval = 0.5
     /// A Copy button reads Copied this long before it goes back.
     public static let copiedHold: TimeInterval = 2
+    /// A load that has shown a spinner this long says it is slow and offers a retry.
+    public static let loadPatience: TimeInterval = 10
 }
 
 private struct RickAnimation<V: Equatable>: ViewModifier {
@@ -331,4 +333,10 @@ public enum RickHaptic {
     public static var push: SensoryFeedback { .selection }
     /// An action resolves.
     public static var commit: SensoryFeedback { .success }
+    /// A value changes in place: a setting, a segment, an accent.
+    public static var selection: SensoryFeedback { .selection }
+    /// Something deliberate takes hold: stopping a reply, grabbing a control.
+    public static var medium: SensoryFeedback { .impact(weight: .medium) }
+    /// An action failed.
+    public static var error: SensoryFeedback { .error }
 }

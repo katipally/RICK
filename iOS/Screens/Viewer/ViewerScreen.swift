@@ -50,7 +50,9 @@ struct ViewerScreen: View {
         .onChange(of: driving) { pad.reset() }
         .preferredColorScheme(.dark)
         .onChange(of: viewer.linkUp) { viewer.linkChanged() }
-        .sensoryFeedback(.impact(weight: .medium), trigger: viewer.control)
+        .sensoryFeedback(RickHaptic.medium, trigger: viewer.control)
+        .sensoryFeedback(RickHaptic.snap, trigger: pad.clicks)
+        .sensoryFeedback(RickHaptic.medium, trigger: pad.holds)
         .liveWhilePresented(running != nil, work: app.work)
     }
 

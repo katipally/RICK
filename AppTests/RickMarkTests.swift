@@ -1,4 +1,5 @@
 @testable import Rick
+import RDesign
 import XCTest
 
 final class RickMarkTests: XCTestCase {

@@ -1,7 +1,7 @@
 import Observation
+import QuartzCore
 import RLink
 import SwiftUI
-import UIKit
 
 /// Sticky modifiers: one tap latches for the next key or click, a second tap within `lockWindow` locks, and a tap on a locked key clears it.
 struct ModifierLatch {
@@ -53,6 +53,9 @@ final class ControlPad {
     private(set) var latch = ModifierLatch()
     var keyboard = false
     var composing = false
+    /// Counted up for each click and each hold the pad starts; the screen plays `RickHaptic` on a change.
+    private(set) var clicks = 0
+    private(set) var holds = 0
 
     @ObservationIgnored weak var viewer: ViewerModel?
     @ObservationIgnored private var content = CGSize.zero
@@ -62,8 +65,6 @@ final class ControlPad {
     /// A tap waits out the double-tap window, so a double tap reaches the Mac as one double click instead of a click and then a double click.
     @ObservationIgnored private var heldClick: (at: CGPoint, modifiers: [KeyModifier], timer: Task<Void, Never>)?
     @ObservationIgnored private var lastFrame: TimeInterval?
-    @ObservationIgnored private let light = UIImpactFeedbackGenerator(style: .light)
-    @ObservationIgnored private let medium = UIImpactFeedbackGenerator(style: .medium)
 
     /// The pointer, or the middle of the content before it was ever placed.
     func position(in content: CGSize) -> CGPoint {
@@ -90,7 +91,7 @@ final class ControlPad {
         case .twoFingerTap(let at): click(.rightClick, at, view, direct)
         case .holdStart(let at):
             aim(at, view, direct)
-            medium.impactOccurred()
+            holds += 1
             send(.down, modifiers: latch.consume())
         case .holdMove(let motion): steer(motion, &view, direct)
         case .holdEnd:
@@ -132,7 +133,7 @@ final class ControlPad {
 
     private func click(_ action: PointerAction, _ at: CGPoint, _ view: Viewport, _ direct: Bool) {
         aim(at, view, direct)
-        light.impactOccurred()
+        clicks += 1
         let modifiers = latch.consume()
         switch action {
         case .click:
