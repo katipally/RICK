@@ -220,10 +220,10 @@ struct DriverGateTests {
     @Test func afterARunTheRowClosesWithTheVerdict() async throws {
         let rig = try Rig()
         let arguments = try json(#"{"pid":1,"x":1,"y":1}"#)
-        _ = try await rig.gate.before("click", arguments)
+        #expect(try await rig.gate.before("click", arguments) == arguments)
         await rig.gate.after("click", arguments, try json(#"{"structuredContent":{"effect":"confirmed"}}"#))
         #expect(rig.log.closed.count == 1 && rig.log.closed[0].hasPrefix("effect=confirmed ms="))
-        _ = try await rig.gate.before("click", arguments)
+        #expect(try await rig.gate.before("click", arguments) == arguments)
         await rig.gate.after("click", arguments, nil)
         #expect(rig.log.closed.last?.hasPrefix("effect=cancelled ms=") == true)
     }

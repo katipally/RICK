@@ -59,7 +59,7 @@ enum CommandLineTool {
             defer { try? handle.close() }
             try handle.write(contentsOf: Data(text.utf8))
             try handle.synchronize()
-            _ = try manager.replaceItemAt(target, withItemAt: temporary)
+            guard try manager.replaceItemAt(target, withItemAt: temporary) != nil else { throw CocoaError(.fileWriteUnknown) }
         } catch {
             try? manager.removeItem(at: temporary)
             throw error
