@@ -79,6 +79,7 @@ struct ShareView: View {
         case .link: "link"
         case .text: "text.alignleft"
         case .image: "photo"
+        case .video: "video"
         case .file: "doc"
         }
     }

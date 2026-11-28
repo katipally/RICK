@@ -24,6 +24,13 @@ struct SettingsScreen: View {
                     .listRowBackground(Color.rickSurface)
                     .id(AppModel.SettingsSection.appearance)
                 VoiceSettingsSection()
+                NotificationsSettingsSection()
+                Section {
+                    NavigationLink { WhatRickCanSeeScreen() } label: { Label("What Rick can see", systemImage: "eye") }
+                } footer: {
+                    Text("Calendar, location, contacts, health and more, each off until you turn it on.")
+                }
+                .listRowBackground(Color.rickSurface)
                 devicesSection
                 BrowserDataSection()
                 Section { Text(privacy).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) } header: { header("Privacy") }
@@ -37,8 +44,8 @@ struct SettingsScreen: View {
             .background(Color.rickSolid)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.large)
-            .sensoryFeedback(.selection, trigger: settings.accent)
-            .sensoryFeedback(.selection, trigger: settings.appearance)
+            .sensoryFeedback(RickHaptic.selection, trigger: settings.accent)
+            .sensoryFeedback(RickHaptic.selection, trigger: settings.appearance)
             .task { await app.settings.refresh() }
             .onChange(of: app.settingsSection, initial: true) { _, section in
                 guard let section else { return }
@@ -227,7 +234,7 @@ struct APIKeyEntry: View {
         } message: {
             Text("It is removed from your Mac too, because keys sync through iCloud Keychain. Rick stops sending your messages to \(provider.company).")
         }
-        .sensoryFeedback(.error, trigger: problem) { _, new in new != nil }
+        .sensoryFeedback(RickHaptic.error, trigger: problem) { _, new in new != nil }
         .task(id: removing) {
             guard removing else { return }
             do {

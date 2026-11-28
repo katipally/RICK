@@ -1,3 +1,4 @@
+import AVFoundation
 import ImageIO
 import Observation
 import UIKit
@@ -7,7 +8,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class ShareModel {
     struct Piece: Identifiable {
-        enum Kind { case link, text, image, file }
+        enum Kind { case link, text, image, video, file }
         let id = UUID()
         let kind: Kind
         let title: String
@@ -45,6 +46,9 @@ final class ShareModel {
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
             let file = try await copy(provider, as: .image, kind: .image, into: folder)
             pieces.append(Piece(kind: .image, title: file.name, thumbnail: Self.thumbnail(file.url(in: folder))))
+        } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+            let file = try await copy(provider, as: .movie, kind: .file, into: folder)
+            pieces.append(Piece(kind: .video, title: file.name, thumbnail: await Self.poster(file.url(in: folder))))
         } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             let type = provider.registeredContentTypes.first { $0 != .fileURL && $0.conforms(to: .item) } ?? .data
             let file = try await copy(provider, as: type, kind: .file, into: folder)
@@ -91,6 +95,14 @@ final class ShareModel {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 480]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map(UIImage.init(cgImage:))
+    }
+
+    /// The first frame, decoded at tile size, since a clip is far too large to read whole.
+    private nonisolated static func poster(_ url: URL) async -> UIImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        return (try? await generator.image(at: .zero).image).map(UIImage.init(cgImage:))
     }
 
     func send() throws {

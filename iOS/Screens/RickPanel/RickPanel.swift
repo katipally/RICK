@@ -50,6 +50,7 @@ struct RickPanel: View {
                 Section { approvals(latest, count: pending.count) }.listRowBackground(Color.rickSurface)
             }
             Section {
+                NavigationLink { WhatRickCanSeeScreen() } label: { PanelRow(title: "What Rick can see", symbol: "eye") }
                 settings
             }
             .listRowBackground(Color.rickSurface)
