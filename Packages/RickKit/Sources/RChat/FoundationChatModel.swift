@@ -534,14 +534,18 @@ struct LocalTranscript {
               ] as CFDictionary) else { throw ChatError.invalidImage }
         return image
     }
+    /// A named picture is announced like a text file is, so the model counts every attached file the same way.
     static func segments(for content: [ContentBlock]) throws -> [Transcript.Segment] {
-        try content.compactMap { block in
+        try content.flatMap { block -> [Transcript.Segment] in
             switch block {
-            case .text(let text): return text.isEmpty ? nil : .text(.init(content: text))
-            case .image(let source): return .attachment(.init(content: .image(.init(try image(source)))))
-            case .widget(let card): return .text(.init(content: card.fallback))
-            case .mention(let mention): return mention.text.isEmpty ? nil : .text(.init(content: mention.text))
-            case .thinking, .tool, .failure, .replay: return nil
+            case .text(let text): return text.isEmpty ? [] : [.text(.init(content: text))]
+            case .image(let source):
+                let picture = Transcript.Segment.attachment(.init(content: .image(.init(try image(source)))))
+                guard let name = source.name else { return [picture] }
+                return [.text(.init(content: "\(AttachedFile.marker)\(name) (image, shown below)")), picture]
+            case .widget(let card): return [.text(.init(content: card.fallback))]
+            case .mention(let mention): return mention.text.isEmpty ? [] : [.text(.init(content: mention.text))]
+            case .thinking, .tool, .failure, .replay: return []
             }
         }
     }

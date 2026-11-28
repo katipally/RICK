@@ -447,10 +447,10 @@ private struct RecordingLanguageModel: LanguageModel {
         default: "?"
         }
     }
-    #expect(order == ["compare", "[image]", "with", "Use the Slack app", "now"])
+    #expect(order == ["compare", "Attached file: shot.png (image, shown below)", "[image]", "with", "Use the Slack app", "now"])
     let prepared = try LocalTranscript.prepare(ModelRequest(messages: [.init(role: .user, content: blocks)]))
     guard case .prompt(let entry) = prepared.promptEntry else { Issue.record("Expected a prompt"); return }
-    #expect(entry.segments.count == 5)
+    #expect(entry.segments.count == 6)
 }
 
 @Test func anEarlierToolStepReplaysAsATextNoteNotAToolCall() throws {

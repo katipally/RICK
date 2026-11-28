@@ -81,7 +81,10 @@ final class ComposerNSTextView: NSTextView {
     /// How many times the whole text was laid out to measure it, for the tests.
     private(set) var measurements = 0
 
-    /// The text's height at `width`, one line to three like the field it replaces; the text scrolls beyond that.
+    private static let visibleLines = 3
+
+    /// The text's height at `width`: one line to the last three as laid out, chips included, which are taller than a text line; the text scrolls beyond that.
+    /// Sized from the real line heights, so a draft scrolled to its caret ends on a line's top edge instead of cutting one.
     /// Laid out once per width and text version: the host asks on every frame of a morph, with the same answer.
     func height(fitting width: CGFloat) -> CGFloat {
         if let fitted, fitted.width == width, fitted.version == layoutVersion { return fitted.height }
@@ -90,7 +93,12 @@ final class ComposerNSTextView: NSTextView {
         container.size = NSSize(width: max(width - 2 * textContainerInset.width, 0), height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: layout.documentRange)
         measurements += 1
-        let height = min(max(layout.usageBoundsForTextContainer.height, Self.lineHeight), 3 * Self.lineHeight) + insets
+        var lines: [CGFloat] = []
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: .ensuresLayout) { fragment in
+            lines += fragment.textLineFragments.map(\.typographicBounds.height)
+            return true
+        }
+        let height = max(lines.suffix(Self.visibleLines).reduce(0, +), Self.lineHeight) + insets
         fitted = (width, layoutVersion, height)
         return height
     }

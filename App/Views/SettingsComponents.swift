@@ -44,6 +44,7 @@ struct SettingsPage<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .rickScrollEdges()
+        .writingToolsAffordanceVisibility(.hidden)
         .toggleStyle(RickToggleStyle())
         .disclosureGroupStyle(RickDisclosureStyle())
     }
