@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import RBrowser
 import RChat
 import RComputer
 import RHome

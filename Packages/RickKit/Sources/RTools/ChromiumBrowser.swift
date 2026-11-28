@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import RHome
 import os
+import RBrowser
 import RChat
 import RToolsCore
 
@@ -86,9 +87,7 @@ final class PageEvents: Sendable {
 
 /// Stops a tab from navigating to a site the person has not allowed, before the request leaves. DevTools pauses every document request; each is continued or failed here.
 final class NavigationGuard: Sendable {
-    typealias Judge = @Sendable (String) async -> String?
-    /// Set by `browse` around a call. Gets a host and answers nil to let the page go there, or the reason to stop it. Without one every page may go anywhere.
-    @TaskLocal static var judge: Judge?
+    typealias Judge = NavigationJudge.Judge
     private struct State {
         var judge: Judge?
         var tabs: [String: String] = [:]
@@ -432,7 +431,7 @@ public actor ChromiumBrowser: BrowserDriving {
     private func command(_ connection: CDPConnection, _ method: String, _ params: [String: any Sendable] = [:], tab: String, timeout: Duration = .seconds(30)) async throws -> JSONValue {
         do {
             let session = try await session(connection, tab)
-            navigation.use(NavigationGuard.judge)
+            navigation.use(NavigationJudge.judge)
             if events.isCrashed(session), method != "Page.navigate" { throw ChatError.invalidRequest("The page crashed. Use open to load it again.") }
             if events.held(session) != nil { throw Self.dialogOpen }
             // A page waiting on a dialog answers nothing, and the command that opened it is never answered, so its reply is given up on once a dialog is held.
@@ -533,7 +532,7 @@ public actor ChromiumBrowser: BrowserDriving {
 
     // MARK: BrowserDriving
 
-    func open(_ url: URL, newTab: Bool) async throws -> PageState {
+    package func open(_ url: URL, newTab: Bool) async throws -> PageState {
         handedOff = false
         let connection = try await ensureRunning()
         let existing = try await pages(connection)
@@ -556,7 +555,7 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await state(connection, tab, extra: loaded ? [] : ["The page was still loading after 15 seconds; this is what has loaded so far."])
     }
 
-    func snapshot(fresh: Bool) async throws -> PageSnapshot {
+    package func snapshot(fresh: Bool) async throws -> PageSnapshot {
         let connection = try live()
         let tab = try await currentTab(connection)
         if !fresh, let cache, cache.tab == tab { return cache.snapshot }
@@ -573,7 +572,7 @@ public actor ChromiumBrowser: BrowserDriving {
         return snapshot
     }
 
-    func element(_ ref: String) async throws -> ElementInfo {
+    package func element(_ ref: String) async throws -> ElementInfo {
         let connection = try live()
         let page = try await evaluate(connection, "info(\(try index(ref)))", tab: try await currentTab(connection))
         guard page != .null else { throw stale }
@@ -583,7 +582,7 @@ public actor ChromiumBrowser: BrowserDriving {
                            handoff: page["handoff"]?.string, host: page["host"]?.string ?? "", text: page["text"]?.string ?? "", formSubmits: page["formSubmits"]?.string ?? "")
     }
 
-    func click(_ ref: String) async throws -> PageState {
+    package func click(_ ref: String) async throws -> PageState {
         let connection = try live()
         let tab = try await currentTab(connection), n = try index(ref)
         let known = Set(try await pages(connection).map(\.id))
@@ -601,7 +600,7 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await afterAction(connection, tab, known: known)
     }
 
-    func type(_ ref: String, text: String, submit: Bool) async throws -> PageState {
+    package func type(_ ref: String, text: String, submit: Bool) async throws -> PageState {
         let connection = try live()
         let tab = try await currentTab(connection)
         let known = Set(try await pages(connection).map(\.id))
@@ -618,7 +617,7 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await afterAction(connection, tab, known: known)
     }
 
-    func select(_ ref: String, option: String) async throws -> PageState {
+    package func select(_ ref: String, option: String) async throws -> PageState {
         let connection = try live()
         let tab = try await currentTab(connection)
         let known = Set(try await pages(connection).map(\.id))
@@ -631,14 +630,14 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await afterAction(connection, tab, known: known)
     }
 
-    func scroll(_ direction: String) async throws -> String {
+    package func scroll(_ direction: String) async throws -> String {
         let connection = try live()
         cache = nil
         let place = try await evaluate(connection, "scroll(\(literal(["up", "top", "bottom"].contains(direction) ? direction : "down")))", tab: try await currentTab(connection))
         return "Scrolled. Position \(place.string ?? "unknown") pixels."
     }
 
-    func wait(text: String?, seconds: Double) async throws -> (found: Bool, state: PageState) {
+    package func wait(text: String?, seconds: Double) async throws -> (found: Bool, state: PageState) {
         let connection = try live()
         let tab = try await currentTab(connection)
         let end = ContinuousClock.now + .seconds(min(max(seconds, 0.5), 15))
@@ -656,14 +655,14 @@ public actor ChromiumBrowser: BrowserDriving {
         return (found, try await state(connection, tab))
     }
 
-    func tabs() async throws -> [TabInfo] {
+    package func tabs() async throws -> [TabInfo] {
         let connection = try live()
         let open = try await pages(connection)
         if !open.isEmpty { _ = try await currentTab(connection) }
         return open.map { TabInfo(id: label($0.id), title: Page.clip($0.title, 80), url: BrowserURL.display($0.url), current: $0.id == current) }
     }
 
-    func switchTab(_ id: String) async throws -> PageState {
+    package func switchTab(_ id: String) async throws -> PageState {
         let connection = try live()
         guard let tab = numbers.first(where: { "t\($0.value)" == id })?.key, try await pages(connection).contains(where: { $0.id == tab }) else {
             throw ChatError.invalidRequest("No tab \(id). Use tabs to see what is open.")
@@ -673,7 +672,7 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await state(connection, tab)
     }
 
-    func closeTab(_ id: String) async throws {
+    package func closeTab(_ id: String) async throws {
         let connection = try live()
         guard let tab = numbers.first(where: { "t\($0.value)" == id })?.key else { throw ChatError.invalidRequest("No tab \(id). Use tabs to see what is open.") }
         _ = try await connection.send("Target.closeTarget", ["targetId": tab])
@@ -685,7 +684,7 @@ public actor ChromiumBrowser: BrowserDriving {
 
     // MARK: Own-window actions
 
-    func screenshot() async throws -> Data {
+    package func screenshot() async throws -> Data {
         let connection = try live()
         let reply = try await command(connection, "Page.captureScreenshot", ["format": "png"], tab: try await currentTab(connection), timeout: .seconds(20))
         guard let data = reply["data"]?.string.flatMap({ Data(base64Encoded: $0) }), !data.isEmpty else {
@@ -728,12 +727,12 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await afterAction(connection, tab, known: known)
     }
 
-    func hover(_ ref: String) async throws -> PageState { try await gesture(ref) }
-    func rightClick(_ ref: String) async throws -> PageState { try await gesture(ref, button: "right", clicks: 1) }
-    func doubleClick(_ ref: String) async throws -> PageState { try await gesture(ref, clicks: 2) }
+    package func hover(_ ref: String) async throws -> PageState { try await gesture(ref) }
+    package func rightClick(_ ref: String) async throws -> PageState { try await gesture(ref, button: "right", clicks: 1) }
+    package func doubleClick(_ ref: String) async throws -> PageState { try await gesture(ref, clicks: 2) }
 
     /// Presses on `ref`, moves to `target` in `dragSteps` moves, and releases there. A native drag (a draggable element) is held back by the browser, so the drop is sent to the target as drag events with the data it took.
-    func drag(_ ref: String, to target: String) async throws -> PageState {
+    package func drag(_ ref: String, to target: String) async throws -> PageState {
         let connection = try live()
         let tab = try await currentTab(connection)
         let known = Set(try await pages(connection).map(\.id))
@@ -764,7 +763,7 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await afterAction(connection, tab, known: known)
     }
 
-    func upload(_ ref: String, file: URL) async throws -> PageState {
+    package func upload(_ ref: String, file: URL) async throws -> PageState {
         let connection = try live()
         let tab = try await currentTab(connection)
         let known = Set(try await pages(connection).map(\.id))
@@ -775,13 +774,13 @@ public actor ChromiumBrowser: BrowserDriving {
         return try await afterAction(connection, tab, known: known)
     }
 
-    func pendingDialog() async -> DialogInfo? {
+    package func pendingDialog() async -> DialogInfo? {
         guard let running, let tab = current, let session = sessions[tab], let held = events.held(session) else { return nil }
         let url = (try? await pages(running.connection))?.first { $0.id == tab }.flatMap { URL(string: $0.url) }
         return DialogInfo(kind: held.kind, message: held.message, host: url.map(BrowserURL.authority) ?? "")
     }
 
-    func answerDialog(accept: Bool, text: String?) async throws -> PageState {
+    package func answerDialog(accept: Bool, text: String?) async throws -> PageState {
         let connection = try live()
         let tab = try await currentTab(connection)
         guard let session = sessions[tab], let held = events.held(session) else { throw ChatError.invalidRequest("No dialog is open.") }

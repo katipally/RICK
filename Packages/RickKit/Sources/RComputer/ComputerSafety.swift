@@ -4,7 +4,7 @@ import RChat
 enum ComputerSafety {
     /// Word stems, folded for case and accents, in the languages Mac UIs ship most. A stem matches the start
     /// of any word, so "Deleting…" and "Supprimer" both ask.
-    private static let stems: Set<String> = paymentStems.union(quitStems).union([
+    private static let stems: Set<String> = ActionWording.paymentStems.union(quitStems).union([
         "delet", "remov", "submit", "eras",
         "supprim", "retir", "soumett", "effac",
         "elimin", "enviar",
@@ -14,27 +14,17 @@ enum ComputerSafety {
         "discard", "uninstall", "overwrit", "restart",
         "transfer"
     ])
-    /// The stems of moving money, which ask even on Auto. "transfer" is not one: it also names a file transfer, so only the phrases below count.
-    private static let paymentStems: Set<String> = ["purchas", "paiem", "paie", "achet", "pagar", "compra", "bezahl", "kauf", "acquist", "betaal", "koop", "checkout", "subscrib", "donat", "donativ"]
     private static let quitStems: Set<String> = ["quit", "salir", "beend", "esci", "sair", "afsluit"]
-    private static let paymentWords: Set<String> = ["pay", "pays", "paying", "buy", "buying", "paga", "pago", "payment", "zahlung", "pagamento", "betaling", "upgrade", "reserve", "reserver", "reservar", "prenota", "buchen", "spenden", "donar", "pujar"]
-    private static let paymentPhrases = ["place order", "place your order", "complete order", "order now", "send money", "transfer money", "transfer funds", "wire transfer", "bank transfer",
-                                         "submit order", "submit your order", "confirm order", "confirm your order", " book now", " book this", " book your", "place bid", "place a bid",
-                                         "faire un don", "passer la commande", "valider la commande", "hacer pedido", "realizar pedido", "jetzt bestellen", "gebot abgeben", "ordina ora", "conferma ordine"]
-    private static let paymentScriptStems = ["購入", "购买", "支払", "支付", "결제", "付款", "寄付", "捐款", "기부"]
     private static let quitScriptStems = ["終了", "退出"]
     /// Words that are a verb only when whole: "send" must not match "Sender" or "Send to Back", "pay" not "Payload", "borrar" (delete) not "borrador" (draft), "envoyer" not the "Envoyés" folder.
-    private static let words: Set<String> = paymentWords.union([
+    private static let words: Set<String> = ActionWording.paymentWords.union([
         "send", "sending", "sends", "sell", "selling", "shut",
         "envoyer", "borrar", "borra", "borrado", "borrada", "invia", "inviare"
     ])
-    /// Cut out before matching, because the words in them name something else.
-    private static let harmless = ["send to back", "send to front", "send backward", "send forward", "send later", "send a copy",
-                                   "送信済", "送信履歴", "已发送", "已發送", "보낸"]
-    private static let scriptStems = paymentScriptStems + quitScriptStems + ["削除", "删除", "刪除", "送信", "发送", "發送", "삭제", "보내기", "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
+    private static let scriptStems = ActionWording.paymentScriptStems + quitScriptStems + ["削除", "删除", "刪除", "送信", "发送", "發送", "삭제", "보내기", "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
     /// A phrase that starts with a space matches only at the start of a word.
     /// Moving to the trash or emptying it is destructive; a button or sidebar item that only names the Trash folder is not.
-    private static let phrases = paymentPhrases + ["don't save", "don’t save", "dont save", "do not save",
+    private static let phrases = ActionWording.paymentPhrases + ["don't save", "don’t save", "dont save", "do not save",
                                  "accept terms", "i agree", "agree and", "accept and",
                                  "move to trash", "move to bin", "move to recycle bin", "empty trash", "empty bin", "empty the trash", "empty recycle bin",
                                  "mover a la papelera", "vaciar papelera", "vaciar la papelera", "placer dans la corbeille", "vider la corbeille", "in den papierkorb", "papierkorb leeren",
@@ -48,26 +38,17 @@ enum ComputerSafety {
     static func isDestructive(_ texts: String...) -> Bool { isDestructive(texts) }
 
     static func isDestructive(_ texts: [String]) -> Bool {
-        matches(texts, stems: stems, words: words, phrases: phrases, scripts: scriptStems)
+        ActionWording.matches(texts, stems: stems, words: words, phrases: phrases, scripts: scriptStems)
     }
 
     /// A step that moves money. Narrower than `isDestructive`, because this one asks even on Auto.
     static func isPayment(_ texts: [String]) -> Bool {
-        matches(texts, stems: paymentStems, words: paymentWords, phrases: paymentPhrases, scripts: paymentScriptStems)
+        ActionWording.isPayment(texts)
     }
 
     /// A control or menu item that quits an app.
     static func isQuit(_ texts: [String]) -> Bool {
-        matches(texts, stems: quitStems, words: [], phrases: [], scripts: quitScriptStems)
-    }
-
-    /// O(total text x list sizes), all small.
-    private static func matches(_ texts: [String], stems: Set<String>, words: Set<String>, phrases: [String], scripts: [String]) -> Bool {
-        texts.contains { text in
-            let folded = harmless.reduce(text.folded) { $0.replacingOccurrences(of: $1, with: " ") }
-            if scripts.contains(where: folded.contains) || phrases.contains(where: (" " + folded).contains) { return true }
-            return folded.split { !$0.isLetter && !$0.isNumber }.contains { word in words.contains(String(word)) || stems.contains { word.hasPrefix($0) } }
-        }
+        ActionWording.matches(texts, stems: quitStems, words: [], phrases: [], scripts: quitScriptStems)
     }
 
     /// A link in Mail, Messages or a PDF viewer can be phishing, so Rick shows the address and the user decides.

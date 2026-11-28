@@ -2,57 +2,77 @@ import Foundation
 import RChat
 import RToolsCore
 
-struct PageState: Sendable, Equatable {
-    var tab: String
-    var title: String
-    var url: String
-    var notes: [String] = []
+package struct PageState: Sendable, Equatable {
+    package var tab: String
+    package var title: String
+    package var url: String
+    package var notes: [String] = []
 
-    var text: String { ["[\(tab)] \(title.nonEmpty ?? "(untitled)")", url].joined(separator: "\n") + notes.map { "\n" + $0 }.joined() }
+    package init(tab: String, title: String, url: String, notes: [String] = []) { self.tab = tab; self.title = title; self.url = url; self.notes = notes }
+
+    package var text: String { ["[\(tab)] \(title.nonEmpty ?? "(untitled)")", url].joined(separator: "\n") + notes.map { "\n" + $0 }.joined() }
 }
 
-struct PageSnapshot: Sendable, Equatable {
-    var state: PageState
-    var lines: [String]
+package struct PageSnapshot: Sendable, Equatable {
+    package var state: PageState
+    package var lines: [String]
     /// "password", "payment" or "passkey" when the page needs the user's own hands.
-    var handoff: String?
-    var cut: Bool
+    package var handoff: String?
+    package var cut: Bool
     /// The plain clickable cap when the page has more such elements than the list holds (the ones past it are not shown), else 0.
-    var capped = 0
+    package var capped = 0
+
+    package init(state: PageState, lines: [String], handoff: String? = nil, cut: Bool, capped: Int = 0) { self.state = state; self.lines = lines; self.handoff = handoff; self.cut = cut; self.capped = capped }
 }
 
-struct ElementInfo: Sendable, Equatable {
-    var label: String
-    var tag: String
-    var type: String
-    var href: String
-    var submit: Bool
-    var secret: Bool
-    var formPassword: Bool
-    var handoff: String?
-    var host: String
+package struct ElementInfo: Sendable, Equatable {
+    package var label: String
+    package var tag: String
+    package var type: String
+    package var href: String
+    package var submit: Bool
+    package var secret: Bool
+    package var formPassword: Bool
+    package var handoff: String?
+    package var host: String
     /// What a person sees on the element, which can differ from `label` when the page sets an aria-label.
-    var text = ""
+    package var text = ""
     /// The names of the controls that submit this element's form, joined by " | ": what Enter in a field would press.
-    var formSubmits = ""
+    package var formSubmits = ""
+
+    package init(label: String, tag: String, type: String, href: String, submit: Bool, secret: Bool, formPassword: Bool, handoff: String? = nil, host: String, text: String = "", formSubmits: String = "") {
+        self.label = label; self.tag = tag; self.type = type; self.href = href; self.submit = submit; self.secret = secret; self.formPassword = formPassword
+        self.handoff = handoff; self.host = host; self.text = text; self.formSubmits = formSubmits
+    }
 }
 
 /// A confirm or prompt a page opened and is waiting on; `host` is the page's `host:port`, the scope an approval covers.
-struct DialogInfo: Sendable, Equatable {
-    var kind: String
-    var message: String
-    var host: String
+package struct DialogInfo: Sendable, Equatable {
+    package var kind: String
+    package var message: String
+    package var host: String
+
+    package init(kind: String, message: String, host: String) { self.kind = kind; self.message = message; self.host = host }
 }
 
-struct TabInfo: Sendable, Equatable {
-    var id: String
-    var title: String
-    var url: String
-    var current: Bool
+package struct TabInfo: Sendable, Equatable {
+    package var id: String
+    package var title: String
+    package var url: String
+    package var current: Bool
+
+    package init(id: String, title: String, url: String, current: Bool) { self.id = id; self.title = title; self.url = url; self.current = current }
 }
 
-/// What the `browse` tool needs from a browser. `ChromiumBrowser` is the real one; tests script a fake.
-protocol BrowserDriving: Sendable {
+/// The Sentinel check `browse` sets around a call so a page that navigates by itself is judged too.
+package enum NavigationJudge {
+    package typealias Judge = @Sendable (String) async -> String?
+    /// Gets a host and answers nil to let the page go there, or the reason to stop it. Without one every page may go anywhere.
+    @TaskLocal package static var judge: Judge?
+}
+
+/// What the `browse` tool needs from a browser. `ChromiumBrowser` and `WebKitBrowser` are the real ones; tests script a fake.
+package protocol BrowserDriving: Sendable {
     func open(_ url: URL, newTab: Bool) async throws -> PageState
     func snapshot(fresh: Bool) async throws -> PageSnapshot
     func element(_ ref: String) async throws -> ElementInfo
@@ -82,52 +102,52 @@ protocol BrowserDriving: Sendable {
 }
 
 extension BrowserDriving {
-    func blank() async { _ = try? await open(URL(string: "about:blank")!, newTab: false) }
+    package func blank() async { _ = try? await open(URL(string: "about:blank")!, newTab: false) }
 
-    static var ownWindowOnly: ChatError {
+    package static var ownWindowOnly: ChatError {
         ChatError.invalidRequest("This needs Rick's own browser window, and Rick is in your own browser now. Use close, then open the page again to use Rick's window.")
     }
 
-    func requireOwnWindow() async throws {}
-    func screenshot() async throws -> Data { throw Self.ownWindowOnly }
-    func hover(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
-    func rightClick(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
-    func doubleClick(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
-    func drag(_ ref: String, to target: String) async throws -> PageState { throw Self.ownWindowOnly }
-    func upload(_ ref: String, file: URL) async throws -> PageState { throw Self.ownWindowOnly }
-    func pendingDialog() async -> DialogInfo? { nil }
-    func answerDialog(accept: Bool, text: String?) async throws -> PageState { throw Self.ownWindowOnly }
+    package func requireOwnWindow() async throws {}
+    package func screenshot() async throws -> Data { throw Self.ownWindowOnly }
+    package func hover(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
+    package func rightClick(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
+    package func doubleClick(_ ref: String) async throws -> PageState { throw Self.ownWindowOnly }
+    package func drag(_ ref: String, to target: String) async throws -> PageState { throw Self.ownWindowOnly }
+    package func upload(_ ref: String, file: URL) async throws -> PageState { throw Self.ownWindowOnly }
+    package func pendingDialog() async -> DialogInfo? { nil }
+    package func answerDialog(accept: Bool, text: String?) async throws -> PageState { throw Self.ownWindowOnly }
 }
 
 extension Page {
     /// `text` whole when short, else its start and end with the total length, so nothing is cut without saying so.
-    static func headTail(_ text: String, limit: Int) -> String {
+    package static func headTail(_ text: String, limit: Int) -> String {
         guard text.count > limit else { return text }
         return "\(text.prefix(limit * 2 / 3))...\(text.suffix(limit / 3)) (\(text.count) characters)"
     }
 }
 
-enum BrowserURL {
+package enum BrowserURL {
     /// An address as the user approves it: whole when short, else its start and end with the length. A query is always named.
-    static func approval(_ url: URL, limit: Int = 300) -> String {
+    package static func approval(_ url: URL, limit: Int = 300) -> String {
         let text = url.absoluteString, shown = Page.headTail(text, limit: limit)
         guard text.count > limit, let query = url.query else { return shown }
         return shown + " It includes a query of \(query.count) characters."
     }
 
     /// `host:port` in lower case, the unit a remembered approval and a local-address exemption are scoped to.
-    static func authority(_ url: URL) -> String {
+    package static func authority(_ url: URL) -> String {
         (url.host(percentEncoded: false) ?? "").lowercased() + (url.port.map { ":\($0)" } ?? "")
     }
 
     /// Whether `url` is on the public web: judged by its name and by every address the name resolves to.
-    static func isPublic(_ url: URL) async -> Bool {
+    package static func isPublic(_ url: URL) async -> Bool {
         guard WebGuard.allows(url) else { return false }
         return await WebGuard.resolvesPublic(url)
     }
 
     /// A page address as the model sees it: no credentials, fragment or query values, which is where tokens live.
-    static func display(_ raw: String) -> String {
+    package static func display(_ raw: String) -> String {
         guard var parts = URLComponents(string: raw) else { return Page.clip(raw, 120) }
         let hadQuery = parts.query != nil
         parts.query = nil; parts.fragment = nil; parts.user = nil; parts.password = nil
@@ -135,7 +155,7 @@ enum BrowserURL {
     }
 
     /// `text` as an http(s) address, adding https when no scheme is given.
-    static func parse(_ text: String) throws -> URL {
+    package static func parse(_ text: String) throws -> URL {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard raw.count <= 2000, let url = URL(string: raw.contains("://") ? raw : "https://" + raw),
               ["http", "https"].contains(url.scheme?.lowercased()), url.host() != nil, url.user == nil, url.password == nil else {
@@ -147,32 +167,32 @@ enum BrowserURL {
 
 /// Best-effort signals for clicks that spend money, sign in, send or delete. Form structure is language independent;
 /// the words cover English and the common verbs of other languages' buttons only by luck, so a miss falls back to the normal ask.
-enum BrowseRisk {
+package enum BrowseRisk {
 
-    static func isRisky(_ element: ElementInfo) -> Bool {
+    package static func isRisky(_ element: ElementInfo) -> Bool {
         element.submit || element.formPassword || [element.label, element.text].contains(where: riskyWords)
             || element.href.lowercased().firstMatch(of: /\/(checkout|cart|pay|payment|billing|login|signin|sign-in|oauth|authorize|logout|delete|unsubscribe)\b/) != nil
     }
 
-    static func riskyWords(_ label: String) -> Bool {
+    package static func riskyWords(_ label: String) -> Bool {
         label.lowercased().firstMatch(of: /\b(buy|purchase|pay|payment|checkout|order|subscribe|donate|upgrade|book|reserve|tip|login|log in|sign in|signin|sign up|signup|register|create account|continue with|authorize|allow|grant|connect|verify|submit|send|post|publish|delete|remove|erase|cancel|confirm|transfer|withdraw|apply)\b/) != nil
     }
 
-    static func handoffMessage(_ kind: String) -> String {
+    package static func handoffMessage(_ kind: String) -> String {
         "This page asks for \(kind == "payment" ? "payment details" : kind == "passkey" ? "a passkey" : "a password"). Rick stops here and never enters these. Tell the user to finish it in the browser window, then ask them to say when done."
     }
 }
 
 /// The `[eN] kind "name" ...` lines of a snapshot, keyed by ref number.
-enum RefLines {
-    static func parse(_ lines: [String]) -> [Int: String] {
+package enum RefLines {
+    package static func parse(_ lines: [String]) -> [Int: String] {
         var found: [Int: String] = [:]
         for line in lines { if let m = line.prefixMatch(of: /\[e(\d{1,5})\]\s/), let n = Int(m.1) { found[n] = line } }
         return found
     }
 
     /// Interactive lines that match `query`, best first: the whole name, then its start, then a part of it, then every word of the query in the name, then in the rest of the line.
-    static func find(_ query: String, in lines: [String], limit: Int) -> [String] {
+    package static func find(_ query: String, in lines: [String], limit: Int) -> [String] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let words = q.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return [] }
@@ -186,8 +206,8 @@ enum RefLines {
 }
 
 /// Runs inside the page in an isolated world, so page scripts cannot see or alter it. A ref is stamped on its element as `data-rick-ref` by `inspect`, keeps its number across reads, and is only given to elements that have none.
-enum BrowserScript {
-    static let library = """
+package enum BrowserScript {
+    package static let library = """
     (() => {
       const known = new Map();
       let next = 1;
@@ -351,7 +371,7 @@ enum BrowserScript {
 
 extension BrowserScript {
     /// What only Rick's own window uses. Kept out of `library` because the extension carries a copy of that. Finds elements by their stamped ref, so it needs nothing private to `library`.
-    static let ownWindow = """
+    package static let ownWindow = """
     (() => {
       const at = i => { const el = document.querySelector('[data-rick-ref="' + i + '"]'); return el && el.isConnected ? el : null; };
       return {

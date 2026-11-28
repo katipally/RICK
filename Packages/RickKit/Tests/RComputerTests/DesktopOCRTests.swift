@@ -4,6 +4,7 @@ import Foundation
 import Testing
 import RHome
 import os
+import RChat
 @testable import RComputer
 
 private func page(_ lines: [String], width: Int = 900, left: Int = 40) -> CGImage {

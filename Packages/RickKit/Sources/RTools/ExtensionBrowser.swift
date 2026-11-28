@@ -1,4 +1,5 @@
 import Foundation
+import RBrowser
 import RChat
 
 /// The user's own signed-in browser, driven through Rick's extension. Each method is one message to it; the extension keeps its tabs in a "Rick" tab group.
@@ -23,7 +24,7 @@ struct ExtensionBrowser: BrowserDriving {
     }
 
     func open(_ url: URL, newTab: Bool) async throws -> PageState {
-        if let host = url.host(percentEncoded: false)?.lowercased(), let reason = await NavigationGuard.judge?(host) { throw ChatError.invalidRequest(reason) }
+        if let host = url.host(percentEncoded: false)?.lowercased(), let reason = await NavigationJudge.judge?(host) { throw ChatError.invalidRequest(reason) }
         var page = state(try await call("open", ["url": .string(url.absoluteString), "newTab": .bool(newTab)], timeout: .seconds(35)))
         page.notes.insert("Using your own \(name), in its Rick tab group, with your sign-ins.", at: 0)
         return page

@@ -1,6 +1,7 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import RChat
 
 /// One element's attributes, read in a single call.
 struct UINode: Sendable, Equatable {
@@ -54,11 +55,7 @@ struct WalkBudget: Sendable {
 
 extension String {
     /// Case, diacritic and ellipsis insensitive form used for every text comparison.
-    var folded: String {
-        folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .replacingOccurrences(of: "…", with: "...")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    var folded: String { ActionWording.fold(self) }
 }
 
 enum ElementSearch {

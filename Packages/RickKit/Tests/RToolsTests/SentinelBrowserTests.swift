@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Testing
+import RBrowser
 @testable import RChat
 import RHome
 @testable import RTools
@@ -99,7 +100,7 @@ struct SentinelBrowserTests {
         let browser = makeBrowser(root)
         defer { Task { await browser.close() } }
 
-        try await NavigationGuard.$judge.withValue(Self.judge) {
+        try await NavigationJudge.$judge.withValue(Self.judge) {
             let opened = try await browser.open(site.url(), newTab: false)
             #expect(opened.title == "Start")
 
@@ -134,7 +135,7 @@ struct SentinelBrowserTests {
         let browser = makeBrowser(root)
         defer { Task { await browser.close() } }
 
-        try await NavigationGuard.$judge.withValue(Self.judge) {
+        try await NavigationJudge.$judge.withValue(Self.judge) {
             _ = try await browser.open(site.url(), newTab: false)
             let page = try await browser.snapshot(fresh: true)
             _ = try? await browser.click(try ref(page.lines, containing: "Other site popup"))
@@ -151,7 +152,7 @@ struct SentinelBrowserTests {
         let browser = makeBrowser(root)
         defer { Task { await browser.close() } }
 
-        try await NavigationGuard.$judge.withValue(Self.judge) {
+        try await NavigationJudge.$judge.withValue(Self.judge) {
             _ = try await browser.open(site.url(), newTab: false)
             let page = try await browser.snapshot(fresh: true)
             let doubled = try await browser.doubleClick(try ref(page.lines, containing: "Other site\""))

@@ -6,6 +6,7 @@ import RComputer
 import RHome
 import SQLite3
 @testable import RTools
+import RBrowser
 
 private func temporaryFolder() -> URL {
     let url = FileManager.default.temporaryDirectory.appending(path: "rick-browser-\(UUID().uuidString)").resolvingSymlinksInPath()

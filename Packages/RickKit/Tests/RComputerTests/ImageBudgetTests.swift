@@ -1,5 +1,6 @@
 import CoreGraphics
 import Testing
+import RChat
 @testable import RComputer
 
 @Test func claudeIsGivenTheLimitOfItsTierFromTheModelId() {

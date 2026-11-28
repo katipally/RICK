@@ -6,26 +6,28 @@ import UniformTypeIdentifiers
 /// How large a screenshot the active model can afford.
 public enum ImageBudget {
     /// Side of the patch that image cost is counted in: Claude pads an image up to whole patches and caps their number (`Limit.patches`), and `maxPixels` spends one context token per patch.
-    static let patch = 28
+    package static let patch = 28
 
     /// The shortest long edge any provider keeps (OpenAI, Google and the on-device model; see `CloudImage`). A larger image is shrunk after the model has aimed on it, so its x and y would be off.
-    static let maxEdge = 2_048
+    package static let maxEdge = 2_048
 
     /// What one image may be before its provider shrinks it on its own. A shrink after the model has aimed on the image moves every x and y it chose, so a screenshot is sent already within this.
-    struct Limit: Sendable, Equatable {
-        var longEdge: Int
+    package struct Limit: Sendable, Equatable {
+        package var longEdge: Int
         /// Claude also caps the patches of an image, `ceil(width / patch) * ceil(height / patch)`. Nil for a provider with no such cap.
-        var patches: Int?
+        package var patches: Int?
 
-        static let general = Limit(longEdge: ImageBudget.maxEdge, patches: nil)
+        package init(longEdge: Int, patches: Int?) { self.longEdge = longEdge; self.patches = patches }
+
+        package static let general = Limit(longEdge: ImageBudget.maxEdge, patches: nil)
         /// Claude before 4.7. Source: platform.claude.com/docs/en/build-with-claude/vision, 2026-11-19.
-        static let claudeStandard = Limit(longEdge: 1_568, patches: 1_568)
+        package static let claudeStandard = Limit(longEdge: 1_568, patches: 1_568)
         /// Claude 4.7 and later. Source: platform.claude.com/docs/en/build-with-claude/vision, 2026-11-19.
-        static let claudeHighResolution = Limit(longEdge: 2_576, patches: 4_784)
+        package static let claudeHighResolution = Limit(longEdge: 2_576, patches: 4_784)
 
         /// The limit of the provider and model a turn runs on, as `LocalBackend.provider` and `modelName` name them. A Claude model reached through another provider keeps Claude's limit.
         /// An id whose version cannot be read gets the standard tier, which sits inside the high one, so a wrong guess costs detail and never coordinates.
-        static func of(provider: String?, model: String?) -> Limit {
+        package static func of(provider: String?, model: String?) -> Limit {
             let name = (model ?? "").lowercased()
             guard provider?.lowercased() == "anthropic" || name.contains("claude") || name.contains("fable") || name.contains("mythos") else { return .general }
             return isHighResolution(name) ? .claudeHighResolution : .claudeStandard
@@ -43,14 +45,14 @@ public enum ImageBudget {
         }
 
         /// Whether an image this size is left as it is. Claude pads an image up to whole patches before it checks either limit.
-        func fits(width: Int, height: Int) -> Bool {
+        package func fits(width: Int, height: Int) -> Bool {
             guard let patches else { return max(width, height) <= longEdge }
             let across = (width + ImageBudget.patch - 1) / ImageBudget.patch, down = (height + ImageBudget.patch - 1) / ImageBudget.patch
             return across * down <= patches && max(across, down) * ImageBudget.patch <= longEdge
         }
 
         /// `size` shrunk, keeping its aspect ratio, to the largest that `fits`. O(log edge).
-        func fitted(_ size: CGSize) -> CGSize {
+        package func fitted(_ size: CGSize) -> CGSize {
             let width = max(1, Int(size.width)), height = max(1, Int(size.height))
             guard !fits(width: width, height: height) else { return size }
             let wide = width >= height, ratio = Double(max(width, height)) / Double(min(width, height))
@@ -74,12 +76,12 @@ public enum ImageBudget {
     }
 
     /// The size a model is shown `size` at: within `maxPixels` by area, so a wide window keeps its height, and within `limit`. Never larger than `size`.
-    static func shown(_ size: CGSize, maxPixels: Int, limit: Limit) -> CGSize {
+    package static func shown(_ size: CGSize, maxPixels: Int, limit: Limit) -> CGSize {
         let area = fit(width: max(1, Int(size.width)), height: max(1, Int(size.height)), maxPixels: maxPixels)
         return limit.fitted(CGSize(width: area.width, height: area.height))
     }
 
-    static func fit(width: Int, height: Int, maxPixels: Int) -> (width: Int, height: Int) {
+    package static func fit(width: Int, height: Int, maxPixels: Int) -> (width: Int, height: Int) {
         guard width > 0, height > 0, width * height > maxPixels, maxPixels > 0 else { return (width, height) }
         let scale = (Double(maxPixels) / Double(width * height)).squareRoot()
         return (max(1, Int(Double(width) * scale)), max(1, Int(Double(height) * scale)))
@@ -90,7 +92,7 @@ public enum ImageBudget {
         return resize(image, width: target.width, height: target.height)
     }
 
-    static func resize(_ image: CGImage, width: Int, height: Int) -> CGImage {
+    package static func resize(_ image: CGImage, width: Int, height: Int) -> CGImage {
         guard width != image.width || height != image.height,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                   space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),

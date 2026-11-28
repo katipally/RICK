@@ -6,6 +6,7 @@ import Testing
 @testable import RChat
 import RHome
 @testable import RTools
+import RBrowser
 
 /// Serves a few fixed pages on 127.0.0.1 so the browser has something real to load.
 private final class TestSite: @unchecked Sendable {
