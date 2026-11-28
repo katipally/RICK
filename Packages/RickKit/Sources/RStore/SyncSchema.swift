@@ -21,6 +21,13 @@ public enum SyncSchema {
         try db.execute(sql: trigger("sync_message_reaction_upd", "UPDATE", on: "message_reaction", enqueue("Message", name)))
     }
 
+    /// A rating change re-sends the message record that carries it. As with reactions there is no delete trigger.
+    public static func installRatingTriggers(in db: Database) throws {
+        let name = "'msg-' || NEW.message_id"
+        try db.execute(sql: trigger("sync_message_rating_ins", "INSERT", on: "message_rating", enqueue("Message", name)))
+        try db.execute(sql: trigger("sync_message_rating_upd", "UPDATE", on: "message_rating", enqueue("Message", name)))
+    }
+
     private static let tables = [
         // The CloudKit system fields (the change tag lives in them) and the per-field merge clocks of one synced record.
         """

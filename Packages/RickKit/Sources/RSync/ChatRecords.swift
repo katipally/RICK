@@ -178,6 +178,19 @@ public struct MessageCodec: RecordCodec {
         return try? encoder.encode(marks)
     }
 
+    /// The person's rating in `ratingJson`: -1, 0 (cleared) or 1, the short reason, and the millisecond it was set.
+    private struct Rating: Codable {
+        var v: Int
+        var r: String?
+        var t: Int
+
+        func wins(over other: Rating) -> Bool { (t, v, r ?? "") > (other.t, other.v, other.r ?? "") }
+    }
+
+    private static func rating(_ data: Data?) -> Rating? {
+        data.flatMap { try? JSONDecoder().decode(Rating.self, from: $0) }
+    }
+
     public func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
         let id = String(key.name.dropFirst(Self.prefix.count))
         // Primary key lookup.
@@ -206,6 +219,7 @@ public struct MessageCodec: RecordCodec {
         record.set("via", row["via"] as String?)
         record.set("memoryJson", try memoryJSON(of: id, in: db))
         record.set("reactionsJson", Self.encode(try reactionMarks(of: id, in: db)))
+        record.set("ratingJson", try ratingMark(of: id, in: db).flatMap { try? JSONEncoder().encode($0) })
         record.set("replyToId", row["reply_to_id"] as String?)
         record.set("runId", row["run_id"] as String?)
         if record.recordChangeTag == nil {
@@ -237,6 +251,21 @@ public struct MessageCodec: RecordCodec {
         return marks
     }
 
+    private func ratingMark(of id: String, in db: Database) throws -> Rating? {
+        try Row.fetchOne(db, sql: "SELECT value, reason, updated_at FROM message_rating WHERE message_id = ?", arguments: [id])
+            .map { Rating(v: $0["value"], r: $0["reason"], t: $0["updated_at"]) }
+    }
+
+    /// The later rating wins and a tie goes to the larger value, so every device settles on the same one. O(1) statements.
+    private func mergeRating(of id: String, record: CKRecord, in db: Database) throws {
+        guard let mark = Self.rating(record.data("ratingJson")), (-1...1).contains(mark.v) else { return }
+        try db.execute(sql: """
+            INSERT INTO message_rating (message_id, value, reason, updated_at) VALUES (?, ?, ?, ?)
+            ON CONFLICT (message_id) DO UPDATE SET value = excluded.value, reason = excluded.reason, updated_at = excluded.updated_at
+            WHERE (excluded.updated_at, excluded.value, COALESCE(excluded.reason, '')) > (message_rating.updated_at, message_rating.value, COALESCE(message_rating.reason, ''))
+            """, arguments: [id, mark.v, mark.r.map { String($0.prefix(MessageRating.reasonLimit)) }, mark.t])
+    }
+
     /// Per actor, the later mark wins and a tie goes to the larger emoji, so every device settles on the same one. At most one row per actor, so O(1) statements.
     private func mergeReactions(of id: String, record: CKRecord, in db: Database) throws {
         for (actor, mark) in Self.marks(record.data("reactionsJson")) where ReactionActor(rawValue: actor) != nil && (mark.e.isEmpty || Reaction.emoji(mark.e) == mark.e) {
@@ -264,6 +293,7 @@ public struct MessageCodec: RecordCodec {
                 // This device wrote it, so its own copy is current. Only a removal made elsewhere reaches it.
                 if !active, held["active"] as Bool { try db.execute(sql: "UPDATE message SET active = 0 WHERE id = ?", arguments: [id]) }
                 try mergeReactions(of: id, record: record, in: db)
+                try mergeRating(of: id, record: record, in: db)
             } else {
                 try db.execute(sql: """
                     UPDATE message SET status = ?, content_json = ?, model = ?, provider = ?, input_tokens = ?, output_tokens = ?, context = ?, run_id = ?, active = active AND ? WHERE id = ?
@@ -301,6 +331,7 @@ public struct MessageCodec: RecordCodec {
             for item in used { try db.execute(sql: "INSERT OR REPLACE INTO message_memory (message_id, fact_id, text, recalled) VALUES (?, ?, ?, ?)", arguments: [id, item.f, item.t, item.r]) }
         }
         try mergeReactions(of: id, record: record, in: db)
+        try mergeRating(of: id, record: record, in: db)
         for file in SessionManager.attachmentFiles(inContent: json) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
     }
 
@@ -325,7 +356,8 @@ public struct MessageCodec: RecordCodec {
         var marks = Self.marks(server.data("reactionsJson"))
         for (actor, mark) in Self.marks(local.data("reactionsJson")) where marks[actor].map({ mark.wins(over: $0) }) ?? true { marks[actor] = mark }
         server.set("reactionsJson", Self.encode(marks))
-        for key in local.allKeys() where key != "originDevice" && key != "schemaVersion" && key != "reactionsJson" && !(removedElsewhere && (key == "active" || key == "activeAt")) && local.differs(key, from: server) {
+        if let mine = Self.rating(local.data("ratingJson")), Self.rating(server.data("ratingJson")).map({ mine.wins(over: $0) }) ?? true { server.set("ratingJson", local.data("ratingJson")) }
+        for key in local.allKeys() where key != "originDevice" && key != "schemaVersion" && key != "reactionsJson" && key != "ratingJson" && !(removedElsewhere && (key == "active" || key == "activeAt")) && local.differs(key, from: server) {
             server.take(key, from: local)
         }
         return server

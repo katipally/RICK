@@ -26,6 +26,8 @@ struct DisplayMessage: Identifiable, Equatable {
     var replyTo: ReplyQuote?
     /// The emoji each actor put on this message.
     var reactions: MessageReactions = [:] { didSet { version &+= 1 } }
+    /// The person's thumbs up or down on this reply.
+    var rating: MessageRating? { didSet { version &+= 1 } }
 
     init(id: String, role: MessageRole, images: [ImageSource] = [], segments: [ComposerSegment] = [], reply: Reply = Reply()) {
         self.id = id; self.role = role; self.images = images; self.segments = segments; self.reply = reply
@@ -64,7 +66,7 @@ struct DisplayMessage: Identifiable, Equatable {
         stored.filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.map { item in
             var message = item.role == .assistant ? DisplayMessage(id: item.id, role: item.role, reply: item.reply) : .user(id: item.id, content: item.content, via: item.via.flatMap { TurnChannel(rawValue: $0) }, replyTo: item.replyTo)
             if item.role == .assistant { message.memory = MemoryUse(stored: item.memory) }
-            message.reactions = item.reactions
+            (message.reactions, message.rating) = (item.reactions, item.rating)
             return message
         }
     }
@@ -422,6 +424,20 @@ final class ChatStore {
         start(content: ComposerSegment.blocks(from: draft), replyTo: target)
     }
 
+    /// Rates a reply, or clears the rating when `value` is nil. The row shows it at once; a failed save puts the stored rating back.
+    func rate(messageID: String, value: MessageRating.Value?, reason: String? = nil) {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        let rating = value.map { MessageRating($0, reason: reason) }
+        messages[index].rating = rating
+        Task { [weak self, sessions] in
+            do { try await sessions.setRating(rating, on: messageID) }
+            catch {
+                RickLog.error("Could not save a rating: \(RickLog.kind(error), privacy: .public)")
+                let stored = await sessions.ratings(ofMessages: [messageID])[messageID]
+                if let self, let index = self.messages.lastIndex(where: { $0.id == messageID }) { self.messages[index].rating = stored }
+            }
+        }
+    }
 
     /// Puts `emoji` on a message as `actor`'s reaction, or clears it when `emoji` is nil or empty. The row shows it at once; a failed save puts the stored reactions back.
     func setReaction(messageID: String, emoji: String?, actor: ReactionActor = .user) {

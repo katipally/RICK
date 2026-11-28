@@ -371,6 +371,24 @@ public actor SessionManager {
         (try? await database.reader.read { db in try Self.reactions(for: ids, in: db) }) ?? [:]
     }
 
+    /// Rates one of Rick's replies, replacing the person's earlier rating; nil clears it. Throws when the message is gone or is not Rick's.
+    /// The clock only moves forward, so two quick changes on one device never tie. O(1) statements.
+    public func setRating(_ rating: MessageRating?, on messageID: String, now: Date = .now) async throws {
+        let clock = Int((now.timeIntervalSince1970 * 1000).rounded())
+        try await database.writer.shieldedWrite { db in
+            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM message WHERE id = ? AND role = 'assistant')", arguments: [messageID]) == true else { throw ChatError.invalidRequest("Only a reply from Rick can be rated.") }
+            try db.execute(sql: """
+                INSERT INTO message_rating (message_id, value, reason, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (message_id) DO UPDATE SET value = excluded.value, reason = excluded.reason, updated_at = MAX(excluded.updated_at, message_rating.updated_at + 1)
+                """, arguments: [messageID, rating?.value.rawValue ?? 0, rating?.reason, clock])
+        }
+    }
+
+    /// The ratings now on these messages, for a surface that must redraw after one changed. Unrated messages are left out.
+    public func ratings(ofMessages ids: [String]) async -> [String: MessageRating] {
+        (try? await database.reader.read { db in try Self.ratings(for: ids, in: db) }) ?? [:]
+    }
+
     /// Marks a user message as sent from `channel`, which History shows beside it.
     public func record(via channel: String, for messageID: String) async throws {
         try await database.writer.shieldedWrite { db in
@@ -789,6 +807,7 @@ public actor SessionManager {
         /// The message this one replied to, when that message still exists.
         public var replyTo: ReplyQuote?
         public var reactions: MessageReactions = [:]
+        public var rating: MessageRating?
 
         public var reply: Reply {
             let failure = content.compactMap { if case .failure(let message) = $0 { message } else { nil } }.first
@@ -884,10 +903,11 @@ public actor SessionManager {
         }
         let quoted = try quotes(for: records.compactMap(\.replyToId), in: db)
         let marks = try reactions(for: records.map(\.id), in: db)
+        let rated = try ratings(for: records.map(\.id), in: db)
         return records.map {
             var message = stored($0)
             message.memory = used[$0.id] ?? []; message.via = via[$0.id]
-            message.replyTo = $0.replyToId.flatMap { quoted[$0] }; message.reactions = marks[$0.id] ?? [:]
+            message.replyTo = $0.replyToId.flatMap { quoted[$0] }; message.reactions = marks[$0.id] ?? [:]; message.rating = rated[$0.id]
             return message
         }
     }
@@ -905,6 +925,14 @@ public actor SessionManager {
         for row in try rows({ "SELECT id, role, content_json FROM message WHERE id IN (\($0))" }, for: ids, in: db) {
             let id: String = row["id"]
             found[id] = ReplyQuote(id: id, role: MessageRole(rawValue: row["role"]) ?? .assistant, content: decodeContent(row["content_json"]))
+        }
+        return found
+    }
+
+    private static func ratings(for ids: [String], in db: Database) throws -> [String: MessageRating] {
+        var found: [String: MessageRating] = [:]
+        for row in try rows({ "SELECT message_id, value, reason FROM message_rating WHERE value <> 0 AND message_id IN (\($0))" }, for: ids, in: db) {
+            if let value = MessageRating.Value(rawValue: row["value"]) { found[row["message_id"]] = MessageRating(value, reason: row["reason"]) }
         }
         return found
     }

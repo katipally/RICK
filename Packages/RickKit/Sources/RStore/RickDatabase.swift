@@ -321,6 +321,18 @@ public final class RickDatabase: Sendable {
                 """)
             try SyncSchema.installReactionTriggers(in: db)
         }
+        migrator.registerMigration("message_rating") { db in
+            // A cleared rating stays as a row with value 0, so the clear wins a merge against an older rating made on another device.
+            try db.execute(sql: """
+                CREATE TABLE message_rating (
+                    message_id TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+                    value INTEGER NOT NULL CHECK (value IN (-1, 0, 1)),
+                    reason TEXT,
+                    updated_at INTEGER NOT NULL
+                )
+                """)
+            try SyncSchema.installRatingTriggers(in: db)
+        }
         return migrator
     }
 }

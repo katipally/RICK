@@ -96,6 +96,7 @@ private final class Readings {
     /// Set by the jump to the latest reply until the transcript's length has stopped changing: the rows above are still sized lazily when the jump lands, so the length can grow afterwards and leave the offset on rows that are not laid out.
     var pinned = false
     var repinTask: Task<Void, Never>?
+    var flashTask: Task<Void, Never>?
 }
 
 /// MarkdownUI lays out each new block twice a millisecond apart, and the lazy rows above the turn correct their estimates the same way, so a measured length can flip
@@ -135,6 +136,7 @@ struct HomeView: View {
     @State private var isDropTargeted = false
     @State private var position = ScrollPosition(edge: .top)
     @State private var readings = Readings()
+    @State private var flashed: String?
     @Environment(\.rickContentHidden) private var hidden
 
     private static let bodyLine = NSFont.rickBody.ascender - NSFont.rickBody.descender + NSFont.rickBody.leading
@@ -302,12 +304,33 @@ struct HomeView: View {
                            ? { chat.retryLast() } : nil,
                        onContinue: message.id == latestID && chat.endedAtBudget && chat.phase == .idle ? { chat.continueAfterBudget() } : nil,
                        onWidgetPress: { chat.sendWidgetPress($0) },
-                       onPaste: { if let text = NSPasteboard.general.string(forType: .string) { chat.appendText(text) } })
+                       onPaste: { if let text = NSPasteboard.general.string(forType: .string) { chat.appendText(text) } },
+                       onReact: { chat.setReaction(messageID: message.id, emoji: $0) },
+                       onReply: { chat.replyTarget = message.id },
+                       onRate: { chat.rate(messageID: message.id, value: $0, reason: $1) },
+                       onJump: jump(to:),
+                       flash: message.id == flashed)
                 .equatable()
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
         }
     }
+
+    /// Takes the transcript to a message a reply quoted and lights it for `Self.flashHold`. Nothing happens when that message is not loaded.
+    private func jump(to id: String) {
+        guard chat.messages.contains(where: { $0.id == id }) else { return }
+        ui.setBrowsing(true)
+        ui.browsedAway()
+        position.scrollTo(id: id, anchor: .center)
+        flashed = id
+        readings.flashTask?.cancel()
+        readings.flashTask = Task {
+            try? await Task.sleep(for: Self.flashHold)
+            if !Task.isCancelled { flashed = nil }
+        }
+    }
+
+    private static let flashHold = Duration.milliseconds(600)
 
     /// The row that was first stays where the person is reading: once the older page lands above it, the transcript scrolls back to it.
     private func showEarlier() {
@@ -350,7 +373,8 @@ struct HomeView: View {
         // With no model that can answer, the composer is off and this banner says why and where to fix it.
         let blocker = chat.errorText == nil ? chat.core.modelBlocker : nil
         let drawn = Board.shared.ink.count > 0
-        let hasContent = chat.errorText != nil || blocker != nil || notice != nil || drawn || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
+        let replying = chat.replyingTo
+        let hasContent = replying != nil || chat.errorText != nil || blocker != nil || notice != nil || drawn || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
                 vm.routinesRequested = true
@@ -370,6 +394,10 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .accessibilityHint("Removes the marks Rick drew on your screen")
             }
+            if let replying {
+                ReplyChip(message: replying) { chat.replyTarget = nil }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             if chat.phase == .responding { SteerRow(chat: chat, vm: vm) }
             MemorySuggestionChips(suggester: chat.suggester)
             if let error = chat.errorText ?? blocker?.message {
@@ -380,6 +408,7 @@ struct HomeView: View {
         .padding(.top, hasContent ? RickSpacing.sm : 0)
         .rickAnimation(RickMotion.content, value: chat.errorText)
         .rickAnimation(RickMotion.content, value: drawn)
+        .rickAnimation(RickMotion.content, value: replying?.id)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             readings.accessories = height
             reportBodySize()
@@ -523,14 +552,30 @@ struct MessageRow: View, @MainActor Equatable {
     var onWidgetPress: ((String) -> Bool)? = nil
     /// Puts the clipboard text in the composer. Nil where there is no composer, which leaves Paste off the menu.
     var onPaste: (() -> Void)? = nil
+    /// Puts the emoji on this message as the person's reaction, or clears it with nil. Nil where the chat is only being read.
+    var onReact: ((String?) -> Void)? = nil
+    /// Makes this message the one the draft answers.
+    var onReply: (() -> Void)? = nil
+    /// Rates this reply, or clears the rating with nil; a reason goes with a thumbs down.
+    var onRate: ((MessageRating.Value?, String?) -> Void)? = nil
+    /// Takes the transcript to the message a reply quotes.
+    var onJump: ((String) -> Void)? = nil
+    /// Shows the highlight that follows a jump to this row.
+    var flash = false
 
     /// The closures act on the same chat every time, so only whether each is offered changes what is drawn.
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
         lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil) && (lhs.onContinue == nil) == (rhs.onContinue == nil)
             && (lhs.onWidgetPress == nil) == (rhs.onWidgetPress == nil) && (lhs.onPaste == nil) == (rhs.onPaste == nil)
+            && (lhs.onReact == nil) == (rhs.onReact == nil) && (lhs.onReply == nil) == (rhs.onReply == nil) && (lhs.onRate == nil) == (rhs.onRate == nil)
+            && (lhs.onJump == nil) == (rhs.onJump == nil) && lhs.flash == rhs.flash
     }
 
     @AppStorage(TurnDetail.key) private var showDetails = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @State private var reacting = false
+    @State private var askingWhy = false
     /// Reasoning timing, measured live from this row's stream (nil for restored
     /// history, where the elapsed time can't be reconstructed).
     @State private var thinkingStartedAt: Date?
@@ -560,6 +605,31 @@ struct MessageRow: View, @MainActor Equatable {
 
     private var shownParts: Int { TurnDetail.shownParts(message.reply.parts, details: showDetails) }
 
+    /// A finished reply of Rick's can be reacted to, answered and rated; a task note or a reply still streaming cannot.
+    private var engages: Bool { !message.isNote && !message.isStreaming && message.hasText }
+
+    private func react(_ emoji: String) {
+        onReact?(message.reactions[.user] == emoji ? nil : emoji)
+        reacting = false
+    }
+
+    /// Choosing the rating already given clears it. A thumbs down asks for a reason once.
+    private func rate(_ value: MessageRating.Value) {
+        guard let onRate else { return }
+        if message.rating?.value == value { onRate(nil, nil); askingWhy = false; return }
+        onRate(value, nil)
+        askingWhy = value == .down
+    }
+
+    private func explain(_ reason: String?) {
+        askingWhy = false
+        if let reason, !reason.isEmpty { onRate?(.down, reason) }
+    }
+
+    private var flashFill: some View {
+        RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous).fill(Color.rickAccent.opacity(flash ? RickOpacity.edge : 0))
+    }
+
     @ViewBuilder private var footer: some View {
         if TurnDetail.showsEndNote(message.reply.end, shown: shownParts, details: showDetails) {
             switch message.reply.end {
@@ -582,6 +652,26 @@ struct MessageRow: View, @MainActor Equatable {
         }
     }
 
+    /// How long the action pill takes to fade in or out.
+    private static let actionFade = 0.12
+
+    /// What sits on the trailing top corner of Rick's message: the pointer's action pill or tapback capsule, and the person's own reaction.
+    @ViewBuilder private var reactionLayer: some View {
+        let mine = message.reactions[.user]
+        HStack(spacing: RickSpacing.xxs) {
+            if hovering && engages {
+                if reacting {
+                    TapbackCapsule(current: mine, onPick: react).transition(.opacity)
+                } else {
+                    MessageActionPill(rating: message.rating, reacted: mine != nil, onRate: rate, onReact: { reacting = true }, onReply: { onReply?() })
+                        .transition(.opacity)
+                }
+            }
+            if let mine { ReactionBadge(emoji: mine, by: .user).badgePop(reduceMotion: reduceMotion) }
+        }
+        .offset(y: -RickSpacing.sm)
+    }
+
     var body: some View {
         switch message.role {
         case .user:
@@ -595,20 +685,32 @@ struct MessageRow: View, @MainActor Equatable {
                 }
                 if !message.text.isEmpty {
                     BubbleWidth {
-                        userText
-                            .font(.rickBody)
-                            .foregroundStyle(Color.rickTextPrimary)
-                            .multilineTextAlignment(.leading)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, RickSpacing.md)
-                            .padding(.vertical, RickSpacing.sm)
-                            .background(Color.rickAccent.opacity(RickOpacity.tint), in: RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
-                            .contextMenu {
-                                Button("Copy", action: copyText)
-                                if let onPaste { Button("Paste", action: onPaste) }
-                                Divider()
-                                Toggle("Show Details", isOn: $showDetails)
+                        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                            if let quote = message.replyTo { ReplyQuoteHeader(quote: quote, onJump: onJump) }
+                            userText
+                                .font(.rickBody)
+                                .foregroundStyle(Color.rickTextPrimary)
+                                .multilineTextAlignment(.leading)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.horizontal, RickSpacing.md)
+                        .padding(.vertical, RickSpacing.sm)
+                        .background(Color.rickAccent.opacity(RickOpacity.tint), in: RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
+                        .background(flashFill)
+                        .overlay(alignment: .topLeading) {
+                            if let emoji = message.reactions[.rick] {
+                                ReactionBadge(emoji: emoji, by: .rick).badgePop(reduceMotion: reduceMotion)
+                                    .offset(x: -RickSpacing.xs, y: -RickSpacing.sm)
                             }
+                        }
+                        .rickAnimation(.success, value: message.reactions[.rick])
+                        .rickAnimation(RickMotion.content, value: flash)
+                        .contextMenu {
+                            Button("Copy", action: copyText)
+                            if let onPaste { Button("Paste", action: onPaste) }
+                            Divider()
+                            Toggle("Show Details", isOn: $showDetails)
+                        }
                     }
                 }
                 if message.via == .phone {
@@ -646,11 +748,34 @@ struct MessageRow: View, @MainActor Equatable {
                 }
                 if showDetails, let memory = message.memory, !message.isStreaming { MemoryUsedNote(use: memory) }
                 footer
+                if askingWhy { RatingReasonField(onDone: explain).transition(.opacity) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+            .background(flashFill)
+            .overlay(alignment: .topTrailing) { reactionLayer }
+            .onHover { inside in
+                hovering = inside
+                if !inside { reacting = false }
+            }
+            .background(SwipeLeftProbe(active: hovering && engages && onReply != nil) { onReply?() })
+            .rickAnimation(.success, value: message.reactions[.user])
+            .rickAnimation(RickMotion.content, value: flash)
+            .rickAnimation(.easeOut(duration: Self.actionFade), value: hovering && engages)
+            .rickAnimation(.easeOut(duration: Self.actionFade), value: reacting)
             .contextMenu {
-                TurnMenu(message: message, onCopy: copyText, onPaste: onPaste, onRetry: onRetry, showDetails: $showDetails)
+                TurnMenu(message: message, onCopy: copyText, onPaste: onPaste, onRetry: onRetry, showDetails: $showDetails,
+                         onReact: engages && onReact != nil ? react : nil, onReply: engages ? onReply : nil, onRate: engages && onRate != nil ? rate : nil)
+            }
+            .accessibilityActions {
+                if engages {
+                    if onReply != nil { Button("Reply") { onReply?() } }
+                    if onRate != nil {
+                        Button("Good response") { rate(.up) }
+                        Button("Bad response") { rate(.down) }
+                    }
+                    if onReact != nil { ForEach(Tapback.emoji, id: \.self) { emoji in Button(Tapback.label(emoji)) { react(emoji) } } }
+                }
             }
             // Explicit, since the transcript's transaction drops inherited animation. A tool row reveals.
             .rickAnimation(.reveal, value: shownParts)
@@ -677,6 +802,9 @@ private struct TurnMenu: View {
     let onPaste: (() -> Void)?
     let onRetry: (() -> Void)?
     @Binding var showDetails: Bool
+    var onReact: ((String) -> Void)?
+    var onReply: (() -> Void)?
+    var onRate: ((MessageRating.Value) -> Void)?
     @Environment(\.attachmentStore) private var store
     @Environment(\.notchHost) private var host
 
@@ -720,6 +848,19 @@ private struct TurnMenu: View {
             Button(files.count > 1 ? LocalizedStringKey("Show \(file.name) in Finder") : "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
         }
         if let onRetry { Button("Try again", action: onRetry) }
+        if onReact != nil || onReply != nil || onRate != nil { Divider() }
+        if let onReply { Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply) }
+        if let onReact {
+            Menu("React", systemImage: "face.smiling") {
+                ForEach(Tapback.emoji, id: \.self) { emoji in
+                    Button { onReact(emoji) } label: { Text(verbatim: emoji) }.accessibilityLabel(Tapback.label(emoji))
+                }
+            }
+        }
+        if let onRate {
+            Button("Good Response", systemImage: message.rating?.value == .up ? "hand.thumbsup.fill" : "hand.thumbsup") { onRate(.up) }
+            Button("Bad Response", systemImage: message.rating?.value == .down ? "hand.thumbsdown.fill" : "hand.thumbsdown") { onRate(.down) }
+        }
         Divider()
         Toggle("Show Details", isOn: $showDetails)
     }

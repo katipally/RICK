@@ -1,5 +1,6 @@
 import AppKit
 import RChat
+import RToolsCore
 import os
 
 /// What Rick is doing right now, as a short title.
@@ -82,6 +83,8 @@ struct StatusFeed {
             textLength = text.utf8.count
             roundStart = min(roundStart, textLength)
             if running.isEmpty, textLength - roundStart >= Self.replyLength { wanted = .replying }
+        // A reaction shows on the message, not as a step.
+        case .toolStarted(ReactTool.toolName, _, _, _), .toolFinished(ReactTool.toolName, _, _, _, _): break
         case .toolStarted(_, _, let id, _):
             running.insert(id ?? "")
             roundStart = textLength

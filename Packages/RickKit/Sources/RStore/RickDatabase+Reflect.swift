@@ -49,9 +49,9 @@ extension RickDatabase {
                     .flatMap { try? JSONDecoder().decode(SavedFold.self, from: Data($0.utf8)) }
                 let boundary = fold?.boundary ?? -1
                 let rows = try Row.fetchAll(db, sql: """
-                    SELECT seq, role, status, content_json, context FROM message
-                    WHERE segment_id = ? AND seq > ? AND seq < ? AND role IN ('user', 'assistant') AND kind = 'chat' AND active = 1
-                    ORDER BY seq
+                    SELECT m.seq, m.role, m.status, m.content_json, m.context, r.value AS rating, r.reason FROM message m LEFT JOIN message_rating r ON r.message_id = m.id
+                    WHERE m.segment_id = ? AND m.seq > ? AND m.seq < ? AND m.role IN ('user', 'assistant') AND m.kind = 'chat' AND m.active = 1
+                    ORDER BY m.seq
                     """, arguments: [segment, boundary, asked[asked.count - 1].seq])
                 var tainted = fold.map { $0.fold.outside ?? true } ?? false, prior: MemoryOps.Message.Prior?, next = 0
                 for (index, seq) in asked {
@@ -68,7 +68,7 @@ extension RickDatabase {
                         guard !blocks.isTaskReport else { continue }
                         let steps = blocks.compactMap { block -> ToolStep? in if case .tool(let step) = block { return step }; return nil }
                         tainted = tainted || steps.contains(where: \.readsOutsideContent)
-                        prior = Self.prior(blocks, steps: steps, status: row["status"])
+                        prior = Self.prior(blocks, steps: steps, status: row["status"], feedback: Self.feedback(value: row["rating"], reason: row["reason"]))
                     }
                     messages[index].prior = prior
                     messages[index].priorWithheld = prior != nil && tainted
@@ -98,8 +98,16 @@ extension RickDatabase {
         }
     }
 
-    /// The reply as the reflect pass is shown it: its text, how it ended, and up to 8 tools as `name action: status`.
-    private static func prior(_ blocks: [ContentBlock], steps: [ToolStep], status: String) -> MemoryOps.Message.Prior {
+    private static func feedback(value: Int?, reason: String?) -> String {
+        switch MessageRating.Value(rawValue: value ?? 0) {
+        case .up: "up"
+        case .down: reason.map { "down: " + $0 } ?? "down"
+        case nil: ""
+        }
+    }
+
+    /// The reply as the reflect pass is shown it: its text, how it ended, up to 8 tools as `name action: status`, and the person's rating of it.
+    private static func prior(_ blocks: [ContentBlock], steps: [ToolStep], status: String, feedback: String) -> MemoryOps.Message.Prior {
         let text = blocks.compactMap { block -> String? in if case .text(let text) = block { return text }; return nil }.joined(separator: "\n")
         let end = switch status {
         case "complete": "complete"
@@ -110,6 +118,6 @@ extension RickDatabase {
             let action = step.argument.split(separator: " ", maxSplits: 1).first.map { " " + $0 } ?? ""
             return step.name + action + ": " + step.status.rawValue
         }
-        return MemoryOps.Message.Prior(text: text, end: end, tools: tools.joined(separator: "; "))
+        return MemoryOps.Message.Prior(text: text, end: end, tools: tools.joined(separator: "; "), feedback: feedback)
     }
 }

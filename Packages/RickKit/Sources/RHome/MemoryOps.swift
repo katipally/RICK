@@ -43,11 +43,13 @@ public enum MemoryOps {
             public var end: String
             /// Such as "calendar add: done; mail send: denied", at most 8, no arguments past the action word.
             public var tools: String
+            /// The person's rating of this reply: `up`, `down`, or `down: ` and their reason. Empty when unrated.
+            public var feedback: String
 
-            public init(text: String, end: String, tools: String) {
+            public init(text: String, end: String, tools: String, feedback: String = "") {
                 let half = (MemoryOps.priorCharacters - 3) / 2
                 self.text = text.count > MemoryOps.priorCharacters ? String(text.prefix(half)) + " … " + String(text.suffix(half)) : text
-                (self.end, self.tools) = (end, tools)
+                (self.end, self.tools, self.feedback) = (end, tools, feedback)
             }
         }
 
@@ -145,14 +147,14 @@ public enum MemoryOps {
 
     /// The characters a message takes in `input`: its text, its prior's text, end and tools, and the JSON around them.
     static func size(_ message: Message) -> Int {
-        let prior = message.priorWithheld ? 20 : message.prior.map { $0.text.count + $0.end.count + $0.tools.count + 40 } ?? 0
+        let prior = message.priorWithheld ? 20 : message.prior.map { $0.text.count + $0.end.count + $0.tools.count + $0.feedback.count + 40 + ($0.feedback.isEmpty ? 0 : 12) } ?? 0
         return message.text.count + 60 + prior
     }
 
     private static func clipped(_ message: Message, to characters: Int) -> Message {
         var message = message
         if var prior = message.prior, !message.priorWithheld {
-            let room = characters - message.text.count - 60 - prior.end.count - prior.tools.count - 40
+            let room = characters - message.text.count - 60 - prior.end.count - prior.tools.count - prior.feedback.count - 40 - (prior.feedback.isEmpty ? 0 : 12)
             if room > 0 { prior.text = String(prior.text.prefix(room)); message.prior = prior } else { message.prior = nil }
         }
         let over = size(message) - characters
@@ -211,7 +213,7 @@ public enum MemoryOps {
             guard let prior = message.prior, !message.priorWithheld else { throw Rejection.lesson(op: number) }
             did = op.did.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !SecretGuard.looksSecret(MemorySuggestions.plain(did)) else { throw Rejection.secret(op: number) }
-            guard did.isEmpty ? prior.end != "complete"
+            guard did.isEmpty ? prior.end != "complete" || prior.feedback.hasPrefix("down")
                 : quoteLength.contains(did.count) && fold(prior.text).contains(fold(did)) && MemorySuggestions.isGrounded(did, in: message.text, share: .leastNonzeroMagnitude) else { throw Rejection.lesson(op: number) }
         case .add: break
         }
@@ -244,7 +246,7 @@ public enum MemoryOps {
     public static func input(now: Date, index: [MemoryFact], lessons: [MemoryFact], window: [Message]) -> String {
         let messages = window.enumerated().map { offset, message in
             let prior = message.priorWithheld ? ",\"prior\":\"withheld\""
-                : message.prior.map { ",\"prior\":{\"text\":\(json($0.text)),\"end\":\(json($0.end)),\"tools\":\(json($0.tools))}" } ?? ""
+                : message.prior.map { ",\"prior\":{\"text\":\(json($0.text)),\"end\":\(json($0.end)),\"tools\":\(json($0.tools))\($0.feedback.isEmpty ? "" : ",\"feedback\":" + json($0.feedback))}" } ?? ""
             return "{\"m\":\(offset + 1),\"at\":\(json(message.at.formatted(.iso8601))),\"text\":\(json(message.text))\(prior)}"
         }
         let kept = lessons.map { "{\"id\":\(json($0.id)),\"text\":\(json($0.text))}" }

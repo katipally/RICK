@@ -222,6 +222,7 @@ struct NotchComposer: View {
         }
         .onChange(of: canFocus) { focus() }
         .onChange(of: host?.chatsMode) { refocus() }
+        .onChange(of: chat.replyTarget) { _, target in if target != nil { refocus() } }
         .onChange(of: card?.isPicking) { _, picking in
             if picking == false { focus() }
         }
@@ -331,7 +332,7 @@ struct NotchComposer: View {
             ComposerTextView(draft: $chat.draft, focused: $inputFocused, isEditable: inComposer && !covered, editor: editor,
                              draftID: chat.draftID, canAttach: chat.phase == .idle, attachCharacters: chat.attachCharacters,
                              onCaret: { if mentionContext != $0 { mentionContext = $0 } }, onNotice: { chat.errorText = $0 },
-                             onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention)
+                             onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissTransient)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
         }
             // Mounted in every state, so the draft survives; collapsed so a tall one does not keep the pill tall under Stop.
@@ -359,10 +360,11 @@ struct NotchComposer: View {
         return true
     }
 
-    private func dismissMention() -> Bool {
+    private func dismissTransient() -> Bool {
         if slashForm != nil { closeForm(); return true }
-        guard picking else { return false }
-        mentionDismissed = true
+        if picking { mentionDismissed = true; return true }
+        guard chat.replyTarget != nil else { return false }
+        chat.replyTarget = nil
         return true
     }
 
