@@ -91,7 +91,8 @@ final class RickScreens: XCTestCase {
     func testResolvedApprovalStaysInThread() throws {
         openHome()
         let record = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Allowed once'")).firstMatch
-        for _ in 0..<6 where !record.isHittable { app.swipeDown() }
+        let header = app.buttons["statusCapsule"]
+        for _ in 0..<6 where !(record.isHittable && record.frame.minY >= header.frame.maxY) { app.swipeDown() }
         try XCTSkipUnless(record.isHittable, "needs an approval answered long ago in the data (scripts/ios-seed.sh resolved)")
         shot("home-resolved")
         record.tap()
@@ -118,6 +119,25 @@ final class RickScreens: XCTestCase {
         app.buttons["statusCapsule"].tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5))
         shot("your-mac")
+    }
+
+    /// The app runs without a direct link here, so the entry says why it cannot open. When a link is up, the viewer opens and says it is connecting.
+    func testYourMacOffersViewScreen() {
+        openHome()
+        app.buttons["statusCapsule"].tap()
+        let entry = app.buttons["View screen"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        guard entry.isEnabled else {
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'reachable'")).firstMatch.exists)
+            shot("your-mac-view-screen-unreachable")
+            return
+        }
+        entry.tap()
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Connecting' OR label BEGINSWITH 'Not reachable' OR label BEGINSWITH 'Live'")).firstMatch.waitForExistence(timeout: 5))
+        shot("viewer")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["Rick menu"].waitForExistence(timeout: 5))
     }
 
     func testRoutinesAndRoutineSheet() {
