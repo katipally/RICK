@@ -32,7 +32,10 @@ public struct Keychain: Sendable {
 
     public struct Failure: Error, LocalizedError {
         public let status: OSStatus
-        public var errorDescription: String? { "The Keychain refused the request: \((SecCopyErrorMessageString(status, nil) as String?) ?? "error \(status)")." }
+        public var errorDescription: String? {
+            let reason = (SecCopyErrorMessageString(status, nil) as String?) ?? "error \(status)"
+            return "The Keychain refused the request: \(reason.hasSuffix(".") ? String(reason.dropLast()) : reason)."
+        }
     }
 
     /// In order of preference: the shared group, this build's default group, then on the Mac the item saved before sync existed.

@@ -51,8 +51,6 @@ final class AppModel {
     var route: [Route] = []
     var sheet: Sheet?
     var showsSidebar = false
-    /// Why Rick could not open its data, in words the person can read. Nil once it opened.
-    private(set) var launchError: String?
 
     @ObservationIgnored private let makeServices: @Sendable () async throws -> AppServices
     @ObservationIgnored private var services: AppServices?
@@ -75,7 +73,6 @@ final class AppModel {
             let make = makeServices
             built = try await Task.detached(priority: .userInitiated) { try await make() }.value
         } catch {
-            launchError = error.localizedDescription
             thread.fail(error.localizedDescription)
             return
         }
@@ -195,6 +192,7 @@ final class AppModel {
             viewer.resume()
             sync.foregrounded(true)
             Task { [sync] in await sync.fetch(.activate) }
+            Task { [settings] in await settings.refresh() }
         case .background:
             turns.sceneDidBackground()
             thread.pause()

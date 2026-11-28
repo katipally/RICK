@@ -12,6 +12,9 @@ struct SettingsScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var swatch = RickSize.hitTarget
 
+    /// The list's own side inset, kept when a row drops its vertical inset so its whole height is the tap target.
+    private static let rowInset: CGFloat = 20
+
     var body: some View {
         @Bindable var settings = app.settings
         List {
@@ -26,9 +29,12 @@ struct SettingsScreen: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .readableColumn()
         .background(Color.rickSolid)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.large)
+        .sensoryFeedback(.selection, trigger: settings.accent)
+        .sensoryFeedback(.selection, trigger: settings.appearance)
         .task { await app.settings.refresh() }
     }
 
@@ -49,14 +55,16 @@ struct SettingsScreen: View {
                 }
             } label: {
                 LabeledContent {
-                    (settings.modelName.isEmpty ? Text("Choose") : Text(verbatim: settings.modelName)).foregroundStyle(Color.rickAccent)
+                    (settings.modelName.isEmpty ? Text("Choose") : Text(verbatim: settings.modelName)).foregroundStyle(Color.rickAccent).multilineTextAlignment(.leading)
                 } label: {
                     Text("Model").foregroundStyle(Color.rickTextPrimary)
                 }
                 .font(.rickBody)
-                .frame(minHeight: RickSize.hitTarget)
+                .padding(.vertical, typeSize.isAccessibilitySize ? RickSpacing.md : 0)
+                .frame(minHeight: RickSize.hitTarget + RickSpacing.sm)
                 .contentShape(Rectangle())
             }
+            .listRowInsets(EdgeInsets(top: 0, leading: Self.rowInset, bottom: 0, trailing: Self.rowInset))
             .accessibilityHint(Text("Changes the model Rick answers with"))
             if let provider = settings.selectedProvider {
                 APIKeyEntry(provider: provider)
@@ -172,6 +180,8 @@ struct APIKeyEntry: View {
     @State private var entering = false
     @State private var key = ""
     @State private var saving: String?
+    @State private var confirmingRemove = false
+    @State private var removing = false
     @State private var problem: String?
 
     var body: some View {
@@ -182,7 +192,14 @@ struct APIKeyEntry: View {
                 (state == .missing ? Text("Add key") : Text("Replace key")).frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
             }
             .buttonStyle(.rick(.secondary))
-            .disabled(saving != nil)
+            .disabled(saving != nil || removing)
+            if state != .missing {
+                Button(role: .destructive) { confirmingRemove = true } label: {
+                    Text("Remove key").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.destructive))
+                .disabled(saving != nil || removing)
+            }
             if let problem { Label { Text(verbatim: problem) } icon: { Image(systemName: RickTone.error.symbol) }.font(.rickFootnote).foregroundStyle(Color.rickError) }
         }
         .alert("Add your \(provider.company) key", isPresented: $entering) {
@@ -191,6 +208,21 @@ struct APIKeyEntry: View {
             Button("Cancel", role: .cancel) { key = "" }
         } message: {
             Text("It stays in your Keychain. Saving it also lets Rick send your messages to \(provider.company) to answer.")
+        }
+        .confirmationDialog("Remove your \(provider.company) key?", isPresented: $confirmingRemove, titleVisibility: .visible) {
+            Button("Remove key", role: .destructive) { removing = true }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("It is removed from your Mac too, because keys sync through iCloud Keychain. Rick stops sending your messages to \(provider.company).")
+        }
+        .sensoryFeedback(.error, trigger: problem) { _, new in new != nil }
+        .task(id: removing) {
+            guard removing else { return }
+            do {
+                try await app.settings.removeAPIKey(provider: provider)
+                problem = nil
+            } catch { problem = error.localizedDescription }
+            removing = false
         }
         .task(id: saving) {
             guard let pending = saving else { return }
@@ -217,7 +249,7 @@ extension SettingsModel.APIKeyState {
         switch self {
         case .missing: "Not added"
         case .present(synced: true): "Saved, synced through iCloud Keychain"
-        case .present(synced: false): "Saved on this iPhone only"
+        case .present(synced: false): "Saved on this \(UIDevice.current.localizedModel) only"
         }
     }
 }

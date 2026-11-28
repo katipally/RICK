@@ -74,6 +74,18 @@ final class SettingsModel {
         if provider == selectedProvider { apiKeyState = .present(synced: keysSynced) }
     }
 
+    /// Withdraws the person's OK first, as the Mac's disconnect does, then deletes the key. The key is synced, so the Mac loses it too.
+    func removeAPIKey(provider: CloudProvider) async throws {
+        guard let file else { return }
+        try file.update { $0.cloudConsent.removeAll { $0 == provider.rawValue } }
+        try await Self.delete(provider)
+        if provider == selectedProvider { apiKeyState = .missing }
+    }
+
+    @concurrent private static func delete(_ provider: CloudProvider) async throws {
+        try CloudProvider.keychain.delete(provider.rawValue)
+    }
+
     /// The Keychain write, off the main actor. Returns the key it replaced so a failed consent save can put it back.
     @concurrent private static func store(_ key: String, for provider: CloudProvider) async throws -> String? {
         let earlier = try CloudProvider.keychain.read(provider.rawValue)
