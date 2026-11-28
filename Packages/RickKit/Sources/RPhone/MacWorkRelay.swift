@@ -56,7 +56,7 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
     }
 
     public func start() async {
-        await sync.addSink(self)
+        await sync.addSink(OffCallback(relay: self))
         await recover()
         await scan()
         await project()
@@ -72,6 +72,12 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
 
     public func owns(_ task: TaskID) async -> Bool {
         (try? await database.reader.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM mac_task WHERE engine_task = ? AND origin = 'phone')", arguments: [task]) }) ?? false
+    }
+
+    /// The engine awaits its delegate's sinks, and claiming a request flushes through that same engine: run inline, that waits on itself. The relay's work starts on its own task instead.
+    private struct OffCallback: SyncChangeSink {
+        let relay: MacWorkRelay
+        func synced(_ keys: Set<SyncKey>) async { Task.detached { await relay.synced(keys) } }
     }
 
     public func synced(_ keys: Set<SyncKey>) async {

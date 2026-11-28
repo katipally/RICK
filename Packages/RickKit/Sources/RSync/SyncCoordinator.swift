@@ -83,9 +83,18 @@ public actor SyncCoordinator: Syncing {
         publish(quotaBlocked.isEmpty ? .idle(lastSynced: lastSynced) : .error(String(localized: "iCloud storage is full.")))
     }
 
+    /// A send that failed only because a newer server copy won: the record codecs resolve it on the next fetch, so it is not a problem to report.
+    static func isConflictOnly(_ error: any Error) -> Bool {
+        guard let error = error as? CKError else { return false }
+        if error.code == .serverRecordChanged { return true }
+        guard error.code == .partialFailure, let items = error.partialErrorsByItemID, !items.isEmpty else { return false }
+        return items.values.allSatisfy { ($0 as? CKError)?.code == .serverRecordChanged }
+    }
+
     /// A failure becomes a status, and a `retryAfter` from CloudKit holds back manual fetches and flushes until it passes.
     func note(_ error: any Error) {
         guard (error as? CKError)?.code != .operationCancelled else { return }
+        guard !Self.isConflictOnly(error) else { return RickLog.info("iCloud sync kept the newer server copy") }
         if let seconds = (error as? CKError)?.retryAfterSeconds { notBefore = Date.now.addingTimeInterval(seconds) }
         RickLog.error("iCloud sync failed: \(RickLog.kind(error), privacy: .public)")
         publish(SyncStatus(failure: error))
@@ -245,12 +254,17 @@ public actor SyncCoordinator: Syncing {
 
     // MARK: Syncing
 
+    /// CKSyncEngine traps an awaited fetch or send made from a task that descends from one of its delegate callbacks, and `Task {}` inherits that lineage. A detached task starts clean.
+    static func offDelegate<T: Sendable>(_ call: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await Task.detached(operation: call).value
+    }
+
     public func fetchNow(_ reason: SyncFetchReason) async {
         guard ready, let engine, notBefore.map({ $0 <= .now }) ?? true else { return }
         // Waking the app twice in a row costs no second request.
         if reason == .activate, let lastFetch, Date.now.timeIntervalSince(lastFetch) < 15 { return }
         lastFetch = .now
-        do { try await engine.fetchChanges() } catch { note(error) }
+        do { try await Self.offDelegate { try await engine.fetchChanges() } } catch { note(error) }
     }
 
     public func enqueue(_ keys: [SyncKey]) async {
@@ -262,7 +276,7 @@ public actor SyncCoordinator: Syncing {
         let urgent = keys.filter(\.type.isPriority).map(\.recordID)
         guard !urgent.isEmpty, ready, let engine else { return }
         await pushPending()
-        Task { try? await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(urgent))) }
+        Task { try? await Self.offDelegate { try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(urgent))) } }
     }
 
     /// Sends exactly these records now. A save that loses to a newer server copy reports `.conflict` and is not retried (a lease or a claim must lose when someone else won);
@@ -280,7 +294,7 @@ public actor SyncCoordinator: Syncing {
         do {
             try await database.writer.write { try SyncOutbox.enqueue(keys, in: $0) }
             await pushPending()
-            try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(ids)))
+            try await Self.offDelegate { try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(ids))) }
         } catch {
             note(error)
             return Dictionary(keys.map { ($0, flushResults[$0.recordID] ?? .failed(RickLog.kind(error))) }, uniquingKeysWith: { first, _ in first })
@@ -295,7 +309,7 @@ public actor SyncCoordinator: Syncing {
     public func eraseRemote() async throws {
         guard ready, let engine else { throw SyncUnavailableError() }
         engine.state.add(pendingDatabaseChanges: SyncZone.allCases.map { .deleteZone($0.id) })
-        try await engine.sendChanges()
+        try await Self.offDelegate { try await engine.sendChanges() }
         try await database.writer.write { try SyncStore.forgetRemote(in: $0) }
         await stop()
     }
