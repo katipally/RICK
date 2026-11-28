@@ -21,25 +21,28 @@ struct StatusCapsule: View {
             Avatar(state: state)
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .zIndex(1)
-            VStack(spacing: RickSpacing.hair) {
+            VStack(spacing: 0) {
                 HStack(spacing: RickSpacing.xxs) {
                     Text(title).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary)
                     RickChevron(open: false)
                 }
-                if let status {
-                    HStack(spacing: RickSpacing.xs) {
-                        if let tone {
-                            Circle().fill(tone.color).frame(width: dot, height: dot).accessibilityHidden(true)
+                ZStack {
+                    if let status {
+                        HStack(spacing: RickSpacing.xs) {
+                            if let tone {
+                                Circle().fill(tone.color).frame(width: dot, height: dot).accessibilityHidden(true)
+                            }
+                            Text(status)
+                                .font(.rickFootnote)
+                                .foregroundStyle(Color.rickTextSecondary)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(status)
-                            .font(.rickFootnote)
-                            .foregroundStyle(Color.rickTextSecondary)
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, RickSpacing.hair)
+                        .id(status)
+                        .transition(RickMotion.swap(reduceMotion: reduceMotion))
                     }
-                    .id(status)
-                    .transition(RickMotion.swap(reduceMotion: reduceMotion))
                 }
             }
             .padding(.top, RickSpacing.md + RickSpacing.xs)

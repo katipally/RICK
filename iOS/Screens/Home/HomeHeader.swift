@@ -14,6 +14,7 @@ extension ThreadStatus {
 }
 
 /// The sidebar button, Rick's status capsule and the menu button, melted together in the one glass group the header holds.
+/// The capsule says only what Rick is doing; the Mac's reachability lives in the sheet it opens.
 struct HomeHeader: View {
     @Binding var showsMenu: Bool
     @Environment(AppModel.self) private var app
@@ -51,18 +52,8 @@ struct HomeHeader: View {
     private var needsYou: Bool { !app.routines.groups.needsYou.isEmpty }
 
     private var menuButton: some View {
-        Button { showsMenu.toggle() } label: { RickGlassIcon(systemName: "ellipsis", label: "Rick menu") }
+        Button { showsMenu.toggle() } label: { RickGlassIcon(systemName: "ellipsis", label: "Rick menu", badge: needsYou ? Color.rickWarning : nil) }
             .buttonStyle(.plain)
-            .overlay(alignment: .topTrailing) {
-                if needsYou {
-                    Circle()
-                        .fill(Color.rickWarning)
-                        .frame(width: RickSize.dot, height: RickSize.dot)
-                        .overlay(Circle().stroke(Color.rickSolid, lineWidth: RickSize.rule))
-                        .padding(RickSpacing.xxs)
-                        .accessibilityHidden(true)
-                }
-            }
             .accessibilityValue(needsYou ? Text("Needs you") : Text(""))
     }
 
@@ -80,32 +71,14 @@ struct HomeHeader: View {
         case .thinking: String(localized: "Thinking")
         case .failed where app.thread.notReady != nil: String(localized: "Needs setup")
         case .step(let words), .needsYou(let words), .macWorking(let words), .failed(let words): words
-        case .idle: app.sync.status == .offline ? String(localized: "Offline") : macLine
+        case .idle: nil
         }
     }
 
     private var statusTone: RickTone? {
         switch app.thread.status {
-        case .thinking, .step, .macWorking, .failed: nil
         case .needsYou: .warning
-        case .idle:
-            switch app.work.mac?.state {
-            case .online: .success
-            case .asleep: .warning
-            default: nil
-            }
-        }
-    }
-
-    private var macLine: String? {
-        guard let mac = app.work.mac else { return nil }
-        return switch mac.state {
-        case .online: String(localized: "\(mac.name) online")
-        case .onBattery: String(localized: "\(mac.name) on battery")
-        case .lowPower: String(localized: "\(mac.name) in low power mode")
-        case .asleep: String(localized: "\(mac.name) asleep")
-        case .notRunning: String(localized: "Rick is closed on \(mac.name)")
-        case .unknown: nil
+        case .idle, .thinking, .step, .macWorking, .failed: nil
         }
     }
 }
@@ -114,19 +87,20 @@ struct HomeHeader: View {
 struct HomeMenu: View {
     @Binding var isPresented: Bool
     @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let needsYou = app.routines.groups.needsYou.count
         VStack(spacing: 0) {
-            row(String(localized: "Routines"), detail: needsYou > 0 ? String(localized: "\(needsYou) needs you") : nil) { app.route.append(.routines) }
+            row(String(localized: "Routines"), symbol: "checklist", detail: needsYou > 0 ? String(localized: "\(needsYou) needs you") : nil) { app.route.append(.routines) }
             divider
-            row(String(localized: "Memory")) { app.route.append(.memory) }
+            row(String(localized: "Memory"), symbol: "brain.head.profile") { app.route.append(.memory) }
             divider
-            row(String(localized: "New side chat")) {
+            row(String(localized: "New side chat"), symbol: "square.and.pencil") {
                 Task { if let id = await app.chats.newSideChat() { await app.thread.show(segment: id) } }
             }
         }
-        .frame(maxWidth: RickSize.sheetMin)
+        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : RickSize.sheetMin)
         .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -137,14 +111,18 @@ struct HomeMenu: View {
         Rectangle().fill(Color.rickStroke).frame(height: RickSize.hairline)
     }
 
-    private func row(_ title: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, symbol: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
         Button {
             isPresented = false
             action()
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
-                if let detail { Text(detail).font(.rickFootnote).foregroundStyle(Color.rickWarning) }
+            HStack(spacing: RickSpacing.md) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
+                    if let detail { Text(detail).font(.rickFootnote).foregroundStyle(Color.rickWarning) }
+                }
+                Spacer(minLength: RickSpacing.sm)
+                if !typeSize.isAccessibilitySize { Image(systemName: symbol).font(.rickBody).foregroundStyle(Color.rickTextSecondary).accessibilityHidden(true) }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, RickSpacing.lg)

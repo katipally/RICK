@@ -14,10 +14,12 @@ struct YourMacSheet: View {
     @State private var lid: Bool?
     @State private var sending = false
     @State private var failure: String?
+    @ScaledMetric(relativeTo: .footnote) private var dot = RickSize.dot
 
     var body: some View {
         RickSheet("Your Mac") {
             VStack(alignment: .leading, spacing: RickSpacing.lg) {
+                statusLine
                 syncNote
                 if let mac = app.work.mac { known(mac) } else { unknown }
             }
@@ -25,6 +27,41 @@ struct YourMacSheet: View {
         .onChange(of: app.work.mac?.stayReachable) { stay = nil }
         .onChange(of: app.work.mac?.lidWanted) { lid = nil }
         .liveWhilePresented(app.work.mac != nil, work: app.work)
+    }
+
+    // MARK: status
+
+    /// One line on how things stand right now: the phone offline, or the Mac online (and plugged in or not), on battery, in low power mode, asleep or with Rick closed.
+    @ViewBuilder
+    private var statusLine: some View {
+        let offline = app.sync.status == .offline
+        let mac = app.work.mac
+        let text: String? = if offline {
+            String(localized: "Offline")
+        } else if let mac {
+            switch mac.state {
+            case .online: mac.plugged == true ? String(localized: "\(mac.name) online, plugged in") : String(localized: "\(mac.name) online")
+            case .onBattery: String(localized: "\(mac.name) on battery")
+            case .lowPower: String(localized: "\(mac.name) in low power mode")
+            case .asleep: String(localized: "\(mac.name) asleep")
+            case .notRunning: String(localized: "Rick is closed on \(mac.name)")
+            case .unknown: String(localized: "Status unknown")
+            }
+        } else {
+            nil
+        }
+        let tone: RickTone? = switch (offline, mac?.state) {
+        case (false, .online): .success
+        case (false, .asleep): .warning
+        default: nil
+        }
+        if let text {
+            HStack(spacing: RickSpacing.xs) {
+                if let tone { Circle().fill(tone.color).frame(width: dot, height: dot).accessibilityHidden(true) }
+                Text(verbatim: text).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     // MARK: no Mac
@@ -52,11 +89,9 @@ struct YourMacSheet: View {
     }
 
     private func header(_ mac: MacPresenceView) -> some View {
-        let line = mac.look
-        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
             Text(verbatim: mac.name).font(.rickTitle).foregroundStyle(Color.rickTextPrimary)
             if let model = mac.model { Text(verbatim: model).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
-            Label(line.title, systemImage: line.symbol).font(.rickCaptionMedium).foregroundStyle(line.tone.color)
             if mac.state.isAway {
                 HStack(spacing: RickSpacing.xxs) {
                     Text("Last seen")
@@ -203,6 +238,9 @@ struct YourMacSheet: View {
     private var facts: some View {
         let waiting = app.work.snapshot.tasks.count { $0.state == .requested }
         return VStack(alignment: .leading, spacing: RickSpacing.md) {
+            LabeledContent("Connection") {
+                Text(connection).contentTransition(.opacity).rickAnimation(.value, value: app.sync.linkState)
+            }
             LabeledContent("Last synced") {
                 if let date = app.sync.lastSynced { RelativeTimeText(date: date) } else { Text("Not yet") }
             }
@@ -213,6 +251,14 @@ struct YourMacSheet: View {
         .font(.rickRow)
         .foregroundStyle(Color.rickTextPrimary)
         .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
+    }
+
+    private var connection: LocalizedStringKey {
+        switch app.sync.linkState {
+        case .nearby: "Direct on this network"
+        case .direct: "Direct over the internet"
+        case .offline: "iCloud"
+        }
     }
 
     // MARK: iCloud

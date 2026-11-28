@@ -7,7 +7,7 @@ extension SyncUnavailable {
     var explanation: String {
         switch self {
         case .noAccount: String(localized: "Sign in to iCloud in Settings to sync your chats and reach your Mac.")
-        case .restricted: String(localized: "iCloud is restricted on this iPhone.")
+        case .restricted: String(localized: "iCloud is restricted on this \(UIDevice.current.localizedModel).")
         case .couldNotDetermine: String(localized: "Rick couldn't check your iCloud account. Try again in a moment.")
         case .temporarilyUnavailable: String(localized: "iCloud is temporarily unavailable. Try again in a moment.")
         case .disabled: String(localized: "Sync is turned off.")
