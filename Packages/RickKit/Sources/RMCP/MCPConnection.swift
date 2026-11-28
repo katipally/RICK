@@ -181,7 +181,7 @@ public actor MCPConnection {
                     let label = entry["name"]?.string ?? ""
                     skipped.append(label.isEmpty ? "#\(tools.count + skipped.count + 1)" : label); continue
                 }
-                tools.append(MCPToolInfo(name: name, description: String((entry["description"]?.string ?? "").prefix(2000)), schema: schema))
+                tools.append(MCPToolInfo(name: name, description: String((entry["description"]?.string ?? "").prefix(2000)), schema: schema, hints: MCPHints(entry["annotations"])))
             }
             guard tools.count <= 500 else { throw ChatError.invalidRequest("MCP catalog exceeds 500 tools.") }
             cursor = result["nextCursor"]?.string

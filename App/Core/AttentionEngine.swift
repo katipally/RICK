@@ -22,6 +22,10 @@ struct AttentionEnvironment {
     var show: @MainActor () async -> Void = {}
     /// The words of the person's open reminders.
     var reminders: @MainActor () async -> [String] = { [] }
+    /// What Rick remembers about `query`, best first.
+    var memory: @MainActor (_ query: String) async -> [String] = { _ in [] }
+    /// Items Rick tracks as unfinished that name one of `words`.
+    var openLoops: @MainActor (_ words: [String]) async -> [String] = { _ in [] }
     /// Texts the person sent in Messages since the last look, for the promise watcher.
     var texts: @MainActor (_ sent: [AttentionOutgoing]) async -> Void = { _ in }
 }
@@ -41,7 +45,7 @@ final class AttentionEngine {
     static let replyLifetime: TimeInterval = 3 * 86_400
     /// A conflict this far off is a line for "brief me"; nearer it is worth a pill.
     static let conflictFar: TimeInterval = 2 * 3_600
-    static let relatedLimit = 5, relatedDays = 30
+    static let relatedLimit = 5, relatedDays = 30, memoryLimit = 3
     private static let postponement: TimeInterval = 900
 
     private let center: ProactiveCenter
@@ -255,7 +259,7 @@ final class AttentionEngine {
                               actions: [.init(id: draftAction, label: String(localized: "Draft reply"), role: .primary), .init(id: showAction, label: String(localized: "Show")), .init(id: doneAction, label: String(localized: "Done"))], pattern: pattern)
         case .prep:
             let start = matter.due ?? now, people = String(matter.summary.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
-            return Suggestion(id: id, kind: .attention, urgency: .urgent, confidence: matter.score, title: String(localized: "Prep: \(matter.title) at \(start.formatted(date: .omitted, time: .shortened))"),
+            return Suggestion(id: id, kind: .meeting, urgency: .normal, confidence: matter.score, title: String(localized: "Prep: \(matter.title) at \(start.formatted(date: .omitted, time: .shortened))"),
                               detail: people.isEmpty ? nil : String(localized: "With \(people)"), expires: start, audience: .needsYou,
                               actions: [.init(id: showAction, label: String(localized: "Open"), role: .primary), .init(id: doneAction, label: String(localized: "Done"))], pattern: pattern, card: card)
         case .conflict:
@@ -287,7 +291,7 @@ final class AttentionEngine {
 
     // MARK: Prep card
 
-    /// Who is coming, the meeting's notes, mail and messages of the last month about them, the last meeting with them, and open reminders that name them. Built here from what Rick already holds:
+    /// Who is coming, the meeting's notes, mail and messages of the last month about them, the last meeting with them, what Rick remembers about them, unfinished items that name them, and open reminders that name them. Built here from what Rick already holds:
     /// nothing is asked of a model. At most `relatedLimit` rows a section, and an empty card is none.
     private func prepCard(_ matter: AttentionMatter, _ s: RickSettings, _ now: Date) async -> SuggestionCard? {
         let lines = matter.summary.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
@@ -301,6 +305,11 @@ final class AttentionEngine {
             if !rows.isEmpty { sections.append(.init(id: origin.rawValue, title: title, rows: rows)) }
         }
         if let met = await lastMeeting(with: Array(people.prefix(2)), now: now) { sections.append(.init(id: "met", title: String(localized: "Last time"), rows: [met])) }
+        let subjects = Array(people.prefix(3)) + [matter.title]
+        let remembered = await environment.memory(subjects.joined(separator: " "))
+        if !remembered.isEmpty { sections.append(.init(id: "memory", title: String(localized: "From memory"), rows: remembered.prefix(Self.memoryLimit).enumerated().map { .init(id: "memory\($0)", title: PromiseWatcher.line($1, limit: 120), symbol: "brain") })) }
+        let loops = await environment.openLoops(subjects.flatMap { $0.split(separator: " ").map { $0.lowercased() }.filter { $0.count > 2 } })
+        if !loops.isEmpty { sections.append(.init(id: "loops", title: String(localized: "Still open"), rows: loops.prefix(Self.relatedLimit).enumerated().map { .init(id: "loop\($0)", title: PromiseWatcher.line($1, limit: 120), symbol: "circle.dotted") })) }
         let names = people.compactMap { $0.split(separator: " ").first.map { $0.lowercased() } }
         let mentioning = names.isEmpty ? [] : await environment.reminders().filter { reminder in names.contains { reminder.lowercased().contains($0) } }
         if !mentioning.isEmpty {

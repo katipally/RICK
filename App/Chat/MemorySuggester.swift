@@ -409,7 +409,7 @@ final class MemorySuggester {
         let items = batch
         let line = { (item: Learned) in (item.isArchive ? String(localized: "No longer true: ") : "") + String(item.fact.text.prefix(90)) }
         let title = items.count == 1 ? (items[0].isArchive ? line(items[0]) : String(localized: "Learned: \(line(items[0]))")) : String(localized: "Updated \(items.count) memories")
-        let notice = Suggestion(id: "memory-learned-\(hour)", kind: .other, urgency: .low, confidence: 0.95, title: title,
+        let notice = Suggestion(id: "memory-learned-\(hour)", kind: .memory, urgency: .low, confidence: 0.95, title: title,
                                 detail: items.count == 1 ? nil : items.map(line).joined(separator: "\n"),
                                 actions: [.init(id: "review", label: String(localized: "Review"), role: .primary), .init(id: "undo", label: String(localized: "Undo"))], pattern: "memory-learned")
         core.proactive.submit(notice) { [weak self] action in

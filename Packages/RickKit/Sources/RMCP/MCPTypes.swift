@@ -19,13 +19,15 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
     public var clientID: String
     /// `keychain:NAME` for the secret of that client, or empty for a public client. Never the secret itself.
     public var clientSecret: String
+    /// Rick ignores what this server says about its tools (read-only, destructive), so every call asks as it would with no hints. Off by default.
+    public var ignoresHints: Bool
 
     public init(name: String, transport: Transport, command: String = "", args: [String] = [],
                 env: [String: String] = [:], url: String = "", headers: [String: String] = [:],
-                protocolVersion: String = "2025-11-25", enabled: Bool = true, account: String = "", clientID: String = "", clientSecret: String = "") {
+                protocolVersion: String = "2025-11-25", enabled: Bool = true, account: String = "", clientID: String = "", clientSecret: String = "", ignoresHints: Bool = false) {
         self.name = name; self.transport = transport; self.command = command; self.args = args
         self.env = env; self.url = url; self.headers = headers; self.protocolVersion = protocolVersion; self.enabled = enabled; self.account = account
-        self.clientID = clientID; self.clientSecret = clientSecret
+        self.clientID = clientID; self.clientSecret = clientSecret; self.ignoresHints = ignoresHints
     }
 
     var credentialAccount: String { "mcp:\(name):\(account.isEmpty ? "default" : account)" }
@@ -71,7 +73,7 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
                 command: command, args: rawArgs.map { $0.string! }, env: try strings("env"), url: url,
                 headers: try strings("headers"), protocolVersion: entry["protocolVersion"]?.string ?? "2025-11-25",
                 enabled: entry["enabled"] != .bool(false) && entry["disabled"] != .bool(true), account: entry["account"]?.string.flatMap { $0 == "default" ? "" : $0 } ?? "",
-                clientID: entry["clientId"]?.string ?? "", clientSecret: entry["clientSecret"]?.string ?? "")
+                clientID: entry["clientId"]?.string ?? "", clientSecret: entry["clientSecret"]?.string ?? "", ignoresHints: entry["ignoreToolHints"] == .bool(true))
             try server.validate()
             return server
         }
@@ -95,6 +97,7 @@ extension MCPServerConfig {
             if !server.account.isEmpty { entry["account"] = .string(server.account) }
             if !server.clientID.isEmpty { entry["clientId"] = .string(server.clientID) }
             if !server.clientSecret.isEmpty { entry["clientSecret"] = .string(server.clientSecret) }
+            if server.ignoresHints { entry["ignoreToolHints"] = .bool(true) }
             return (server.name, .object(entry))
         })
         let encoder = JSONEncoder()
@@ -112,7 +115,9 @@ public struct MCPToolInfo: Sendable, Equatable, Identifiable {
     public let name: String
     public let description: String
     public let schema: JSONValue
-    public init(name: String, description: String, schema: JSONValue) { self.name = name; self.description = description; self.schema = schema }
+    /// What the server claims about the tool. Hints only; see `MCPRisk`.
+    public let hints: MCPHints
+    public init(name: String, description: String, schema: JSONValue, hints: MCPHints = MCPHints()) { self.name = name; self.description = description; self.schema = schema; self.hints = hints }
 }
 
 enum MCPWire {

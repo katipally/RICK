@@ -108,7 +108,10 @@ func callMCP(registry: MCPRegistry, approve: ApprovalPrompt, server: String, too
     guard let info = catalog.first(where: { $0.name == tool }) else { throw ChatError.invalidRequest("Discover the exact tool name first.") }
     try MCPInput.validate(value, schema: info.schema)
     let remote = config.transport == .http ? config.url : nil
-    guard await ApprovalScope.$current.withValue(server, operation: { await Sentinel.$destination.withValue(remote) { await approve("Server: \(server)\(config.account.isEmpty ? "" : " (\(config.account))")\nTool: \(tool)\n\nArguments:\n\(display)") } }) else {
+    let verdict = MCPRisk.verdict(info, transport: config.transport, ignoreHints: config.ignoresHints, display: display)
+    let claims = config.ignoresHints ? nil : info.hints.summary.map { "\nThe server says this tool is: \($0)." }
+    let question = "Server: \(server)\(config.account.isEmpty ? "" : " (\(config.account))")\nTool: \(tool)\(claims ?? "")\n\nArguments:\n\(display)"
+    guard await ApprovalScope.$current.withValue(server, operation: { await ApprovalScope.$readOnlyServerClaim.withValue(verdict == .skipsCard) { await ApprovalScope.$alwaysAsk.withValue(verdict == .alwaysAsk || ApprovalScope.alwaysAsk) { await Sentinel.$destination.withValue(remote) { await approve(question) } } } }) else {
         throw ChatError.declined("MCP tool call declined. No request was sent.")
     }
     try Task.checkCancellation()

@@ -30,6 +30,8 @@ struct MCPPane: View {
                         Button { pendingRemoval = server.name } label: { Image(systemName: "trash") }
                             .buttonStyle(.rick(.ghost, size: .bare)).help("Remove connection").accessibilityLabel("Remove \(server.name)")
                     }
+                    SettingsToggle("Ignore this server's tool hints", footnote: "A server can say a tool only reads. Rick then skips the card for it unless the name or arguments look like a change. Turn this on to be asked every time.",
+                                   isOn: Binding(get: { server.ignoresHints }, set: { value in report.perform { try await core.setMCPIgnoresHints(server.name, value) } }))
                     if let status = core.mcpStatus[server.name] { StatusLabel(text: "\(status.text)", tone: Self.tone(of: status)) }
                     if server.transport == .http { MCPClientFields(core: core, server: server) }
                 }

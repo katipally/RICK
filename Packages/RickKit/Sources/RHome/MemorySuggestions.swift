@@ -92,7 +92,7 @@ public enum MemorySuggestions {
     }
 
     private static func contentWords(_ text: String) -> [String] {
-        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 3 && !fillers.contains($0) }
+        Terms.of(text).filter { !fillers.contains($0) }
     }
 
     /// Plurals and endings differ between a message and its rewrite, so the first five letters stand for the word.

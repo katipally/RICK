@@ -35,9 +35,9 @@ public enum Promises {
                                                  "tomorrow", "today", "tonight", "morning", "afternoon", "evening", "next", "week", "weekend", "end", "day", "eod", "cob", "noon", "monday", "tuesday", "wednesday", "thursday", "friday",
                                                  "saturday", "sunday", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "by", "before", "until", "due", "remind", "reminder"]
 
-    /// The content words of a sentence: lowercase letters and digits, three or more, without filler and time words. O(length).
+    /// The content words of a sentence: lowercase letters and digits, three or more, without filler and time words, and bigrams for a script written without spaces (see `Terms`). O(length).
     public static func words(_ text: String) -> Set<String> {
-        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 && !skipWords.contains($0) })
+        Set(Terms.of(text).filter { !skipWords.contains($0) })
     }
 
     /// Whether `quote` really is in `text`, ignoring case, accents and spacing.

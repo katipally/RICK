@@ -81,6 +81,14 @@ extension SourcesLive {
         }
         environment.show = { await DeepLink.open.show() }
         environment.reminders = { ((try? await routines.soonest(limit: 500)) ?? []).filter { $0.action == .remind }.map(\.name) }
+        environment.memory = { [weak core] query in await core?.toolSystem.memory?.search(query, limit: AttentionEngine.memoryLimit).map(\.text) ?? [] }
+        environment.openLoops = { [tasks = core.taskStore] words in
+            guard !words.isEmpty, let found = try? await tasks.ledger(openLimit: 40, endedLimit: 0, endedSince: .distantFuture) else { return [] }
+            return found.open.filter { task in
+                let text = [task.title, task.doneWhen, task.waitingOn].compactMap { $0 }.joined(separator: " ").lowercased()
+                return words.contains { text.contains($0) }
+            }.compactMap { $0.title ?? $0.doneWhen }
+        }
         environment.texts = { await promises.considerTexts($0) }
         let engine = AttentionEngine(center: core.proactive, store: service.attention, personal: service, meetings: core.toolSystem.meetings, settings: { [unowned core] in core.settingsFile.value }, environment: environment)
         engine.start()

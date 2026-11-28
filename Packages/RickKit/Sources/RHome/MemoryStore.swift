@@ -201,6 +201,8 @@ public actor MemoryStore {
         var truncated: Bool
         var stamp: [Date?]
         var facts: [MemoryFact]
+        /// Term counts over `facts`, updated by `put` and `remove` so a search never rebuilds them.
+        var lexicon = Lexicon()
 
         init(slots: [Slot], truncated: Bool, stamp: [Date?]) {
             self.slots = slots
@@ -208,6 +210,7 @@ public actor MemoryStore {
             self.stamp = stamp
             facts = []
             sortFacts()
+            lexicon = Lexicon(facts)
         }
 
         private mutating func sortFacts() {
@@ -219,7 +222,8 @@ public actor MemoryStore {
             truncated = truncated || (slots.count == MemoryStore.scanLimit && !slots.contains { $0.id == slot.id })
             slots.removeAll { $0.id == slot.id }
             slots.insert(slot, at: slots.firstIndex { $0.modified <= slot.modified } ?? slots.count)
-            if slots.count > MemoryStore.scanLimit { slots.removeLast(); truncated = true }
+            if let fact = slot.fact { lexicon.put(fact) } else { lexicon.remove(slot.id) }
+            if slots.count > MemoryStore.scanLimit { lexicon.remove(slots.removeLast().id); truncated = true }
             sortFacts()
         }
 
@@ -227,6 +231,7 @@ public actor MemoryStore {
         mutating func remove(_ id: String) -> Bool {
             guard !truncated else { return false }
             slots.removeAll { $0.id == id }
+            lexicon.remove(id)
             sortFacts()
             return true
         }
@@ -472,7 +477,8 @@ public actor MemoryStore {
     /// The fact with this id, else the facts that share words with `query`, best match first and newest among equals. O(F log F + n log n).
     public func find(_ query: String) -> [MemoryFact] {
         if let exact = fact(id: query.trimmingCharacters(in: .whitespaces)) { return [exact] }
-        return Self.ranked(scan(), against: query).filter { $0.score > 0 }.map(\.fact)
+        let facts = scan()
+        return Self.ranked(facts, against: query, lexicon: indexed?.lexicon ?? Lexicon(facts)).filter { $0.score > 0 }.map(\.fact)
     }
 
     /// The facts one reader may see: the shared memory and its own namespace, without those whose `until` has passed. A nil namespace is the shared memory alone, so no agent's facts reach a chat or another agent. O(F).
@@ -488,7 +494,7 @@ public actor MemoryStore {
     public func search(_ query: String, limit: Int, namespace: String? = nil, budget: Duration? = nil) async -> [MemoryFact] {
         if let exact = fact(id: query.trimmingCharacters(in: .whitespaces)), Self.namespace(of: exact.origin).map({ $0 == namespace }) ?? true { return [exact] }
         let facts = visible(to: namespace)
-        let hits = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query, budget: budget ?? embedBudget))
+        let hits = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query, budget: budget ?? embedBudget), lexicon: indexed?.lexicon)
         return hits.filter { $0.score > 0 }.prefix(max(limit, 0)).map(\.fact)
     }
 
@@ -496,8 +502,8 @@ public actor MemoryStore {
     public func forgetCandidates(_ query: String, namespace: String? = nil) async -> [MemoryFact] {
         let found = await search(query, limit: 5, namespace: namespace)
         guard found.count > 1 else { return found }
-        let wanted = Self.words(query)
-        let shared = found.map { Self.words($0.text).intersection(wanted).count }
+        let wanted = Self.terms(of: query)
+        let shared = found.map { Self.terms(of: $0.text).intersection(wanted).count }
         return zip(found, shared).filter { $0.1 == shared.max() }.map(\.0)
     }
 
@@ -542,7 +548,7 @@ public actor MemoryStore {
     /// `budget`, when set, replaces the store's embedding budget for this read.
     public func recallCandidates(matching query: String, since: Date, namespace: String? = nil, budget: Duration? = nil) async -> [MemoryFact] {
         let facts = visible(to: namespace)
-        let matched = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query, budget: budget ?? embedBudget)).filter { $0.score > 0 }.map(\.fact)
+        let matched = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query, budget: budget ?? embedBudget), lexicon: indexed?.lexicon).filter { $0.score > 0 }.map(\.fact)
         return matched + facts.filter { $0.created >= since }
     }
 
@@ -849,23 +855,22 @@ public actor MemoryStore {
         return key.isEmpty ? folded : key
     }
 
-    private static func words(_ text: String) -> Set<String> {
-        Set(text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { word in
-            word.count > 3 && word.hasSuffix("s") ? String(word.dropLast()) : String(word)
-        }.filter { $0.count >= 3 && !stopWords.contains($0) })
+    /// The words and CJK bigrams a fact or query is matched on: plurals folded, filler left out.
+    static func terms(of text: String) -> Set<String> {
+        Set(Terms.of(text).map { $0.count > 3 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }.filter { !stopWords.contains($0) })
     }
 
-    /// Shared-word count first, then newest. Facts that share nothing still follow, newest first.
-    private static func ranked(_ facts: [MemoryFact], against query: String) -> [(fact: MemoryFact, score: Int)] {
-        let wanted = words(query)
-        return facts.map { ($0, words($0.text).intersection(wanted).count) }
+    /// Summed rarity of the shared terms first (see `Lexicon`), then newest. Facts that share nothing still follow, newest first. O(F * query terms + F log F).
+    private static func ranked(_ facts: [MemoryFact], against query: String, lexicon: Lexicon) -> [(fact: MemoryFact, score: Double)] {
+        let wanted = lexicon.weights(of: query)
+        return facts.map { ($0, lexicon.score($0, wanted)) }
             .enumerated().sorted { ($0.element.1, -$0.offset) > ($1.element.1, -$1.offset) }.map(\.element)
     }
 
     /// Every fact, best match first, with its fused score (0 when nothing matched). Reciprocal rank fusion of the shared-word order and the order of facts with a similarity of at least `minimumSimilarity`; equal scores keep `facts` order, newest first, with tentative facts after the rest.
-    /// With no `similarity` this is the shared-word order. O(F log F).
-    static func fused(_ facts: [MemoryFact], against query: String, similarity: [String: Float]) -> [(fact: MemoryFact, score: Double)] {
-        let byWords = ranked(facts, against: query).filter { $0.score > 0 }.map(\.fact.id)
+    /// With no `similarity` this is the shared-word order. `lexicon` is the store's kept term counts; without it they are counted from `facts`. O(F log F).
+    static func fused(_ facts: [MemoryFact], against query: String, similarity: [String: Float], lexicon: Lexicon? = nil) -> [(fact: MemoryFact, score: Double)] {
+        let byWords = ranked(facts, against: query, lexicon: lexicon ?? Lexicon(facts)).filter { $0.score > 0 }.map(\.fact.id)
         let byMeaning = facts.enumerated().compactMap { index, fact in similarity[fact.id].map { (id: fact.id, score: $0, index: index) } }
             .filter { Double($0.score) >= minimumSimilarity }.sorted { ($0.score, -$0.index) > ($1.score, -$1.index) }.map(\.id)
         var weight: [String: Double] = [:]
