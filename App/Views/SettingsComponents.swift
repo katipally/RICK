@@ -165,9 +165,11 @@ struct RickSegmented<Value: Hashable>: View {
     let options: [Value]
     @Binding var selection: Value
     let title: (Value) -> String
+    /// Unseen things behind an option, shown as a count on its cell.
+    var badge: (Value) -> Int = { _ in 0 }
 
     var body: some View {
-        RickTabs(options.map { RickTabItem($0, title($0)) }, selection: $selection, style: .segment)
+        RickTabs(options.map { RickTabItem($0, title($0), badge: badge($0)) }, selection: $selection, style: .segment)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(label)
     }

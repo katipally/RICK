@@ -5,11 +5,14 @@ struct RickTabItem<ID: Hashable>: Identifiable {
     let id: ID
     let title: String
     let systemImage: String?
+    /// Unseen things behind this tab, shown as a count beside its label while the label shows.
+    let badge: Int
 
-    init(_ id: ID, _ title: String, systemImage: String? = nil) {
+    init(_ id: ID, _ title: String, systemImage: String? = nil, badge: Int = 0) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
+        self.badge = badge
     }
 }
 
@@ -284,6 +287,7 @@ struct RickTabs<ID: Hashable>: View {
                 .fixedSize(horizontal: !metrics.equal, vertical: false)
                 .opacity(labeled ? 1 : 0)
                 .rickAnimation(labeled ? .reveal : .dismiss, value: labeled)
+            if labeled { RickBadge(count: item.badge).layoutPriority(1) }
         }
         .foregroundStyle(ink)
         .padding(.leading, leadPad(item))

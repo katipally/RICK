@@ -33,13 +33,13 @@ struct OpenMemoryIntent: OpenIntent {
 
 struct OpenRoutineIntent: OpenIntent {
     static let title: LocalizedStringResource = "Show Routine"
-    static let description = IntentDescription("Opens Rick's routines.")
+    static let description = IntentDescription("Opens one of Rick's routines.")
     static let supportedModes: IntentModes = .background
 
     @Parameter(title: "Routine", requestValueDialog: "Which routine?") var target: RoutineEntity
 
     @MainActor func perform() async throws -> some IntentResult {
-        try await open(.routines)
+        try await open(.routine(target.id))
         return .result()
     }
 }
@@ -76,7 +76,7 @@ struct FindMemoryIntent: AppIntent {
 
 struct RunRoutineIntent: AppIntent {
     static let title: LocalizedStringResource = "Run Routine"
-    static let description = IntentDescription("Runs one of Rick's routines now, under the same rules as when it runs on schedule. Anything that needs your approval waits in the notch.")
+    static let description = IntentDescription("Starts one of Rick's routines now, as its scheduled run with no check and without moving its schedule. Anything that needs your approval waits in the notch and on your iPhone.")
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
@@ -85,7 +85,7 @@ struct RunRoutineIntent: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("Run \(\.$routine)") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        do { try await RickRuntime.shared.routines().runNow(routine.id) }
+        do { try await RickRuntime.shared.startRoutine(routine.id) }
         catch let error as RickIntentError { throw error }
         catch { throw RickIntentError.failed(error.localizedDescription) }
         return .result(dialog: "Started \(routine.name).")

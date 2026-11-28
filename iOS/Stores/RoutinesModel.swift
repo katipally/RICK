@@ -64,17 +64,26 @@ final class RoutinesModel {
     }
 
     func setEnabled(_ id: String, _ on: Bool) async { await change { try await $0.setEnabled(id, on) } }
-    func runNow(_ id: String) async { await change { try await $0.runNow(id) } }
+    /// Asks the Mac, which owns the routine's schedule, to run it once now. It starts when the Mac is awake and has the request.
+    func runNow(_ id: String) async { await change { try await $0.requestRun(id) } }
+    /// Removes the routine everywhere. A run still going on the Mac is stopped by the Mac when the delete reaches it.
     func delete(_ id: String) async { await change { try await $0.remove(id) } }
+    /// Whether the routine was saved. A refusal says why in `failure`.
+    func add(_ draft: RoutineDraft) async -> Bool { await change { _ = try await $0.add(draft) } }
+    func update(_ id: String, _ draft: RoutineDraft) async -> Bool { await change { _ = try await $0.update(id, draft) } }
+    func markRead(_ id: String) async { try? await store?.markRead(routine: id) }
 
     func runs(of id: String) async -> [RoutineRun] { (try? await store?.runs(of: id)) ?? [] }
     func routine(_ id: String) async -> Routine? { try? await store?.routine(id) }
 
-    private func change(_ operation: (RoutineStore) async throws -> Void) async {
-        guard let store else { return }
+    @discardableResult
+    private func change(_ operation: (RoutineStore) async throws -> Void) async -> Bool {
+        guard let store else { return false }
         failure = nil
-        do { try await operation(store) } catch { failure = error.localizedDescription }
+        var saved = true
+        do { try await operation(store) } catch { failure = error.localizedDescription; saved = false }
         await refresh()
+        return saved
     }
 
     private func rebuild() {

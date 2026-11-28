@@ -150,10 +150,3 @@ struct RoutineEntityQuery: EntityStringQuery, IndexedEntityQuery {
         try await RickRuntime.shared.spotlight().reindex(domain: SpotlightItem.routineDomain)
     }
 }
-
-extension RickRuntime {
-    func sessions() async throws -> SessionManager { try await ready().chat.sessions }
-    func memory() async throws -> MemoryStore? { try await ready().core.toolSystem.memory }
-    func routines() async throws -> RoutineStore { try await ready().core.routineStore }
-    func spotlight() async throws -> SpotlightSync { try await ready().spotlight }
-}

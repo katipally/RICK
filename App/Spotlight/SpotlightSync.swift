@@ -20,7 +20,7 @@ extension SpotlightItem {
     }
 
     static func routine(_ routine: Routine) -> SpotlightItem {
-        SpotlightItem(domain: routineDomain, link: DeepLink.routines.url, title: routine.name, detail: SecretGuard.looksSecret(routine.prompt) ? nil : routine.prompt, modified: routine.lastRun?.startedAt ?? routine.createdAt, entity: RoutineEntity(routine))
+        SpotlightItem(domain: routineDomain, link: DeepLink.routine(routine.id).url, title: routine.name, detail: SecretGuard.looksSecret(routine.prompt) ? nil : routine.prompt, modified: routine.lastRun?.startedAt ?? routine.createdAt, entity: RoutineEntity(routine))
     }
 
     /// One result per enabled command, so a search for an app or a task finds what Rick can do there. Opening one only puts a request in the composer.

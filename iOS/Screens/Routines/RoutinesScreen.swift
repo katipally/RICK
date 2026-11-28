@@ -2,26 +2,37 @@ import RDesign
 import SwiftUI
 
 /// All of Rick's work on one page, grouped as the Mac groups it: what needs the person, what runs, what waits, what is scheduled and what just finished.
-/// Each group hides when empty. There is no way to make a routine here, because the routines model has no create.
+/// Each group hides when empty. A routine is made with the plus button and changed from its sheet.
 struct RoutinesScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
     @State private var loaded = false
     @State private var interestOwner = UUID()
+    @State private var adding = false
 
     var body: some View {
         let groups = app.routines.groups
         let failure = app.routines.failure ?? app.work.failure
-        ZStack {
-            Color.rickSolid.ignoresSafeArea()
-            if groups.isEmpty {
-                if loaded { RickEmptyState(symbol: "checklist", title: "Nothing here yet", message: "Work you hand to Rick and the routines you set show up here.") }
-            } else {
-                list(groups, failure: failure)
+        ScrollViewReader { proxy in
+            ZStack {
+                Color.rickSolid.ignoresSafeArea()
+                if groups.isEmpty {
+                    if loaded { RickEmptyState(symbol: "checklist", title: "Nothing here yet", message: "Work you hand to Rick and the routines you set show up here.") }
+                } else {
+                    list(groups, failure: failure)
+                }
+            }
+            .onChange(of: loaded ? app.routineFocus : nil, initial: true) { _, id in
+                guard let id else { return }
+                app.routineFocus = nil
+                withAnimation { proxy.scrollTo(id, anchor: .top) }
+                app.sheet = .routine(id)
             }
         }
         .navigationTitle("Routines")
         .navigationBarTitleDisplayMode(.large)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("New routine", systemImage: "plus") { adding = true } } }
+        .sheet(isPresented: $adding) { RoutineEditor().presentationBackground(Color.rickSolid) }
         .task {
             await app.routines.refresh()
             loaded = true

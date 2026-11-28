@@ -33,7 +33,10 @@ struct RoutineRow: View {
         .accessibilityHint(Text("Opens the routine"))
     }
 
-    private var place: some View { Label("On your Mac", systemImage: "macbook") }
+    @ViewBuilder
+    private var place: some View {
+        if routine.options.location == .anyDevice { Label("Mac or iPhone", systemImage: "macbook.and.iphone") } else { Label("On your Mac", systemImage: "macbook") }
+    }
 
     @ViewBuilder
     private var next: some View {

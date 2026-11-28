@@ -43,6 +43,7 @@ struct RoutineRow: View {
         .task(id: historyKey) {
             guard expanded else { return }
             runs = await model.runs(of: routine)
+            if runs.contains(where: \.isUnread) { await model.markRead(routine) }
         }
     }
 
@@ -56,6 +57,7 @@ struct RoutineRow: View {
                         Text(scheduleLine).font(.rickCaption).foregroundStyle(isDue ? Color.rickWarning : Color.rickTextSecondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                         if let note = detailLine { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).multilineTextAlignment(.leading).lineLimit(expanded ? nil : 3).fixedSize(horizontal: false, vertical: true) }
                     }
+                    if routine.lastRun?.isUnread == true { RickUnreadDot() }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -104,7 +106,6 @@ struct RoutineRow: View {
                 if routine.isLive {
                     Button(routine.action == .remind ? "Remind now" : "Run now") { Task { await model.runNow(routine) } }.disabled(!routine.enabled)
                         .help(routine.enabled ? "" : String(localized: "Turn it on to run it now."))
-                    if routine.action == .prompt { Button("Run with me") { Task { await model.runWithMe(routine) } } }
                 }
                 Spacer(minLength: 0)
                 Button("Remove", role: .destructive, action: onRemove)
@@ -138,11 +139,12 @@ struct RoutineRow: View {
                         Text(RoutinesModel.outcome(run, check: routine.check, action: routine.action)).font(.rickCaption).fixedSize(horizontal: false, vertical: true)
                         Text(run.startedAt.formatted(date: .abbreviated, time: .shortened)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                         if let blocked = run.taskBlocked { Text(blocked).settingsFootnote(.rickTextSecondary).textSelection(.enabled) }
+                        if let summary = run.summary { Text(summary).settingsFootnote(.rickTextSecondary).lineLimit(6).textSelection(.enabled) }
                     }
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: RickSpacing.xs) {
                         if let task = run.taskID { Button("Open") { onOpenTask(task) } }
-                        if run.taskBlocked != nil { Button("Run with me") { Task { await model.runWithMe(routine) } } }
+                        if run.taskBlocked != nil { Button("Run now") { Task { await model.runNow(routine) } } }
                     }.controlSize(.small)
                 }
             }

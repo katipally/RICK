@@ -13,9 +13,11 @@ struct ActivityModel {
         var id: String {
             switch self {
             case .task(let task): "task-" + task.id
-            case .routine(let routine): "routine-" + routine.id
+            case .routine(let routine): Self.routineID(routine.id)
             }
         }
+
+        static func routineID(_ routine: String) -> String { "routine-" + routine }
 
         fileprivate var date: Date {
             switch self {
@@ -96,6 +98,8 @@ final class ActivityKeep {
 /// A task opens in place, and a notification or the task strip lands here with its task open.
 struct ActivityView: View {
     private static let doneShown = 8
+    /// What a focus request starts with when it names a routine and not a task.
+    static let routineFocus = "routine:"
     let core: RickCore
     let model: RoutinesModel
     /// A task something outside the panel asked to see; this opens it and clears this.
@@ -109,28 +113,55 @@ struct ActivityView: View {
     @State private var edits: [String: RoutineEdit] = [:]
     @State private var removing: Routine?
     @State private var keep = ActivityKeep()
+    /// The row id a focus request asked to see, until the list has scrolled to it.
+    @State private var scrollTarget: String?
     @Environment(\.rickContentHidden) private var hidden
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct ScrollRequest: Equatable { let target: String?; let loaded: Bool; let open: String? }
 
     private var inbox: DelegateInbox { core.inbox }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: RickSpacing.md) {
-                if let id = inbox.opened {
-                    TaskDetailView(inbox: inbox, id: id, canResumeInChat: canResumeTask, onResumeInChat: onResumeTask)
-                } else {
-                    content
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: RickSpacing.md) {
+                    if let id = inbox.opened {
+                        TaskDetailView(inbox: inbox, id: id, canResumeInChat: canResumeTask, onResumeInChat: onResumeTask)
+                    } else {
+                        content
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, RickSpacing.xs)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, RickSpacing.xs)
+            .scrollBounceBehavior(.basedOnSize)
+            .rickScrollEdges()
+            .task(id: ScrollRequest(target: scrollTarget, loaded: model.loaded, open: inbox.opened)) {
+                guard let target = scrollTarget, model.loaded, inbox.opened == nil else { return }
+                // The row's own expansion and the tab swap that brought this view in settle first, so the row is where it will stay.
+                try? await Task.sleep(for: RickMotion.swapSettle(reduceMotion: reduceMotion))
+                guard !Task.isCancelled else { return }
+                withAnimation(RickMotion.animation(.snap, reduceMotion: reduceMotion)) { proxy.scrollTo(target, anchor: .top) }
+                scrollTarget = nil
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .rickScrollEdges()
         .onChange(of: focus, initial: true) { _, id in
             guard let id else { return }
-            inbox.opened = id
+            if id.hasPrefix(Self.routineFocus) {
+                let routine = String(id.dropFirst(Self.routineFocus.count))
+                inbox.opened = nil
+                query = ""
+                if let found = model.routines.first(where: { $0.id == routine }), !found.isLive { showAllDone = true }
+                expanded = routine
+                scrollTarget = ActivityModel.Entry.routineID(routine)
+            } else {
+                inbox.opened = id
+            }
             focus = nil
+        }
+        .onChange(of: inbox.opened, initial: true) { _, id in
+            if let id { Task { await model.markRead(task: id) } }
         }
         .task(id: hidden) {
             guard !hidden else { return }
@@ -173,7 +204,7 @@ struct ActivityView: View {
                 }
             }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
         }
-        Text("Routines run with nobody watching, so anything that needs your approval is blocked. Run one with you here to see what it needs.").settingsFootnote()
+        Text("Routines run with nobody watching, so anything that needs your approval waits for your answer on this Mac or your iPhone, and is skipped if none comes.").settingsFootnote()
     }
 
     /// A page of each part of the routines is fifty rows, and the next loads as the last one appears. A row being edited keeps its draft in `edits`, so a row that scrolls away and back is unharmed.

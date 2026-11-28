@@ -3,8 +3,7 @@ import RDesign
 import RStore
 import SwiftUI
 
-/// One routine: when it runs, whether it is on, how it went lately, and the two things to do with it, run it now or delete it.
-/// The schedule is read-only, because the routines model can change a routine's switch and nothing else about it.
+/// One routine: when it runs, whether it is on, how it went lately, and what to do with it: edit it, ask the Mac to run it now, or delete it.
 struct RoutineSheet: View {
     let routineID: String
     @Environment(AppModel.self) private var app
@@ -14,6 +13,7 @@ struct RoutineSheet: View {
     @State private var loaded = false
     @State private var asked = false
     @State private var confirmingDelete = false
+    @State private var editing = false
 
     var body: some View {
         NavigationStack {
@@ -24,7 +24,11 @@ struct RoutineSheet: View {
             .background(Color.rickSolid)
             .navigationTitle(routine?.name ?? "")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Close", role: .close) { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Close", role: .close) { dismiss() } }
+                if let routine, routine.action == .prompt, !routine.isFollowUp { ToolbarItem(placement: .topBarLeading) { Button("Edit") { editing = true } } }
+            }
+            .sheet(isPresented: $editing) { RoutineEditor(routine: routine).presentationBackground(Color.rickSolid) }
         }
         .task(id: app.routines.groups) { await reload() }
     }
@@ -34,6 +38,7 @@ struct RoutineSheet: View {
         async let history = app.routines.runs(of: routineID)
         (routine, runs) = await (latest, history)
         loaded = true
+        if runs.contains(where: \.isUnread) { await app.routines.markRead(routineID) }
     }
 
     private func details(_ routine: Routine) -> some View {
@@ -48,7 +53,7 @@ struct RoutineSheet: View {
                 LabeledContent("Schedule") { Text(verbatim: routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent))) }
                 Toggle("On", isOn: Binding(get: { routine.enabled }, set: { on in Task { await app.routines.setEnabled(routine.id, on); await reload() } }))
                     .tint(Color.rickAccent)
-                LabeledContent("Runs on") { Text("Your Mac") }
+                LabeledContent("Runs on") { (routine.options.location == .anyDevice ? Text("Mac or iPhone") : Text("Your Mac")) }
                 LabeledContent("Next run") { next(routine) }
             }
             .listRowBackground(Color.rickSurface)
@@ -94,6 +99,7 @@ struct RoutineSheet: View {
                     }
                     .font(.rickCaption)
                     if let blocked = run.taskBlocked { Text(verbatim: blocked).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary) }
+                    if let summary = run.summary { Text(verbatim: summary).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(6) }
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -122,7 +128,7 @@ struct RoutineSheet: View {
                 Text("Run now").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
             }
             .buttonStyle(.rick(.primary))
-            if asked { Text("Asked your Mac. It runs as soon as the Mac is awake.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).multilineTextAlignment(.center) }
+            if asked { Text("Asked your Mac. It runs once as soon as the Mac is awake and has the request.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).multilineTextAlignment(.center) }
             Button(role: .destructive) { confirmingDelete = true } label: {
                 Text("Delete").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
             }

@@ -51,7 +51,7 @@ struct RoutinesTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.md) {
-            RickSegmented(label: "Routines section", options: RoutinesSection.allCases, selection: $section, title: \.label)
+            RickSegmented(label: "Routines section", options: RoutinesSection.allCases, selection: $section, title: \.label, badge: { $0 == .activity ? model.unread : 0 })
             SettingsBanner(report: report)
             switch section {
             case .activity: ActivityView(core: core, model: model, focus: $taskFocus, canResumeTask: canResumeTask, onResumeTask: onResumeTask)

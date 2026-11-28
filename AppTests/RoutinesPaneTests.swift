@@ -234,6 +234,29 @@ final class RoutinesPaneTests: XCTestCase {
         XCTAssertNil(model.started)
     }
 
+    func testAFinishedRunCountsAsUnreadUntilItsRoutineOrTaskIsOpened() async throws {
+        let store = RoutineStore(database: try .inMemory())
+        let model = RoutinesModel(store: store)
+        let routine = try await store.add(draft(), now: .now, system: utc)
+        await model.load()
+        XCTAssertEqual(model.unread, 0)
+        let slot = try XCTUnwrap(routine.nextAt)
+        let run = try await store.settle(routine.id, slot: slot, next: slot.addingTimeInterval(3600), kind: .ran, note: "", now: slot)!
+        try await store.attach(run, task: "t1")
+        _ = try await store.finish(task: "t1", summary: "Nothing new.", verdict: .quiet)
+        await model.load()
+        XCTAssertEqual(model.unread, 1)
+        await model.markRead(task: "t1")
+        await model.load()
+        XCTAssertEqual(model.unread, 0)
+        _ = try await store.finish(task: "t1", summary: "Again.", verdict: nil)
+        await model.load()
+        XCTAssertEqual(model.unread, 1)
+        await model.markRead(try XCTUnwrap(model.routines.first))
+        await model.load()
+        XCTAssertEqual(model.unread, 0)
+    }
+
     func testABlockedRunSaysSoOnTheRoutineRow() async throws {
         let database = try RickDatabase.inMemory()
         let store = RoutineStore(database: database), tasks = TaskStore(database: database)

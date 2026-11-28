@@ -307,6 +307,12 @@ final class NotchScreenManager {
         if !vm.isOnboarding { vm.taskFocus = id }
     }
 
+    func openRoutine(_ id: String) {
+        guard let vm = preferredPanel?.vm else { return }
+        vm.open(on: .routines)
+        if !vm.isOnboarding { vm.taskFocus = ActivityView.routineFocus + id }
+    }
+
     func openRoutines() {
         guard let vm = preferredPanel?.vm else { return }
         vm.open(on: .routines)
