@@ -240,6 +240,7 @@ targets:
       - path: App/Views/WidgetView.swift
       - path: App/Views/SandboxedHTML.swift
       - path: App/Views/RickToggleStyle.swift
+      - path: iOSShared/ShareInbox.swift
     dependencies:
       - package: RickKit
         products: [RCore, RChat, RDesign, RHome, RLink, RModels, RPhone, RStore, RSync, RToolsCore, RTurn]
@@ -247,6 +248,7 @@ targets:
         products: [SwiftChat]
       - package: MarkdownUI
         products: [MarkdownUI]
+      - target: RickShare
     info:
       path: iOS/Info.plist
       properties:
@@ -277,6 +279,7 @@ targets:
         com.apple.developer.icloud-container-identifiers: [iCloud.com.katipally.rick]
         com.apple.developer.icloud-services: [CloudKit]
         keychain-access-groups: [$(AppIdentifierPrefix)com.katipally.rick.shared]
+        com.apple.security.application-groups: [group.com.katipally.rick]
     settings:
       base:
         PRODUCT_NAME: Rick
@@ -294,6 +297,52 @@ targets:
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+  # Takes what the share sheet offers (links, text, pictures, files) and leaves it in the App Group inbox for the app (iOSShared/ShareInbox.swift).
+  RickShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: iOSShare
+        excludes: [Info.plist, RickShare.entitlements]
+      - path: iOSShared/ShareInbox.swift
+    dependencies:
+      - package: RickKit
+        products: [RDesign]
+    info:
+      path: iOSShare/Info.plist
+      properties:
+        CFBundleDisplayName: Rick
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: RickShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 5
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+    entitlements:
+      path: iOSShare/RickShare.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.katipally.rick]
+    settings:
+      base:
+        PRODUCT_NAME: RickShare
+        PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.share
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "2"
   RickIOSUITests:

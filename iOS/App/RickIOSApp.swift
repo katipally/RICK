@@ -10,6 +10,7 @@ struct RickIOSApp: App {
     @State private var app: AppModel
     @State private var attachments: AttachmentStore?
     @State private var blobs: (any AttachmentFetching)?
+    @State private var shareIngest = ShareIngest()
 
     private static let firstRunKey = "rick.firstRunShown"
 
@@ -30,6 +31,8 @@ struct RickIOSApp: App {
                     showFirstRunOnce()
                     delegate.app = app
                     await app.bootstrap()
+                    shareIngest.follow(app)
+                    await shareIngest.run(into: app)
                 }
                 .task {
                     guard let graph = try? await AppEnvironment.shared.resolve() else { return }
@@ -38,6 +41,7 @@ struct RickIOSApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     app.scenePhaseChanged(phase)
+                    if phase == .active { Task { await shareIngest.run(into: app) } }
                     let shown = app.thread.shownFiles
                     Task { await AppEnvironment.shared.scenePhaseChanged(phase, keeping: shown) }
                 }
