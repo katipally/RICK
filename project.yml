@@ -58,7 +58,7 @@ targets:
             subpath: Contents/Library/LaunchDaemons
     dependencies:
       - package: RickKit
-        products: [RApps, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RLink, RMCP, RMeetings, RModels, RPhone, RSources, RStore, RSync, RTools, RToolsCore, RTurn]
+        products: [RAgents, RApps, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RLink, RMCP, RMeetings, RModels, RPhone, RSources, RStore, RSync, RTools, RToolsCore, RTurn]
       - target: RickCLI
         embed: true
         codeSign: true
@@ -347,6 +347,7 @@ schemes:
         - package: RickKit/REngineTests
         - package: RickKit/RSyncTests
         - package: RickKit/RPhoneTests
+        - package: RickKit/RLinkTests
         - package: RickKit/RToolsCoreTests
   RickIOS:
     build:
