@@ -86,7 +86,7 @@ public actor SessionManager {
     public func recoverOrphanedSegments(now: Date = .now) async throws {
         let touched = try await database.writer.mappedWrite { db -> Set<String> in
             var touched: Set<String> = []
-            for var record in try MessageRecord.readable(MessageRecord.filter(Column("status") == MessageRecord.Status.streaming.rawValue), in: db) {
+            for var record in try MessageRecord.readable(MessageRecord.filter(sql: "status = 'streaming'"), in: db) {
                 var reply = Reply(blocks: decodeContent(record.contentJson), end: nil)
                 reply.finish(.interrupted)
                 record.status = MessageRecord.Status.interrupted.rawValue

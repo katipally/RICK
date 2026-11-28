@@ -102,3 +102,33 @@ import Testing
     }
     do { try await database.writer.mappedWrite { _ in throw DatabaseError(resultCode: .SQLITE_CONSTRAINT, message: "unique") } } catch { #expect(error is DatabaseError, "other failures pass through") }
 }
+
+@Test func crashRecoveryFindsStreamingRepliesThroughTheirIndex() async throws {
+    let database = try RickDatabase.inMemory()
+    try await database.writer.write { db in
+        let session = Session(), segment = Segment(sessionId: session.id)
+        try session.insert(db); try segment.insert(db)
+        for seq in 0..<50 { try MessageRecord(segmentId: segment.id, seq: seq, role: .assistant, status: seq == 7 ? .streaming : .complete, contentJson: "m").insert(db) }
+    }
+    let plan = try await database.reader.read { db in
+        try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT * FROM message WHERE status = 'streaming'").map { $0["detail"] as String }
+    }
+    #expect(plan.contains { $0.contains("message_streaming") }, "\(plan)")
+}
+
+@Test func aSingleChatFingerprintMatchesItsEntryInTheFullPass() async throws {
+    let database = try RickDatabase.inMemory()
+    let ids = try await database.writer.write { db -> [String] in
+        let session = Session()
+        try session.insert(db)
+        return try (0..<3).map { chat in
+            let segment = Segment(sessionId: session.id)
+            try segment.insert(db)
+            for seq in 0..<(chat + 2) { try MessageRecord(segmentId: segment.id, seq: seq, role: .user, status: .complete, contentJson: String(repeating: "x", count: seq + chat)).insert(db) }
+            return segment.id
+        }
+    }
+    let (all, single) = try await database.reader.read { db in (try HistoryFile.fingerprints(db), try ids.map { try HistoryFile.fingerprints(db, segment: $0) }) }
+    #expect(all.count == 3)
+    for (id, one) in zip(ids, single) { #expect(one == [id: all[id]!]) }
+}

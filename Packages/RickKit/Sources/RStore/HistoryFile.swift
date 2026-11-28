@@ -49,14 +49,15 @@ enum HistoryFile {
     /// Changes whenever the active messages of a chat change in count, size, order or status, without reading any content
     /// outside SQLite. `segment` limits it to one chat; otherwise every chat with active messages gets one, in one pass.
     static func fingerprints(_ db: Database, segment: String? = nil) throws -> [String: String] {
+        // A bound `?1 IS NULL OR segment_id = ?1` cannot use the segment index, so a one-chat call would read every message.
         let rows = try Row.fetchCursor(db, sql: """
             SELECT segment_id,
                    COUNT(*) || ':' || SUM(length(content_json)) || ':' ||
                    SUM((seq + 1) * (length(content_json) * 8 + CASE status
                        WHEN 'streaming' THEN 1 WHEN 'complete' THEN 2 WHEN 'aborted' THEN 3 WHEN 'interrupted' THEN 4
                        WHEN 'truncated' THEN 5 WHEN 'error' THEN 6 ELSE 7 END))
-            FROM message WHERE active = 1 AND (?1 IS NULL OR segment_id = ?1) GROUP BY segment_id
-            """, arguments: [segment])
+            FROM message WHERE active = 1\(segment == nil ? "" : " AND segment_id = ?") GROUP BY segment_id
+            """, arguments: StatementArguments(segment.map { [$0] } ?? []))
         var result: [String: String] = [:]
         while let row = try rows.next() {
             do { result[try row.decode(atIndex: 0)] = try row.decode(atIndex: 1) } catch { RickLog.error("Skipped unreadable chat fingerprint: \(error.localizedDescription)") }

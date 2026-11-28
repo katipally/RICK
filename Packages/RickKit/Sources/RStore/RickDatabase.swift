@@ -301,6 +301,10 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("telegram_turns_are_chat_turns") { db in
             try db.execute(sql: "UPDATE tasks SET origin = 'chat' WHERE origin = 'telegram'")
         }
+        migrator.registerMigration("message_streaming_index") { db in
+            // The launch recovery looks for replies a crash left streaming; without this it reads every message ever stored.
+            try db.execute(sql: "CREATE INDEX message_streaming ON message (id) WHERE status = 'streaming'")
+        }
         return migrator
     }
 }
