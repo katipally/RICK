@@ -4,6 +4,18 @@ import RHome
 import RStore
 import RTools
 
+/// What a trigger found and passed into a run. Its text came from outside, so the run is told it is data.
+struct RunContext: Sendable, Equatable {
+    let source: String
+    let text: String
+}
+
+/// What the scheduler hands the engine besides the routine: the trigger's context and which try this is.
+struct RunDetails: Sendable, Equatable {
+    var context: RunContext?
+    var attempt = 0
+}
+
 /// Fires routines and ends waits, in code. A routine is a reminder, a prompt to run or a follow-up to continue, by its action. A tick that finds nothing due is a few indexed reads and no model call.
 ///
 /// Time is read from `host.now` on every tick and nothing is trusted from the last one, so sleep, wake and a changed clock or zone need no special path:
@@ -21,7 +33,7 @@ actor Scheduler {
     static let longestNap: TimeInterval = 600
     static let idleNap: TimeInterval = 3600
     private let host: EngineHost
-    private let launch: @Sendable (Routine) async throws -> TaskID
+    private let launch: @Sendable (Routine, RunDetails) async throws -> TaskID
     private let resume: @Sendable (TaskID, String) async -> Void
     /// Whether the engine's shared limit has a slot left, since routine runs, background tasks and crew helpers count together.
     private let hasRoom: @Sendable () async -> Bool
@@ -32,8 +44,16 @@ actor Scheduler {
     private var blockedNaps = 0
     /// Routines held back while the model was offline, so the run they get when it returns is neither skipped as missed nor blamed on Rick being off. The store keeps the same mark across a relaunch; this saves writing it on every tick.
     private var heldOffline: Set<String> = []
+    /// A check's reading, kept for the slot it was taken for, so a routine that waits for a free slot reads its mail or calendar once, not on every retry.
+    private var readings: [String: (slot: Date, reading: RoutineProbe.Reading)] = [:]
+    /// Why a due routine has not run yet, so a skip after a long wait names the wait and not the Mac being off.
+    private var deferral: [String: RunSkip] = [:]
+    private var wakeAt: Date?
+    private static let wakeLead: TimeInterval = 45
+    private static let wakeMoves: TimeInterval = 60
+    private static let maxCaughtUp = 50
 
-    init(host: EngineHost, launch: @escaping @Sendable (Routine) async throws -> TaskID, resume: @escaping @Sendable (TaskID, String) async -> Void, hasRoom: @escaping @Sendable () async -> Bool = { true }) {
+    init(host: EngineHost, launch: @escaping @Sendable (Routine, RunDetails) async throws -> TaskID, resume: @escaping @Sendable (TaskID, String) async -> Void, hasRoom: @escaping @Sendable () async -> Bool = { true }) {
         self.host = host; self.launch = launch; self.resume = resume; self.hasRoom = hasRoom
     }
 
@@ -50,8 +70,23 @@ actor Scheduler {
         while !Task.isCancelled {
             nudged = false
             await tick()
+            await planWake()
             await nap(for: await delayUntilNextDue())
         }
+    }
+
+    /// Asks the system to wake the Mac just before the next routine that needs it, so one due while it sleeps runs on time. Only a time more than a minute away from the last one asked is sent. O(log n) amortized on `routines_due`.
+    private func planWake() async {
+        let now = host.now()
+        let next = try? await host.routines?.nextWake(after: now)
+        let target = next.map { max($0.addingTimeInterval(-Self.wakeLead), now.addingTimeInterval(Self.wakeLead)) }
+        switch (target, wakeAt) {
+        case (nil, nil): return
+        case let (new?, old?) where abs(new.timeIntervalSince(old)) < Self.wakeMoves: return
+        default: break
+        }
+        wakeAt = target
+        await host.scheduleWake(target)
     }
 
     /// Ends the current nap, or skips the next one, so the loop plans again. Safe to call at any time.
@@ -136,38 +171,79 @@ actor Scheduler {
             if heldOffline.insert(routine.id).inserted { try await store.holdOffline(routine.id) }
             return false
         }
-        let next = routine.schedule.next(after: now, slot: slot, in: routine.timeZone(system: zone))
-        func claim(_ kind: RoutineRun.Kind, _ note: String, checkState: String? = nil) async throws -> Int64? {
-            defer { heldOffline.remove(routine.id) }
-            return try await store.settle(routine.id, slot: slot, next: next, kind: kind, note: note, checkState: checkState, now: now)
+        let next = routine.retryAttempt > 0 ? routine.retryNext : routine.schedule.next(after: now, slot: slot, in: routine.timeZone(system: zone))
+        func claim(_ kind: RoutineRun.Kind, _ note: String, skip: RunSkip? = nil, triggerKey: String? = nil, checkState: String? = nil) async throws -> Int64? {
+            defer { heldOffline.remove(routine.id); readings[routine.id] = nil; deferral[routine.id] = nil }
+            return try await store.settle(routine.id, slot: slot, next: next, kind: kind, note: note, skip: skip, triggerKey: triggerKey, checkState: checkState, now: now)
         }
         var held = heldOffline.contains(routine.id)
         if !held { held = try await store.isHeldOffline(routine.id) }
         let late = now.timeIntervalSince(slot) > Routine.grace
         let clock = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: zone))
-        if late, !held, routine.missed == .skip { _ = try await claim(.skipped, "Skipped: Rick was off or asleep at \(slot.formatted(clock))."); return false }
+        if late, !held, routine.missed == .skip {
+            let why = deferral[routine.id] ?? .macAsleep
+            _ = try await claim(.skipped, why == .capacity ? "Skipped: every slot for background work stayed busy past \(slot.formatted(clock))." : "Skipped: Rick was off or asleep at \(slot.formatted(clock)).", skip: why)
+            return false
+        }
         if routine.action == .remind { return try await claim(.ran, late ? "Late: Rick was off or asleep at \(slot.formatted(clock))." : "") != nil }
-        if let task = routine.taskID { try await continueFollowUp(routine, task: task, claim: claim); return false }
-        if try await store.isRunning(routine.id) { _ = try await claim(.skipped, "Skipped: the previous run was still going."); return false }
-        var changed: String?
+        if let task = routine.taskID { try await continueFollowUp(routine, task: task, claim: { kind, note, state in try await claim(kind, note, checkState: state) }); return false }
+        if try await store.isRunning(routine.id) { _ = try await claim(.skipped, "Skipped: the previous run was still going.", skip: .previousRunning); return false }
+        if routine.options.goalID != nil, let why = await host.goalGate() {
+            _ = try await claim(.skipped, why == .quietHours ? "Skipped: it is quiet hours, so goal work waits." : "Skipped: you are busy, so goal work waits.", skip: why)
+            return false
+        }
+        var changed: String?, context: RunContext?, key: String?
         if let check = routine.check {
-            let seen: String
-            switch await reading(check, now: now) {
+            let seen: String, detail: String?
+            let cached = readings[routine.id].flatMap { $0.slot == slot ? $0.reading : nil }
+            let result: RoutineProbe.Reading
+            if let cached { result = cached } else { result = await reading(check, now: now); readings[routine.id] = (slot, result) }
+            switch result {
             case .unavailable(let why): _ = try await claim(.quiet, why); return false
-            case .state(let state): seen = state
+            case .state(let state): (seen, detail) = (state, nil)
+            case .found(let state, let found): (seen, detail) = (state, found)
             }
             let before = try await store.checkState(routine.id)
+            let lead: Bool = { if case .calendarLead = check { true } else { false } }()
             if seen == before { _ = try await claim(.quiet, RoutineRun.nothingChanged); return false }
-            if before == nil { _ = try await claim(.quiet, "Watching from now.", checkState: seen); return false }
+            if lead, seen == RoutineProbe.leadNone { _ = try await claim(.quiet, RoutineRun.nothingChanged, checkState: seen); return false }
+            if before == nil, !lead { _ = try await claim(.quiet, "Watching from now.", checkState: seen); return false }
             changed = seen
+            let said = detail ?? (await fresh(check, since: before))
+            context = said.map { RunContext(source: check.kind, text: String($0.prefix(RoutineProbe.maxContext))) }
+            // Only a check that hands its finding to the run needs the idempotency key; a file or calendar state can come round again and must run again.
+            if context != nil { key = "\(check.kind):\(seen)" }
         }
-        guard try await store.runningCount() < Self.maxConcurrent, await hasRoom() else { return false }
-        let lateNote = held ? "Ran late: it waited for the network, which was down at \(slot.formatted(clock))." : late ? "Ran late: Rick was off or asleep at \(slot.formatted(clock))." : ""
-        guard let run = try await claim(.ran, lateNote, checkState: changed) else { return false }
+        guard try await store.runningCount() < Self.maxConcurrent, await hasRoom() else { deferral[routine.id] = .capacity; return false }
+        let missedCount = late && !held ? missed(routine, since: slot, now: now, zone: zone) : 0
+        let lateNote = held ? "Ran late: it waited for the network, which was down at \(slot.formatted(clock))."
+            : late ? (missedCount > 1 ? "Caught up: Rick was off or asleep for \(missedCount >= Self.maxCaughtUp ? "\(Self.maxCaughtUp)+" : "\(missedCount)") runs since \(slot.formatted(clock)). This one stands for the latest." : "Ran late: Rick was off or asleep at \(slot.formatted(clock)).")
+            : routine.retryAttempt > 0 ? "Retry \(routine.retryAttempt) of \(routine.options.retries)." : ""
+        guard let run = try await claim(.ran, lateNote, triggerKey: key, checkState: changed) else { return false }
+        if routine.options.location == .anyDevice, !(await host.confirmSlot(routine.id, slot)) {
+            try await store.attach(run, task: nil, failure: "Another device ran this slot.", skip: .otherDevice)
+            return false
+        }
         let task: TaskID
-        do { task = try await launch(routine) } catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)"); return false }
+        do { task = try await launch(routine, RunDetails(context: context, attempt: routine.retryAttempt)) } catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)"); return false }
         try await store.attach(run, task: task)
         return false
+    }
+
+    /// How many of the routine's own times fell between `slot` and `now`, counted up to the cap. O(cap).
+    private func missed(_ routine: Routine, since slot: Date, now: Date, zone: TimeZone) -> Int {
+        var count = 0, at = slot
+        while count < Self.maxCaughtUp, at <= now, let next = routine.schedule.next(after: at, slot: at, in: routine.timeZone(system: zone)), next > at { count += 1; at = next }
+        return count
+    }
+
+    /// What a mail or messages check found new, read only once the check says it changed.
+    private func fresh(_ check: RoutineCheck, since before: String?) async -> String? {
+        switch check {
+        case .mailChanged(let query): await host.routineProbe.newItems(.mail, query: query, since: before)
+        case .messagesChanged(let query): await host.routineProbe.newItems(.messages, query: query, since: before)
+        default: nil
+        }
     }
 
     /// Continues the chat or task that set a follow-up. It is claimed once the task has parked: one still answering is tried again at the next nap,
@@ -189,6 +265,7 @@ actor Scheduler {
         switch check {
         case .fileChanged(let path): return .state(FileFingerprint.of(path))
         case .calendarChanged(let hours): return await host.routineProbe.calendar(hours: hours, now: now)
+        case .calendarLead(let minutes, let query): return await host.routineProbe.calendarLead(minutes: minutes, query: query, now: now)
         case .mailChanged(let query): return await host.routineProbe.personal(.mail, query: query)
         case .messagesChanged(let query): return await host.routineProbe.personal(.messages, query: query)
         case .taskFinished:

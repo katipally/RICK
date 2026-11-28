@@ -6,7 +6,7 @@ import RStore
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only", "all", "remind"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "when", "ahead", "query", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "client-id", "client-secret", "session"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "when", "ahead", "query", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "client-id", "client-secret", "session", "where", "notify", "minutes", "tokens", "retries", "retry-delay", "park", "lead"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -111,14 +111,38 @@ struct Args {
         let remind = flags.contains("remind")
         let check = try check()
         guard !remind || check == nil else { throw Invalid(message: "--remind sets a reminder, which runs nothing, so it takes no --watch or --when.") }
-        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: check, action: remind ? .remind : .prompt)
+        let options = try routineOptions()
+        guard !remind || options == RoutineOptions() else { throw Invalid(message: "--remind sets a reminder, which runs nothing, so it takes no --where, --notify, --model, --minutes, --tokens, --retries or --park.") }
+        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: check, action: remind ? .remind : .prompt, options: options)
     }
 
-    /// `--watch FILE`, or `--when calendar-changes [--ahead HOURS]`, `--when mail-changes|messages-changes [--query WORDS]` or `--when task-finished`: the code check that decides whether a routine runs the model.
+    /// `--where mac|anywhere`, `--notify always|worth-it|silent`, `--minutes N`, `--tokens N`, `--model PROVIDER:ID`, `--retries N [--retry-delay 5m]` and `--park 4h`: how a routine runs.
+    private func routineOptions() throws -> RoutineOptions {
+        var options = RoutineOptions()
+        if let place = values["where"] {
+            guard ["mac", "anywhere"].contains(place) else { throw Invalid(message: "--where takes mac or anywhere.") }
+            options.location = place == "mac" ? .needsMac : .anyDevice
+        }
+        if let notify = values["notify"] {
+            guard let policy = ["always": RoutineNotify.always, "worth-it": .worthIt, "silent": .silent][notify] else { throw Invalid(message: "--notify takes always, worth-it or silent.") }
+            options.notify = policy
+        }
+        options.minutes = try number("minutes")
+        options.tokens = try number("tokens")
+        options.model = try model()
+        options.retries = try number("retries") ?? 0
+        if let delay = try seconds("retry-delay") { options.retryBackoff = delay }
+        if let park = try seconds("park") { options.parkMinutes = max(park / 60, 1) }
+        do { try options.validate() } catch let error as RoutineError { throw Invalid(message: error.message) }
+        return options
+    }
+
+    /// `--watch FILE`, or `--when calendar-changes [--ahead HOURS]`, `--when calendar-lead --lead MINUTES [--query WORDS]`, `--when mail-changes|messages-changes [--query WORDS]` or `--when task-finished`: the code check that decides whether a routine runs the model.
     private func check() throws -> RoutineCheck? {
-        guard values["watch"] == nil || values["when"] == nil else { throw Invalid(message: "Give one condition: --watch FILE or --when calendar-changes|mail-changes|messages-changes|task-finished.") }
+        guard values["watch"] == nil || values["when"] == nil else { throw Invalid(message: "Give one condition: --watch FILE or --when calendar-changes|calendar-lead|mail-changes|messages-changes|task-finished.") }
         guard values["ahead"] == nil || values["when"] == "calendar-changes" else { throw Invalid(message: "--ahead goes with --when calendar-changes.") }
-        guard values["query"] == nil || ["mail-changes", "messages-changes"].contains(values["when"]) else { throw Invalid(message: "--query goes with --when mail-changes or messages-changes.") }
+        guard values["lead"] == nil || values["when"] == "calendar-lead" else { throw Invalid(message: "--lead goes with --when calendar-lead.") }
+        guard values["query"] == nil || ["mail-changes", "messages-changes", "calendar-lead"].contains(values["when"]) else { throw Invalid(message: "--query goes with --when mail-changes, messages-changes or calendar-lead.") }
         if let file = values["watch"] {
             let path = (file as NSString).expandingTildeInPath
             return .fileChanged(path: ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath)
@@ -126,10 +150,13 @@ struct Args {
         switch values["when"] {
         case nil: return nil
         case "calendar-changes": return .calendarChanged(hours: try number("ahead") ?? RoutineCheck.defaultLookAhead)
+        case "calendar-lead":
+            guard let minutes = try number("lead") else { throw Invalid(message: "--when calendar-lead needs --lead MINUTES, how long before an event it runs.") }
+            return .calendarLead(minutes: minutes, query: values["query"])
         case "mail-changes": return .mailChanged(query: values["query"])
         case "messages-changes": return .messagesChanged(query: values["query"])
         case "task-finished": return .taskFinished
-        default: throw Invalid(message: "--when takes calendar-changes, mail-changes, messages-changes or task-finished.")
+        default: throw Invalid(message: "--when takes calendar-changes, calendar-lead, mail-changes, messages-changes or task-finished.")
         }
     }
 

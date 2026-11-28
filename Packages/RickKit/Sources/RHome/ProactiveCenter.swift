@@ -391,6 +391,14 @@ public final class ProactiveCenter {
 
     // MARK: - The world
 
+    /// Why background work that nobody asked for right now may not start: quiet hours, or a moment the person is busy (a meeting, a full screen, Focus, typing). Nil when it may. It shows nothing and counts against no budget.
+    public enum WorkHold: Sendable { case quietHours, busy }
+
+    public func workHold() -> WorkHold? {
+        if settings().isQuiet(at: environment.now(), calendar: environment.calendar) { return .quietHours }
+        return blockers().contains { $0 != .notchOpen } ? .busy : nil
+    }
+
     private func blockers() -> [ProactiveSuppression] {
         var found: [ProactiveSuppression] = []
         if environment.inMeeting() { found.append(.meeting) }

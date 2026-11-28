@@ -57,6 +57,8 @@ private func scans(_ found: [(sql: String, plan: [String])]) -> [String] {
         _ = try await store.counts(now: noon)
         _ = try await store.soonest(limit: 5)
         _ = try await store.runs(of: "r_1")
+        _ = try await store.nextWake(after: noon)
+        _ = try await store.unreadCount()
         try await store.rezone(now: noon, system: TimeZone(identifier: "UTC")!)
     }
     #expect(scans(found) == [])

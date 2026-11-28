@@ -64,6 +64,28 @@ extension SourcesService: PersonalSearching {
         } catch { return .unavailable(error.localizedDescription) }
     }
 
+    /// Up to `newestItems` rows newer than the last id in `token` (the part before the colon), newest first, as short lines: who, and the subject or the words. O(matches) on the id key.
+    public func newItems(origin: PersonalOrigin, query: String?, since token: String?, characters: Int) async -> String? {
+        guard let source = PersonalSource(rawValue: origin.rawValue), source == .mail || source == .messages, settings().sources.isOn(source) else { return nil }
+        let top = token.flatMap { $0.split(separator: ":").first }.flatMap { Int64($0) } ?? 0
+        let words = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let match = Self.match(words)
+        if !words.isEmpty, match == nil { return nil }
+        let table = source.rawValue
+        let line = source == .mail ? "'From ' || sender || ': ' || subject" : "CASE WHEN from_me = 1 THEN 'You to ' ELSE handle || ' in ' END || chat || ': ' || text"
+        let scope = match == nil ? "" : " AND id IN (SELECT rowid FROM \(table)_fts WHERE \(table)_fts MATCH ?)"
+        var arguments: [(any DatabaseValueConvertible)?] = [top]
+        if let match { arguments.append(match) }
+        let wanted = StatementArguments(arguments)
+        let lines = try? await database.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT \(line) FROM \(table) WHERE id > ?" + scope + " ORDER BY id DESC LIMIT \(Self.newestItems)", arguments: wanted)
+        }
+        guard let lines, !lines.isEmpty else { return nil }
+        return String(lines.map { String($0.prefix(300)) }.joined(separator: "\n").prefix(characters))
+    }
+
+    private static let newestItems = 10
+
     /// A query becomes words that must all match, the last one as a prefix. Nil for a query with no letters or digits.
     static func match(_ query: String) -> String? {
         let words = query.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)

@@ -25,6 +25,7 @@ DEFINE SCHEMA
         summary STRING,
         pinnedFacts BYTES,
         archived INT64,
+        pinned INT64,
         memory STRING,
         foldJson BYTES,
         foldAsset ASSET,
@@ -63,6 +64,7 @@ DEFINE SCHEMA
         reactionsJson BYTES,
         ratingJson BYTES,
         replyToId STRING,
+        quickReplies STRING,
         runId STRING,
         originDevice STRING,
         schemaVersion INT64,
@@ -122,6 +124,9 @@ DEFINE SCHEMA
         timer INT64,
         chatId STRING,
         taskId STRING,
+        optionsJson BYTES,
+        retryNext TIMESTAMP,
+        retryAttempt INT64,
         computedZone STRING,
         checkState BYTES,
         nextAt TIMESTAMP,
@@ -152,6 +157,12 @@ DEFINE SCHEMA
         kind STRING,
         note STRING,
         taskId STRING,
+        summary STRING,
+        read INT64,
+        skip STRING,
+        device STRING,
+        verdict STRING,
+        attempt INT64,
         originDevice STRING,
         schemaVersion INT64,
         GRANT READ, CREATE, WRITE TO "_creator"
@@ -309,6 +320,7 @@ DEFINE SCHEMA
         decidedBy STRING,
         decidedAt TIMESTAMP,
         scopes STRING,
+        askEveryTime INT64,
         GRANT READ, CREATE, WRITE TO "_creator"
     );
 
@@ -397,6 +409,7 @@ DEFINE SCHEMA
         title STRING,
         taskId STRING,
         approvalId STRING,
+        replies STRING,
         createdAt TIMESTAMP QUERYABLE SORTABLE,
         GRANT READ, CREATE, WRITE TO "_creator"
     );

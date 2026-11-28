@@ -195,7 +195,7 @@ private struct Stores {
     #expect(try await chat.setEnabled("rm_1", true) == nil)
     #expect(try await chat.setEnabled("r_nothere", false) == nil)
     let store = try #require(rig.host.routines)
-    let line = "Blocked, needs approval: Send mail to Bob. Routines cannot approve on their own. Try Run now with me."
+    let line = "Blocked, needs approval: Send mail to Bob. Nobody approved it, so it was skipped. Allow it for the routine, or Run now."
     let blocked = try await rig.store.create(TaskRecord(origin: Routine.origin, goal: "g", status: .completed, outcome: .completed, report: line + "\n\nNot sent."), events: [.taskCreated(goal: "g", origin: Routine.origin)])
     let quiet = try await rig.store.create(TaskRecord(origin: Routine.origin, goal: "g", status: .completed, outcome: .completed, report: "Fine."), events: [.taskCreated(goal: "g", origin: Routine.origin)])
     for task in [blocked, quiet] {

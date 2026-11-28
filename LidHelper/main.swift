@@ -18,6 +18,11 @@ final class Session: NSObject, LidHelperProtocol, @unchecked Sendable {
         let current = arm.status()
         reply(current.on, current.leaseEnds)
     }
+
+    func scheduleWake(_ at: Date?, reply: @escaping (Bool, String?) -> Void) {
+        if let at, !LidHelperRules.acceptsWake(at) { return reply(false, "A wake takes a time between now and a week ahead.") }
+        reply(Pmset.scheduleWake(at), nil)
+    }
 }
 
 /// With no team there is nobody to compare a caller to, so an unsigned build refuses every connection.

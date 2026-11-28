@@ -35,6 +35,36 @@ public enum SyncSchema {
         try db.execute(sql: trigger("sync_goal_del", "DELETE", on: "goals", enqueue("Goal", "'goal-' || OLD.id", op: "delete")))
     }
 
+    private static let routineName = "'rt-' || NEW.id"
+    private static let routineColumns = ["name", "prompt", "schedule_json", "zone", "computed_zone", "missed", "check_json", "check_state", "enabled", "next_at", "grants_json",
+                                         "action", "status", "timer", "notified_at", "completed_at", "chat_id", "task_id", "run_requested_at", "run_handled_at"]
+    // The routine definition has one clock, moved only by an edit to one of these, so a bookkeeping write to `updated_at`, `next_at` or `status` cannot make it lose a merge.
+    private static let definitionColumns = ["name", "prompt", "schedule_json", "zone", "missed", "check_json", "enabled", "grants_json", "action", "timer", "chat_id", "task_id"]
+
+    // Never `held_offline`, `meeting_id` or `updated_at` alone: they are device-local or follow a column listed here.
+    private static func routineUpdateTrigger(columns: [String]) -> String {
+        trigger("sync_routine_upd", "UPDATE OF \(columns.joined(separator: ", "))", on: "routines", enqueue("Routine", routineName))
+    }
+
+    private static func routineDefinitionTrigger(columns: [String]) -> String {
+        let edited = columns.map { "NEW.\($0) IS NOT OLD.\($0)" }.joined(separator: " OR ")
+        return trigger("sync_routine_definition", "UPDATE OF \(columns.joined(separator: ", "))", on: "routines", also: "(\(edited))", """
+            INSERT OR IGNORE INTO sync_record (record_type, record_name) VALUES ('Routine', \(routineName));
+            UPDATE sync_record SET clocks = json_set(COALESCE(clocks, '{}'), '$.definition', \(nowMs)) WHERE record_type = 'Routine' AND record_name = \(routineName);
+            """)
+    }
+
+    private static let runName = "'run-' || NEW.routine_id || '-' || strftime('%s', NEW.slot_at)"
+
+    /// Run options join the routine definition; `retry_next` and `retry_attempt` follow the Mac's scheduling and sync with its other bookkeeping, and a run row now re-sends when its result,
+    /// read mark or claim changes. The triggers are rebuilt because SQLite cannot add a column to one.
+    public static func installRunOptionTriggers(in db: Database) throws {
+        for name in ["sync_routine_upd", "sync_routine_definition"] { try db.execute(sql: "DROP TRIGGER \(name)") }
+        try db.execute(sql: routineUpdateTrigger(columns: routineColumns + ["options_json", "retry_next", "retry_attempt"]))
+        try db.execute(sql: routineDefinitionTrigger(columns: definitionColumns + ["options_json"]))
+        try db.execute(sql: trigger("sync_routine_run_upd", "UPDATE OF kind, note, task_id, summary, read, skip, device, verdict, attempt", on: "routine_runs", enqueue("RoutineRun", runName)))
+    }
+
     private static let tables = [
         // The CloudKit system fields (the change tag lives in them) and the per-field merge clocks of one synced record.
         """
@@ -79,31 +109,37 @@ public enum SyncSchema {
         "CREATE TRIGGER \(name) AFTER \(event) ON \(table) WHEN \(quiet)\(condition.map { " AND " + $0 } ?? "") BEGIN \(body) END"
     }
 
+    /// The segment columns whose edits merge field by field, with the record field each one is stored under.
+    private static let v1SegmentClocks: [(column: String, key: String)] = [("title", "title"), ("summary", "summary"), ("pinned_facts", "pinnedFacts"), ("archived", "archived"), ("memory", "memory"), ("fold_json", "foldJson")]
+
+    /// A field's clock moves only when its value did; the merge between devices takes the larger clock per field.
+    private static func segmentUpdateTrigger(clocked: [(column: String, key: String)]) -> String {
+        let segmentName = "'seg-' || NEW.id"
+        let clocks = clocked.map { column, key in
+            "'$.\(key)', CASE WHEN NEW.\(column) IS NOT OLD.\(column) THEN \(nowMs) ELSE COALESCE(json_extract(clocks, '$.\(key)'), 0) END"
+        }.joined(separator: ", ")
+        return trigger("sync_segment_upd", "UPDATE OF \(clocked.map(\.column).joined(separator: ", "))", on: "segment", """
+            INSERT OR IGNORE INTO sync_record (record_type, record_name) VALUES ('Segment', \(segmentName));
+            UPDATE sync_record SET clocks = json_set(COALESCE(clocks, '{}'), \(clocks)) WHERE record_type = 'Segment' AND record_name = \(segmentName);
+            \(enqueue("Segment", segmentName))
+            """)
+    }
+
+    /// Adds `pinned` to the fields a segment edit sends and clocks. Used by the `chat_v2_segment_pinned` migration, after the column exists.
+    static func installSegmentPinned(in db: Database) throws {
+        try db.execute(sql: "DROP TRIGGER sync_segment_upd")
+        try db.execute(sql: segmentUpdateTrigger(clocked: v1SegmentClocks + [("pinned", "pinned")]))
+    }
+
     /// A streaming reply checkpoints about once a second; it is queued when it settles, not on every checkpoint.
     private static let settled = "NEW.status <> 'streaming'"
 
     /// Each trigger is one indexed upsert, O(log Q) for Q queued records, and scans no table.
     private static var triggers: [String] {
         let segmentName = "'seg-' || NEW.id", messageName = "'msg-' || NEW.id"
-        let routineName = "'rt-' || NEW.id"
-        let clockedFields = ["title", "summary", "pinned_facts", "archived", "memory", "fold_json"]
-        let clockKeys = ["title": "title", "summary": "summary", "pinned_facts": "pinnedFacts", "archived": "archived", "memory": "memory", "fold_json": "foldJson"]
-        // A field's clock moves only when its value did; the merge between devices takes the larger clock per field.
-        let clocks = clockedFields.map { column in
-            "'$.\(clockKeys[column]!)', CASE WHEN NEW.\(column) IS NOT OLD.\(column) THEN \(nowMs) ELSE COALESCE(json_extract(clocks, '$.\(clockKeys[column]!)'), 0) END"
-        }.joined(separator: ", ")
-        let routineColumns = ["name", "prompt", "schedule_json", "zone", "computed_zone", "missed", "check_json", "check_state", "enabled", "next_at", "grants_json",
-                              "action", "status", "timer", "notified_at", "completed_at", "chat_id", "task_id", "run_requested_at", "run_handled_at"]
-        // The routine definition has one clock, moved only by an edit to one of these, so a bookkeeping write to `updated_at`, `next_at` or `status` cannot make it lose a merge.
-        let definitionColumns = ["name", "prompt", "schedule_json", "zone", "missed", "check_json", "enabled", "grants_json", "action", "timer", "chat_id", "task_id"]
-        let definitionEdited = definitionColumns.map { "NEW.\($0) IS NOT OLD.\($0)" }.joined(separator: " OR ")
         return [
             trigger("sync_segment_ins", "INSERT", on: "segment", enqueue("Segment", segmentName)),
-            trigger("sync_segment_upd", "UPDATE OF \(clockedFields.joined(separator: ", "))", on: "segment", """
-                INSERT OR IGNORE INTO sync_record (record_type, record_name) VALUES ('Segment', \(segmentName));
-                UPDATE sync_record SET clocks = json_set(COALESCE(clocks, '{}'), \(clocks)) WHERE record_type = 'Segment' AND record_name = \(segmentName);
-                \(enqueue("Segment", segmentName))
-                """),
+            segmentUpdateTrigger(clocked: v1SegmentClocks),
             trigger("sync_segment_del", "DELETE", on: "segment", enqueue("Segment", "'seg-' || OLD.id", op: "delete")),
             trigger("sync_message_ins", "INSERT", on: "message", also: settled, enqueue("Message", messageName)),
             trigger("sync_message_upd", "UPDATE OF status, content_json, model, provider, input_tokens, output_tokens, context, active", on: "message", also: settled, enqueue("Message", messageName)),
@@ -113,11 +149,8 @@ public enum SyncSchema {
             trigger("sync_message_memory_upd", "UPDATE", on: "message_memory", enqueue("Message", "'msg-' || NEW.message_id")),
             trigger("sync_routine_ins", "INSERT", on: "routines", enqueue("Routine", routineName)),
             // Never `held_offline`, `meeting_id` or `updated_at` alone: they are device-local or follow a column listed here.
-            trigger("sync_routine_upd", "UPDATE OF \(routineColumns.joined(separator: ", "))", on: "routines", enqueue("Routine", routineName)),
-            trigger("sync_routine_definition", "UPDATE OF \(definitionColumns.joined(separator: ", "))", on: "routines", also: "(\(definitionEdited))", """
-                INSERT OR IGNORE INTO sync_record (record_type, record_name) VALUES ('Routine', \(routineName));
-                UPDATE sync_record SET clocks = json_set(COALESCE(clocks, '{}'), '$.definition', \(nowMs)) WHERE record_type = 'Routine' AND record_name = \(routineName);
-                """),
+            routineUpdateTrigger(columns: routineColumns),
+            routineDefinitionTrigger(columns: definitionColumns),
             trigger("sync_routine_del", "DELETE", on: "routines", enqueue("Routine", "'rt-' || OLD.id", op: "delete")),
             trigger("sync_routine_run_ins", "INSERT", on: "routine_runs", enqueue("RoutineRun", "'run-' || NEW.routine_id || '-' || strftime('%s', NEW.slot_at)")),
             trigger("sync_attachment_ins", "INSERT", on: "attachment_ref", "INSERT OR IGNORE INTO sync_blob (file, state) VALUES (NEW.file, 'pending');"),

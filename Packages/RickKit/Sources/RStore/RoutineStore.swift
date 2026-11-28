@@ -21,12 +21,28 @@ public enum RoutineCheck: Codable, Sendable, Equatable {
     case mailChanged(query: String?)
     /// A message arrived or went (matching `query` in its text or chat when given). Needs Messages switched on under Sources.
     case messagesChanged(query: String?)
+    /// An event whose title or location holds every word of `query` (any event when nil) starts within the next `minutes`. Fires once per event.
+    case calendarLead(minutes: Int, query: String?)
+
+    public static let maxLead = 24 * 60
 
     public static let defaultLookAhead = 24, maxLookAhead = 24 * 14, maxQuery = 80
 
     /// A check that reads only the file system. The others need a source, so their first reading is the baseline.
     public func fingerprint() -> String? {
         if case .fileChanged(let path) = self { FileFingerprint.of(path) } else { nil }
+    }
+
+    /// The word that names the kind of check, for an idempotency key and for saying where a run's context came from.
+    public var kind: String {
+        switch self {
+        case .fileChanged: "file"
+        case .calendarChanged: "calendar"
+        case .calendarLead: "calendarLead"
+        case .taskFinished: "task"
+        case .mailChanged: "mail"
+        case .messagesChanged: "messages"
+        }
     }
 
     public var summary: String {
@@ -38,6 +54,8 @@ public enum RoutineCheck: Codable, Sendable, Equatable {
         case .mailChanged: String(localized: "when mail changes", bundle: .module, comment: "Quiet check summary after: runs only")
         case .messagesChanged(let query?): String(localized: "when messages about \(query) change", bundle: .module, comment: "Quiet check summary after: runs only; the argument is a search word")
         case .messagesChanged: String(localized: "when messages change", bundle: .module, comment: "Quiet check summary after: runs only")
+        case .calendarLead(let minutes, let query?): String(localized: "\(minutes) minutes before an event about \(query)", bundle: .module, comment: "Quiet check summary after: runs only; the arguments are minutes and a search word")
+        case .calendarLead(let minutes, nil): String(localized: "\(minutes) minutes before an event", bundle: .module, comment: "Quiet check summary after: runs only")
         }
     }
 }
@@ -65,10 +83,11 @@ public struct RoutineDraft: Codable, Sendable, Equatable {
     public var meetingID: String?
     /// For a reminder, the task that set it. For a prompt, the task that continues with the prompt when the time comes, which makes it a follow-up and takes a once schedule.
     public var taskID: TaskID?
+    public var options: RoutineOptions
     public init(name: String, prompt: String, schedule: RoutineSchedule, zone: String? = nil, missed: MissedPolicy = .run, check: RoutineCheck? = nil,
-                action: RoutineAction = .prompt, timer: Bool = false, chatID: String? = nil, meetingID: String? = nil, taskID: TaskID? = nil) {
+                action: RoutineAction = .prompt, timer: Bool = false, chatID: String? = nil, meetingID: String? = nil, taskID: TaskID? = nil, options: RoutineOptions = RoutineOptions()) {
         self.name = name; self.prompt = prompt; self.schedule = schedule; self.zone = zone; self.missed = missed; self.check = check
-        self.action = action; self.timer = timer; self.chatID = chatID; self.meetingID = meetingID; self.taskID = taskID
+        self.action = action; self.timer = timer; self.chatID = chatID; self.meetingID = meetingID; self.taskID = taskID; self.options = options
     }
 }
 
@@ -85,8 +104,19 @@ public struct RoutineRun: Codable, Sendable, Equatable, Identifiable {
     public var taskID: TaskID?
     public var taskStatus: TaskStatus?
     public var taskOutcome: TaskOutcome?
-    /// What the run's task could not do because routines cannot approve on their own, in one line. Nil when nothing was declined.
+    /// What the run's task could not do without an approval, in one line. Nil when nothing was declined.
     public var taskBlocked: String?
+    /// The run's result in a few lines, once it ended. Nil while it goes on and for a run that never started.
+    public var summary: String?
+    /// Whether the person has seen the result. Synced, so reading it on one device clears it on the others.
+    public var read = false
+    public var skip: RunSkip?
+    /// The device that claimed the slot, a Mac or an iPhone.
+    public var device: String?
+    public var verdict: RunVerdict?
+    /// 0 for the slot's own run, 1 for its first retry.
+    public var attempt = 0
+    public var isUnread: Bool { !read && summary != nil && kind == .ran }
 }
 
 public struct Routine: Codable, Sendable, Equatable, Identifiable {
@@ -115,6 +145,10 @@ public struct Routine: Codable, Sendable, Equatable, Identifiable {
     public var chatID: String?
     public var meetingID: String?
     public var taskID: TaskID?
+    public var options = RoutineOptions()
+    /// Set while a failed run waits for its retry: the time the schedule would have run next, restored when the retry is claimed.
+    public var retryNext: Date?
+    public var retryAttempt = 0
 
     public func timeZone(system: TimeZone) -> TimeZone { zone.flatMap(TimeZone.init(identifier:)) ?? system }
     public var isLive: Bool { status == .open || status == .snoozed }
@@ -136,6 +170,8 @@ extension Notification.Name {
     public static let rickScheduleChanged = Notification.Name("RickScheduleChanged")
     /// A routine was surfaced, finished, snoozed, dismissed or removed, so a list on screen and a pill showing it may need to change.
     public static let rickRoutinesChanged = Notification.Name("RickRoutinesChanged")
+    /// A routine was deleted by iCloud while tasks of its runs were still going. `userInfo["tasks"]` holds their ids ([String]), for the Mac to stop.
+    public static let rickRoutineTasksOrphaned = Notification.Name("RickRoutineTasksOrphaned")
 }
 
 extension NotificationCenter {
@@ -215,6 +251,20 @@ public actor RoutineStore {
         try db.execute(sql: "ALTER TABLE routines ADD COLUMN held_offline INTEGER NOT NULL DEFAULT 0")
     }
 
+    /// Per-routine run options, the retry state, and what a run records about itself. Existing routines default to `needsMac`, and their runs to read.
+    static func addRunOptions(in db: Database) throws {
+        for (name, definition) in [("options_json", "TEXT NOT NULL DEFAULT '{}'"), ("retry_next", "DATETIME"), ("retry_attempt", "INTEGER NOT NULL DEFAULT 0"), ("grants_hash", "TEXT")] {
+            try db.execute(sql: "ALTER TABLE routines ADD COLUMN \(name) \(definition)")
+        }
+        for (name, definition) in [("summary", "TEXT"), ("read", "INTEGER NOT NULL DEFAULT 1"), ("skip", "TEXT"), ("device", "TEXT"), ("verdict", "TEXT"), ("attempt", "INTEGER NOT NULL DEFAULT 0"), ("trigger_key", "TEXT")] {
+            try db.execute(sql: "ALTER TABLE routine_runs ADD COLUMN \(name) \(definition)")
+        }
+        // The phone lists unread results; the partial index keeps that a seek however long the history.
+        try db.execute(sql: "CREATE INDEX routine_runs_unread ON routine_runs (routine_id) WHERE read = 0 AND summary IS NOT NULL")
+        try db.execute(sql: "CREATE UNIQUE INDEX routine_runs_trigger ON routine_runs (routine_id, trigger_key) WHERE trigger_key IS NOT NULL")
+        try db.execute(sql: "UPDATE routines SET grants_hash = NULL")
+    }
+
     /// Whether an id was made for a routine of Rick's own, as against an Apple Reminders identifier. Reminders and follow-ups made before routines took them in keep their `rm_` and `w_` ids.
     public static func owns(_ id: String) -> Bool { ["r_", "rm_", "w_"].contains { id.hasPrefix($0) } }
 
@@ -239,8 +289,12 @@ public actor RoutineStore {
         case .fileChanged(let path)?: if !path.hasPrefix("/") || path.count > 1024 { throw RoutineError(String(localized: "A watched file needs an absolute path.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         case .calendarChanged(let hours)?: if !(1...RoutineCheck.maxLookAhead).contains(hours) { throw RoutineError(String(localized: "A calendar look-ahead takes 1 to \(RoutineCheck.maxLookAhead) hours.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         case .mailChanged(let query)?, .messagesChanged(let query)?: if (query?.count ?? 0) > RoutineCheck.maxQuery { throw RoutineError(String(localized: "A watched search takes up to \(RoutineCheck.maxQuery) characters.", bundle: .module, comment: "Routine editor error shown in Settings")) }
+        case .calendarLead(let minutes, let query)?:
+            if !(1...RoutineCheck.maxLead).contains(minutes) { throw RoutineError(String(localized: "A calendar lead time takes 1 to \(RoutineCheck.maxLead) minutes.", bundle: .module, comment: "Routine editor error shown in Settings")) }
+            if (query?.count ?? 0) > RoutineCheck.maxQuery { throw RoutineError(String(localized: "A watched search takes up to \(RoutineCheck.maxQuery) characters.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         case .taskFinished?, nil: break
         }
+        if !remind { try draft.options.validate() }
     }
 
     /// A reminder's reason is clipped, not refused, so a long quote never keeps a reminder from being set.
@@ -255,6 +309,7 @@ public actor RoutineStore {
         let zone = draft.zone.flatMap(TimeZone.init(identifier:)) ?? system
         let schedule = String(decoding: try Self.encoder.encode(draft.schedule), as: UTF8.self)
         let check = try draft.check.map { String(decoding: try Self.encoder.encode($0), as: UTF8.self) }
+        let options = String(decoding: try Self.encoder.encode(draft.options), as: UTF8.self)
         let added = try await writer.shieldedWrite { db in
             guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM routines WHERE status IN ('open', 'snoozed')")! < Self.maxActive else { throw RoutineError("Rick keeps at most \(Self.maxActive) open reminders and routines. Finish or delete some first.") }
             if draft.action == .prompt, draft.taskID == nil {
@@ -262,24 +317,25 @@ public actor RoutineStore {
             }
             let id = "r_" + UUID().uuidString.prefix(8).lowercased()
             try db.execute(sql: """
-                INSERT INTO routines (id, name, prompt, schedule_json, zone, computed_zone, missed, check_json, check_state, enabled, next_at, created_at, updated_at, action, status, timer, chat_id, meeting_id, task_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+                INSERT INTO routines (id, name, prompt, schedule_json, zone, computed_zone, missed, check_json, check_state, enabled, next_at, created_at, updated_at, action, status, timer, chat_id, meeting_id, task_id, options_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)
                 """, arguments: [id, name, prompt, schedule, draft.zone, draft.zone == nil ? system.identifier : nil, draft.missed.rawValue, check, draft.check?.fingerprint(),
-                                 draft.schedule.next(after: now, in: zone), now, now, draft.action.rawValue, draft.timer && draft.action == .remind, draft.chatID, draft.meetingID, draft.taskID])
+                                 draft.schedule.next(after: now, in: zone), now, now, draft.action.rawValue, draft.timer && draft.action == .remind, draft.chatID, draft.meetingID, draft.taskID, options])
             return try Self.fetch(db, id: id)!
         }
         announce()
         return added
     }
 
-    /// Replaces a routine's name, prompt, schedule, zone, missed policy, action and check, and switches it on or off when `enabled` is given. Throws what `add` would throw about the draft.
+    /// Replaces a routine's name, prompt, schedule, zone, missed policy, action, check and run options, and switches it on or off when `enabled` is given. Throws what `add` would throw about the draft.
     /// The next time moves only when the schedule, the zone or the on switch changed, so renaming a routine that is about to run does not push it back. A new time brings a finished once routine back.
-    /// A changed check starts from a fresh baseline.
+    /// A changed check starts from a fresh baseline. A changed prompt ends what the routine was allowed to do, since those grants were given for the old words.
     public func update(_ id: String, _ draft: RoutineDraft, enabled: Bool? = nil, now: Date = .now, system: TimeZone = .autoupdatingCurrent) async throws -> Routine {
         let (name, prompt) = Self.fields(draft)
         let zone = draft.zone.flatMap(TimeZone.init(identifier:)) ?? system
         let schedule = String(decoding: try Self.encoder.encode(draft.schedule), as: UTF8.self)
         let check = try draft.check.map { String(decoding: try Self.encoder.encode($0), as: UTF8.self) }
+        let options = String(decoding: try Self.encoder.encode(draft.options), as: UTF8.self)
         let updated = try await writer.shieldedWrite { db in
             guard let old = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
             try Self.validate(draft, now: now, checkTime: draft.schedule != old.schedule)
@@ -287,12 +343,14 @@ public actor RoutineStore {
             let moved = draft.schedule != old.schedule || draft.zone != old.zone || on != old.enabled
             let next = on ? (moved ? draft.schedule.next(after: now, in: zone) : old.nextAt) : nil
             try db.execute(sql: """
-                UPDATE routines SET name = ?, prompt = ?, schedule_json = ?, zone = ?, computed_zone = ?, missed = ?, check_json = ?, action = ?,
+                UPDATE routines SET name = ?, prompt = ?, schedule_json = ?, zone = ?, computed_zone = ?, missed = ?, check_json = ?, action = ?, options_json = ?,
                     check_state = CASE WHEN ? THEN check_state ELSE ? END, enabled = ?, next_at = ?, updated_at = ?,
                     status = CASE WHEN ? AND ? IS NOT NULL THEN 'open' ELSE status END, completed_at = CASE WHEN ? AND ? IS NOT NULL THEN NULL ELSE completed_at END,
-                    notified_at = CASE WHEN ? THEN NULL ELSE notified_at END WHERE id = ?
-                """, arguments: [name, prompt, schedule, draft.zone, draft.zone == nil ? system.identifier : nil, draft.missed.rawValue, check, draft.action.rawValue,
-                                 draft.check == old.check, draft.check?.fingerprint(), on, next, now, moved, next, moved, next, moved, id])
+                    notified_at = CASE WHEN ? THEN NULL ELSE notified_at END,
+                    retry_attempt = CASE WHEN ? THEN 0 ELSE retry_attempt END, retry_next = CASE WHEN ? THEN NULL ELSE retry_next END,
+                    grants_json = CASE WHEN prompt <> ? THEN '[]' ELSE grants_json END, grants_hash = CASE WHEN prompt <> ? THEN NULL ELSE grants_hash END WHERE id = ?
+                """, arguments: [name, prompt, schedule, draft.zone, draft.zone == nil ? system.identifier : nil, draft.missed.rawValue, check, draft.action.rawValue, options,
+                                 draft.check == old.check, draft.check?.fingerprint(), on, next, now, moved, next, moved, next, moved, moved, moved, prompt, prompt, id])
             return try Self.fetch(db, id: id)!
         }
         announce()
@@ -312,6 +370,10 @@ public actor RoutineStore {
 
     /// Deletes a routine with its runs. A run still going loses its record with it, so `delegate` stops those tasks. Without one they are left running and the log says so.
     public func remove(_ id: String, stopping delegate: (any TaskDelegating)? = nil) async throws {
+        try await remove(id, stopping: delegate.map { delegate in { @Sendable task in try await delegate.stop(task) } })
+    }
+
+    public func remove(_ id: String, stopping stop: (@Sendable (TaskID) async throws -> Void)?) async throws {
         let live = try await writer.shieldedWrite { db -> [TaskID] in
             let live = try String.fetchAll(db, sql: "SELECT u.task_id FROM routine_runs u JOIN tasks t ON t.id = u.task_id WHERE u.routine_id = ? AND t.status IN \(Self.active)", arguments: [id])
             try db.execute(sql: "DELETE FROM routines WHERE id = ?", arguments: [id])
@@ -320,8 +382,8 @@ public actor RoutineStore {
         }
         announce()
         for task in live {
-            guard let delegate else { RickLog.error("Routine \(id) was removed while its task \(task) is still running, and nothing was given to stop it."); continue }
-            do { try await delegate.stop(task) } catch { RickLog.error("Could not stop task \(task) of removed routine \(id): \(error.localizedDescription)") }
+            guard let stop else { RickLog.error("Routine \(id) was removed while its task \(task) is still running, and nothing was given to stop it."); continue }
+            do { try await stop(task) } catch { RickLog.error("Could not stop task \(task) of removed routine \(id): \(error.localizedDescription)") }
         }
     }
 
@@ -383,9 +445,9 @@ public actor RoutineStore {
     private func changeGrants(_ id: String, now: Date, _ change: @Sendable (inout [ApprovalGrant]) -> Void) async throws {
         try await writer.shieldedWrite { db in
             guard let routine = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
-            var grants = routine.grants.filter { $0.isLive(at: now) }
+            var grants = routine.grants.filter { $0.isLive(at: now) && !Self.isStale($0, at: now) }
             change(&grants)
-            try db.execute(sql: "UPDATE routines SET grants_json = ? WHERE id = ?", arguments: [String(decoding: try Self.encoder.encode(grants), as: UTF8.self), id])
+            try db.execute(sql: "UPDATE routines SET grants_json = ?, grants_hash = ? WHERE id = ?", arguments: [String(decoding: try Self.encoder.encode(grants), as: UTF8.self), PromptHash.of(routine.prompt), id])
         }
         NotificationCenter.default.announceScheduleChange()
     }
@@ -422,6 +484,96 @@ public actor RoutineStore {
             guard db.changesCount == 1 else { throw RoutineError("No enabled routine \(id).") }
         }
         NotificationCenter.default.announceScheduleChange()
+    }
+
+    /// Asks for a run from a device that is not the one that runs it: writes `run_requested_at`, which syncs, and the Mac that owns the routine starts it (`PhoneService.handleRunRequest`).
+    /// The request is made now and answered by whoever claims it, so a second tap before then only moves the mark. Throws when no live routine has this id.
+    public func requestRun(_ id: String, now: Date = .now) async throws {
+        try await writer.shieldedWrite { db in
+            try db.execute(sql: "UPDATE routines SET run_requested_at = ? WHERE id = ? AND status IN ('open', 'snoozed') AND action = 'prompt'", arguments: [now, id])
+            guard db.changesCount == 1 else { throw RoutineError("No routine \(id) that can run.") }
+        }
+        NotificationCenter.default.post(name: .rickRoutinesChanged, object: nil)
+    }
+
+    // MARK: results
+
+    static let summaryLimit = 2_000
+    /// A grant given to a routine lapses after this, so a routine nobody has looked at for three months asks again.
+    static let grantLifetime: TimeInterval = 90 * 86_400
+
+    static func isStale(_ grant: ApprovalGrant, at now: Date) -> Bool {
+        if case .thisRoutine = grant.lifetime { return now.timeIntervalSince(grant.createdAt) > grantLifetime }
+        return false
+    }
+
+    /// Records what a routine run ended with: its result in a few lines and the verdict the model gave. Returns the run, nil when `task` is not a routine's. O(log n) on `routine_runs_task`.
+    @discardableResult
+    public func finish(task: TaskID, summary: String, verdict: RunVerdict?, blocked: Bool = false, now: Date = .now) async throws -> RoutineRun? {
+        let run = try await writer.shieldedWrite { db -> RoutineRun? in
+            let text = String(summary.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.summaryLimit))
+            try db.execute(sql: "UPDATE routine_runs SET summary = ?, verdict = ?, read = 0, skip = CASE WHEN ? THEN 'blocked' ELSE skip END WHERE task_id = ?", arguments: [text.isEmpty ? "No report." : text, verdict?.rawValue, blocked, task])
+            guard db.changesCount == 1 else { return nil }
+            return try Row.fetchOne(db, sql: Self.runSelect + " WHERE u.task_id = ?", arguments: [task]).map(Self.run)
+        }
+        if run != nil { NotificationCenter.default.post(name: .rickRoutinesChanged, object: nil) }
+        return run
+    }
+
+    /// Whether the person is told that `task` ended, by its routine's notify policy and the verdict its run ended with. True for a task that is not a routine run. O(log n) on `routine_runs_task`.
+    public func shouldNotify(task: TaskID) async throws -> Bool {
+        try await writer.shieldedRead { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT r.options_json AS options, u.verdict AS verdict FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ?", arguments: [task]) else { return true }
+            let options = (try? Self.decoder.decode(RoutineOptions.self, from: Data((row["options"] as String? ?? "{}").utf8))) ?? RoutineOptions()
+            return options.notifies(verdict: (row["verdict"] as String?).flatMap(RunVerdict.init))
+        }
+    }
+
+    /// Marks one run's result, or every result of a routine, as seen. Synced, so the other devices clear it too.
+    public func markRead(routine id: String, run: Int64? = nil) async throws {
+        try await writer.shieldedWrite { db in
+            try db.execute(sql: "UPDATE routine_runs SET read = 1 WHERE routine_id = ? AND read = 0 AND summary IS NOT NULL AND (? IS NULL OR id = ?)", arguments: [id, run, run])
+        }
+        NotificationCenter.default.post(name: .rickRoutinesChanged, object: nil)
+    }
+
+    /// Marks the result of the run that `task` was, as seen. For a result read as a task and not in its routine's history.
+    public func markRead(task: TaskID) async throws {
+        let changed = try await writer.shieldedWrite { db -> Bool in
+            try db.execute(sql: "UPDATE routine_runs SET read = 1 WHERE task_id = ? AND read = 0 AND summary IS NOT NULL", arguments: [task])
+            return db.changesCount > 0
+        }
+        if changed { NotificationCenter.default.post(name: .rickRoutinesChanged, object: nil) }
+    }
+
+    /// How many results nobody has seen, as `RoutineRun.isUnread` counts them, for a badge. O(unread) on `routine_runs_unread`.
+    public func unreadCount() async throws -> Int {
+        try await writer.shieldedRead { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM routine_runs WHERE read = 0 AND summary IS NOT NULL AND kind = 'ran'")! }
+    }
+
+    /// Results nobody has seen, newest first, at most `limit`. O(log n + limit) on `routine_runs_unread`.
+    public func unread(limit: Int = 50) async throws -> [RoutineRun] {
+        try await writer.shieldedRead { db in
+            try Row.fetchAll(db, sql: Self.runSelect + " WHERE u.read = 0 AND u.summary IS NOT NULL ORDER BY u.id DESC LIMIT ?", arguments: [max(limit, 0)]).compactMap { try? Self.run($0) }
+        }
+    }
+
+    /// Whether the run that just failed gets another try: it has retries left, and the schedule's own next time is not already sooner. The retry is the routine's next slot, and
+    /// the time the schedule would have run next comes back when it is claimed. Returns the time it will run, nil when none was set up. A retried once routine is open again until it runs.
+    @discardableResult
+    public func scheduleRetry(task: TaskID, now: Date = .now) async throws -> Date? {
+        let at = try await writer.shieldedWrite { db -> Date? in
+            guard let row = try Row.fetchOne(db, sql: "SELECT u.attempt AS attempt, r.id AS id FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ? AND r.enabled = 1", arguments: [task]),
+                  let routine = try Self.fetch(db, id: row["id"]), routine.action == .prompt, !routine.isFollowUp else { return nil }
+            let attempt: Int = row["attempt"]
+            guard attempt < routine.options.retries else { return nil }
+            let at = now.addingTimeInterval(routine.options.backoff(attempt: attempt + 1))
+            if let next = routine.nextAt, routine.status != .done, next <= at { return nil }
+            try db.execute(sql: "UPDATE routines SET retry_next = next_at, retry_attempt = ?, next_at = ?, status = 'open', completed_at = NULL, updated_at = ? WHERE id = ?", arguments: [attempt + 1, at, now, routine.id])
+            return at
+        }
+        if at != nil { announce() }
+        return at
     }
 
     // MARK: reading
@@ -526,6 +678,15 @@ public actor RoutineStore {
         return routines
     }
 
+    /// When the earliest enabled prompt routine that needs this Mac comes due after `now`, nil when none does. One that may run anywhere does not wake the Mac, since an iPhone can run it, and one already due needs no wake. O(k) on `routines_due`, stopping at the first match.
+    public func nextWake(after now: Date) async throws -> Date? {
+        try await writer.shieldedRead { db in
+            try Date.fetchOne(db, sql: """
+                SELECT MIN(next_at) FROM routines WHERE enabled = 1 AND next_at > ? AND action = 'prompt' AND task_id IS NULL AND COALESCE(json_extract(options_json, '$.location'), 'needsMac') <> 'anyDevice'
+                """, arguments: [now])
+        }
+    }
+
     /// When the earliest enabled routine comes due, nil when none is scheduled. O(log n) on `routines_due`.
     public func nextDue() async throws -> Date? {
         try await writer.shieldedRead { db in try Date.fetchOne(db, sql: "SELECT MIN(next_at) FROM routines WHERE enabled = 1 AND next_at IS NOT NULL") }
@@ -557,18 +718,21 @@ public actor RoutineStore {
 
     /// Claims a slot: records its run and moves `next_at` on, in one transaction. Returns the run's id, or nil when the slot was already claimed,
     /// in which case only `next_at` moves. Also nil, with nothing changed, when the routine was edited, snoozed, switched off or removed since `slot` was read, so a stale firing never overwrites the person's change. `next` nil ends a once routine as done, except a reminder that was surfaced, which stays open until the person finishes it.
-    public func settle(_ id: String, slot: Date, next: Date?, kind: RoutineRun.Kind, note: String, checkState: String? = nil, now: Date) async throws -> Int64? {
+    /// `skip` says why a skipped slot did not run, `device` which device claimed it, and `triggerKey` makes the claim idempotent for an event: a second claim with the same key claims nothing.
+    public func settle(_ id: String, slot: Date, next: Date?, kind: RoutineRun.Kind, note: String, skip: RunSkip? = nil, device: String? = nil, triggerKey: String? = nil, checkState: String? = nil, now: Date) async throws -> Int64? {
         let claimed = try await writer.shieldedWrite { db -> Int64? in
             // Dates are stored to the millisecond and can come back a millisecond off, so equal times are compared in code, not in SQL.
             guard let stored = try Date.fetchOne(db, sql: "SELECT next_at FROM routines WHERE id = ? AND enabled = 1 AND status IN ('open', 'snoozed')", arguments: [id]), abs(stored.timeIntervalSince(slot)) < 0.5 else { return nil }
-            try db.execute(sql: "INSERT OR IGNORE INTO routine_runs (routine_id, slot_at, started_at, kind, note) VALUES (?, ?, ?, ?, ?)", arguments: [id, slot, now, kind.rawValue, note])
+            let attempt = try Int.fetchOne(db, sql: "SELECT retry_attempt FROM routines WHERE id = ?", arguments: [id]) ?? 0
+            try db.execute(sql: "INSERT OR IGNORE INTO routine_runs (routine_id, slot_at, started_at, kind, note, skip, device, attempt, trigger_key, read) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                           arguments: [id, slot, now, kind.rawValue, note, skip?.rawValue, device, attempt, triggerKey])
             guard db.changesCount == 1 else {
-                try db.execute(sql: "UPDATE routines SET next_at = ?, updated_at = ?, held_offline = 0 WHERE id = ?", arguments: [next, now, id])
+                try db.execute(sql: "UPDATE routines SET next_at = ?, updated_at = ?, held_offline = 0, retry_next = NULL, retry_attempt = 0 WHERE id = ?", arguments: [next, now, id])
                 return nil
             }
             let run = db.lastInsertedRowID
             try db.execute(sql: """
-                UPDATE routines SET next_at = :next, check_state = COALESCE(:check, check_state), updated_at = :now, held_offline = 0,
+                UPDATE routines SET next_at = :next, check_state = COALESCE(:check, check_state), updated_at = :now, held_offline = 0, retry_next = NULL, retry_attempt = 0,
                     notified_at = CASE WHEN action = 'remind' AND :surfaced THEN :now ELSE notified_at END,
                     status = CASE WHEN action = 'remind' AND :surfaced THEN 'open' WHEN :ends THEN 'done' ELSE status END,
                     completed_at = CASE WHEN :ends AND NOT (action = 'remind' AND :surfaced) THEN :now ELSE completed_at END
@@ -583,11 +747,24 @@ public actor RoutineStore {
     }
 
     /// Ties a claimed run to its task, or turns it into a skip when the task could not start. Throws when the run is gone, as when its routine was removed meanwhile.
-    public func attach(_ run: Int64, task: TaskID?, failure: String? = nil) async throws {
+    /// A once routine whose run never started is opened again to try later, up to `launchTries` times, so a failed start does not use up the only run it had.
+    public func attach(_ run: Int64, task: TaskID?, failure: String? = nil, skip: RunSkip = .launchFailed, now: Date = .now) async throws {
         try await writer.shieldedWrite { db in
-            try db.execute(sql: "UPDATE routine_runs SET task_id = ?, kind = ?, note = COALESCE(?, note) WHERE id = ?", arguments: [task, failure == nil ? RoutineRun.Kind.ran.rawValue : RoutineRun.Kind.skipped.rawValue, failure, run])
+            try db.execute(sql: "UPDATE routine_runs SET task_id = ?, kind = ?, note = COALESCE(?, note), skip = CASE WHEN ? THEN ? ELSE skip END, read = CASE WHEN ? THEN 1 ELSE read END WHERE id = ?",
+                           arguments: [task, failure == nil ? RoutineRun.Kind.ran.rawValue : RoutineRun.Kind.skipped.rawValue, failure, failure != nil, skip.rawValue, failure != nil, run])
             guard db.changesCount == 1 else { throw RoutineError("Run \(run) is gone, so it was not tied to its task.") }
+            if failure != nil, skip == .launchFailed { try Self.reopenConsumedOnce(db, run: run, now: now) }
         }
+    }
+
+    static let launchTries = 3
+
+    private static func reopenConsumedOnce(_ db: Database, run: Int64, now: Date) throws {
+        try db.execute(sql: """
+            UPDATE routines SET status = 'open', enabled = 1, next_at = ?, completed_at = NULL, updated_at = ?
+            WHERE id = (SELECT routine_id FROM routine_runs WHERE id = ?) AND action = 'prompt' AND status = 'done' AND repeating = 0
+                AND (SELECT COUNT(*) FROM routine_runs u WHERE u.routine_id = routines.id AND u.skip = 'launchFailed') < ?
+            """, arguments: [now.addingTimeInterval(60), now, run, launchTries])
     }
 
     /// After a backwards clock change, a routine's stored time may lie beyond its schedule's next time: pull it back. A slot that already ran is claimed
@@ -630,7 +807,12 @@ public actor RoutineStore {
                     AND NOT EXISTS (SELECT 1 FROM waits w WHERE w.task_id = routines.task_id AND w.state = 'pending')
                     AND NOT EXISTS (SELECT 1 FROM routines o WHERE o.task_id = routines.task_id AND o.action = 'prompt' AND o.status IN ('open', 'snoozed'))
                 """, arguments: ["now": now])
-            try db.execute(sql: "UPDATE routine_runs SET kind = 'skipped', note = 'Rick quit before this run started.' WHERE kind = 'ran' AND task_id IS NULL AND routine_id IN (SELECT id FROM routines WHERE action = 'prompt')")
+            try db.execute(sql: """
+                UPDATE routines SET status = 'open', enabled = 1, next_at = :now, completed_at = NULL, updated_at = :now
+                WHERE action = 'prompt' AND status = 'done' AND repeating = 0 AND task_id IS NULL
+                    AND EXISTS (SELECT 1 FROM routine_runs u WHERE u.routine_id = routines.id AND u.kind = 'ran' AND u.task_id IS NULL AND u.device IS NULL)
+                """, arguments: ["now": now])
+            try db.execute(sql: "UPDATE routine_runs SET kind = 'skipped', skip = 'interrupted', read = 1, note = 'Rick quit before this run started.' WHERE kind = 'ran' AND task_id IS NULL AND device IS NULL AND routine_id IN (SELECT id FROM routines WHERE action = 'prompt')")
             try db.execute(sql: """
                 UPDATE routines SET status = 'dismissed', next_at = NULL, completed_at = ?, updated_at = ?
                 WHERE action = 'prompt' AND task_id IS NOT NULL AND status IN ('open', 'snoozed')
@@ -660,7 +842,8 @@ public actor RoutineStore {
     private static let blocked = "CASE WHEN t.report LIKE '\(BlockedRun.lead)%' THEN substr(t.report, 1, instr(t.report || char(10), char(10)) - 1) END AS task_blocked"
     private static let runSelect = "SELECT u.*, t.status AS task_status, t.outcome AS task_outcome, \(blocked) FROM routine_runs u LEFT JOIN tasks t ON t.id = u.task_id"
     private static let select = """
-        SELECT r.*, u.id AS run_id, u.slot_at, u.started_at, u.kind, u.note, u.task_id AS run_task_id, t.status AS task_status, t.outcome AS task_outcome, \(blocked)
+        SELECT r.*, u.id AS run_id, u.slot_at, u.started_at, u.kind, u.note, u.task_id AS run_task_id, u.summary AS run_summary, u.read AS run_read, u.skip AS run_skip,
+               u.device AS run_device, u.verdict AS run_verdict, u.attempt AS run_attempt, t.status AS task_status, t.outcome AS task_outcome, \(blocked)
         FROM routines r
         LEFT JOIN routine_runs u ON u.id = (SELECT MAX(id) FROM routine_runs WHERE routine_id = r.id)
         LEFT JOIN tasks t ON t.id = u.task_id
@@ -674,7 +857,9 @@ public actor RoutineStore {
         RoutineRun(id: try row.decode(forColumn: "id"), routineID: try row.decode(forColumn: "routine_id"), slotAt: try row.decode(forColumn: "slot_at"), startedAt: try row.decode(forColumn: "started_at"),
                    kind: RoutineRun.Kind(rawValue: try row.decode(forColumn: "kind")) ?? .skipped, note: try row.decode(forColumn: "note"), taskID: try row.decode(forColumn: "task_id"),
                    taskStatus: (try row.decode(forColumn: "task_status") as String?).flatMap(TaskStatus.init), taskOutcome: (try row.decode(forColumn: "task_outcome") as String?).flatMap(TaskOutcome.init),
-                   taskBlocked: try row.decode(forColumn: "task_blocked"))
+                   taskBlocked: try row.decode(forColumn: "task_blocked"), summary: try row.decode(forColumn: "summary"), read: try row.decode(forColumn: "read"),
+                   skip: (try row.decode(forColumn: "skip") as String?).flatMap(RunSkip.init), device: try row.decode(forColumn: "device"),
+                   verdict: (try row.decode(forColumn: "verdict") as String?).flatMap(RunVerdict.init), attempt: try row.decode(forColumn: "attempt"))
     }
 
     /// A row that no longer decodes is skipped and logged, never fatal.
@@ -687,16 +872,23 @@ public actor RoutineStore {
             RoutineRun(id: id, routineID: try row.decode(forColumn: "id"), slotAt: try row.decode(forColumn: "slot_at"), startedAt: try row.decode(forColumn: "started_at"),
                        kind: RoutineRun.Kind(rawValue: try row.decode(forColumn: "kind")) ?? .skipped, note: try row.decode(forColumn: "note"), taskID: try row.decode(forColumn: "run_task_id"),
                        taskStatus: (try row.decode(forColumn: "task_status") as String?).flatMap(TaskStatus.init), taskOutcome: (try row.decode(forColumn: "task_outcome") as String?).flatMap(TaskOutcome.init),
-                       taskBlocked: try row.decode(forColumn: "task_blocked"))
+                       taskBlocked: try row.decode(forColumn: "task_blocked"), summary: try row.decode(forColumn: "run_summary"), read: try row.decode(forColumn: "run_read"),
+                       skip: (try row.decode(forColumn: "run_skip") as String?).flatMap(RunSkip.init), device: try row.decode(forColumn: "run_device"),
+                       verdict: (try row.decode(forColumn: "run_verdict") as String?).flatMap(RunVerdict.init), attempt: try row.decode(forColumn: "run_attempt"))
         }
-        return Routine(id: try row.decode(forColumn: "id"), name: try row.decode(forColumn: "name"), prompt: try row.decode(forColumn: "prompt"),
+        let prompt: String = try row.decode(forColumn: "prompt"), now = Date.now
+        let hash: String? = try row.decode(forColumn: "grants_hash")
+        let grants = hash == nil || hash == PromptHash.of(prompt) ? ((try? decoder.decode([ApprovalGrant].self, from: Data((row["grants_json"] as String? ?? "[]").utf8))) ?? []).filter { !isStale($0, at: now) } : []
+        return Routine(id: try row.decode(forColumn: "id"), name: try row.decode(forColumn: "name"), prompt: prompt,
                        schedule: try decoder.decode(RoutineSchedule.self, from: Data((try row.decode(forColumn: "schedule_json") as String).utf8)),
                        zone: try row.decode(forColumn: "zone"), missed: MissedPolicy(rawValue: try row.decode(forColumn: "missed")) ?? .run,
                        check: try (row["check_json"] as String?).map { try decoder.decode(RoutineCheck.self, from: Data($0.utf8)) },
                        enabled: try row.decode(forColumn: "enabled"), nextAt: try row.decode(forColumn: "next_at"), createdAt: try row.decode(forColumn: "created_at"), lastRun: last,
-                       grants: (try? decoder.decode([ApprovalGrant].self, from: Data((row["grants_json"] as String? ?? "[]").utf8))) ?? [],
+                       grants: grants,
                        action: RoutineAction(rawValue: try row.decode(forColumn: "action")) ?? .prompt, status: RoutineStatus(rawValue: try row.decode(forColumn: "status")) ?? .dismissed, timer: try row.decode(forColumn: "timer"),
                        notifiedAt: try row.decode(forColumn: "notified_at"), completedAt: try row.decode(forColumn: "completed_at"), chatID: try row.decode(forColumn: "chat_id"),
-                       meetingID: try row.decode(forColumn: "meeting_id"), taskID: try row.decode(forColumn: "task_id"))
+                       meetingID: try row.decode(forColumn: "meeting_id"), taskID: try row.decode(forColumn: "task_id"),
+                       options: (try? decoder.decode(RoutineOptions.self, from: Data((row["options_json"] as String? ?? "{}").utf8))) ?? RoutineOptions(),
+                       retryNext: try row.decode(forColumn: "retry_next"), retryAttempt: try row.decode(forColumn: "retry_attempt"))
     }
 }

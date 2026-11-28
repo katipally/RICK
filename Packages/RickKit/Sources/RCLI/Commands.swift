@@ -405,7 +405,7 @@ struct Commands {
     // MARK: routines and waits
 
     private func routines(_ rest: [String]) async throws -> Exit {
-        let usage = Failure(exit: .usage, message: "Usage: rick routines [list | add NAME [PROMPT] [--remind] --every 30m|--at 08:00 [--days weekdays] [--once TIME] | on ID | off ID | rm ID | run ID | runs ID]")
+        let usage = Failure(exit: .usage, message: "Usage: rick routines [list | add NAME [PROMPT] [--remind] --every 30m|--at 08:00 [--days weekdays] [--once TIME] [--when calendar-changes|calendar-lead --lead N|mail-changes|messages-changes|task-finished] [--where mac|anywhere] [--notify always|worth-it|silent] [--minutes N] [--tokens N] [--model PROVIDER:ID] [--retries N] [--park 4h] | on ID | off ID | rm ID | run ID | runs ID]")
         var draft: RoutineDraft?
         if rest.first == "add" {
             guard rest.count >= (args.flags.contains("remind") ? 2 : 3) else { throw usage }
@@ -432,7 +432,7 @@ struct Commands {
             env.out("removed \(id)\n")
         case ("run", let id?):
             _ = try await client.request(.routineRun(id: id))
-            env.out("\(id) is running now. Follow it with: rick sessions\n")
+            env.out("\(id) started now, by the same rules as at its time but with no check. Follow it with: rick sessions\n")
         case ("runs", let id?):
             guard case .routineRuns(let runs) = try await client.request(.routineRuns(id: id, limit: try args.number("limit") ?? 20)) else { return .failed }
             let clock = Date.FormatStyle(date: .abbreviated, time: .shortened)

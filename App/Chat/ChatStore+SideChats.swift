@@ -23,11 +23,11 @@ extension ChatStore {
         }
     }
 
-    /// A routine's result goes to its agent's thread when it has one. Anything else goes to the side chat or today's day chat it came from, or to today's day chat from a past day's.
+    /// A routine's result goes to its own thread, or its agent's when it has one, and never to the day chat. Anything else goes to the side chat or today's day chat it came from, or to today's day chat from a past day's.
     private func noteHome(for task: TaskRecord) async throws -> SessionManager.ResultHome {
-        if task.origin == Routine.origin, task.conversation == nil, let routine = try? await core.routineStore.routineID(of: task.id),
-           let agent = AgentProfiles.current.first(where: { $0.routineID == routine }) {
-            return SessionManager.ResultHome(segmentID: try await sessions.agentThread(id: agent.id), fromDay: nil)
+        if task.origin == Routine.origin, task.conversation == nil, let routine = try? await core.routineStore.routineID(of: task.id) {
+            if let agent = AgentProfiles.current.first(where: { $0.routineID == routine }) { return SessionManager.ResultHome(segmentID: try await sessions.agentThread(id: agent.id), fromDay: nil) }
+            if let found = try? await core.routineStore.routine(routine) { return SessionManager.ResultHome(segmentID: try await sessions.routineThread(id: routine, name: found.name), fromDay: nil) }
         }
         return try await sessions.resultHome(origin: task.conversation)
     }

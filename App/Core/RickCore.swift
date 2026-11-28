@@ -201,6 +201,7 @@ final class RickCore {
         (waitStore, routineStore) = (waits, routines)
         goalStore = GoalStore(database: database)
         backgroundTasks = BackgroundTasks(store: tasks)
+        backgroundTasks.routines = routines
         taskJournal = AgentTaskJournal(store: tasks)
         audit = AuditStore(database: database)
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
@@ -748,6 +749,11 @@ final class RickCore {
     func setMCPEnabled(_ name: String, _ enabled: Bool) async throws {
         try await saveMCPs { servers in
             for index in servers.indices where servers[index].name == name { servers[index].enabled = enabled }
+        }
+    }
+    func setMCPIgnoresHints(_ name: String, _ ignores: Bool) async throws {
+        try await saveMCPs { servers in
+            for index in servers.indices where servers[index].name == name { servers[index].ignoresHints = ignores }
         }
     }
     var mcpLiteralSecrets: [String] { MCPSecrets.literals(in: mcpServers) }

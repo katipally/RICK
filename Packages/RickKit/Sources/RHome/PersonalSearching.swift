@@ -40,10 +40,13 @@ public protocol PersonalSearching: Sendable {
     func about(_ words: String, allowed: Set<PersonalOrigin>, characters: Int) async -> String?
     /// A short string that differs when what `origin` holds for `query` (every row when nil) has changed, for a routine's quiet check. Never prompts: a source that is off answers `unavailable`.
     func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange
+    /// The new items of Mail or Messages since the state `token` a change check returned, for `query` when given, newest first, one per line, at most `characters` long. Nil when there are none or it cannot say.
+    func newItems(origin: PersonalOrigin, query: String?, since token: String?, characters: Int) async -> String?
 }
 
 extension PersonalSearching {
     public func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange { .unavailable("This source cannot be watched.") }
+    public func newItems(origin: PersonalOrigin, query: String?, since token: String?, characters: Int) async -> String? { nil }
 }
 
 public enum PersonalChange: Sendable, Equatable {

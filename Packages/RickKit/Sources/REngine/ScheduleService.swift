@@ -54,7 +54,7 @@ public struct ScheduleService: RoutineBackedScheduling {
     }
 
     public func runNow(_ id: String) async throws -> BackgroundSummary? {
-        guard let attended else { throw ChatError.invalidRequest("Run now needs a chat with the user in it, so it is not available from a task or a routine. Tell the user to use Run now with me in the Routines tab.") }
+        guard let attended else { throw ChatError.invalidRequest("Run now needs a chat with the user in it, so it is not available from a task or a routine. Tell the user to use Run now in the Routines tab.") }
         guard try await routines.routine(id) != nil else { return nil }
         do { return try await routines.startNow(id, via: attended, from: taskID, now: now()) } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
     }

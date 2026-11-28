@@ -366,6 +366,13 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         return true
     }
 
+    /// Settles whether this Mac runs a slot of a routine that may run on any device: false when an iPhone claimed it first. Without iCloud the Mac runs it, as it does every routine.
+    func confirmSlot(routine: String, slot: Date) async -> Bool {
+        guard let sync = running?.sync else { return true }
+        let key = SyncKey(.routineRun, SyncName.routineRun(routine: routine, slot: slot))
+        return await sync.flush([key])[key] != .conflict
+    }
+
     /// Requests the sink missed because they arrived before this launch.
     private func scanRunRequests() async {
         let ids = (try? await core.database.reader.read { db in
@@ -378,8 +385,8 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
 
     /// A question from a task goes to the iPhone when it is in hand or the person is away. Finished and failed notices travel with the task's own records.
     func consider(_ notice: BackgroundNotice) {
-        guard case .question = notice.kind, let notices = running?.notices else { return }
-        Task { await notices.question(title: notice.title, task: notice.taskID) }
+        guard case .question(_, let options) = notice.kind, let notices = running?.notices else { return }
+        Task { await notices.question(title: notice.title, task: notice.taskID, replies: QuickReplies.clean(options)) }
     }
 
     /// A proactive suggestion goes to the iPhone under three a day. The quiet-hours and Focus checks were the caller's.

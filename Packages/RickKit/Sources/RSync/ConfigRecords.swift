@@ -207,12 +207,12 @@ extension SettingsCodec: SyncChangeSink {
 
 /// `routines` rows as `Routine` records. The definition (`name` to `taskId` below) merges as one group on its own `definition` clock, which only an edit to the definition moves (`sync_routine_definition`),
 /// the larger clock winning and a tie going to the larger device id. `updatedAt` is kept for display: the Mac also moves it for its own bookkeeping.
-/// The Mac owns what it computes and does with a routine (`computedZone`, `checkState`, `nextAt`, `runHandledAt`, `status`, `notifiedAt`, `completedAt`): the Mac never takes them
+/// `optionsJson` (where it runs, budget, model, notify, retry) is part of the definition. The Mac owns what it computes and does with a routine (`computedZone`, `checkState`, `nextAt`, `runHandledAt`, `status`, `notifiedAt`, `completedAt`, `retryNext`, `retryAttempt`): the Mac never takes them
 /// from iCloud once the routine exists, and the phone always does. The phone owns `runRequestedAt` (Run now); both sides keep the later one. `held_offline` and `meeting_id` stay local.
 public struct RoutineCodec: RecordCodec {
     private static let prefix = "rt-"
-    private static let definitionKeys = ["name", "prompt", "scheduleJson", "zone", "missed", "checkJson", "enabled", "grantsJson", "action", "timer", "chatId", "taskId", "updatedAt", "clocks"]
-    private static let macKeys = ["computedZone", "checkState", "nextAt", "runHandledAt", "status", "notifiedAt", "completedAt"]
+    private static let definitionKeys = ["name", "prompt", "scheduleJson", "zone", "missed", "checkJson", "enabled", "grantsJson", "action", "timer", "chatId", "taskId", "optionsJson", "updatedAt", "clocks"]
+    private static let macKeys = ["computedZone", "checkState", "nextAt", "runHandledAt", "status", "notifiedAt", "completedAt", "retryNext", "retryAttempt"]
     private let database: RickDatabase
     private let onScheduleChanged: @Sendable () async -> Void
     private let onRunRequested: @Sendable (String) async -> Void
@@ -242,6 +242,9 @@ public struct RoutineCodec: RecordCodec {
         record.set("timer", (row["timer"] as Bool) ? 1 : 0)
         record.set("chatId", row["chat_id"] as String?)
         record.set("taskId", row["task_id"] as String?)
+        record.set("optionsJson", Data((row["options_json"] as String).utf8))
+        record.set("retryNext", row["retry_next"] as Date?)
+        record.set("retryAttempt", row["retry_attempt"] as Int)
         record.set("computedZone", row["computed_zone"] as String?)
         record.set("checkState", (row["check_state"] as String?).map { Data($0.utf8) })
         record.set("nextAt", row["next_at"] as Date?)
@@ -267,10 +270,12 @@ public struct RoutineCodec: RecordCodec {
             ("name", name), ("prompt", prompt), ("schedule_json", schedule), ("zone", record.string("zone")), ("missed", record.string("missed") ?? "run"),
             ("check_json", Self.text(record.data("checkJson"))), ("enabled", enabled), ("grants_json", Self.text(record.data("grantsJson")) ?? "[]"),
             ("action", record.string("action") ?? "prompt"), ("timer", (record.int("timer") ?? 0) != 0), ("chat_id", record.string("chatId")), ("task_id", record.string("taskId")),
+            ("options_json", Self.text(record.data("optionsJson")) ?? "{}"), ("grants_hash", PromptHash.of(prompt)),
         ]
         let owned: [(String, (any DatabaseValueConvertible)?)] = [
             ("computed_zone", record.string("computedZone")), ("check_state", Self.text(record.data("checkState"))), ("next_at", record.date("nextAt")),
             ("run_handled_at", record.date("runHandledAt")), ("status", record.string("status") ?? "open"), ("notified_at", record.date("notifiedAt")), ("completed_at", record.date("completedAt")),
+            ("retry_next", record.date("retryNext")), ("retry_attempt", record.int("retryAttempt") ?? 0),
         ]
         let key = SyncKey(.routine, record.recordID.recordName), theirs = FieldClocks.decode(record), mine = try SyncStore.clocks(of: key, in: db)
         guard let held = try Row.fetchOne(db, sql: "SELECT run_requested_at, schedule_json, zone, enabled FROM routines WHERE id = ?", arguments: [id]) else {
@@ -311,8 +316,12 @@ public struct RoutineCodec: RecordCodec {
     private static let decoder: JSONDecoder = { let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601; return decoder }()
     #endif
 
+    /// A routine deleted on another device takes its runs with it, so a run of its still going would be left with no record. Its tasks are named in `rickRoutineTasksOrphaned` for the Mac to stop.
     public func remove(_ key: SyncKey, in db: Database) throws {
-        try db.execute(sql: "DELETE FROM routines WHERE id = ?", arguments: [String(key.name.dropFirst(Self.prefix.count))])
+        let id = String(key.name.dropFirst(Self.prefix.count))
+        let live = try String.fetchAll(db, sql: "SELECT u.task_id FROM routine_runs u JOIN tasks t ON t.id = u.task_id WHERE u.routine_id = ? AND t.status IN ('queued', 'running', 'waiting', 'needsApproval', 'needsInput', 'paused')", arguments: [id])
+        try db.execute(sql: "DELETE FROM routines WHERE id = ?", arguments: [id])
+        if !live.isEmpty { NotificationCenter.default.post(name: .rickRoutineTasksOrphaned, object: nil, userInfo: ["tasks": live]) }
     }
 
     public func merge(local: CKRecord, server: CKRecord) -> CKRecord {
@@ -362,7 +371,7 @@ public struct RoutineRunCodec: RecordCodec {
 
     public func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
         guard let (routine, slot) = Self.parts(of: key.name),
-              let row = try Row.fetchOne(db, sql: "SELECT slot_at, started_at, kind, note, task_id FROM routine_runs WHERE \(Self.match)", arguments: [routine, slot]) else { return .gone }
+              let row = try Row.fetchOne(db, sql: "SELECT slot_at, started_at, kind, note, task_id, summary, read, skip, device, verdict, attempt FROM routine_runs WHERE \(Self.match)", arguments: [routine, slot]) else { return .gone }
         let parent = SyncKey(.routine, SyncName.routine(routine))
         guard try SyncStore.isSent(parent, in: db) else { return .wait }
         record.set("routine", CKRecord.Reference(recordID: parent.recordID, action: .deleteSelf))
@@ -371,6 +380,12 @@ public struct RoutineRunCodec: RecordCodec {
         record.set("kind", row["kind"] as String)
         record.set("note", row["note"] as String)
         record.set("taskId", row["task_id"] as String?)
+        record.set("summary", row["summary"] as String?)
+        record.set("read", (row["read"] as Bool) ? 1 : 0)
+        record.set("skip", row["skip"] as String?)
+        record.set("device", row["device"] as String?)
+        record.set("verdict", row["verdict"] as String?)
+        record.set("attempt", row["attempt"] as Int)
         if record.recordChangeTag == nil {
             record.set("originDevice", try SyncStore.deviceID(in: db))
             record.set("schemaVersion", 1)
@@ -382,9 +397,17 @@ public struct RoutineRunCodec: RecordCodec {
     public func apply(_ record: CKRecord, in db: Database) throws -> ApplyOutcome {
         guard let (routine, slot) = Self.parts(of: record.recordID.recordName), let slotAt = record.date("slotAt"), let startedAt = record.date("startedAt"), let kind = record.string("kind"),
               try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM routines WHERE id = ?)", arguments: [routine]) == true else { return .ignored }
+        let read = (record.int("read") ?? 1) != 0, summary = record.string("summary"), verdict = record.string("verdict")
         if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM routine_runs WHERE \(Self.match))", arguments: [routine, slot]) != true {
-            try db.execute(sql: "INSERT INTO routine_runs (routine_id, slot_at, started_at, kind, note, task_id) VALUES (?, ?, ?, ?, ?, ?)",
-                           arguments: [routine, slotAt, startedAt, kind, record.string("note") ?? "", record.string("taskId")])
+            try db.execute(sql: "INSERT INTO routine_runs (routine_id, slot_at, started_at, kind, note, task_id, summary, read, skip, device, verdict, attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           arguments: [routine, slotAt, startedAt, kind, record.string("note") ?? "", record.string("taskId"), summary, read, record.string("skip"), record.string("device"), verdict, record.int("attempt") ?? 0])
+        } else {
+            // A result and a read mark only grow. The rest follows the record only when another device claimed the slot, since this device's own row is the one it keeps up to date.
+            try db.execute(sql: "UPDATE routine_runs SET read = CASE WHEN skip = 'otherDevice' THEN ? ELSE MAX(read, ?) END, summary = COALESCE(summary, ?), verdict = COALESCE(verdict, ?) WHERE \(Self.match)", arguments: [read, read, summary, verdict, routine, slot])
+            if record.string("device") != nil {
+                try db.execute(sql: "UPDATE routine_runs SET kind = ?, note = ?, task_id = ?, skip = ?, device = ?, attempt = ? WHERE \(Self.match)",
+                               arguments: [kind, record.string("note") ?? "", record.string("taskId"), record.string("skip"), record.string("device"), record.int("attempt") ?? 0, routine, slot])
+            }
         }
         return .applied(touched: [routine])
     }
@@ -394,5 +417,10 @@ public struct RoutineRunCodec: RecordCodec {
         try db.execute(sql: "DELETE FROM routine_runs WHERE \(Self.match)", arguments: [routine, slot])
     }
 
-    public func merge(local: CKRecord, server: CKRecord) -> CKRecord { server }
+    public func merge(local: CKRecord, server: CKRecord) -> CKRecord {
+        // A slot this device gave up to another one was marked read here, and that is no reading of the other device's result.
+        if local.int("read") == 1, local.string("skip") != RunSkip.otherDevice.rawValue { server.set("read", 1) }
+        for field in ["summary", "verdict"] where server.string(field) == nil { if let value = local.string(field) { server.set(field, value) } }
+        return server
+    }
 }

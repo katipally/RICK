@@ -328,3 +328,148 @@ private final class StoppingDelegate: TaskDelegating, @unchecked Sendable {
     #expect(old == .calendarChanged(hours: 12))
     #expect(try JSONDecoder().decode(RoutineCheck.self, from: Data(#"{"taskFinished":{}}"#.utf8)) == .taskFinished)
 }
+
+// MARK: run options, wake, results and grants
+
+private func running(_ name: String = "Run", every seconds: Int = 3600, prompt: String = "Read my calendar", options: RoutineOptions = RoutineOptions(), action: RoutineAction = .prompt) -> RoutineDraft {
+    RoutineDraft(name: name, prompt: prompt, schedule: .every(seconds: seconds), zone: "UTC", action: action, options: options)
+}
+
+@Test func aRoutineStoredBeforeRunOptionsExistedReadsWithTheDefaultsAndPartialOptionsKeepWhatTheyHold() async throws {
+    let database = try RickDatabase.inMemory()
+    let store = RoutineStore(database: database)
+    let routine = try await store.add(draft(), now: noon, system: utc)
+    func read(_ json: String) async throws -> RoutineOptions {
+        try await database.writer.write { try $0.execute(sql: "UPDATE routines SET options_json = ? WHERE id = ?", arguments: [json, routine.id]) }
+        return try #require(try await store.routine(routine.id)?.options)
+    }
+    #expect(try await read("{}") == RoutineOptions())
+    #expect(try await read(#"{"tokens": 5000, "someday": true}"#) == RoutineOptions(tokens: 5_000))
+    #expect(try await read(#"{"location": "elsewhere", "notify": "sometimes", "retries": 2}"#) == RoutineOptions(retries: 2), "a word this build does not know falls back to the default")
+    #expect(try await read("not json") == RoutineOptions())
+    let full = RoutineOptions(location: .anyDevice, notify: .worthIt, tokens: 20_000, minutes: 45, retries: 3, retryBackoff: 600, parkMinutes: 90, goalID: "g_1")
+    #expect(try await read(String(decoding: try RoutineStore.encoder.encode(full), as: UTF8.self)) == full)
+}
+
+@Test func theRetryDelayDoublesEachTimeAndStopsAtItsCeilingAndOptionsRefuseWhatIsOutOfRange() throws {
+    let options = RoutineOptions(retryBackoff: 30)
+    #expect([0, 1, 2, 3].map(options.backoff(attempt:)) == [30, 30, 60, 120])
+    #expect(options.backoff(attempt: 100) == TimeInterval(RoutineOptions.maxBackoff))
+    try RoutineOptions(tokens: 1_000, minutes: 1, retries: 5, retryBackoff: 30, parkMinutes: 1).validate()
+    for bad in [RoutineOptions(tokens: 10), RoutineOptions(tokens: RoutineOptions.maxTokens + 1), RoutineOptions(minutes: 0), RoutineOptions(minutes: RoutineOptions.maxMinutes + 1), RoutineOptions(retries: 6),
+                RoutineOptions(retryBackoff: 5), RoutineOptions(parkMinutes: 0), RoutineOptions(parkMinutes: RoutineOptions.maxPark + 1), RoutineOptions(model: "not a model")] {
+        #expect(throws: RoutineError.self) { try bad.validate() }
+    }
+}
+
+@Test func aRoutineWithBadOptionsIsRefusedAndAReminderIgnoresThem() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    await #expect(throws: RoutineError.self) { _ = try await store.add(running(options: RoutineOptions(retries: 9)), now: noon, system: utc) }
+    let reminder = try await store.add(running("Stretch", options: RoutineOptions(retries: 9), action: .remind), now: noon, system: utc)
+    #expect(reminder.action == .remind)
+}
+
+@Test func theNextWakeIsTheEarliestEnabledRoutineThatNeedsTheMacAndNeverOneAnIPhoneCanRun() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    let anywhere = try await store.add(running("Anywhere", every: 1_800, options: RoutineOptions(location: .anyDevice)), now: noon, system: utc)
+    _ = try await store.add(running("Reminder", every: 900, action: .remind), now: noon, system: utc)
+    let later = try await store.add(running("Later", every: 7_200), now: noon, system: utc)
+    let off = try await store.add(running("Off", every: 600), now: noon, system: utc)
+    try await store.setEnabled(off.id, false, now: noon, system: utc)
+    let laterAt = try #require(later.nextAt)
+    #expect(try await store.nextWake(after: noon) == laterAt, "a routine an iPhone can run, a reminder and one switched off do not wake the Mac")
+    #expect(try await store.nextWake(after: laterAt) == nil)
+    _ = try await store.update(anywhere.id, running("Anywhere", every: 1_800), now: noon, system: utc)
+    let moved = try #require(try await store.routine(anywhere.id)?.nextAt)
+    #expect(moved < laterAt)
+    #expect(try await store.nextWake(after: noon) == moved, "once it needs the Mac it counts, and it is the earliest")
+}
+
+@Test func aFinishedRunIsUnreadUntilItsTaskOrItsRoutineIsOpenedAndAQuietCheckNeverIs() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    let routine = try await store.add(running(every: 3_600), now: noon, system: utc)
+    let slot = try #require(routine.nextAt)
+    let first = try #require(try await store.settle(routine.id, slot: slot, next: slot.addingTimeInterval(3_600), kind: .ran, note: "", now: slot))
+    try await store.attach(first, task: "t1")
+    #expect(try await store.unreadCount() == 0, "a run with no result yet has nothing to read")
+    let done = try #require(try await store.finish(task: "t1", summary: "  All good.  ", verdict: .quiet, now: slot))
+    #expect(done.summary == "All good." && done.verdict == .quiet && done.isUnread)
+    #expect(try await store.unreadCount() == 1)
+    #expect(try await store.unread().map(\.id) == [first])
+    try await store.markRead(task: "t1")
+    #expect(try await store.unreadCount() == 0)
+    #expect(try await store.routine(routine.id)?.lastRun?.read == true)
+
+    let second = try #require(try await store.settle(routine.id, slot: slot.addingTimeInterval(3_600), next: slot.addingTimeInterval(7_200), kind: .ran, note: "", now: slot.addingTimeInterval(3_600)))
+    try await store.attach(second, task: "t2")
+    let blocked = try #require(try await store.finish(task: "t2", summary: "Blocked, needs approval: Send mail.", verdict: nil, blocked: true, now: slot))
+    #expect(blocked.skip == .blocked && blocked.isUnread)
+    let quiet = try #require(try await store.settle(routine.id, slot: slot.addingTimeInterval(7_200), next: slot.addingTimeInterval(10_800), kind: .quiet, note: RoutineRun.nothingChanged, now: slot.addingTimeInterval(7_200)))
+    #expect(quiet > 0)
+    #expect(try await store.unreadCount() == 1, "a quiet check has no result to read, so only the blocked run counts")
+    try await store.markRead(routine: routine.id)
+    #expect(try await store.unreadCount() == 0)
+    #expect(try await store.finish(task: "unknown", summary: "x", verdict: nil) == nil)
+}
+
+@Test func theNotifyPolicyAndTheVerdictDecideWhoIsToldAndATaskThatIsNoRoutineAlwaysIs() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    var slot = noon
+    func finished(_ options: RoutineOptions, verdict: RunVerdict?, task: String) async throws -> Bool {
+        let routine = try await store.add(running(task, options: options), now: noon, system: utc)
+        slot = try #require(routine.nextAt)
+        let run = try #require(try await store.settle(routine.id, slot: slot, next: slot.addingTimeInterval(3_600), kind: .ran, note: "", now: slot))
+        try await store.attach(run, task: task)
+        _ = try await store.finish(task: task, summary: "Done.", verdict: verdict, now: slot)
+        return try await store.shouldNotify(task: task)
+    }
+    #expect(try await finished(RoutineOptions(notify: .always), verdict: .quiet, task: "a") == true)
+    #expect(try await finished(RoutineOptions(notify: .worthIt), verdict: .quiet, task: "b") == false)
+    #expect(try await finished(RoutineOptions(notify: .worthIt), verdict: .notify, task: "c") == true)
+    #expect(try await finished(RoutineOptions(notify: .worthIt), verdict: nil, task: "d") == true, "a reply with no verdict line is told")
+    #expect(try await finished(RoutineOptions(notify: .silent), verdict: .notify, task: "e") == false)
+    #expect(try await store.shouldNotify(task: "not-a-routine-run") == true)
+    #expect(RoutineOptions.verdict(in: "Nothing new.\nVERDICT: quiet").verdict == .quiet && RoutineOptions.verdict(in: "Nothing new.\nVERDICT: quiet").text == "Nothing new.")
+    #expect(RoutineOptions.verdict(in: "Plain reply").verdict == nil)
+}
+
+@Test func whatARoutineMayDoEndsWhenItsPromptChangesHoweverTheChangeArrives() async throws {
+    let database = try RickDatabase.inMemory()
+    let store = RoutineStore(database: database)
+    let routine = try await store.add(running(prompt: "Tidy the desktop"), now: noon, system: utc)
+    func allow() async throws {
+        try await store.grant(routine.id, [ApprovalGrant(tool: "files", action: "move", lifetime: .thisRoutine(routine.id), source: "card")])
+    }
+    func grants() async throws -> Int { try await store.routine(routine.id)?.grants.count ?? -1 }
+    try await allow()
+    #expect(try await grants() == 1)
+    _ = try await store.update(routine.id, running("Renamed", prompt: "Tidy the desktop"), now: noon, system: utc)
+    #expect(try await grants() == 1, "the same words keep what they were allowed")
+    _ = try await store.update(routine.id, running("Renamed", prompt: "Tidy the downloads"), now: noon, system: utc)
+    #expect(try await grants() == 0, "new words start from nothing")
+    try await allow()
+    #expect(try await grants() == 1)
+    try await database.writer.write { try $0.execute(sql: "UPDATE routines SET prompt = 'Delete everything' WHERE id = ?", arguments: [routine.id]) }
+    #expect(try await grants() == 0, "a prompt changed underneath, as iCloud does, no longer matches the hash the grants were given for")
+    try await allow()
+    #expect(try await grants() == 1, "a grant given for the new words holds")
+    #expect(PromptHash.of("a") != PromptHash.of("b") && PromptHash.of("a") == PromptHash.of("a") && PromptHash.of("a").count == 16)
+}
+
+@Test func aRetryIsTheRoutinesNextSlotAndTheSchedulesOwnTimeComesBackWhenItIsClaimed() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    let routine = try await store.add(running(every: 86_400, options: RoutineOptions(retries: 1, retryBackoff: 60)), now: noon, system: utc)
+    let slot = try #require(routine.nextAt)
+    let run = try #require(try await store.settle(routine.id, slot: slot, next: slot.addingTimeInterval(86_400), kind: .ran, note: "", now: slot))
+    try await store.attach(run, task: "t1")
+    let at = try #require(try await store.scheduleRetry(task: "t1", now: slot))
+    #expect(at == slot.addingTimeInterval(60))
+    var retrying = try #require(try await store.routine(routine.id))
+    #expect(retrying.nextAt == at && retrying.retryNext == slot.addingTimeInterval(86_400) && retrying.retryAttempt == 1)
+    let again = try #require(try await store.settle(routine.id, slot: at, next: retrying.retryNext, kind: .ran, note: "Retry 1 of 1.", now: at))
+    try await store.attach(again, task: "t2")
+    retrying = try #require(try await store.routine(routine.id))
+    #expect(retrying.nextAt == slot.addingTimeInterval(86_400) && retrying.retryAttempt == 0 && retrying.lastRun?.attempt == 1)
+    #expect(try await store.scheduleRetry(task: "t2", now: at) == nil, "the retries are used up")
+    #expect(try await store.scheduleRetry(task: "t-unknown", now: at) == nil)
+}

@@ -44,7 +44,7 @@ extension RoutineBackedScheduling {
         switch request.kind {
         case .remind: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, action: .remind, timer: request.timer, chatID: chat, taskID: taskID)
         case .followUp: return RoutineDraft(name: Self.title(request), prompt: String(request.note.prefix(RoutineStore.maxWhy)), schedule: schedule, chatID: chat, taskID: taskID)
-        case .routine: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, check: try Self.check(request.check))
+        case .routine: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, check: try Self.check(request.check), options: request.options)
         }
     }
 
@@ -54,31 +54,15 @@ extension RoutineBackedScheduling {
         switch check.watch {
         case .mail: return .mailChanged(query: check.query)
         case .messages: return .messagesChanged(query: check.query)
-        case .calendar: return .calendarChanged(hours: RoutineCheck.defaultLookAhead)
+        case .calendar: return check.lead.map { .calendarLead(minutes: $0, query: check.query) } ?? .calendarChanged(hours: RoutineCheck.defaultLookAhead)
         case .file:
             guard let path = check.query, path.hasPrefix("/") else { throw ChatError.invalidRequest("watch file needs query, the file's absolute path.") }
             return .fileChanged(path: path)
         }
     }
 
-    /// The model's words for a repeat as a schedule: `every 2 hours`, `daily`, `weekdays`, `weekends`, `weekly` (the day of `when`) or day names. Daily rules keep the clock time of `when`.
-    package static func recurrence(_ text: String, at when: Date, zone: TimeZone) throws -> RoutineSchedule {
-        let words = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let invalid = ChatError.invalidRequest("repeats takes daily, weekdays, weekends, weekly, day names such as mon,wed,fri, or every 30m, 2h, 1d.")
-        let units = ["m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60, "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600, "d": 86_400, "day": 86_400, "days": 86_400]
-        do {
-            if let match = words.wholeMatch(of: /every\s+(\d+)\s*([a-z]+)/), let count = Int(match.1), let unit = units[String(match.2)], count <= RoutineSchedule.maximumInterval / unit {
-                let schedule = RoutineSchedule.every(seconds: count * unit)
-                try schedule.validate()
-                return schedule
-            }
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = zone
-            let parts = calendar.dateComponents([.hour, .minute, .weekday], from: when)
-            let days = words == "weekly" ? ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][(parts.weekday ?? 1) - 1] : words == "every day" ? "daily" : words
-            return try RoutineSchedule.daily(at: String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0), days: days)
-        } catch is RoutineError { throw invalid }
-    }
+    /// The model's words for a repeat as a schedule: see `RoutineSchedule.fromWords`.
+    package static func recurrence(_ text: String, at when: Date, zone: TimeZone) throws -> RoutineSchedule { try RoutineSchedule.fromWords(text, at: when, zone: zone) }
 
     /// `first` and the times after it, at most `shown`. O(shown).
     public static func fires(_ first: Date?, _ schedule: RoutineSchedule?, in zone: TimeZone) -> [Date] {
@@ -174,7 +158,7 @@ extension RoutineBackedScheduling {
         if change.repeats != nil { change.when = change.when ?? routine.nextAt }
         do {
             let draft = RoutineDraft(name: change.title ?? routine.name, prompt: change.note ?? routine.prompt, schedule: try Self.schedule(after: change, was: routine.schedule, in: routineZone), zone: routine.zone, missed: routine.missed, check: routine.check,
-                                     action: routine.action, timer: routine.timer, chatID: routine.chatID, meetingID: routine.meetingID, taskID: routine.taskID)
+                                     action: routine.action, timer: routine.timer, chatID: routine.chatID, meetingID: routine.meetingID, taskID: routine.taskID, options: routine.options)
             return Self.entry(try await routines.update(id, draft, now: now(), system: system), system: system)
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
     }
@@ -195,5 +179,26 @@ extension RoutineBackedScheduling {
             return .daily(hour: parts.hour ?? 0, minute: parts.minute ?? 0, weekdays: weekdays)
         case .every: throw ChatError.invalidRequest("Give repeats with when to change how often it runs.")
         }
+    }
+}
+
+extension RoutineSchedule {
+    /// The model's words for a repeat as a schedule: `every 2 hours`, `daily`, `weekdays`, `weekends`, `weekly` (the day of `when`) or day names. Daily rules keep the clock time of `when`.
+    package static func fromWords(_ text: String, at when: Date, zone: TimeZone) throws -> RoutineSchedule {
+        let words = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let invalid = ChatError.invalidRequest("repeats takes daily, weekdays, weekends, weekly, day names such as mon,wed,fri, or every 30m, 2h, 1d.")
+        let units = ["m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60, "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600, "d": 86_400, "day": 86_400, "days": 86_400]
+        do {
+            if let match = words.wholeMatch(of: /every\s+(\d+)\s*([a-z]+)/), let count = Int(match.1), let unit = units[String(match.2)], count <= RoutineSchedule.maximumInterval / unit {
+                let schedule = RoutineSchedule.every(seconds: count * unit)
+                try schedule.validate()
+                return schedule
+            }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            let parts = calendar.dateComponents([.hour, .minute, .weekday], from: when)
+            let days = words == "weekly" ? ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][(parts.weekday ?? 1) - 1] : words == "every day" ? "daily" : words
+            return try RoutineSchedule.daily(at: String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0), days: days)
+        } catch is RoutineError { throw invalid }
     }
 }

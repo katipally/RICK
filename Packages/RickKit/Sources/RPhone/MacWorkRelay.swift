@@ -236,6 +236,13 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
         }
     }
 
+    /// Whether a task that ended is announced on the phone: a routine run follows its routine's notify policy and the verdict its run ended with. O(log n) on `routine_runs_task`.
+    private static func tellsPerson(task: TaskID, in db: Database) throws -> Bool {
+        guard let row = try Row.fetchOne(db, sql: "SELECT r.options_json AS options, u.verdict AS verdict FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ?", arguments: [task]) else { return true }
+        let options = (try? JSONDecoder().decode(RoutineOptions.self, from: Data((row["options"] as String? ?? "{}").utf8))) ?? RoutineOptions()
+        return options.notifies(verdict: (row["verdict"] as String?).flatMap(RunVerdict.init))
+    }
+
     /// At most `stepsPerBatch` steps and one task record per call. What does not fit goes in the next window.
     private func flush(_ id: TaskID, fromTimer: Bool = false) async {
         guard var task = live[id] else { return }
@@ -253,6 +260,7 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
         let shownProgress = record.map { MacStepMapper.clip(Redaction.redact($0.progress), WorkLimits.progressMax) } ?? progress
         let report = finished ? record.map { MacStepMapper.clip(Redaction.redact(String($0.report.prefix(WorkLimits.reportMax * 2))), WorkLimits.reportMax) } : nil
         let outcome = finished ? record?.outcome?.rawValue : nil
+        let suggested = finished ? TaskReplies.shared.take(engine) : []
         let stamp = now()
         let written = try? await database.writer.mappedWrite { db -> [SyncKey] in
             var keys: [SyncKey] = []
@@ -268,9 +276,9 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
             guard db.changesCount > 0 else { return keys }
             keys.append(SyncKey(.macTask, SyncName.task(id)))
             if drained { try db.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: ["relay.cursor." + engine, Data(String(seq).utf8)]) }
-            if state == .done || state == .failed {
+            if state == .done || state == .failed, try Self.tellsPerson(task: id, in: db) {
                 let name = try String.fetchOne(db, sql: "SELECT title FROM mac_task WHERE id = ?", arguments: [id]) ?? ""
-                keys.append(try WorkNotice(kind: state == .done ? .finished : .failed, title: MacStepMapper.clip(Redaction.redact(name), WorkLimits.titleMax), taskID: id, createdAt: stamp).stage(in: db))
+                keys.append(try WorkNotice(kind: state == .done ? .finished : .failed, title: MacStepMapper.clip(Redaction.redact(name), WorkLimits.titleMax), taskID: id, createdAt: stamp, replies: state == .done ? suggested : nil).stage(in: db))
             }
             return keys
         }

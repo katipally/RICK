@@ -57,6 +57,8 @@ final class BackgroundTasks {
     /// Questions the person put away. The task keeps waiting, and the strip offers the card again.
     private(set) var dismissed: Set<TaskID> = []
     @ObservationIgnored var delegate: (any TaskDelegating)?
+    /// Where a routine run's notify policy and verdict are read, so a run that is silent or not worth it ends without a banner.
+    @ObservationIgnored var routines: RoutineStore?
     /// Sees every notice as it happens, for a surface such as speech that reports away from the screen.
     @ObservationIgnored var onNotice: ((BackgroundNotice) -> Void)?
     /// Called when a task ends or parks and none is left working, so what they held open (the browser) can close.
@@ -177,9 +179,9 @@ final class BackgroundTasks {
             if status != .needsInput { options[id] = nil }
             guard told[id] != status, let item = items.first(where: { $0.id == id }) else { return }
             told[id] = status
-            let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String((item.report.isEmpty ? item.progress : item.report).prefix(300))
+            let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String(RoutineOptions.verdict(in: item.report.isEmpty ? item.progress : item.report).text.prefix(300))
             let ok = status == .completed && !summary.hasPrefix(BlockedRun.lead)
-            notify(id, .finished(ok: ok, summary: summary))
+            if status == .cancelled || status == .needsInput || (try? await routines?.shouldNotify(task: id)) != false { notify(id, .finished(ok: ok, summary: summary)) }
             if status != .cancelled { writeBack(id, name: ok ? String(localized: "Task done") : String(localized: "Task failed"), status: ok ? .done : .failed, text: summary) }
             guard status != .cancelled, status != .needsInput else { return }
             unseenFinished += 1

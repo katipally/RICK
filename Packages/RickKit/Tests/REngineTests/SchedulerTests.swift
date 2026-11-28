@@ -12,8 +12,8 @@ private let start = try! Date("2026-11-02T07:59:00Z", strategy: .iso8601)
 private let routinePrefix = "This is a scheduled routine"
 private let utc = "UTC"
 
-private func daily(_ name: String = "Morning", missed: MissedPolicy = .run, check: RoutineCheck? = nil, schedule: RoutineSchedule = .daily(hour: 8, minute: 0, weekdays: []), zone: String? = utc) -> RoutineDraft {
-    RoutineDraft(name: name, prompt: "Read my calendar", schedule: schedule, zone: zone, missed: missed, check: check)
+private func daily(_ name: String = "Morning", missed: MissedPolicy = .run, check: RoutineCheck? = nil, schedule: RoutineSchedule = .daily(hour: 8, minute: 0, weekdays: []), zone: String? = utc, options: RoutineOptions = RoutineOptions()) -> RoutineDraft {
+    RoutineDraft(name: name, prompt: "Read my calendar", schedule: schedule, zone: zone, missed: missed, check: check, options: options)
 }
 
 @MainActor private func add(_ rig: Rig, _ draft: RoutineDraft) async throws -> Routine {
@@ -71,7 +71,7 @@ final class JobNotes: Sendable {
     #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
     #expect(try await routineTasks(rig).count == 1)
     let run = try #require(try await runs(rig, hourly).first)
-    #expect(run.note.hasPrefix("Ran late"))
+    #expect(run.note.hasPrefix("Caught up: Rick was off or asleep for 50+ runs"))
     #expect(try await rig.host.routines?.routine(hourly.id)?.nextAt == (try Date("2026-11-05T08:59:00Z", strategy: .iso8601)), "the next time is the next one on the hour grid it was set on, not an hour from now")
     for _ in 0..<3 { await rig.engine.tick() }
     #expect(try await routineTasks(rig).count == 1)
@@ -149,19 +149,64 @@ final class JobNotes: Sendable {
     await rig.stop()
 }
 
-@Test @MainActor func anApprovalNeededByAnUnattendedRoutineIsDeniedNeverAskedOrAllowed() async throws {
+/// The card a parked routine run is waiting on, once it shows.
+@MainActor private func parkedCard(_ rig: Rig) async -> PendingApproval? {
+    _ = await waitUntil { !rig.approver.pending.isEmpty }
+    return rig.approver.pending.first
+}
+
+@Test @MainActor func anApprovalNeededByARoutineParksTheRunAndResumesWhenTheUserApproves() async throws {
     let time = TestTime(start), rig = try await scheduled(time)
     rig.script(routinePrefix, moveFile)
-    _ = try await add(rig, daily())
+    let routine = try await add(rig, daily())
     time.advance(61)
     await rig.engine.tick()
+    let card = try #require(await parkedCard(rig))
+    let parked = try #require(try await routineTasks(rig).first)
+    #expect(await waitUntil { (try? await rig.store.task(parked.id)?.status) == .needsApproval }, "parked on the approval, not declined")
+    #expect(try await rig.host.routines?.isRunning(routine.id) == true)
+    #expect(rig.approver.answer(card.id, .allowOnce, by: .phone) == .accepted)
+    #expect(await waitUntil { (try? await rig.store.task(parked.id)?.status) == .completed })
+    let task = try #require(try await rig.store.task(parked.id))
+    #expect(task.report == "Moved report.pdf to Archive.", "approved, so nothing is blocked")
+    let events = try await rig.store.events(of: task.id).events.map(\.event)
+    #expect(events.contains { if case .approvalRequested = $0 { true } else { false } })
+    #expect(events.contains { if case .approvalResolved(_, .allowOnce, .phone) = $0 { true } else { false } })
+    let run = try #require(try await runs(rig, routine).first)
+    #expect(run.taskBlocked == nil && run.skip == nil)
+    await rig.stop()
+}
+
+@Test @MainActor func anApprovalTheUserDeniesSkipsThatStepAndTheRunSaysWhichAction() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix, moveFile)
+    let routine = try await add(rig, daily())
+    time.advance(61)
+    await rig.engine.tick()
+    let card = try #require(await parkedCard(rig))
+    #expect(rig.approver.answer(card.id, .deny, by: .notch) == .accepted)
     #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
     let task = try #require(try await routineTasks(rig).first)
-    #expect(task.report.hasSuffix("Not moved.") && task.report.hasPrefix(BlockedRun.lead))
+    let line = try #require(BlockedRun.note(["Move report.pdf to Archive/"]))
+    #expect(task.report == line + "\n\nNot moved.")
+    let run = try #require(try await runs(rig, routine).first)
+    #expect(run.taskBlocked == line && run.skip == .blocked)
     let events = try await rig.store.events(of: task.id).events.map(\.event)
-    #expect(events.contains { if case .approvalResolved(_, .deny, let by) = $0 { by == .policy } else { false } })
-    #expect(!events.contains { if case .approvalResolved(_, .allowOnce, _) = $0 { true } else { false } })
-    #expect(rig.approver.pending.isEmpty)
+    #expect(events.contains { if case .approvalResolved(_, .deny, .notch) = $0 { true } else { false } })
+    await rig.stop()
+}
+
+@Test @MainActor func aRoutineRunKeepsWaitingForAnAnswerUntilItsParkWindowEnds() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix, moveFile)
+    _ = try await add(rig, daily(options: RoutineOptions(parkMinutes: 1)))
+    time.advance(61)
+    await rig.engine.tick()
+    _ = try #require(await parkedCard(rig))
+    let task = try #require(try await routineTasks(rig).first)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await rig.store.task(task.id)?.status == .needsApproval, "the wait is its own policy's minutes, not an instant decline")
+    await rig.engine.abandon([task.id])
     await rig.stop()
 }
 
@@ -574,23 +619,6 @@ private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendab
     await rig.stop()
 }
 
-@Test @MainActor func aRoutineRefusedAnApprovalSaysWhichActionInItsResultAndOnItsRunWhileThePersonStillDeclinesNothingElse() async throws {
-    let time = TestTime(start), rig = try await scheduled(time)
-    rig.script(routinePrefix, moveFile)
-    let routine = try await add(rig, daily())
-    time.advance(61)
-    await rig.engine.tick()
-    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
-    let task = try #require(try await routineTasks(rig).first)
-    let line = "Blocked, needs approval: Move report.pdf to Archive/. Routines cannot approve on their own. Try Run now with me."
-    #expect(task.report == line + "\n\nNot moved.")
-    let run = try #require(try await runs(rig, routine).first)
-    #expect(run.taskBlocked == line)
-    let events = try await rig.store.events(of: task.id).events.map(\.event)
-    #expect(events.contains { if case .approvalResolved(_, .deny, .policy) = $0 { true } else { false } })
-    await rig.stop()
-}
-
 @Test @MainActor func aRoutineThatAskedForNothingHasNoBlockedLine() async throws {
     let time = TestTime(start), rig = try await scheduled(time)
     rig.script(routinePrefix, say("Nothing on today."))
@@ -753,5 +781,135 @@ private final class FakeIndex: PersonalSearching, @unchecked Sendable {
     index.change.withLock { $0 = .token("2:2") }
     await ticks(rig, time)
     #expect(await waitUntil { !notes.all.isEmpty })
+    await rig.stop()
+}
+
+// MARK: retries, catch-up, devices, budgets
+
+@Test @MainActor func aFailedRunIsRetriedAfterABackoffThatDoublesAndThenTheScheduleGoesOn() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix) { _, _, _ in throw ChatError.invalidRequest("the model broke") }
+    let routine = try await add(rig, daily(options: RoutineOptions(retries: 2, retryBackoff: 30)))
+    let tomorrow = try Date("2026-11-03T08:00:00Z", strategy: .iso8601)
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .failed })
+    var current = try #require(try await rig.host.routines?.routine(routine.id))
+    #expect(current.retryAttempt == 1 && current.nextAt == time.now.addingTimeInterval(30) && current.retryNext == tomorrow, "the first retry waits the backoff and remembers the schedule's own next time")
+
+    time.advance(29)
+    await rig.engine.tick()
+    #expect(try await routineTasks(rig).count == 1, "the retry is not due before its backoff")
+    time.advance(2)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).filter { $0.status == .failed }.count) == 2 })
+    var latest = try #require(try await runs(rig, routine).first)
+    #expect(latest.attempt == 1 && latest.note == "Retry 1 of 2.")
+    current = try #require(try await rig.host.routines?.routine(routine.id))
+    #expect(current.retryAttempt == 2 && current.nextAt == time.now.addingTimeInterval(60), "each retry waits twice as long as the one before")
+
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).filter { $0.status == .failed }.count) == 3 })
+    latest = try #require(try await runs(rig, routine).first)
+    #expect(latest.attempt == 2 && latest.note == "Retry 2 of 2.")
+    current = try #require(try await rig.host.routines?.routine(routine.id))
+    #expect(current.retryAttempt == 0 && current.nextAt == tomorrow, "no retries left, so the routine is back on its schedule")
+    await rig.engine.tick()
+    #expect(try await routineTasks(rig).count == 3)
+    await rig.stop()
+}
+
+@Test @MainActor func aRoutineWithoutRetriesIsNotRetriedAfterAFailure() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix) { _, _, _ in throw ChatError.invalidRequest("the model broke") }
+    let routine = try await add(rig, daily())
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .failed })
+    let current = try #require(try await rig.host.routines?.routine(routine.id))
+    #expect(current.retryAttempt == 0 && current.nextAt == (try Date("2026-11-03T08:00:00Z", strategy: .iso8601)))
+    await rig.stop()
+}
+
+@Test @MainActor func severalMissedDaysAreOneCatchUpRunThatSaysHowManyWereMissed() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix, say("Done."))
+    let routine = try await add(rig, daily())
+    time.advance(2 * 86_400 + 600)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    #expect(try await routineTasks(rig).count == 1)
+    let run = try #require(try await runs(rig, routine).first)
+    #expect(run.note.hasPrefix("Caught up: Rick was off or asleep for 3 runs"), "\(run.note)")
+    #expect(try await rig.host.routines?.routine(routine.id)?.nextAt == (try Date("2026-11-05T08:00:00Z", strategy: .iso8601)))
+    await rig.stop()
+}
+
+@Test @MainActor func aSlotAnotherDeviceClaimedIsSkippedHereWhileARoutineThatNeedsTheMacNeverAsks() async throws {
+    let time = TestTime(start), asked = OSAllocatedUnfairLock(initialState: [String]())
+    let rig = try Rig(time: time, adjust: { host in host.confirmSlot = { routine, _ in asked.withLock { $0.append(routine) }; return false } })
+    _ = await rig.engine.makeScheduler()
+    rig.script(routinePrefix, say("Done."))
+    let anywhere = try await add(rig, daily("Anywhere", options: RoutineOptions(location: .anyDevice)))
+    let mac = try await add(rig, daily("Mac only"))
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    let skipped = try #require(try await runs(rig, anywhere).first)
+    #expect(skipped.kind == .skipped && skipped.skip == .otherDevice && skipped.taskID == nil && skipped.note == "Another device ran this slot.")
+    #expect(try await runs(rig, mac).first?.kind == .ran)
+    #expect(try await routineTasks(rig).map(\.goal) == ["Read my calendar"] && asked.withLock { $0 } == [anywhere.id], "only the routine that may run anywhere is put to the other devices")
+    #expect(try await rig.host.routines?.routine(anywhere.id)?.nextAt == (try Date("2026-11-03T08:00:00Z", strategy: .iso8601)), "the slot is spent, so it does not come round again")
+    await rig.stop()
+}
+
+@Test @MainActor func aRoutinesTokenBudgetIsOneCapForAllTheTurnsOfALongRun() async throws {
+    let time = TestTime(start)
+    let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rk" + UUID().uuidString.prefix(6), isDirectory: true)
+    let rig = try Rig(root: root, time: time, adjust: { $0.home = RickHome(root: root) })
+    _ = await rig.engine.makeScheduler()
+    let budgets = OSAllocatedUnfairLock(initialState: [Int?]())
+    let turn: Script = { job, _, c in
+        budgets.withLock { $0.append(job.budget?.outputTokens) }
+        c.yield(.textSnapshot("Working.\n- [ ] more"))
+        c.yield(.turnStats(rounds: 1, limit: nil, usage: TurnUsage(input: 50, output: 600)))
+        c.yield(.stop(.endTurn))
+    }
+    rig.script(routinePrefix, turn)
+    rig.script("Read my calendar", turn)
+    _ = try await add(rig, daily(options: RoutineOptions(tokens: 1_000, minutes: 30)))
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    let task = try #require(try await routineTasks(rig).first)
+    #expect(budgets.withLock { $0 } == [1_000, 400], "the second turn gets only what the first left of the run's budget")
+    #expect(task.report.hasPrefix("Stopped: this routine used its token budget of 1000 output tokens across its turns"))
+    let job = try #require(JobFolder(home: rig.home, taskID: task.id).job)
+    #expect(job.finished && job.turns == 2 && job.outputTokens == 1_200 && job.outputCap == 1_000)
+    await rig.stop()
+}
+
+@Test @MainActor func aLongRunWithinItsTokenBudgetKeepsGoingUntilItsChecklistIsDone() async throws {
+    let time = TestTime(start)
+    let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rk" + UUID().uuidString.prefix(6), isDirectory: true)
+    let rig = try Rig(root: root, time: time, adjust: { $0.home = RickHome(root: root) })
+    _ = await rig.engine.makeScheduler()
+    let turns = OSAllocatedUnfairLock(initialState: 0)
+    let turn: Script = { _, _, c in
+        let number = turns.withLock { $0 += 1; return $0 }
+        c.yield(.textSnapshot(number < 3 ? "Working.\n- [ ] more" : "All done.\n- [x] more"))
+        c.yield(.turnStats(rounds: 1, limit: nil, usage: TurnUsage(output: 100)))
+        c.yield(.stop(.endTurn))
+    }
+    rig.script(routinePrefix, turn)
+    rig.script("Read my calendar", turn)
+    _ = try await add(rig, daily(options: RoutineOptions(tokens: 1_000, minutes: 30)))
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    let task = try #require(try await routineTasks(rig).first)
+    #expect(turns.withLock { $0 } == 3 && !task.report.hasPrefix("Stopped"))
+    #expect(JobFolder(home: rig.home, taskID: task.id).job?.outputTokens == 300)
     await rig.stop()
 }

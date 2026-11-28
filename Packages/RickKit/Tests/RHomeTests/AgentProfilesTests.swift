@@ -179,6 +179,25 @@ private func store(_ home: RickHome) -> MemoryStore {
     #expect(try JSONDecoder().decode(LongJob.self, from: Data(old.utf8)).tokens == 0)
 }
 
+@Test func aJobsOutputCapIsFixedAtItsStartAndWhatIsLeftOfItShrinksWithEachTurn() throws {
+    let home = tempHome()
+    defer { discard(home) }
+    let folder = JobFolder(home: home, taskID: "t1")
+    var job = LongJob(taskID: "t1", minutes: 30, outputCap: 1_000)
+    try folder.begin(goal: "Sort the invoices.", job: job)
+    #expect(job.outputLeft == 1_000 && LongJob(taskID: "t2", minutes: 30).outputLeft == nil)
+    job.outputTokens = 600
+    job.outputCap = 9_999_999
+    try folder.save(job)
+    let read = try #require(JobFolder(home: home, taskID: "t1").job)
+    #expect(read.outputTokens == 600 && read.outputCap == 1_000 && read.outputLeft == 400, "the cap comes from the locked limits file, so an edit to job.json cannot raise it")
+    job.outputTokens = 1_500
+    #expect(job.outputLeft == 0, "past the cap there is nothing left, never a negative")
+    let old = #"{"taskID":"t","startedAt":0,"ceilingSeconds":1800,"turns":2,"failures":0,"tokens":5,"finished":false}"#
+    let legacy = try JSONDecoder().decode(LongJob.self, from: Data(old.utf8))
+    #expect(legacy.outputTokens == 0 && legacy.outputCap == nil && legacy.outputLeft == nil)
+}
+
 @Test func progressNotesNeverReachTheInstructions() throws {
     let home = tempHome()
     defer { discard(home) }

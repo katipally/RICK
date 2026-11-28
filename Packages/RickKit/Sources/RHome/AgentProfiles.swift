@@ -153,15 +153,19 @@ public struct LongJob: Codable, Sendable, Equatable {
     public var failures = 0
     /// Tokens the job's turns were billed for so far. They share one allowance, so each turn gets only what the earlier ones left.
     public var tokens = 0
+    /// Output tokens the job's turns produced so far, counted against `outputCap`.
+    public var outputTokens = 0
+    /// The most output tokens all the job's turns together may produce. Nil leaves each turn at its own limit.
+    public var outputCap: Int?
     public var finished = false
 
     public enum Step: Equatable, Sendable { case next, done, expired, paused }
 
-    public init(taskID: String, agentID: String? = nil, startedAt: Date = .now, minutes: Int) {
-        self.taskID = taskID; self.agentID = agentID; self.startedAt = startedAt; ceilingSeconds = min(max(minutes, 1), Self.maxMinutes) * 60
+    public init(taskID: String, agentID: String? = nil, startedAt: Date = .now, minutes: Int, outputCap: Int? = nil) {
+        self.taskID = taskID; self.agentID = agentID; self.startedAt = startedAt; ceilingSeconds = min(max(minutes, 1), Self.maxMinutes) * 60; self.outputCap = outputCap
     }
 
-    /// `failures` and `tokens` came after the first job.json files were written, so a file without them still reads.
+    /// `failures`, `tokens`, `outputTokens` and `outputCap` came after the first job.json files were written, so a file without them still reads.
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         taskID = try values.decode(String.self, forKey: .taskID)
@@ -171,11 +175,16 @@ public struct LongJob: Codable, Sendable, Equatable {
         turns = try values.decode(Int.self, forKey: .turns)
         failures = try values.decodeIfPresent(Int.self, forKey: .failures) ?? 0
         tokens = try values.decodeIfPresent(Int.self, forKey: .tokens) ?? 0
+        outputTokens = try values.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+        outputCap = try values.decodeIfPresent(Int.self, forKey: .outputCap)
         finished = try values.decode(Bool.self, forKey: .finished)
     }
 
     public func elapsed(at now: Date) -> TimeInterval { max(now.timeIntervalSince(startedAt), 0) }
     public func remaining(at now: Date) -> TimeInterval { max(TimeInterval(ceilingSeconds) - elapsed(at: now), 0) }
+
+    /// What the job may still produce, nil without a cap.
+    public var outputLeft: Int? { outputCap.map { max($0 - outputTokens, 0) } }
 
     /// One turn per minute of the ceiling, so a long ceiling gets proportionally more turns.
     public var maxTurns: Int { ceilingSeconds / 60 }
@@ -236,7 +245,7 @@ public struct JobFolder: Sendable {
         let decoder = JSONDecoder()
         guard var job = (try? Data(contentsOf: stateFile)).flatMap({ try? decoder.decode(LongJob.self, from: $0) }),
               let fixed = (try? Data(contentsOf: limitsFile)).flatMap({ try? decoder.decode(LongJob.self, from: $0) }) else { return nil }
-        job.startedAt = fixed.startedAt; job.ceilingSeconds = fixed.ceilingSeconds
+        job.startedAt = fixed.startedAt; job.ceilingSeconds = fixed.ceilingSeconds; job.outputCap = fixed.outputCap
         return job
     }
 

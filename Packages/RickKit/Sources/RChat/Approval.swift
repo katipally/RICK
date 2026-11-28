@@ -76,6 +76,8 @@ public enum ApprovalScope {
     @TaskLocal public static var current: String?
     /// Set around a closure-style approval that must ask even on Auto, which `Approver.approval` reads.
     @TaskLocal public static var alwaysAsk = false
+    /// Set around an MCP call whose server says it only reads and that Rick's own checks found harmless: `Approver.approval` shows no card for it, but still runs the Sentinel check and writes the decision to the audit log.
+    @TaskLocal public static var readOnlyServerClaim = false
     /// Set by the turn around a call "Let Rick act freely" must not stand in for: a send to someone the person did not name, or, after the turn read outside content, a call whose destination they did not name.
     @TaskLocal static var outsidePass = false
     /// Set by the turn around a call that reaches a web address its trust ledger cannot vouch for, to the whole address, which the tool's card must show and always ask about.
@@ -139,7 +141,9 @@ public final class Approver {
     private var refused: [TaskID: [String]] = [:]
     private var refusedGrants: [TaskID: [BlockedGrant]] = [:]
     /// A routine's run and what the routine may already do; `save` writes a grant given during the run onto the routine.
-    private struct BoundRoutine { let routine: String; var grants: [ApprovalGrant]; let save: @Sendable (ApprovalGrant) async -> Void }
+    private struct BoundRoutine { let routine: String; let name: String?; var grants: [ApprovalGrant]; let save: @Sendable (ApprovalGrant) async -> Void }
+    /// Unattended runs that wait for an answer instead of declining, and how long they wait. A card shows on this Mac and goes to the iPhone like any other; a timeout declines it.
+    private var parking: [TaskID: Duration] = [:]
     private var routineRuns: [TaskID: BoundRoutine] = [:]
     private var taskGrants: [TaskID: [ApprovalGrant]] = [:]
     /// Each crew helper and the crew it belongs to, so a grant for "this task" on the crew covers every helper and a card shows under the crew.
@@ -179,21 +183,24 @@ public final class Approver {
 
     /// Marks a task that nobody watches, such as a routine or `rick run --unattended`. In `askOnce` mode its approvals, and those of the sub-agents it starts, are declined
     /// at once, and no standing "always allow" answers for it. In `auto` mode they are allowed like any other, except Sentinel's question about a new website, which is always declined.
-    public func setUnattended(_ id: TaskID, _ on: Bool) {
-        refused[id] = nil; refusedGrants[id] = nil
+    /// With `parkFor` the run parks on what it may not do without asking: the approval waits that long for an answer from the notch or an iPhone, and is declined when none comes. `askOnce` and `auto` apply as before.
+    /// `keepingRefusals` carries what the task was refused into its next turn, so a long job's final report covers every turn.
+    public func setUnattended(_ id: TaskID, _ on: Bool, parkFor: Duration? = nil, keepingRefusals: Bool = false) {
+        if !keepingRefusals { refused[id] = nil; refusedGrants[id] = nil }
         if on { unattended.insert(id) } else { unattended.remove(id) }
+        parking[id] = on ? parkFor : nil
     }
 
     /// Tells the approver which routine a task is running for, so the routine's own grants apply to it, attended or not. `save` stores a grant the person gives during the run.
-    public func bindRoutine(_ id: TaskID, routine: String, grants: [ApprovalGrant], save: @escaping @Sendable (ApprovalGrant) async -> Void) {
-        routineRuns[id] = BoundRoutine(routine: routine, grants: grants, save: save)
+    public func bindRoutine(_ id: TaskID, routine: String, name: String? = nil, grants: [ApprovalGrant], save: @escaping @Sendable (ApprovalGrant) async -> Void) {
+        routineRuns[id] = BoundRoutine(routine: routine, name: name, grants: grants, save: save)
     }
 
     /// Tells the approver that `worker` is a helper of crew `root`: its requests are made as a sub-agent of the crew.
     public func bindCrew(_ worker: TaskID, root: TaskID) { crewRoots[worker] = root }
 
     /// The task is over for good: what was allowed only for it, its routine binding, and what it was refused, go. A task that only parks keeps them.
-    public func endTask(_ id: TaskID) { taskGrants[id] = nil; routineRuns[id] = nil; crewRoots[id] = nil; refused[id] = nil; refusedGrants[id] = nil }
+    public func endTask(_ id: TaskID) { taskGrants[id] = nil; routineRuns[id] = nil; parking[id] = nil; crewRoots[id] = nil; refused[id] = nil; refusedGrants[id] = nil }
 
     /// Keeps the time-limited and standing grants in `url` from now on. The file is read when a grant is first needed. A file that cannot be read starts empty.
     public func keepGrants(in url: URL) {
@@ -376,6 +383,7 @@ public final class Approver {
         if let child = SubAgentContext.taskID { request.parentTaskID = parent; request.taskID = child; request.caller = "subagent" }
         if let helper = request.parentTaskID ?? request.taskID, let root = crewRoots[helper] { request.parentTaskID = root; request.caller = "subagent" }
         request.routineID = routine(of: parent)
+        if request.taskLabel == nil, let parent, let name = routineRuns[parent]?.name { request.taskLabel = name }
         if let reason = Hardline.violation(tool: request.tool, text: request.summary) {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
@@ -394,23 +402,21 @@ public final class Approver {
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
         }
+        let parked = nobodyHere ? parent.flatMap { parking[$0] } : nil
+        let wait = parked ?? timeout
         let id = Self.newID()
-        let expiresAt = Date.now.addingTimeInterval(Double(timeout.components.seconds))
+        let expiresAt = Date.now.addingTimeInterval(Double(wait.components.seconds))
         let requested = RickEvent.approvalRequested(id: id, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, expiresAt: expiresAt)
-        if nobodyHere {
+        if nobodyHere, parked == nil {
             var shown = request
             shown.taskID = parent
             await emit(shown, requested)
             await emit(shown, .approvalResolved(id: id, decision: .deny, by: .policy))
             await log(request, .denied, by: tagged("policy", request))
-            if let parent {
-                let headline = String(Redaction.redact(request.headline).prefix(BlockedRun.headlineLimit))
-                refused[parent, default: []].append(headline)
-                if let routine = request.routineID, let grant = ApprovalGrant(for: request, lifetime: .thisRoutine(routine), source: "blocked") { refusedGrants[parent, default: []].append(BlockedGrant(summary: headline, grant: grant)) }
-            }
+            refuse(request, of: parent)
             throw ChatError.declined("No one is here to answer, because this run is unattended, so it was declined. Nothing was changed. Do not retry unless asked.")
         }
-        RickLog.info("Approval \(id, privacy: .public) is waiting for \(request.tool, privacy: .public).\(request.action, privacy: .public) from \(request.caller, privacy: .public) and expires in \(timeout.components.seconds) s")
+        RickLog.info("Approval \(id, privacy: .public) is waiting for \(request.tool, privacy: .public).\(request.action, privacy: .public) from \(request.caller, privacy: .public) and expires in \(wait.components.seconds) s")
         let clock = TurnClock.current
         clock?.pause()
         var announced: Task<Void, Never>?
@@ -423,8 +429,8 @@ public final class Approver {
                     let answer = await presenter.present(request)
                     self.answer(id, answer, by: .notch)
                 }
-                let expiry = Task { [timeout] in
-                    try? await Task.sleep(for: timeout)
+                let expiry = Task { [wait] in
+                    try? await Task.sleep(for: wait)
                     self.answer(id, .deny, by: .timeout)
                 }
                 waiting[id] = Waiting(request: request, expiresAt: expiresAt, continuation: continuation, helpers: [shown, expiry])
@@ -441,6 +447,7 @@ public final class Approver {
         if request.tool == Self.passTool { sessionPass = decision == .deny ? (surface == .timeout || surface == .policy ? .notAsked : .declined) : .granted }
         guard decision != .deny else {
             await log(request, surface == .timeout ? .timedOut : .denied, by: surface)
+            if parked != nil { refuse(request, of: parent) }
             throw ChatError.declined(surface == .timeout ? "No one answered in time, so it was declined. Nothing was changed. Do not retry unless asked."
                                                          : "Declined by the user. Nothing was changed. Do not retry unless asked.")
         }
@@ -453,6 +460,14 @@ public final class Approver {
             catch { RickLog.error("Could not save always-allow for \(request.tool, privacy: .public).\(request.action, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
         }
         return Authorization(request: request, ref: ref)
+    }
+
+    /// Remembers what an unattended run was refused, so the run's report says so and the person can allow it for the routine.
+    private func refuse(_ request: ApprovalRequest, of parent: TaskID?) {
+        guard let parent else { return }
+        let headline = String(Redaction.redact(request.headline).prefix(BlockedRun.headlineLimit))
+        refused[parent, default: []].append(headline)
+        if let routine = request.routineID, let grant = ApprovalGrant(for: request, lifetime: .thisRoutine(routine), source: "blocked") { refusedGrants[parent, default: []].append(BlockedGrant(summary: headline, grant: grant)) }
     }
 
     /// Gives the person the cancel window to call off an outward action that no card asked about. Only the chat is watched: tasks, routines, the CLI and external agents have no one to cancel,
@@ -483,7 +498,12 @@ public final class Approver {
     public func approval(tool: String, action: String, risk: Risk, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> ApprovalPrompt {
         { [self] summary in
             if let destination = Sentinel.destination, (try? await guardOutbound(destination, via: tool, taskID: taskID, caller: caller)) == nil { return false }
-            return (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, askEveryTime: askEveryTime, alwaysAsk: ApprovalScope.alwaysAsk, taskID: taskID, caller: caller))) != nil
+            let request = ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, askEveryTime: askEveryTime, alwaysAsk: ApprovalScope.alwaysAsk, taskID: taskID, caller: caller)
+            if ApprovalScope.readOnlyServerClaim, Hardline.violation(tool: tool, text: summary) == nil {
+                await log(request, .allowed, by: .policy)
+                return true
+            }
+            return (try? await authorize(request)) != nil
         }
     }
 

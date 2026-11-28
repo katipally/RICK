@@ -174,7 +174,7 @@ struct ScheduleToolTests {
         #expect(shown.hasPrefix("Next: ") && String(shown.prefix { $0 != "(" }) == String(set.prefix { $0 != "(" }), "the request was worked out once, so the time approved is the time stored")
     }
 
-    @Test func aRoutineAsksEveryTimeWithItsWholeCardAndIsDeclinedWhenNobodyIsThere() async throws {
+    @Test func aRoutineAsksEveryTimeWithItsWholeCardAndAddingOneFromAnUnattendedRunIsRefused() async throws {
         let h = Harness([.deny, .allowOnce, .allowOnce], journal: true)
         defer { h.cleanUp() }
         let service = FakeScheduling()
@@ -185,7 +185,7 @@ struct ScheduleToolTests {
         let card = h.presenter.asked[0]
         #expect(card.risk == .system && card.askEveryTime && card.tool == "schedule" && card.action == "add")
         #expect(card.summary.hasPrefix("Add routine “Morning brief”\nNext: Thu 2026-10-29 08:00") && card.summary.contains("Prompt:\nRead my calendar and tell me what is on"))
-        #expect(card.summary.contains("denied while nobody is there"))
+        #expect(card.summary.contains("waits for you on the Mac or iPhone, and is declined if no answer comes"))
         h.approver.setUnattended("run", true)
         let result = try await tool.call(arguments: call)
         #expect(result.contains("unattended") && service.added.count == 1, "a routine run cannot add another routine")
@@ -203,12 +203,12 @@ struct ScheduleToolTests {
         #expect(try await tool(h, service).call(arguments: call).contains("allow cannot include shell.run") && service.added.isEmpty && h.presenter.asked.isEmpty)
     }
 
-    @Test func addingARoutineTellsTheModelRoutinesRunUnattendedAndToOfferARunWithTheUser() async throws {
+    @Test func addingARoutineTellsTheModelAnApprovalWaitsForTheUserAndToOfferARunNow() async throws {
         let h = Harness([.allowOnce], journal: true)
         defer { h.cleanUp() }
         let service = FakeScheduling()
         let reply = try await tool(h, service).call(arguments: args(.add, does: .run, title: "Morning brief", when: "tomorrow 8am", repeats: .weekdays, note: "Read my calendar"))
-        #expect(reply.contains("nobody watching") && reply.contains("blocked") && reply.contains("task start") && reply.contains("Run now with me"))
+        #expect(reply.contains("nobody watching") && reply.contains("waits for the user's answer") && reply.contains("run_now") && reply.contains("Run now in the Routines tab"))
         let reminder = try await tool(h, service).call(arguments: args(.add, does: .remind, title: "Stretch", when: "in 1 hour"))
         #expect(!reminder.contains("nobody watching"), "only a routine runs unattended")
     }
@@ -231,7 +231,7 @@ struct ScheduleToolTests {
         #expect(try await schedule.call(arguments: args(.enable, id: "r_9")).contains("Declined") && service.switched.isEmpty)
         #expect(try await schedule.call(arguments: args(.enable, id: "r_9")).hasPrefix("Routine r_9 is on: Morning brief."))
         let card = h.presenter.asked[0]
-        #expect(card.risk == .system && card.askEveryTime && card.action == "enable" && card.summary.contains("denied while nobody is there"))
+        #expect(card.risk == .system && card.askEveryTime && card.action == "enable" && card.summary.contains("waits for you on the Mac or iPhone, and is declined if no answer comes"))
         #expect(try await schedule.call(arguments: args(.disable, id: "r_9")).hasPrefix("Routine r_9 is off: Morning brief."))
         #expect(h.presenter.asked[2].risk == .reversibleWrite && service.switched == ["r_9 true", "r_9 false"])
         #expect(try await schedule.call(arguments: args(.disable, id: "r_404")).contains("No schedule item with id r_404"))

@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
+import RStore
 
 /// Things the model can set up for later. Every one is a routine with a schedule: a `remind` surfaces a notice, a `routine` runs its prompt as a task, a `followUp` continues this chat once.
 public struct ScheduleRequest: Sendable, Equatable {
@@ -20,9 +21,11 @@ public struct ScheduleRequest: Sendable, Equatable {
     public var timer: Bool
     /// A routine's quiet check: each time it comes up the prompt runs only if this changed since the last time, at no model cost otherwise.
     public var check: ScheduleCheck?
+    /// A routine's place, budget, notify and retry choices. Which model runs it is not here: that is the person's own choice, made in the app.
+    public var options: RoutineOptions
 
-    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, allow: [String] = [], timer: Bool = false, check: ScheduleCheck? = nil) {
-        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.allow = allow; self.timer = timer; self.check = check
+    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, allow: [String] = [], timer: Bool = false, check: ScheduleCheck? = nil, options: RoutineOptions = RoutineOptions()) {
+        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.allow = allow; self.timer = timer; self.check = check; self.options = options
     }
 }
 
@@ -30,7 +33,9 @@ public struct ScheduleRequest: Sendable, Equatable {
 public struct ScheduleCheck: Sendable, Equatable {
     public var watch: ScheduleWatch
     public var query: String?
-    public init(watch: ScheduleWatch, query: String? = nil) { self.watch = watch; self.query = query }
+    /// Calendar only: run this many minutes before an event with every word of `query` in its title or location, instead of when the calendar changes.
+    public var lead: Int?
+    public init(watch: ScheduleWatch, query: String? = nil, lead: Int? = nil) { self.watch = watch; self.query = query; self.lead = lead }
 }
 
 public struct ScheduleEntry: Sendable, Equatable {
@@ -106,6 +111,10 @@ extension Scheduling {
 
 @Generable public enum ScheduleWatch: String, Sendable { case mail, messages, calendar, file }
 
+@Generable public enum ScheduleWhere: String, Sendable { case mac, anywhere }
+
+@Generable public enum ScheduleNotify: String, Sendable { case always, worth_it, silent }
+
 @Generable public enum ScheduleRepeat: String, Sendable { case once, daily, weekdays, weekly, interval }
 
 @Generable public struct ScheduleArguments: Sendable {
@@ -120,7 +129,13 @@ extension Scheduling {
     @Guide(description: "From list. edit: the item, with only what changes") public var id: String?
     @Guide(description: "run: tool.action names it may do while the user is away, comma separated, such as files.write. Only what it needs.") public var allow: String?
     @Guide(description: "run: only when this changed since the last time, at no cost otherwise. mail and messages need those sources on in Settings") public var watch: ScheduleWatch?
-    @Guide(description: "watch file: the absolute path. mail, messages: words to match, omit for any") public var query: String?
+    @Guide(description: "watch file: the absolute path. mail, messages: words to match, omit for any. calendar with lead: words in the event's title or location") public var query: String?
+    @Guide(description: "watch calendar: run this many minutes before a matching event starts, instead of when the calendar changes") public var lead: Int?
+    @Guide(description: "run: mac waits for the Mac, even waking it. anywhere runs on the Mac when it is awake and otherwise on the iPhone. Default mac") public var location: ScheduleWhere?
+    @Guide(description: "run: always tells the user the result, worth_it only when it matters, silent never. Default always") public var notify: ScheduleNotify?
+    @Guide(description: "run: most minutes one run may take. Above 10 it works as a long job") public var minutes: Int?
+    @Guide(description: "run: most output tokens one run may use") public var tokens: Int?
+    @Guide(description: "run: how many times to try again after a failed run, up to 5") public var retries: Int?
 }
 
 /// Rick's own reminders, follow-ups and routines, which are all one thing: something at a time. A reminder or follow-up is reversible and Rick's own, so it runs without a card when the user asked in their last message
@@ -152,8 +167,8 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
             throw ChatError.invalidRequest("allow cannot include \(unknown.joined(separator: ", ")): it is not a tool whose low-risk actions a routine can be allowed. Use names like files.write, calendar.create or web.search; shell, mail, messages and computer use are never pre-allowed.")
         }
     }
-    static let routineWarning = "Routines run with nobody watching, so anything that asks for approval is blocked and the run says which action. Tell the user this once, and offer to run it once now with them: schedule run_now, task start with the same note, or Run now with me in the Routines tab."
-    static let unattended = "It runs on its own with Rick's usual tools. Anything that needs an approval is denied while nobody is there."
+    static let routineWarning = "Routines run with nobody watching, so anything that asks for approval waits for the user's answer on the Mac or the iPhone, and is declined if none comes in time; the run says which action. Tell the user this once, and offer to run it once now: schedule run_now, or Run now in the Routines tab."
+    static let unattended = "It runs on its own with Rick's usual tools. Anything that needs an approval waits for you on the Mac or iPhone, and is declined if no answer comes."
     let gate: ToolGate
     let service: any Scheduling
     let calendar: Calendar
@@ -200,7 +215,7 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
                 : Ask("Switch on \(noun(found)) “\(Page.clip(found.title, 120))”\n\(whenText(found))", .reversibleWrite, workspace: yours(found))
         case .run_now:
             let found = try await routine(a)
-            return Ask("Run routine “\(Page.clip(found.title, 120))” once now, with you here. Anything it needs approval for asks you.", .reversibleWrite)
+            return Ask("Run routine “\(Page.clip(found.title, 120))” once now. Anything it needs approval for asks you.", .reversibleWrite)
         case .edit:
             let found = try await item(a)
             let change = edited.keep(try editRequest(a))
@@ -219,11 +234,22 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
                 return Ask((made.kind == .remind ? "Remind you: \(Page.clip(entry.title, 120))" : "Follow up in this chat") + "\n" + whenText(entry), .reversibleWrite, workspace: wanted)
             }
             let away = made.allow.isEmpty ? "" : "\nAllowed while you are away: \(made.allow.joined(separator: ", ")). Only low-risk actions are covered.\n"
-            return Ask("Add routine “\(entry.title)”\n\(whenText(entry))\nPrompt:\n\(made.note)\n\(away)\n\(Self.unattended)", .system, askEveryTime: true)
+            return Ask("Add routine “\(entry.title)”\n\(whenText(entry))\(optionLines(made.options))\nPrompt:\n\(made.note)\n\(away)\n\(Self.unattended)", .system, askEveryTime: true)
         case .cancel:
             let found = try await item(a)
             return Ask("Cancel \(noun(found)) “\(Page.clip(found.title, 120))”", found.kind == .routine ? .destructive : .reversibleWrite, workspace: yours(found))
         }
+    }
+
+    /// The choices that differ from the defaults, one line each, so the card shows what the routine will do besides its words.
+    private func optionLines(_ options: RoutineOptions) -> String {
+        var lines: [String] = []
+        if options.location == .anyDevice { lines.append("Runs on: the Mac, or the iPhone when the Mac is asleep") }
+        if options.notify != .always { lines.append("Tells you: " + (options.notify == .worthIt ? "only when it matters" : "never")) }
+        if let minutes = options.minutes { lines.append("Time limit: \(minutes) minutes") }
+        if let tokens = options.tokens { lines.append("Token limit: \(tokens.formatted())") }
+        if options.retries > 0 { lines.append("Retries after a failure: \(options.retries)") }
+        return lines.isEmpty ? "" : "\n" + lines.joined(separator: "\n")
     }
 
     /// A tap on a reminder or follow-up is the person's own change to something they can undo. A routine runs a prompt later, so it is never covered.
@@ -242,8 +268,12 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
         case .routine: guard a.title.nonEmpty != nil, !note.isEmpty else { throw ChatError.invalidRequest("Give title and note: the name and what to do each time.") }
         }
         guard a.watch == nil || kind == .routine else { throw ChatError.invalidRequest("watch only applies to a run: it decides whether the prompt runs each time.") }
+        guard a.lead == nil || a.watch == .calendar else { throw ChatError.invalidRequest("lead goes with watch calendar.") }
+        guard kind == .routine || (a.location == nil && a.notify == nil && a.minutes == nil && a.tokens == nil && a.retries == nil) else { throw ChatError.invalidRequest("location, notify, minutes, tokens and retries only apply to a run.") }
+        let options = RoutineOptions(location: a.location == .anywhere ? .anyDevice : .needsMac, notify: a.notify.map { $0 == .worth_it ? .worthIt : RoutineNotify(rawValue: $0.rawValue) ?? .always } ?? .always,
+                                     tokens: a.tokens, minutes: a.minutes, retries: a.retries ?? 0)
         return ScheduleRequest(kind: kind, title: a.title.nonEmpty ?? "", note: note, when: try moment(a.when), repeats: try a.repeats == .once ? nil : repetition(a), allow: kind == .routine ? try allowances(a) : [],
-                               check: a.watch.map { ScheduleCheck(watch: $0, query: a.query.nonEmpty) })
+                               check: a.watch.map { ScheduleCheck(watch: $0, query: a.query.nonEmpty, lead: a.lead) }, options: options)
     }
 
     /// The `tool.action` names the model proposed, checked so what the card shows is what is stored.

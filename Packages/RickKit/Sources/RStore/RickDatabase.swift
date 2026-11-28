@@ -341,6 +341,20 @@ public final class RickDatabase: Sendable {
             try SyncSchema.installGoalTriggers(in: db)
         }
         migrator.registerMigration("browser_data_v1") { try BrowserDataStore.install(in: $0) }
+        migrator.registerMigration("chat_v2_segment_pinned") { db in
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN pinned BOOLEAN NOT NULL DEFAULT 0")
+            try SyncSchema.installSegmentPinned(in: db)
+        }
+        migrator.registerMigration("phone_surfaces_quick_replies") { db in
+            try db.execute(sql: "ALTER TABLE message ADD COLUMN quick_replies TEXT")
+        }
+        migrator.registerMigration("routines_v2_options") { db in
+            try RoutineStore.addRunOptions(in: db)
+            try SyncSchema.installRunOptionTriggers(in: db)
+        }
+        migrator.registerMigration("review_fix_ask_every_time") { db in
+            try db.execute(sql: "ALTER TABLE approval_prompt ADD COLUMN ask_every_time INTEGER NOT NULL DEFAULT 0")
+        }
         return migrator
     }
 }
