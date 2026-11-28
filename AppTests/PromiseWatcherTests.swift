@@ -126,7 +126,7 @@ final class PromiseWatcherTests: XCTestCase {
         XCTAssertTrue(s.title.hasSuffix(": Send the deck to Sam?"), s.title)
         XCTAssertEqual(s.detail, "You said: “I'll send the deck to Sam by Friday”")
         XCTAssertEqual(s.links, Suggestion.Links(chatId: "seg-1"))
-        XCTAssertEqual(s.actions.map(\.id), ["yes", "change"])
+        XCTAssertEqual(s.actions.map(\.id), ["yes", "change", "goal"])
         XCTAssertEqual(s.primary?.id, "yes")
         XCTAssertLessThan(try XCTUnwrap(s.expires), Self.friday)
         XCTAssertEqual(s.id, Promises.id(c, calendar: Self.calendar))

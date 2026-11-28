@@ -17,6 +17,7 @@ struct AppServices: Sendable {
     let work: any MacWorking
     let sync: any Syncing
     let routines: RoutineStore
+    let goals: GoalStore
     let memory: MemoryStore
     let lessons: MemoryStore?
     let settings: ConfigFile<RickSettings>
@@ -39,13 +40,13 @@ final class AppModel {
     /// The two panels the page card slides aside to show on a narrow screen.
     enum Side: Hashable { case chats, rick }
     /// The pages Rick's panel pushes inside itself.
-    enum PanelPage: Hashable { case routines, memory, lessons, settings }
+    enum PanelPage: Hashable { case routines, goals, goal(String), memory, lessons, settings }
     /// What Memory does the moment it opens, set by a context menu and cleared by the page.
     enum MemoryIntent { case search, add }
     /// Where Settings scrolls to when it opens, set by a context menu and cleared by the page.
     enum SettingsSection: Hashable { case model, appearance, devices }
     enum Sheet: Identifiable, Hashable {
-        case yourMac, macWork(TaskID), approval(String), routine(String), firstRun, rickPanel, browser
+        case yourMac, macWork(TaskID), approval(String), routine(String), firstRun, rickPanel, browser, voice
         var id: String { String(describing: self) }
     }
 
@@ -53,6 +54,7 @@ final class AppModel {
     let work = WorkModel()
     let chats = ChatsModel()
     let routines = RoutinesModel()
+    let goals = GoalsModel()
     let memory = MemoryModel()
     let settings = SettingsModel()
     let sync = SyncModel()
@@ -102,6 +104,7 @@ final class AppModel {
         work.attach(client: built.work, queue: built.approvals)
         chats.attach(built.sessions)
         routines.attach(built.routines)
+        goals.attach(built.goals)
         memory.attach(memory: built.memory, lessons: built.lessons)
         settings.attach(settings: built.settings, usage: built.usage, keysSynced: built.keysSynced)
         sync.attach(built.sync, link: built.link)
@@ -230,6 +233,7 @@ final class AppModel {
         Task { [weak self] in await sessions.whenChanged { id in Task { @MainActor in self?.sessionChanged(id) } } }
         watchers = [
             Task { [self] in for await _ in NotificationCenter.default.notifications(named: .rickScheduleChanged) { routines.scheduleChanged() } },
+            Task { [self] in await goals.follow() },
             Task { [self] in
                 for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
                     thread.trimForMemory()

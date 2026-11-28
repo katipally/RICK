@@ -28,6 +28,13 @@ public enum SyncSchema {
         try db.execute(sql: trigger("sync_message_rating_upd", "UPDATE", on: "message_rating", enqueue("Message", name)))
     }
 
+    /// A goal is one record, sent whole on every change.
+    public static func installGoalTriggers(in db: Database) throws {
+        try db.execute(sql: trigger("sync_goal_ins", "INSERT", on: "goals", enqueue("Goal", "'goal-' || NEW.id")))
+        try db.execute(sql: trigger("sync_goal_upd", "UPDATE", on: "goals", enqueue("Goal", "'goal-' || NEW.id")))
+        try db.execute(sql: trigger("sync_goal_del", "DELETE", on: "goals", enqueue("Goal", "'goal-' || OLD.id", op: "delete")))
+    }
+
     private static let tables = [
         // The CloudKit system fields (the change tag lives in them) and the per-field merge clocks of one synced record.
         """

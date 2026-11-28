@@ -157,6 +157,33 @@ DEFINE SCHEMA
         GRANT READ, CREATE, WRITE TO "_creator"
     );
 
+    // zone: config
+    RECORD TYPE Goal (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        title STRING,
+        why STRING,
+        targetAt TIMESTAMP,
+        status STRING,
+        progress DOUBLE,
+        milestonesJson BYTES,
+        cadence STRING,
+        routineId STRING,
+        linksJson BYTES,
+        proposalJson BYTES,
+        checkedAt TIMESTAMP,
+        checkNote STRING,
+        createdAt TIMESTAMP,
+        updatedAt TIMESTAMP,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
     // zone: config. Imported browser data: addresses, titles, folders and cookies are encrypted fields (CKRecord.encryptedValues).
     RECORD TYPE Bookmark (
         "___createTime" TIMESTAMP,

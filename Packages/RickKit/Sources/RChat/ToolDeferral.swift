@@ -10,7 +10,7 @@ public enum ToolDeferral {
     /// Their schemas add roughly 1,400 tokens (estimated from the schema text, not measured), under 4% of the 32,000 window every model with tools has; any other model keeps `core`.
     public static let cloud: [String] = {
         var list = DriverToolNames.core.sorted() + core
-        list.insert(contentsOf: ["calendar", "reminders", "contacts", "schedule", "brief"], at: list.firstIndex(of: "task")!)
+        list.insert(contentsOf: ["calendar", "reminders", "contacts", "schedule", "brief", "goals"], at: list.firstIndex(of: "task")!)
         return list
     }()
 

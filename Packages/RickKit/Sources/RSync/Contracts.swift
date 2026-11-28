@@ -11,7 +11,7 @@ public enum SyncZone: String, CaseIterable, Sendable {
 public enum SyncType: String, CaseIterable, Sendable {
     case segment = "Segment", message = "Message"
     case memoryItem = "MemoryItem"
-    case settings = "Settings", routine = "Routine", routineRun = "RoutineRun"
+    case settings = "Settings", routine = "Routine", routineRun = "RoutineRun", goal = "Goal"
     case bookmark = "Bookmark", historyEntry = "HistoryEntry", cookieSet = "CookieSet"
     case presence = "Presence", macPreference = "MacPreference", lease = "Lease", macTask = "MacTask", macStep = "MacStep"
     case approvalPrompt = "ApprovalPrompt", approvalDecision = "ApprovalDecision", notice = "Notice"
@@ -20,7 +20,7 @@ public enum SyncType: String, CaseIterable, Sendable {
         switch self {
         case .segment, .message: .chat
         case .memoryItem: .memory
-        case .settings, .routine, .routineRun, .bookmark, .historyEntry, .cookieSet: .config
+        case .settings, .routine, .routineRun, .goal, .bookmark, .historyEntry, .cookieSet: .config
         case .presence, .macPreference, .lease, .macTask, .macStep, .approvalPrompt, .approvalDecision, .notice: .work
         }
     }
@@ -64,6 +64,7 @@ public enum SyncName {
     public static let settings = "settings"
     public static func routine(_ id: String) -> String { "rt-" + id }
     public static func routineRun(routine: String, slot: Date) -> String { "run-\(routine)-\(Int(slot.timeIntervalSince1970))" }
+    public static func goal(_ id: String) -> String { "goal-" + id }
     public static func bookmark(_ id: String) -> String { "bm-" + id }
     public static func historyEntry(_ id: String) -> String { "hist-" + id }
     public static func cookieSet(_ id: String) -> String { "cks-" + id }
@@ -82,7 +83,7 @@ public enum SyncName {
     package static let table: [(prefix: String, exact: Bool, type: SyncType)] = [
         ("seg-", false, .segment), ("msg-", false, .message),
         ("mem-", false, .memoryItem), ("lesson-", false, .memoryItem), ("profile", true, .memoryItem),
-        ("settings", true, .settings), ("rt-", false, .routine), ("run-", false, .routineRun),
+        ("settings", true, .settings), ("rt-", false, .routine), ("run-", false, .routineRun), ("goal-", false, .goal),
         ("bm-", false, .bookmark), ("hist-", false, .historyEntry), ("cks-", false, .cookieSet),
         ("presence-", false, .presence), ("macpref-", false, .macPreference), ("lease-", false, .lease),
         ("task-", false, .macTask), ("step-", false, .macStep),

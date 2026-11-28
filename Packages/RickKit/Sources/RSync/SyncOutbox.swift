@@ -47,6 +47,7 @@ enum SyncOutbox {
             (.message, "SELECT 'Message', 'msg-' || id FROM message WHERE status <> 'streaming'"),
             (.routine, "SELECT 'Routine', 'rt-' || id FROM routines"),
             (.routineRun, "SELECT 'RoutineRun', 'run-' || routine_id || '-' || strftime('%s', slot_at) FROM routine_runs"),
+            (.goal, "SELECT 'Goal', 'goal-' || id FROM goals"),
             (.bookmark, "SELECT 'Bookmark', 'bm-' || id FROM browser_bookmark"),
             (.historyEntry, "SELECT 'HistoryEntry', 'hist-' || id FROM browser_history WHERE sync = 1"),
             (.cookieSet, "SELECT 'CookieSet', 'cks-' || id FROM browser_cookie_set"),

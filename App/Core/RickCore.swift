@@ -61,6 +61,7 @@ final class RickCore {
     let taskStore: TaskStore
     let waitStore: WaitStore
     let routineStore: RoutineStore
+    let goalStore: GoalStore
     /// Set by the engine once it exists. Chat turns read it when they start, so a turn before then simply has no `task` tool.
     var delegate: (any TaskDelegating)? { didSet { backgroundTasks.delegate = delegate } }
     let backgroundTasks: BackgroundTasks
@@ -198,6 +199,7 @@ final class RickCore {
         taskStore = tasks
         let (waits, routines) = (WaitStore(database: database), RoutineStore(database: database))
         (waitStore, routineStore) = (waits, routines)
+        goalStore = GoalStore(database: database)
         backgroundTasks = BackgroundTasks(store: tasks)
         taskJournal = AgentTaskJournal(store: tasks)
         audit = AuditStore(database: database)
@@ -226,6 +228,7 @@ final class RickCore {
         system.browserData = BrowserDataStore(database: database)
         system.browserEngine = { await MainActor.run { settings.value.browserEngine } }
         system.agreeToExtension = { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "own browser", summary: card, risk: .system, caller: "browser")) }
+        system.goals = goalStore
         system.meetings = meetings
         system.meetingAdmin = meetings
         system.meetingsEnabled = { await MainActor.run { settings.value.meetingsEnabled } }

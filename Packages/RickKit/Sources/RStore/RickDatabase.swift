@@ -336,6 +336,10 @@ public final class RickDatabase: Sendable {
                 """)
             try SyncSchema.installRatingTriggers(in: db)
         }
+        migrator.registerMigration("goals_v1") { db in
+            try GoalStore.install(in: db)
+            try SyncSchema.installGoalTriggers(in: db)
+        }
         migrator.registerMigration("browser_data_v1") { try BrowserDataStore.install(in: $0) }
         return migrator
     }

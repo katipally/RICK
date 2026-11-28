@@ -103,7 +103,7 @@ public enum Retrospective {
     /// Built-in tools Rick ships. A name outside this set may be one the model made up, so it is never passed on.
     static let builtInTools: Set<String> = DriverToolNames.all.union(SkillReview.privateTools).union([
         "agents", "app", "apps", "ask_user", "automation", "board", "brief", "browse", "calendar", "card", "chat_search", "desktop_worker", "files", "generate_image",
-        "meeting_search", "memory", "memory_edit", "models", "react", "read_skill", "reminders", "schedule", "settings", "shell", "shortcuts", "system", "task", "wait_until", "walkthrough", "web",
+        "goals", "meeting_search", "memory", "memory_edit", "models", "react", "read_skill", "reminders", "schedule", "settings", "shell", "shortcuts", "system", "task", "wait_until", "walkthrough", "web",
         UpdatePlanArguments.toolName,
     ])
 

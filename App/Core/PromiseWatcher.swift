@@ -9,12 +9,13 @@ import RStore
 /// Yes puts it in Rick's own list. The chat words stay on this Mac.
 @MainActor
 final class PromiseWatcher {
-    static let yesAction = "yes", changeAction = "change"
+    static let yesAction = "yes", changeAction = "change", goalAction = "goal"
     static let quoteLimit = 160, whatLimit = 80
     private static let offeredLimit = 200
 
     private let center: ProactiveCenter
     private let routines: RoutineStore
+    private let goals: GoalStore?
     private let isOn: @MainActor () -> Bool
     private let openRoutines: @MainActor () -> Void
     private let now: @Sendable () -> Date
@@ -23,9 +24,9 @@ final class PromiseWatcher {
     private var ids: [String] = []
     private var chatTask: Task<Void, Never>?
 
-    init(center: ProactiveCenter, routines: RoutineStore, isOn: @escaping @MainActor () -> Bool, openRoutines: @escaping @MainActor () -> Void,
+    init(center: ProactiveCenter, routines: RoutineStore, goals: GoalStore? = nil, isOn: @escaping @MainActor () -> Bool, openRoutines: @escaping @MainActor () -> Void,
          now: @escaping @Sendable () -> Date = { Date() }, calendar: @escaping @Sendable () -> Calendar = { .autoupdatingCurrent }) {
-        self.center = center; self.routines = routines; self.isOn = isOn; self.openRoutines = openRoutines; self.now = now; self.calendar = calendar
+        self.center = center; self.routines = routines; self.goals = goals; self.isOn = isOn; self.openRoutines = openRoutines; self.now = now; self.calendar = calendar
     }
 
     // MARK: - Sources
@@ -83,7 +84,9 @@ final class PromiseWatcher {
             let suggestion = Self.suggestion(for: item, now: now, calendar: calendar)
             ids.append(suggestion.id)
             if ids.count > Self.offeredLimit { ids.removeFirst() }
-            center.submit(suggestion) { [weak self] action in await self?.accept(item, thenOpen: action == Self.changeAction) }
+            center.submit(suggestion) { [weak self] action in
+                if action == Self.goalAction { await self?.makeGoal(item) } else { await self?.accept(item, thenOpen: action == Self.changeAction) }
+            }
         }
     }
 
@@ -96,6 +99,12 @@ final class PromiseWatcher {
             _ = try await routines.add(RoutineDraft(name: Self.line(item.what, limit: RoutineStore.maxTitle), prompt: item.quote, schedule: .once(max(item.due, at.addingTimeInterval(1))), action: .remind, chatID: item.chatID, meetingID: item.meetingID), now: at)
             if thenOpen { openRoutines() }
         } catch { RickLog.error("A reminder for a promise could not be saved: \(error.localizedDescription)") }
+    }
+
+    /// Make a goal: the commitment becomes a goal due when it was promised, with the promise's id kept so the source is known. No reminder is added.
+    func makeGoal(_ item: PromiseCandidate) async {
+        do { _ = try await goals?.create(GoalDraft(title: Self.line(item.what, limit: GoalStore.maxTitle - 1), why: item.quote, targetAt: item.due, links: [Promises.id(item, calendar: calendar())]), now: now()) }
+        catch { RickLog.error("A goal for a promise could not be saved: \(error.localizedDescription)") }
     }
 
     // MARK: - Mapping
@@ -127,7 +136,8 @@ final class PromiseWatcher {
         return Suggestion(id: Promises.id(item, calendar: calendar), kind: .promise, urgency: Promises.urgency(due: item.due, now: now), confidence: item.confidence,
                           title: String(localized: "Remind you \(when): \(what)?"), detail: detail,
                           links: .init(chatId: item.chatID, meetingId: item.meetingID), expires: Promises.expiry(due: item.due, now: now),
-                          actions: [.init(id: yesAction, label: String(localized: "Yes"), role: .primary), .init(id: changeAction, label: String(localized: "Change time"))])
+                          actions: [.init(id: yesAction, label: String(localized: "Yes"), role: .primary), .init(id: changeAction, label: String(localized: "Change time")),
+                                    .init(id: goalAction, label: String(localized: "Make a goal", comment: "Button on a suggestion that offers a reminder for something the person promised"))])
     }
 
     /// The day (left out for today, a weekday within a week, a date after that) and the time, in the person's own format, such as `Fri 10:00 AM`.

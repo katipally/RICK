@@ -93,6 +93,7 @@ actor AppEnvironment {
             return (settings, approvals, Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks))
         }
         let routines = RoutineStore(database: database)
+        let goals = GoalStore(database: database)
         let memory = MemoryStore(directory: home.memory)
         let lessons = MemoryStore(directory: home.memory.appendingPathComponent(Lessons.folderName, isDirectory: true))
         let usage = TokenLedger(url: home.usage)
@@ -144,7 +145,7 @@ actor AppEnvironment {
                 let model = await settings.value.model.flatMap(SelectedModel.init(setting:))
                 return ModelRouter(selection: model, consent: ConsentLedger()).searchPath(key: TavilySearch.stored(fetcher: fetcher))
             },
-            undo: UndoJournal(directory: home.undo), work: work, browser: browser, browserData: BrowserDataStore(database: database))
+            undo: UndoJournal(directory: home.undo), work: work, goals: goals, browser: browser, browserData: BrowserDataStore(database: database))
         let kit = PhoneTurnKit(database: database, home: home, settings: settings, tasks: tasks, approver: approver, services: tools, usage: usage)
         let runner = TurnRunner(store: tasks, waits: nil, sessions: sessions) { job in try await kit.prepare(job) }
         let (turns, presence) = await MainActor.run {
@@ -156,7 +157,7 @@ actor AppEnvironment {
         let link = await MainActor.run { () -> LinkClient? in syncDisabled ? nil : LinkClient(deviceID: deviceID, deviceName: deviceName, containerID: SyncZone.containerID) }
         let observed: any Syncing = blobs.map { IdleDrainingSync(base: base, blobs: $0) } ?? base
         let services = AppServices(
-            sessions: sessions, turns: turns, approvals: approvals, work: work, sync: observed, routines: routines, memory: memory, lessons: lessons,
+            sessions: sessions, turns: turns, approvals: approvals, work: work, sync: observed, routines: routines, goals: goals, memory: memory, lessons: lessons,
             settings: settings, usage: usage, keysSynced: Keychain.syncsKeys && Keychain.sharedGroup != nil, link: link, browser: browser,
             afterSyncStart: { await AppEnvironment.shared.startDeferred() })
         return Graph(services: services, database: database, sync: base, attachments: attachments, blobs: blobs, bridges: bridges, presence: presence, alerts: alerts)

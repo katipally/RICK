@@ -9,7 +9,7 @@ import RToolsCore
 extension ToolDeferral {
     /// Most used first, so the manifest lists the daily deferred tools before the rare ones. A tool not listed goes after these, by name.
     public static let priority = ["system", "calendar", "reminders", "contacts", "mail", "messages", "schedule", "personal", "brief", "notify", "clipboard", "shortcuts", "automation", "apps", "meeting_search", "chat_search",
-                                  "settings", "models", "connections", "memory_edit", "meetings", "board", "walkthrough", "card"]
+                                  "settings", "models", "connections", "memory_edit", "meetings", "goals", "board", "walkthrough", "card"]
 
     /// What the deferred names may take in `find`'s description: 5% of the window, at most 4,000 tokens. Measured: no (the Hermes agent's tool search budget).
     static func manifestTokens(window: Int) -> Int { min(window / 20, 4_000) }

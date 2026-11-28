@@ -9,7 +9,7 @@ public enum SyncCodecs {
                            onRunRequested: @escaping @Sendable (_ routineID: String) async -> Void,
                            cookies: CookieHooks = .none) -> [any RecordCodec] {
         [SegmentCodec(), MessageCodec(), MemoryItemCodec(root: home.root, memory: memory), SettingsCodec(database: database, settings: settings),
-         RoutineCodec(database: database, onScheduleChanged: onScheduleChanged, onRunRequested: onRunRequested), RoutineRunCodec(),
+         RoutineCodec(database: database, onScheduleChanged: onScheduleChanged, onRunRequested: onRunRequested), RoutineRunCodec(), GoalCodec(),
          BookmarkCodec(), HistoryCodec(), CookieSetCodec(database: database, hooks: cookies)]
     }
 

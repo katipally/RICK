@@ -62,7 +62,7 @@ extension SourcesLive {
     @MainActor
     fileprivate static func startAttention(core: RickCore, service: SourcesService, meetings: MeetingStore?, settings: OSAllocatedUnfairLock<RickSettings>) {
         let events = core.toolSystem.events, routines = core.routineStore
-        let promises = PromiseWatcher(center: core.proactive, routines: routines, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises && core.settingsFile.value.sources.isOn(.messages) },
+        let promises = PromiseWatcher(center: core.proactive, routines: routines, goals: core.goalStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises && core.settingsFile.value.sources.isOn(.messages) },
                                       openRoutines: { Task { try? await RickRuntime.shared.ready().manager.openRoutines() } })
         var environment = AttentionEnvironment()
         environment.events = { from, to in

@@ -14,7 +14,7 @@ final class RoutinesPaneTests: XCTestCase {
     }
 
     func testSectionsRunRoutinesMeetingsMemory() {
-        XCTAssertEqual(RoutinesSection.allCases, [.activity, .meetings, .memory])
+        XCTAssertEqual(RoutinesSection.allCases, [.activity, .meetings, .memory, .goals])
     }
 
     func testNoRoutinesLoadsAsEmptyAndWithoutAStoreStaysEmpty() async throws {

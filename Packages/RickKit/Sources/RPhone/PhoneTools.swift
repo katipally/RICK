@@ -3,6 +3,7 @@ import FoundationModels
 import RBrowser
 import RChat
 import RHome
+import RStore
 import RToolsCore
 
 /// The tools a turn on the phone has, and no others. Anything that needs the Mac itself goes through `mac`, which is always last.
@@ -18,6 +19,7 @@ public enum PhoneTools {
         public var searchPath: @Sendable () async -> SearchPath
         public var undo: UndoJournal
         public var work: any MacWorking
+        public var goals: GoalStore?
         /// The browser `browse` drives; without one that tool is not offered.
         public var browser: PhoneBrowser?
         /// Bookmarks and history imported from another browser, which `browse` searches and opens by title.
@@ -54,6 +56,7 @@ public enum PhoneTools {
             UpdatePlanTool(gate: ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller), plan: plan),
             AskUserTool(box: question, approver: approver, trace: trace, taskID: taskID, caller: caller)
         ]
+        if let goals = services.goals { tools.append(GoalsTool(gate: gate, store: goals, calendar: services.calendar, now: services.now)) }
         if let phoneBrowser = services.browser {
             tools.append(BrowseTool(gate: gate, browser: phoneBrowser.browser, paths: Self.sandboxPaths, data: services.browserData))
             tools.append(VaultFillTool(gate: gate, browser: phoneBrowser.browser))

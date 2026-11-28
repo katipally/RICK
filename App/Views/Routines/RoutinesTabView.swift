@@ -3,18 +3,18 @@ import RStore
 import SwiftUI
 
 enum RoutinesSection: String, CaseIterable, Identifiable {
-    case activity, meetings, memory
+    case activity, meetings, memory, goals
     var id: String { rawValue }
 
     var label: String {
-        switch self { case .activity: String(localized: "Activity"); case .meetings: String(localized: "Meetings"); case .memory: String(localized: "Memory") }
+        switch self { case .activity: String(localized: "Activity"); case .meetings: String(localized: "Meetings"); case .memory: String(localized: "Memory"); case .goals: String(localized: "Goals") }
     }
 }
 
 private struct DueWatch: Equatable { let hidden: Bool; let next: Date? }
 
 /// The Routines tab: Activity shows everything Rick does or will do, delegated tasks and what happens at a set time, as a reminder, a routine or a follow-up, and builds a routine by hand.
-/// Meetings holds what Rick recorded, and Memory what Rick remembers.
+/// Meetings holds what Rick recorded, Memory what Rick remembers, and Goals what the person is working toward.
 struct RoutinesTabView: View {
     private static let quietRunRefresh = Duration.seconds(60)
     @Bindable var core: RickCore
@@ -56,6 +56,7 @@ struct RoutinesTabView: View {
             switch section {
             case .activity: ActivityView(core: core, model: model, focus: $taskFocus, canResumeTask: canResumeTask, onResumeTask: onResumeTask)
             case .meetings: MeetingsPane(core: core)
+            case .goals: GoalsPane(core: core)
             case .memory:
                 SettingsPage {
                     SettingsSection("Learning") {

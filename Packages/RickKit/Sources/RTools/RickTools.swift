@@ -38,6 +38,8 @@ public struct ToolSystem: Sendable {
     public var meetings: (any MeetingSearching)?
     /// What `meetings` changes; without one that tool is not offered.
     public var meetingAdmin: (any MeetingManaging)?
+    /// What `goals` reads and changes; without one that tool is not offered.
+    public var goals: GoalStore?
     /// What `settings`, `models` and `connections` change; without one those tools are not offered.
     public var selfControl: (any SelfControlling)?
     /// What those tools and `meetings` can put back. One log for the app, so an id from an earlier turn still works.
@@ -150,7 +152,7 @@ public enum RickTools {
         return [CardTool(gate: gate, board: board)]
     }
 
-    /// `settings`, `models`, `connections`, `meetings` and `memory_edit`, built for one turn. Like `automation` they stay out of `make`, so the base tool set keeps its size and a small window defers them.
+    /// `settings`, `models`, `connections`, `meetings`, `memory_edit` and `goals`, built for one turn. Like `automation` they stay out of `make`, so the base tool set keeps its size and a small window defers them.
     /// Only the person's own request gets them: a routine, a task or a call from outside has nobody to answer the cards, and a changed setting there would outlast the run.
     public static func selfControl(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
         guard TurnSource.allCases.first(where: { $0.caller == caller })?.isPersonsOwnRequest == true else { return [] }
@@ -158,6 +160,7 @@ public enum RickTools {
         let log = system.selfUndo
         let own: [any Tool] = system.selfControl.map { [SettingsTool(gate: gate, control: $0, log: log), ModelsTool(gate: gate, control: $0, log: log), ConnectionsTool(gate: gate, control: $0, log: log)] } ?? []
         return own + (system.meetingAdmin.map { [MeetingsTool(gate: gate, meetings: $0, log: log, calendar: system.calendar)] } ?? []) + (system.memory.map { [MemoryEditTool(gate: gate, store: $0, userWords: userWords)] } ?? [])
+            + (system.goals.map { [GoalsTool(gate: gate, store: $0, calendar: system.calendar, now: system.now)] } ?? [])
     }
 
     /// `automation`, built for one turn. Like `card` it stays out of `make`, so the base tool set keeps its size and a small window defers it.

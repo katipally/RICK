@@ -373,7 +373,7 @@ private func block(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
     let h = Harness()
     let all = tools(h) + [RickTools.plan(approver: h.approver, trace: h.trace)]
     let split = ToolDeferral.split(all, core: ToolDeferral.cloud)
-    let daily = ["calendar", "reminders", "contacts", "schedule", "brief"]
+    let daily = ["calendar", "reminders", "contacts", "schedule", "brief", "goals"]
     #expect(Array(ToolDeferral.cloud.filter { !ToolDeferral.core.contains($0) && !DriverToolNames.core.contains($0) }) == daily && ToolDeferral.cloud.last == "find" && DriverToolNames.core.isSubset(of: ToolDeferral.cloud))
     #expect(split.direct.map(\.name) == ToolDeferral.cloud.filter { name in all.contains { $0.name == name } })
     #expect(["calendar", "reminders", "contacts"].allSatisfy(split.direct.map(\.name).contains) && split.deferred.map(\.name).contains("mail"))

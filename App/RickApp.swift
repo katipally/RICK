@@ -301,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 core.onQuiesce { proactive.stop(); proactive.clearPending() }
                 proactive.start()
-                let promises = PromiseWatcher(center: proactive, routines: core.routineStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises },
+                let promises = PromiseWatcher(center: proactive, routines: core.routineStore, goals: core.goalStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises },
                                               openRoutines: { [weak manager] in manager?.openRoutines() })
                 let sideChats = SideChatOffer(center: proactive, sessions: chat.sessions, tasks: core.taskStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.sideChats },
                                               move: { [weak chat] topic, keywords, chatID in await chat?.moveTopic(topic, keywords: keywords, from: chatID) })

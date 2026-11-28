@@ -9,7 +9,7 @@ struct NamingContractTests {
     private var names: [(SyncType, String)] {
         [(.segment, SyncName.segment("a1")), (.message, SyncName.message("m-1")),
          (.memoryItem, SyncName.memory("f1", kind: "fact")), (.memoryItem, SyncName.memory("l1", kind: "lesson")), (.memoryItem, SyncName.memory("profile", kind: "profile")),
-         (.settings, SyncName.settings), (.routine, SyncName.routine("r1")), (.routineRun, SyncName.routineRun(routine: "r1", slot: slot)),
+         (.settings, SyncName.settings), (.routine, SyncName.routine("r1")), (.routineRun, SyncName.routineRun(routine: "r1", slot: slot)), (.goal, SyncName.goal("g1")),
          (.bookmark, SyncName.bookmark("b1")), (.historyEntry, SyncName.historyEntry("h1")), (.cookieSet, SyncName.cookieSet("c1")),
          (.presence, SyncName.presence(device: "d1")), (.macPreference, SyncName.macPreference(device: "d1")), (.lease, SyncName.lease(segment: "s1")),
          (.macTask, SyncName.task("t1")), (.macStep, SyncName.step(task: "t1", n: 3)),
@@ -40,7 +40,7 @@ struct NamingContractTests {
 
     @Test func zonesMatchTheDesign() {
         let expected: [SyncType: SyncZone] = [
-            .segment: .chat, .message: .chat, .memoryItem: .memory, .settings: .config, .routine: .config, .routineRun: .config,
+            .segment: .chat, .message: .chat, .memoryItem: .memory, .settings: .config, .routine: .config, .routineRun: .config, .goal: .config,
             .bookmark: .config, .historyEntry: .config, .cookieSet: .config,
             .presence: .work, .macPreference: .work, .lease: .work, .macTask: .work, .macStep: .work, .approvalPrompt: .work, .approvalDecision: .work, .notice: .work
         ]

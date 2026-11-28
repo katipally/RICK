@@ -17,6 +17,8 @@ struct RickPanel: View {
                 .navigationDestination(for: AppModel.PanelPage.self) { page in
                     switch page {
                     case .routines: RoutinesScreen()
+                    case .goals: GoalsScreen()
+                    case .goal(let id): GoalDetail(id: id)
                     case .memory: MemoryScreen()
                     case .lessons: LessonsScreen()
                     case .settings: SettingsScreen()
@@ -34,6 +36,7 @@ struct RickPanel: View {
             PanelHeader().listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: RickSpacing.lg, leading: RickSpacing.lg, bottom: RickSpacing.sm, trailing: RickSpacing.lg))
             Section {
                 routines
+                goals
                 memory
                 NavigationLink(value: AppModel.PanelPage.lessons) { PanelRow(title: "Lessons", symbol: "lightbulb") }
             }
@@ -76,6 +79,13 @@ struct RickPanel: View {
                     }
                 }
             }
+        }
+    }
+
+    private var goals: some View {
+        let active = app.goals.activeCount
+        return NavigationLink(value: AppModel.PanelPage.goals) {
+            PanelRow(title: "Goals", symbol: "target", detail: active > 0 ? String(localized: "\(active) active") : nil)
         }
     }
 

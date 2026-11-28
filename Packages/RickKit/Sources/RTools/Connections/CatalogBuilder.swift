@@ -38,6 +38,7 @@ extension CapabilityCatalog {
         "connections": ["mcp", "server", "skill", "source", "connection", "integration", "connect", "disconnect", "app command"],
         "memory_edit": ["memory", "memories", "forget everything", "list memories", "correct a memory", "change a memory", "undo memory", "revise"],
         "meetings": ["meeting", "action item", "action items", "delete meeting", "transcript", "mark done"],
+        "goals": ["goal", "goals", "make this a goal", "milestone", "target", "check in", "progress", "objective", "habit"],
         "chat_search": ["past chat", "earlier chat", "talked", "you said", "last time", "conversation history"],
         "brief": ["my day", "agenda", "schedule today", "morning brief", "evening brief", "what is on today", "loose ends"],
         "board": ["show", "panel", "card", "draft", "reply", "rewrite", "insert", "image", "clear", "remove", "hide", "erase", "close", "dismiss"]
