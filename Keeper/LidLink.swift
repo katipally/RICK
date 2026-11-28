@@ -13,8 +13,10 @@ import RPower
             let pending = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: continuation)
             let answer: @Sendable (Bool) -> Void = { value in pending.withLock { let held = $0; $0 = nil; return held }?.resume(returning: value) }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.answerWithin) { answer(false) }
-            guard let remote = connect().remoteObjectProxyWithErrorHandler({ _ in answer(false) }) as? any LidHelperProtocol else { return answer(false) }
-            remote.setLidAwake(on, leaseSeconds: lease) { ok, _ in answer(ok) }
+            let failed: @Sendable (Error) -> Void = { _ in answer(false) }
+            let replied: @Sendable (Bool, String?) -> Void = { ok, _ in answer(ok) }
+            guard let remote = connect().remoteObjectProxyWithErrorHandler(failed) as? any LidHelperProtocol else { return answer(false) }
+            remote.setLidAwake(on, leaseSeconds: lease, reply: replied)
         }
     }
 
@@ -22,8 +24,9 @@ import RPower
         if let connection { return connection }
         let created = NSXPCConnection(machServiceName: PowerIdentity.lidHelperService, options: .privileged)
         created.remoteObjectInterface = NSXPCInterface(with: (any LidHelperProtocol).self)
-        created.invalidationHandler = { [weak self, weak created] in
-            Task { @MainActor in if self?.connection === created { self?.connection = nil } }
+        let id = ObjectIdentifier(created)
+        created.invalidationHandler = { @Sendable [weak self] in
+            Task { @MainActor in if self?.connection.map(ObjectIdentifier.init) == id { self?.connection = nil } }
         }
         created.resume()
         connection = created
