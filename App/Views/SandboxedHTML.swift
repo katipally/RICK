@@ -26,9 +26,12 @@ struct SandboxedHTML: PlatformWebRepresentable {
         """
     }
 
+    /// One in-memory store for every card: each `nonPersistent()` call starts its own network session, and no card keeps anything.
+    private static let dataStore = WKWebsiteDataStore.nonPersistent()
+
     static func makeWebView(delegate: Coordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = dataStore
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all

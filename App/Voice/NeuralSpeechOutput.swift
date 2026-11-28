@@ -234,6 +234,20 @@ final class NeuralSpeechOutput: SpeechOutput {
         self.ready = ready
         self.busy = busy
         self.loadFailed = loadFailed
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.releaseUnderPressure() } }
+        pressure.resume()
+        self.pressure = pressure
+    }
+
+    @ObservationIgnored private var pressure: (any DispatchSourceMemoryPressure)?
+
+    /// The voice model is the largest thing Rick holds, and the next speech loads it again, so a Mac short of memory gets it back while nothing is being said.
+    private func releaseUnderPressure() {
+        guard run == nil, !busy() else { return }
+        idle?.cancel()
+        idle = nil
+        Task { [engine] in await engine.unload() }
     }
 
     convenience init(model: NeuralVoiceModel, audio: VoiceAudioEngine, busy: @escaping () -> Bool) {
