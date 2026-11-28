@@ -1,0 +1,54 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Message Rick" : {
+      "comment" : "Placeholder in a notification's reply field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message Rick"
+          }
+        }
+      }
+    },
+    "Reply" : {
+      "comment" : "Title of the button on a notification that opens a text field to answer Rick",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reply"
+          }
+        }
+      }
+    },
+    "Rick replied" : {
+      "comment" : "Notification text shown in place of Rick's reply when previews are hidden",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick replied"
+          }
+        }
+      }
+    },
+    "Send" : {
+      "comment" : "Button that sends the answer typed into a notification's text field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -1,0 +1,30 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Rick: %@" : {
+      "comment" : "Accessibility label of one of Rick's messages, in a notification; the argument is the message",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick: %@"
+          }
+        }
+      }
+    },
+    "You: %@" : {
+      "comment" : "Accessibility label of a message the person sent, in a notification; the argument is the message",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You: %@"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}
