@@ -22,6 +22,10 @@ struct DisplayMessage: Identifiable, Equatable {
     private var version = 0
     /// The channel a user message came in on, when it was not the notch.
     var via: TurnChannel?
+    /// The message a user message replied to, while that message still exists.
+    var replyTo: ReplyQuote?
+    /// The emoji each actor put on this message.
+    var reactions: MessageReactions = [:] { didSet { version &+= 1 } }
 
     init(id: String, role: MessageRole, images: [ImageSource] = [], segments: [ComposerSegment] = [], reply: Reply = Reply()) {
         self.id = id; self.role = role; self.images = images; self.segments = segments; self.reply = reply
@@ -47,19 +51,20 @@ struct DisplayMessage: Identifiable, Equatable {
     /// Rows are compared by identity and edit count so a large attachment is never re-compared per update.
     static func == (lhs: DisplayMessage, rhs: DisplayMessage) -> Bool { lhs.id == rhs.id && lhs.version == rhs.version }
 
-    static func user(id: String, content: [ContentBlock], via: TurnChannel? = nil) -> DisplayMessage {
+    static func user(id: String, content: [ContentBlock], via: TurnChannel? = nil, replyTo: ReplyQuote? = nil) -> DisplayMessage {
         let segments = ComposerSegment.segments(from: content)
         var message = DisplayMessage(id: id, role: .user, images: content.compactMap { if case .image(let i) = $0 { i } else { nil } },
                                      segments: segments, reply: Reply(text: ComposerSegment.labelText(of: segments)))
         message.via = via
+        message.replyTo = replyTo
         return message
     }
 
     static func rows(from stored: [SessionManager.StoredMessage]) -> [DisplayMessage] {
         stored.filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.map { item in
-            guard item.role == .assistant else { return .user(id: item.id, content: item.content, via: item.via.flatMap { TurnChannel(rawValue: $0) }) }
-            var message = DisplayMessage(id: item.id, role: item.role, reply: item.reply)
-            message.memory = MemoryUse(stored: item.memory)
+            var message = item.role == .assistant ? DisplayMessage(id: item.id, role: item.role, reply: item.reply) : .user(id: item.id, content: item.content, via: item.via.flatMap { TurnChannel(rawValue: $0) }, replyTo: item.replyTo)
+            if item.role == .assistant { message.memory = MemoryUse(stored: item.memory) }
+            message.reactions = item.reactions
             return message
         }
     }
@@ -82,6 +87,10 @@ final class ChatStore {
     var messages: [DisplayMessage] = []
     /// The message being written, in order. Attachments and mentions sit between the text runs.
     var draft: [ComposerSegment] = []
+    /// The message the draft answers, set by Reply and cleared when the draft is sent or the chat changes.
+    var replyTarget: String?
+    /// The message `replyTarget` names, when it is still in this chat.
+    var replyingTo: DisplayMessage? { replyTarget.flatMap { id in messages.last { $0.id == id } } }
     /// The text field edits all the draft's text as one string, so typing can never drop a chip; the chips show in a row beside it.
     /// Setting changes only the edited stretch, wherever it falls in the runs. The inline editor edits `draft` directly instead.
     var input: String {
@@ -402,12 +411,37 @@ final class ChatStore {
         return true
     }
 
-    func send() {
+    /// Sends the draft. `replyTo` is a message of this chat the person chose to answer; the model reads its words before the draft.
+    func send(replyTo messageID: String? = nil) {
         guard canSend else { return }
         if endWalkthrough(for: draft.text) { draft = []; return }
         if clearMarks(for: draft.text) { draft = []; return }
         onUserSend?()
-        start(content: ComposerSegment.blocks(from: draft))
+        let target = messageID ?? replyingTo?.id
+        replyTarget = nil
+        start(content: ComposerSegment.blocks(from: draft), replyTo: target)
+    }
+
+
+    /// Puts `emoji` on a message as `actor`'s reaction, or clears it when `emoji` is nil or empty. The row shows it at once; a failed save puts the stored reactions back.
+    func setReaction(messageID: String, emoji: String?, actor: ReactionActor = .user) {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        let typed = emoji ?? ""
+        let clean = typed.isEmpty ? nil : Reaction.emoji(typed)
+        guard typed.isEmpty || clean != nil else { return }
+        messages[index].reactions[actor] = clean
+        Task { [weak self, sessions] in
+            do { try await sessions.setReaction(clean, by: actor, on: messageID) }
+            catch {
+                RickLog.error("Could not save a reaction: \(RickLog.kind(error), privacy: .public)")
+                await self?.showReactions(of: messageID)
+            }
+        }
+    }
+
+    private func showReactions(of id: String) async {
+        let marks = await sessions.reactions(ofMessages: [id])[id] ?? [:]
+        if let index = messages.lastIndex(where: { $0.id == id }) { messages[index].reactions = marks }
     }
 
     static let explainRequest = String(localized: "Explain my screen", comment: "The message the /explain command and the menu item send")
@@ -514,7 +548,7 @@ final class ChatStore {
     }
 
     /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
-    private func start(content: [ContentBlock], source: TurnSource = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil, explain: Bool = false) {
+    private func start(content: [ContentBlock], source: TurnSource = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil, explain: Bool = false, replyTo: String? = nil) {
         guard phase == .idle else { return }
         let source = retry ? lastSource : source
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
@@ -565,7 +599,7 @@ final class ChatStore {
             }
             do {
                 let shownBefore = activeSegmentID
-                let opened = try await runner.open(retry ? activeSegmentID.map(TurnRunner.Target.retry) ?? .live : .live, content: content, source: source)
+                let opened = try await runner.open(retry ? activeSegmentID.map(TurnRunner.Target.retry) ?? .live : .live, content: content, source: source, replyTo: replyTo)
                 userPersisted = true
                 activeSegmentID = opened.segmentID
                 if opened.startedNew { messages = [] }
@@ -576,7 +610,7 @@ final class ChatStore {
                 }
                 if let id = opened.userMessageID {
                     let shown = await persisted(content)
-                    if !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: shown)) }
+                    if !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: shown, replyTo: await sessions.quote(of: replyTo))) }
                 }
                 lastPrompt = content
                 lastSkillName = skillName
@@ -600,7 +634,9 @@ final class ChatStore {
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
                     renewLease()
                     switch update {
-                    case .event(let event): flushReply(); handle(event, run: run)
+                    case .event(let event):
+                        flushReply(); handle(event, run: run)
+                        if case .toolFinished(let name, _, _, _, _) = event, name == ReactTool.toolName, let id = opened.userMessageID { await showReactions(of: id) }
                     case .userMessage(let id, let content): flushReply(); messages.append(.user(id: id, content: content))
                     case .replyStarted(let id): beginReply(id)
                     case .reply(let id, let reply): show(reply, id: id)
@@ -904,7 +940,7 @@ final class ChatStore {
     private func resetConversation() {
         if let activeSegmentID { runner.forget(activeSegmentID) }
         pendingReply = nil; flushReply()
-        messages = []; lastPrompt = nil; activeSegmentID = nil
+        messages = []; lastPrompt = nil; activeSegmentID = nil; replyTarget = nil
         lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
         _ = steer.drain(); queued = []
         draft = []; errorText = nil; contextNotice = nil

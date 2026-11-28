@@ -60,6 +60,8 @@ DEFINE SCHEMA
         activeAt TIMESTAMP,
         via STRING,
         memoryJson BYTES,
+        reactionsJson BYTES,
+        replyToId STRING,
         runId STRING,
         originDevice STRING,
         schemaVersion INT64,

@@ -28,6 +28,13 @@ struct ChatRow: Identifiable, Equatable, Sendable {
     var via: TurnChannel?
     /// Bumps only when `text`, `reply` or `media` changed.
     var contentVersion = 0
+    /// The emoji each actor put on this message. A reaction change makes the row unequal, so it redraws.
+    var reactions: MessageReactions = [:]
+    /// The message a user message replied to, while that message still exists.
+    var replyTo: ReplyQuote?
+
+    /// This row as the message a reply points at.
+    var quote: ReplyQuote { ReplyQuote(id: id, role: kind == .user ? .user : .assistant, content: [.text(text)]) }
 
     /// Bytes this row holds, for the transcript's memory cap. O(parts).
     var cost: Int {
@@ -67,7 +74,9 @@ extension ChatRow {
         }
         let words = text(of: message.content)
         guard !words.isEmpty || !media.isEmpty else { return nil }
-        return ChatRow(id: message.id, kind: .user, text: words, media: media, sentAt: message.createdAt, delivery: message.via.map { TurnChannel(rawValue: $0) != nil } ?? true ? .delivered : nil, via: message.via.flatMap(TurnChannel.init(rawValue:)))
+        var row = ChatRow(id: message.id, kind: .user, text: words, media: media, sentAt: message.createdAt, delivery: message.via.map { TurnChannel(rawValue: $0) != nil } ?? true ? .delivered : nil, via: message.via.flatMap(TurnChannel.init(rawValue:)))
+        (row.reactions, row.replyTo) = (message.reactions, message.replyTo)
+        return row
     }
 
     private static func assistant(_ message: SessionManager.StoredMessage) -> [ChatRow] {
@@ -78,6 +87,7 @@ extension ChatRow {
         let reply = strippingReplay(message)
         var row = ChatRow(id: message.id, kind: .rick, text: reply.text, sentAt: message.createdAt)
         if isRich(reply, text: row.text) { row.reply = reply }
+        row.reactions = message.reactions
         var rows = [row]
         for block in message.content {
             switch block {

@@ -245,7 +245,7 @@ public actor SessionManager {
     @discardableResult
     public func append(role: MessageRole, content: [ContentBlock], status: MessageRecord.Status,
                 model: String? = nil, provider: String? = nil,
-                kind: MessageRecord.Kind = .chat, to segment: String? = nil, id: String? = nil, now: Date = .now) async throws -> String {
+                kind: MessageRecord.Kind = .chat, to segment: String? = nil, id: String? = nil, replyTo: String? = nil, now: Date = .now) async throws -> String {
         guard let segmentID = segment ?? segmentID else { throw ChatError.invalidRequest("no active segment") }
         let messageID = id ?? UUID().uuidString
         let inserted = try await database.writer.mappedWrite { [attachments] db -> Bool in
@@ -259,7 +259,7 @@ public actor SessionManager {
                 role: MessageRecord.Role(rawValue: role.rawValue) ?? .assistant,
                 status: status, contentJson: json,
                 model: model, provider: provider, createdAt: now,
-                kind: kind
+                kind: kind, replyToId: replyTo
             )
             try record.insert(db)
             for file in Self.files(in: stored) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
@@ -332,6 +332,43 @@ public actor SessionManager {
                 }
             }
         }
+    }
+
+    /// What a reply to `id` quotes, or nil when `id` is nil or the message is gone. A primary key read.
+    public func quote(of id: String?) async -> ReplyQuote? {
+        guard let id else { return nil }
+        return try? await database.reader.read { db in
+            try Self.quotes(for: [id], in: db)[id]
+        }
+    }
+
+    /// Puts `emoji` on a message as `actor`'s reaction, replacing the one `actor` had; nil or empty clears it. Throws when `emoji` is not a single emoji or the message is gone.
+    /// The clock only moves forward, so two quick changes on one device never tie. O(1) statements.
+    public func setReaction(_ emoji: String?, by actor: ReactionActor, on messageID: String, now: Date = .now) async throws {
+        let value: String
+        if let emoji, !emoji.isEmpty {
+            guard let single = Reaction.emoji(emoji) else { throw ChatError.invalidRequest("A reaction is one emoji.") }
+            value = single
+        } else {
+            value = ""
+        }
+        let clock = Int((now.timeIntervalSince1970 * 1000).rounded())
+        try await database.writer.shieldedWrite { db in
+            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM message WHERE id = ?)", arguments: [messageID]) == true else { throw ChatError.invalidRequest("That message no longer exists.") }
+            if value.isEmpty {
+                try db.execute(sql: "UPDATE message_reaction SET emoji = '', updated_at = MAX(?, updated_at + 1) WHERE message_id = ? AND actor = ? AND emoji <> ''", arguments: [clock, messageID, actor.rawValue])
+            } else {
+                try db.execute(sql: """
+                    INSERT INTO message_reaction (message_id, actor, emoji, updated_at) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (message_id, actor) DO UPDATE SET emoji = excluded.emoji, updated_at = MAX(excluded.updated_at, message_reaction.updated_at + 1)
+                    """, arguments: [messageID, actor.rawValue, value, clock])
+            }
+        }
+    }
+
+    /// The reactions now on these messages, for a surface that must redraw after a model placed one. Messages without any are left out.
+    public func reactions(ofMessages ids: [String]) async -> [String: MessageReactions] {
+        (try? await database.reader.read { db in try Self.reactions(for: ids, in: db) }) ?? [:]
     }
 
     /// Marks a user message as sent from `channel`, which History shows beside it.
@@ -749,6 +786,9 @@ public actor SessionManager {
         public var memory: [MemoryUsed] = []
         /// The channel a user message arrived on when it was not the notch, such as `phone`.
         public var via: String?
+        /// The message this one replied to, when that message still exists.
+        public var replyTo: ReplyQuote?
+        public var reactions: MessageReactions = [:]
 
         public var reply: Reply {
             let failure = content.compactMap { if case .failure(let message) = $0 { message } else { nil } }.first
@@ -763,6 +803,7 @@ public actor SessionManager {
         public var transcriptMessage: NeutralMessage? {
             var message = RStore.transcriptMessage(role: role, content: content, status: status)
             message?.context = context
+            if role == .user, let replyTo { message?.content.insert(replyTo.block, at: 0) }
             return message
         }
     }
@@ -841,7 +882,39 @@ public actor SessionManager {
                 catch { RickLog.error("Skipped unreadable memory use: \(error.localizedDescription)") }
             }
         }
-        return records.map { var message = stored($0); message.memory = used[$0.id] ?? []; message.via = via[$0.id]; return message }
+        let quoted = try quotes(for: records.compactMap(\.replyToId), in: db)
+        let marks = try reactions(for: records.map(\.id), in: db)
+        return records.map {
+            var message = stored($0)
+            message.memory = used[$0.id] ?? []; message.via = via[$0.id]
+            message.replyTo = $0.replyToId.flatMap { quoted[$0] }; message.reactions = marks[$0.id] ?? [:]
+            return message
+        }
+    }
+
+    /// Chunked below SQLite's variable limit. O(ids log N).
+    private static func rows(_ sql: (String) -> String, for ids: [String], in db: Database) throws -> [Row] {
+        try stride(from: 0, to: ids.count, by: 500).flatMap { start in
+            let chunk = ids[start..<min(start + 500, ids.count)]
+            return try Row.fetchAll(db, sql: sql(databaseQuestionMarks(count: chunk.count)), arguments: StatementArguments(chunk))
+        }
+    }
+
+    private static func quotes(for ids: [String], in db: Database) throws -> [String: ReplyQuote] {
+        var found: [String: ReplyQuote] = [:]
+        for row in try rows({ "SELECT id, role, content_json FROM message WHERE id IN (\($0))" }, for: ids, in: db) {
+            let id: String = row["id"]
+            found[id] = ReplyQuote(id: id, role: MessageRole(rawValue: row["role"]) ?? .assistant, content: decodeContent(row["content_json"]))
+        }
+        return found
+    }
+
+    private static func reactions(for ids: [String], in db: Database) throws -> [String: MessageReactions] {
+        var found: [String: MessageReactions] = [:]
+        for row in try rows({ "SELECT message_id, actor, emoji FROM message_reaction WHERE emoji <> '' AND message_id IN (\($0))" }, for: ids, in: db) {
+            if let actor = ReactionActor(rawValue: row["actor"]) { found[row["message_id"], default: [:]][actor] = row["emoji"] }
+        }
+        return found
     }
 
     private static func stored(_ r: MessageRecord) -> StoredMessage {

@@ -43,7 +43,7 @@ extension ToolStep {
 
     /// Tools whose output Rick itself writes, holding nothing a web page, sender, server, app or program wrote. A tool missing here, including one added later, counts as outside content.
     /// A result that says "untrusted" counts as outside whatever its tool, so a plan check that quotes screen text still does.
-    private static let ownContentTools: Set<String> = ["memory", "memory_edit", "apps", "read_skill", "notify", "update_plan", "system", "settings", "models", "card", "board", "wait_until", "ask_user", "agents", "generate_image"]
+    private static let ownContentTools: Set<String> = ["memory", "memory_edit", "apps", "read_skill", "notify", "update_plan", "system", "settings", "models", "card", "board", "wait_until", "ask_user", "agents", "generate_image", "react"]
     /// Tools that are the person's own content for these actions only. Any other action, or none, counts as outside content: a routine's runs and a task's status and result carry what that work read.
     private static let ownContentActions: [String: Set<String>] = ["shortcuts": ["list"], "reminders": ["create"],
                                                                    "schedule": ["add", "list", "cancel", "enable", "disable", "edit"],

@@ -205,9 +205,10 @@ extension RickCore {
     /// `front` is the app in front, which a learned route may match; "" when the surface has none.
     /// `gathered` stands in for everything the turn reads before it builds, which only a warm-up skips; nil reads it.
     /// `pinned` is a long job's goal. It ends the prompt.
+    /// `reactTo` is the stored message of the person this turn answers, where `react` puts Rick's reaction. A chat turn lists `react` without one so the tool list never changes, and the call is refused.
     /// `window` is the context window of the model, read from the route when nil.
     func turnKit(source: TurnSource, local: DeferredBackend, localSeesImages: Bool, model: ModelArgument? = nil, window: Int? = nil, chatOnly: Bool = false, messages: [NeutralMessage], turnContext: String, userWords: String, intentWords: String? = nil,
-                 taskID: TaskID?, caller: String? = nil, conversation: String? = nil, readOnly: Bool = false, waits: WaitStore? = nil, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil, chatNote: String? = nil, foldSummary: String? = nil, pinned: String? = nil, role: WorkerRole? = nil, front: String = "", ledger: String = "", gathered: TurnRead? = nil) async -> TurnKit {
+                 taskID: TaskID?, caller: String? = nil, conversation: String? = nil, readOnly: Bool = false, waits: WaitStore? = nil, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil, chatNote: String? = nil, foldSummary: String? = nil, pinned: String? = nil, role: WorkerRole? = nil, front: String = "", ledger: String = "", reactTo messageID: String? = nil, gathered: TurnRead? = nil) async -> TurnKit {
         await keysReady()
         let intentText = intentWords ?? userWords
         let caller = caller ?? source.caller
@@ -296,6 +297,10 @@ extension RickCore {
                 + RickTools.automation(visible, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller)
                 + RickTools.selfControl(visible, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller)
                 + RickTools.images(generator: imageGenerator, directory: home.attachments, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + wait + scheduling
+                + (source.isChat ? [ReactTool(approver: approver, trace: trace, taskID: taskID, caller: caller) { [sessions = runner.sessions] emoji in
+                    guard let sessions, let messageID else { throw ChatError.invalidRequest("This turn answers no message to react to.") }
+                    try await sessions.setReaction(emoji, by: .rick, on: messageID)
+                }] : [])
                 + [RickTools.plan(approver: approver, trace: trace, taskID: taskID, caller: caller, state: planState, checks: PlanChecks(home: visible.home, protectedFolders: visible.protectedFolders) { [computer] app, label, text in await computer.readElement(app: app, label: label, text: text) })]
             if role == nil {
                 sized.append(AppTool(gate: ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, askReads: source.asksReads), store: appConnector.store, mapNames: appMaps.map(\.appName).sorted(), installed: Self.installedApps,

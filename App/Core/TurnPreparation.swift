@@ -57,7 +57,7 @@ extension RickCore {
         let capabilities = await chosen.capabilities(local: local.backend.contextSize, localSeesImages: local.seesImages)
         let ledger = if job.source.delegates { await taskStore.inFlight(waits: waitStore, contextTokens: capabilities?.window ?? local.backend.contextSize) } else { "" }
         let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, window: capabilities?.window, chatOnly: capabilities?.canUseTools == false, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
-                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, chatNote: job.chatNote, foldSummary: job.foldSummary, pinned: job.pinned, role: role, front: frontApp, ledger: ledger)
+                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, chatNote: job.chatNote, foldSummary: job.foldSummary, pinned: job.pinned, role: role, front: frontApp, ledger: ledger, reactTo: job.messageID)
         Perf.end(building)
         turnMemory.note(kit.memory, for: job.taskID)
         var request = kit.request

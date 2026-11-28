@@ -2,6 +2,7 @@ import CloudKit
 import CryptoKit
 import Foundation
 import GRDB
+import RCore
 import RHome
 import RStore
 
@@ -142,7 +143,8 @@ public struct SegmentCodec: RecordCodec {
 }
 
 /// `message` rows as `Message` records. Messages are written once by the device that made them; `content` and `context` are the exact stored text as bytes,
-/// so a replay block reaches another device byte for byte and the model's prompt cache keeps matching. Only `active` can change from the other side, and only from 1 to 0.
+/// so a replay block reaches another device byte for byte and the model's prompt cache keeps matching. Only `active` can change from the other side, and only from 1 to 0,
+/// and a reaction, which either device may place and which merges per actor on its own clock, and the person's rating, which is one value on one clock.
 public struct MessageCodec: RecordCodec {
     private static let prefix = "msg-"
     /// The reply's `message_memory` rows ride in one small field; past this many bytes the tail is dropped.
@@ -155,6 +157,25 @@ public struct MessageCodec: RecordCodec {
         var f: String
         var t: String
         var r: Bool
+    }
+
+    /// One actor's reaction in `reactionsJson`, which maps actor to mark: the emoji (empty once cleared) and the millisecond it was set.
+    private struct Mark: Codable {
+        var e: String
+        var t: Int
+
+        func wins(over other: Mark) -> Bool { (t, e) > (other.t, other.e) }
+    }
+
+    private static func marks(_ data: Data?) -> [String: Mark] {
+        data.flatMap { try? JSONDecoder().decode([String: Mark].self, from: $0) } ?? [:]
+    }
+
+    private static func encode(_ marks: [String: Mark]) -> Data? {
+        guard !marks.isEmpty else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(marks)
     }
 
     public func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
@@ -184,6 +205,8 @@ public struct MessageCodec: RecordCodec {
         record.set("activeAt", active ? nil : Date.now)
         record.set("via", row["via"] as String?)
         record.set("memoryJson", try memoryJSON(of: id, in: db))
+        record.set("reactionsJson", Self.encode(try reactionMarks(of: id, in: db)))
+        record.set("replyToId", row["reply_to_id"] as String?)
         record.set("runId", row["run_id"] as String?)
         if record.recordChangeTag == nil {
             record.set("originDevice", try SyncStore.deviceID(in: db))
@@ -206,6 +229,25 @@ public struct MessageCodec: RecordCodec {
         return try? JSONEncoder().encode(used)
     }
 
+    private func reactionMarks(of id: String, in db: Database) throws -> [String: Mark] {
+        var marks: [String: Mark] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT actor, emoji, updated_at FROM message_reaction WHERE message_id = ?", arguments: [id]) {
+            marks[row["actor"]] = Mark(e: row["emoji"], t: row["updated_at"])
+        }
+        return marks
+    }
+
+    /// Per actor, the later mark wins and a tie goes to the larger emoji, so every device settles on the same one. At most one row per actor, so O(1) statements.
+    private func mergeReactions(of id: String, record: CKRecord, in db: Database) throws {
+        for (actor, mark) in Self.marks(record.data("reactionsJson")) where ReactionActor(rawValue: actor) != nil && (mark.e.isEmpty || Reaction.emoji(mark.e) == mark.e) {
+            try db.execute(sql: """
+                INSERT INTO message_reaction (message_id, actor, emoji, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (message_id, actor) DO UPDATE SET emoji = excluded.emoji, updated_at = excluded.updated_at
+                WHERE (excluded.updated_at, excluded.emoji) > (message_reaction.updated_at, message_reaction.emoji)
+                """, arguments: [id, actor, mark.e, mark.t])
+        }
+    }
+
     public func apply(_ record: CKRecord, in db: Database) throws -> ApplyOutcome {
         guard let content = record.data("content"), let parent = record.reference("segment"), let seq = record.int("seq"), let role = record.string("role"),
               let status = record.string("status"), let createdAt = record.date("createdAt") else { return .ignored }
@@ -221,6 +263,7 @@ public struct MessageCodec: RecordCodec {
             if record.string("originDevice") == device {
                 // This device wrote it, so its own copy is current. Only a removal made elsewhere reaches it.
                 if !active, held["active"] as Bool { try db.execute(sql: "UPDATE message SET active = 0 WHERE id = ?", arguments: [id]) }
+                try mergeReactions(of: id, record: record, in: db)
             } else {
                 try db.execute(sql: """
                     UPDATE message SET status = ?, content_json = ?, model = ?, provider = ?, input_tokens = ?, output_tokens = ?, context = ?, run_id = ?, active = active AND ? WHERE id = ?
@@ -242,21 +285,22 @@ public struct MessageCodec: RecordCodec {
             RickLog.notice("Two devices added message \(seq) to one conversation; the later one moved to \(slot)")
         }
         try db.execute(sql: """
-            INSERT INTO message (id, segment_id, seq, role, status, content_json, run_id, model, provider, input_tokens, output_tokens, created_at, active, kind, context)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO message (id, segment_id, seq, role, status, content_json, run_id, model, provider, input_tokens, output_tokens, created_at, active, kind, context, reply_to_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [id, segment, slot, role, status, json, record.string("runId"), record.string("model"), record.string("provider"), record.int("inputTokens"),
-                             record.int("outputTokens"), createdAt, active, record.string("kind") ?? "chat", context])
+                             record.int("outputTokens"), createdAt, active, record.string("kind") ?? "chat", context, record.string("replyToId")])
         try replaceSideRows(of: id, record: record, json: json, in: db)
         return .applied(touched: [segment])
     }
 
-    /// The channel, the memory note and the attachment references of a message, rebuilt from what arrived. Only this message's rows, indexed by message id.
+    /// The channel, the memory note, the reactions and the attachment references of a message, rebuilt from what arrived. Only this message's rows, indexed by message id.
     private func replaceSideRows(of id: String, record: CKRecord, json: String, in db: Database) throws {
         if let via = record.string("via") { try db.execute(sql: "INSERT OR REPLACE INTO message_via (message_id, channel) VALUES (?, ?)", arguments: [id, via]) }
         if let data = record.data("memoryJson"), let used = try? JSONDecoder().decode([Memory].self, from: data) {
             try db.execute(sql: "DELETE FROM message_memory WHERE message_id = ?", arguments: [id])
             for item in used { try db.execute(sql: "INSERT OR REPLACE INTO message_memory (message_id, fact_id, text, recalled) VALUES (?, ?, ?, ?)", arguments: [id, item.f, item.t, item.r]) }
         }
+        try mergeReactions(of: id, record: record, in: db)
         for file in SessionManager.attachmentFiles(inContent: json) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
     }
 
@@ -278,7 +322,10 @@ public struct MessageCodec: RecordCodec {
     /// The device that wrote a message owns it, so its fields win; a removal made elsewhere stays removed.
     public func merge(local: CKRecord, server: CKRecord) -> CKRecord {
         let removedElsewhere = server.int("active") == 0
-        for key in local.allKeys() where key != "originDevice" && key != "schemaVersion" && !(removedElsewhere && (key == "active" || key == "activeAt")) && local.differs(key, from: server) {
+        var marks = Self.marks(server.data("reactionsJson"))
+        for (actor, mark) in Self.marks(local.data("reactionsJson")) where marks[actor].map({ mark.wins(over: $0) }) ?? true { marks[actor] = mark }
+        server.set("reactionsJson", Self.encode(marks))
+        for key in local.allKeys() where key != "originDevice" && key != "schemaVersion" && key != "reactionsJson" && !(removedElsewhere && (key == "active" || key == "activeAt")) && local.differs(key, from: server) {
             server.take(key, from: local)
         }
         return server

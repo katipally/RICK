@@ -25,7 +25,8 @@ public struct PhoneAttachment: Sendable, Equatable {
 public enum ThreadStatus: Sendable, Equatable { case idle, thinking, step(String), needsYou(String), macWorking(String), failed(String) }
 
 /// What the screen shows of a running turn. `.reply` carries the whole reply so far, so a newer one replaces an older one.
-public enum TurnUIUpdate: Sendable { case replyStarted(id: String), reply(id: String, Reply), status(ThreadStatus), finished(TurnResult) }
+/// `reacted` means Rick put a reaction on the person's message, which the thread reads again from the store. `ended` comes after `finished`, once a new turn may start.
+public enum TurnUIUpdate: Sendable { case replyStarted(id: String), reply(id: String, Reply), status(ThreadStatus), reacted, finished(TurnResult) }
 
 public enum PhoneTurnError: Error, LocalizedError, Equatable {
     case busy, needsICloud, nothingToRetry, nothingToSend
@@ -77,9 +78,9 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
 
     // MARK: starting
 
-    /// Returns once the person's message is stored and the turn is running on its own task; the reply arrives through `updates`.
-    public func send(text: String, attachments: [PhoneAttachment], in segment: String) async throws {
-        try await start(.existing(segment), in: segment, words: text) {
+    /// Returns once the person's message is stored and the turn is running on its own task; the reply arrives through `updates`. `replyTo` is a message of the thread the person answers.
+    public func send(text: String, attachments: [PhoneAttachment], in segment: String, replyTo: String? = nil) async throws {
+        try await start(.existing(segment), in: segment, words: text, replyTo: replyTo) {
             let content = try await AttachmentContent.blocks(text: text, attachments: attachments, characters: await self.kit.attachmentCharacters())
             self.lastPrompt = (content, text)
             return content
@@ -103,14 +104,14 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         try await start(.continuing(segment), in: segment, words: Self.continuePrompt) { [.text(Self.continuePrompt)] }
     }
 
-    private func start(_ target: TurnRunner.Target, in segment: String, words: String, content: () async throws -> [ContentBlock]) async throws {
+    private func start(_ target: TurnRunner.Target, in segment: String, words: String, replyTo: String? = nil, content: () async throws -> [ContentBlock]) async throws {
         guard !busy else { throw PhoneTurnError.busy }
         busy = true
         do {
             let blocks = try await content()
             let lease = try await acquireLease(segment)
             let opened: TurnRunner.Opened
-            do { opened = try await runner.open(target, content: blocks, source: .notch) } catch {
+            do { opened = try await runner.open(target, content: blocks, source: .notch, replyTo: replyTo) } catch {
                 if let lease { await leases.release(lease) }
                 throw error
             }
@@ -307,6 +308,7 @@ private final class TurnPipe: Sendable {
             continuation.yield(.status(.step(name.replacingOccurrences(of: "_", with: " "))))
         case .event(.toolFinished(let name, _, let status, _, _)):
             if name == MacHandoffTool.toolName, status != .done { state.withLock { $0.macGoal = nil } }
+            if name == ReactTool.toolName, status == .done { continuation.yield(.reacted) }
             continuation.yield(.status(.thinking))
         case .event, .userMessage: break
         }

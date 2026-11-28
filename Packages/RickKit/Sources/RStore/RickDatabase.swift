@@ -305,6 +305,22 @@ public final class RickDatabase: Sendable {
             // The launch recovery looks for replies a crash left streaming; without this it reads every message ever stored.
             try db.execute(sql: "CREATE INDEX message_streaming ON message (id) WHERE status = 'streaming'")
         }
+        migrator.registerMigration("message_reply_to") { db in
+            try db.execute(sql: "ALTER TABLE message ADD COLUMN reply_to_id TEXT")
+        }
+        migrator.registerMigration("message_reaction") { db in
+            // A cleared reaction stays as a row with an empty emoji, so the clear wins a merge against an older reaction made on another device.
+            try db.execute(sql: """
+                CREATE TABLE message_reaction (
+                    message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+                    actor TEXT NOT NULL CHECK (actor IN ('rick', 'user')),
+                    emoji TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (message_id, actor)
+                )
+                """)
+            try SyncSchema.installReactionTriggers(in: db)
+        }
         return migrator
     }
 }

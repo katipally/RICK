@@ -14,6 +14,13 @@ public enum SyncSchema {
         for sql in triggers { try db.execute(sql: sql) }
     }
 
+    /// A reaction change re-sends the message record that carries it. There is no delete trigger: a cleared reaction is a row with an empty emoji, and a delete cascading from a removed message must not undo that message's queued delete.
+    public static func installReactionTriggers(in db: Database) throws {
+        let name = "'msg-' || NEW.message_id"
+        try db.execute(sql: trigger("sync_message_reaction_ins", "INSERT", on: "message_reaction", enqueue("Message", name)))
+        try db.execute(sql: trigger("sync_message_reaction_upd", "UPDATE", on: "message_reaction", enqueue("Message", name)))
+    }
+
     private static let tables = [
         // The CloudKit system fields (the change tag lives in them) and the per-field merge clocks of one synced record.
         """

@@ -26,11 +26,12 @@ public enum PhoneTools {
         }
     }
 
+    /// `react` places Rick's reaction on the message the turn answers.
     /// `conversation` is the thread the turn belongs to: `chat_search` leaves it out of results and `mac` files its task under it. `question` and `plan` belong to the turn: the first is read after it ends, the second by whoever shows the plan.
-    public static func make(_ services: Services, approver: Approver, trace: ToolTrace, results: ResultBudget, userWords: String, taskID: TaskID?, conversation: String, question: QuestionBox, plan: PlanState) -> [any Tool] {
+    public static func make(_ services: Services, approver: Approver, trace: ToolTrace, results: ResultBudget, userWords: String, taskID: TaskID?, conversation: String, question: QuestionBox, plan: PlanState, react: (@Sendable (String) async throws -> Void)? = nil) -> [any Tool] {
         let caller = "chat"
         let gate = ToolGate(approver: approver, trace: trace, results: results, undo: services.undo, taskID: taskID, caller: caller)
-        return [
+        var tools: [any Tool] = [
             CalendarTool(gate: gate, store: services.events, calendar: services.calendar, now: services.now),
             RemindersTool(gate: gate, store: services.events, calendar: services.calendar, now: services.now),
             WebTool(gate: gate, fetcher: services.fetcher, searcher: services.search, searchPath: services.searchPath),
@@ -40,8 +41,10 @@ public enum PhoneTools {
             MemoryEditTool(gate: gate, store: services.memory, userWords: userWords),
             CardTool(gate: ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller), board: WidgetBoard(trace: trace, taskID: taskID, userWords: userWords)),
             UpdatePlanTool(gate: ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller), plan: plan),
-            AskUserTool(box: question, approver: approver, trace: trace, taskID: taskID, caller: caller),
-            MacHandoffTool(gate: gate, work: services.work, conversation: conversation)
+            AskUserTool(box: question, approver: approver, trace: trace, taskID: taskID, caller: caller)
         ]
+        if let react { tools.append(ReactTool(approver: approver, trace: trace, taskID: taskID, caller: caller, place: react)) }
+        tools.append(MacHandoffTool(gate: gate, work: services.work, conversation: conversation))
+        return tools
     }
 }

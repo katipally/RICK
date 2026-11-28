@@ -26,6 +26,7 @@ public final class PhoneTurnKit: Sendable {
 
     public let tasks: TaskStore
     private let database: RickDatabase
+    private let sessions: SessionManager
     private let home: RickHome
     private let settings: ConfigFile<RickSettings>
     private let approver: Approver
@@ -37,7 +38,7 @@ public final class PhoneTurnKit: Sendable {
     private let told = OSAllocatedUnfairLock(initialState: Set<String>())
 
     public init(database: RickDatabase, home: RickHome, settings: ConfigFile<RickSettings>, tasks: TaskStore, approver: Approver, services: PhoneTools.Services, usage: TokenLedger, session: URLSession = PhoneFetcher.session) {
-        self.database = database; self.home = home; self.settings = settings; self.tasks = tasks; self.approver = approver; self.services = services; self.usage = usage; self.session = session
+        self.database = database; self.sessions = SessionManager(database: database); self.home = home; self.settings = settings; self.tasks = tasks; self.approver = approver; self.services = services; self.usage = usage; self.session = session
     }
 
     public func prepare(_ job: TurnJob) async throws -> PreparedTurn {
@@ -74,13 +75,21 @@ public final class PhoneTurnKit: Sendable {
 
         let (trace, question) = (ToolTrace(), QuestionBox())
         let results = ResultBudget(contextTokens: window, spill: ResultSpill(folder: home.results))
-        let tools = chatOnly ? [] : PhoneTools.make(services, approver: approver, trace: trace, results: results, userWords: job.userWords, taskID: job.taskID, conversation: conversation, question: question, plan: PlanState())
+        let tools = chatOnly ? [] : PhoneTools.make(services, approver: approver, trace: trace, results: results, userWords: job.userWords, taskID: job.taskID, conversation: conversation, question: question, plan: PlanState(), react: reaction(to: job.messageID))
         let steer = job.steer
         let model = await RoutedChatModel.make(router: router, local: local, notices: capabilities?.chatOnlyNotice.map { [$0] } ?? []) {
             FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(tools), trace: trace, steer: steer)
         }
         if router.selection?.leavesMac == true { request.maxTokens = ModelRouter.cloudReplyTokens }
         return PreparedTurn(model: model, request: request, context: context, question: question)
+    }
+
+    /// Offered on every turn so the tool list never changes; a turn that answers no message of the person's, such as a continuation, refuses it.
+    private func reaction(to messageID: String?) -> @Sendable (String) async throws -> Void {
+        { [sessions] emoji in
+            guard let messageID else { throw ChatError.invalidRequest("This turn answers no message to react to.") }
+            try await sessions.setReaction(emoji, by: .rick, on: messageID)
+        }
     }
 
     private func selectedRouter(_ limits: RickSettings) -> ModelRouter {

@@ -197,7 +197,8 @@ public final class TurnRunner: Sendable {
     // MARK: conversations
 
     /// Joins the conversation `target` names and stores the person's message in it. The conversation is held until `run` ends, so two replies never write into one at once.
-    public func open(_ target: Target, content: [ContentBlock], source: TurnSource) async throws -> Opened {
+    /// `replyTo` is a message of the person's choosing that this one answers; the model reads its words before the message, as a reloaded history does.
+    public func open(_ target: Target, content: [ContentBlock], source: TurnSource, replyTo: String? = nil) async throws -> Opened {
         guard let sessions else { throw ChatError.invalidRequest("Conversations are not available here.") }
         let segment: String
         var startedNew = false
@@ -227,8 +228,9 @@ public final class TurnRunner: Sendable {
                 return Opened(segmentID: segment, startedNew: false, userMessageID: nil, removedReplyID: removed)
             }
             if case .continuing = target { return Opened(segmentID: segment, startedNew: false, userMessageID: nil, removedReplyID: nil) }
-            let id = try await sessions.append(role: .user, content: content, status: .complete, to: segment)
-            state.withLock { $0.conversations[segment]?.transcript.append(NeutralMessage(role: .user, content: content)) }
+            let quote = await sessions.quote(of: replyTo)
+            let id = try await sessions.append(role: .user, content: content, status: .complete, to: segment, replyTo: quote?.id)
+            state.withLock { $0.conversations[segment]?.transcript.append(NeutralMessage(role: .user, content: (quote.map { [$0.block] } ?? []) + content)) }
             return Opened(segmentID: segment, startedNew: startedNew, userMessageID: id, removedReplyID: nil)
         } catch {
             release(segment)

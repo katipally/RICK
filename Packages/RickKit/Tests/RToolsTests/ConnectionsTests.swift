@@ -365,7 +365,7 @@ private func block(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
     #expect(split.deferred.map(\.name).contains("notify") && split.deferred.map(\.name).contains("mail"))
     #expect(split.direct.count + split.deferred.count == all.count && Set(split.direct.map(\.name)).isDisjoint(with: split.deferred.map(\.name)))
     #expect(ToolDeferral.split(all.reversed()).direct.map(\.name) == split.direct.map(\.name), "the order the tools were given in does not matter")
-    #expect(ToolDeferral.core.count == 11 && ToolDeferral.core.last == "find")
+    #expect(ToolDeferral.core.count == 12 && ToolDeferral.core.last == "find")
     #expect(Set(ToolDeferral.core).isDisjoint(with: DriverToolNames.all), "the driver's schemas do not fit the on-device window, so they are found, not listed")
 }
 

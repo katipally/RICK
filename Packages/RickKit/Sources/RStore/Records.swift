@@ -112,6 +112,8 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
     public var kind: String
     /// What Rick added to this user message when it was sent, such as the time, kept so the message replays as the model read it. Nil on rows saved before it was kept.
     public var context: String?
+    /// The message this one answers when the person replied to it. Set when the message is made and never changed.
+    public var replyToId: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -128,7 +130,8 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
         createdAt: Date = .now,
         active: Bool = true,
         kind: Kind = .chat,
-        context: String? = nil
+        context: String? = nil,
+        replyToId: String? = nil
     ) {
         self.id = id
         self.segmentId = segmentId
@@ -145,5 +148,6 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
         self.active = active
         self.kind = kind.rawValue
         self.context = context
+        self.replyToId = replyToId
     }
 }

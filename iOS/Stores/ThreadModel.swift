@@ -188,12 +188,14 @@ final class ThreadModel {
 
     // MARK: sending
 
-    func send(_ text: String?, media: [MessageMedia]) async {
+    /// `replyTo` is the id of a row of this thread the person is answering. `mentions` are the chips whose `@name` tokens are in `text`.
+    func send(_ text: String?, media: [MessageMedia], replyTo: String? = nil) async {
         guard let backing = await ready() else { return }
         let words = text ?? ""
         let attachments = media.compactMap(Self.attachment)
         guard !words.allSatisfy(\.isWhitespace) || !attachments.isEmpty else { return }
-        let pending = ChatRow(id: Self.pendingPrefix + UUID().uuidString, kind: .user, text: words, sentAt: .now, delivery: .sending, via: .phone)
+        var pending = ChatRow(id: Self.pendingPrefix + UUID().uuidString, kind: .user, text: words, sentAt: .now, delivery: .sending, via: .phone)
+        pending.replyTo = replyTo.flatMap(index(of:)).map { rows[$0].quote }
         draft = ""
         flushDraft()
         notReady = nil
@@ -202,7 +204,7 @@ final class ThreadModel {
             let segment = if let known = segmentID { known } else { try await backing.sessions.beginUserTurn(source: "phone").segmentID }
             segmentID = segment
             turnSegment = segment
-            try await backing.turns.send(text: words, attachments: attachments, in: segment)
+            try await backing.turns.send(text: words, attachments: attachments, in: segment, replyTo: replyTo)
         } catch {
             turnSegment = nil
             update(pending.id) { $0.delivery = .failed(error.localizedDescription) }
@@ -212,6 +214,21 @@ final class ThreadModel {
         if let sent = rows.last(where: { $0.kind == .user }) { update(sent.id) { $0.delivery = .sent } }
     }
 
+    /// Puts `emoji` on a message as `actor`'s reaction, or clears it when `emoji` is nil or empty. The row shows it at once; a failed save puts the stored reactions back.
+    func setReaction(messageID: String, emoji: String?, actor: ReactionActor = .user) {
+        guard let sessions = backing?.sessions else { return }
+        let typed = emoji ?? ""
+        let clean = typed.isEmpty ? nil : Reaction.emoji(typed)
+        guard typed.isEmpty || clean != nil else { return }
+        update(messageID) { $0.reactions[actor] = clean }
+        Task { [self] in
+            do { try await sessions.setReaction(clean, by: actor, on: messageID) }
+            catch {
+                let stored = await sessions.reactions(ofMessages: [messageID])[messageID] ?? [:]
+                update(messageID) { $0.reactions = stored }
+            }
+        }
+    }
     /// Asks again for the last reply: it is removed here and by the runner, and the new one streams in its place.
     func retry() async {
         guard let backing = await ready(), let segment = segmentID else { return }
