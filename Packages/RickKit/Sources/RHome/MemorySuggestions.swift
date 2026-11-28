@@ -31,7 +31,7 @@ public struct MemorySuggestion: Sendable, Equatable, Identifiable {
 public enum MemorySuggestions {
     /// A longer message is taken as pasted, and the reflect pass leaves it out.
     public static let maxCharacters = 1_200
-    static let groundedShare = 0.6
+    public static let groundedShare = 0.6
     static let knownShare = 0.75
 
     /// Health, money, legal, belief, home location, and private details of other people: a fact like this is never saved without asking, however it was found.

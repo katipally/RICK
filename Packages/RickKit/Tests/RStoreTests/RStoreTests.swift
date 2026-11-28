@@ -35,8 +35,9 @@ import Testing
 @Test func aConversationClosedForAReasonNoLongerWrittenStillLoads() async throws {
     let store = try RickDatabase.inMemory()
     let session = Session()
-    var segment = Segment(sessionId: session.id)
-    segment.closeReason = "topic_shift"
+    var open = Segment(sessionId: session.id)
+    open.closeReason = "topic_shift"
+    let segment = open
     try await store.writer.write { db in try session.insert(db); try segment.insert(db) }
     let fetched = try await store.reader.read { try Segment.fetchOne($0, key: segment.id) }
     #expect(fetched?.closeReason == "topic_shift")

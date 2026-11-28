@@ -81,7 +81,7 @@ private func step(_ name: String, _ argument: String) -> ContentBlock { .tool(To
     #expect(try await database.userMessages(after: nil, limit: 300).last?.priorWithheld == true, "the web read is still in context")
     try await sessions.setFold(FoldSnapshot(summary: "s", turns: 2, limit: 1, pruned: [], outside: false), for: chat)
     let clean = try await database.userMessages(after: nil, limit: 300)
-    #expect(clean.prefix(2).allSatisfy(\.priorWithheld), "before the fold its summary is gone")
+    #expect(clean.prefix(2).allSatisfy { $0.priorWithheld }, "before the fold its summary is gone")
     #expect(clean.last?.prior?.text == "Reply 209." && clean.last?.priorWithheld == false, "past 200 replies a clean chat is still read")
     try await sessions.setFold(FoldSnapshot(summary: "s", turns: 3, limit: 1, pruned: [], outside: true), for: chat)
     #expect(try await database.userMessages(after: nil, limit: 300).last?.priorWithheld == true, "a summary of outside content taints what follows")
