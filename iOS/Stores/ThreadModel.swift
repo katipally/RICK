@@ -24,6 +24,29 @@ final class ThreadModel {
     var queuedHere: [SteerQueue.Item] { showsTurn ? queued : [] }
     /// What was queued and never landed because the reply was stopped or failed. The field takes it and clears this.
     var returned: String?
+    /// A message to change and send again, which the field takes and clears.
+    var editRequest: EditRequest?
+
+    /// A message of the person's put back in the field: its words, mentions and attachments. `replacing` is the stored message that sending it takes back along with everything after it, or nil for one that never went out.
+    struct EditRequest: Equatable {
+        let id = UUID()
+        var text: String
+        var mentions: [Mention] = []
+        var staged: [ComposerAttachment] = []
+        var replacing: String?
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    }
+
+    /// A message that failed to go out, kept with its attachments so Resend and Edit can use them.
+    private struct Unsent {
+        var text: String
+        var media: [MessageMedia]
+        var staged: [ComposerAttachment]
+        var replyTo: String?
+        var mentions: [Mention]
+        var replacing: String?
+    }
 
     /// Kept out of observation: the input owns the text while the person types, and tracking it would rebuild the screen on every key. A change is saved after 400 ms of quiet.
     var draft: String {
@@ -68,6 +91,7 @@ final class ThreadModel {
     @ObservationIgnored private var tasks: [String: MacTaskView] = [:]
     @ObservationIgnored private var approvals: [ApprovalView] = []
     @ObservationIgnored private var previewing: [String: Int] = [:]
+    @ObservationIgnored private var unsent: [String: Unsent] = [:]
 
     private static let firstPage = 60, olderPage = 50, tailPage = 6
     private static let rowCap = 300, byteCap = 4_000_000, overlayCap = 5
@@ -89,6 +113,19 @@ final class ThreadModel {
         hasLoaded = true
         status = .failed(message)
         resumeWaiters()
+    }
+
+    /// Why the thread could not open, while it has not.
+    var openFailure: String? {
+        guard startFailed, backing == nil, case .failed(let message) = status else { return nil }
+        return message
+    }
+
+    /// Lets the thread open again after `fail`, so sends wait for the services once more.
+    func retryOpening() {
+        startFailed = false
+        hasLoaded = false
+        status = .idle
     }
 
     private func resumeWaiters() {
@@ -196,29 +233,139 @@ final class ThreadModel {
     // MARK: sending
 
     /// `replyTo` is the id of a row of this thread the person is answering. `mentions` are the chips whose `@name` tokens are in `text`.
-    func send(_ text: String?, media: [MessageMedia], replyTo: String? = nil, mentions: [Mention] = []) async {
-        guard let backing = await ready() else { return }
+    /// `staged` are the composer's attachments behind `media`: when the send fails they are kept, so Resend and Edit still have them. Returns whether the message went out.
+    /// `replacing` is a stored message of this thread that this one takes the place of: it and everything after it are deleted first.
+    @discardableResult
+    func send(_ text: String?, media: [MessageMedia], staged: [ComposerAttachment] = [], replyTo: String? = nil, mentions: [Mention] = [], replacing: String? = nil) async -> Bool {
+        guard let backing = await ready() else { return false }
         let words = text ?? ""
         let attachments = media.compactMap(Self.attachment)
-        guard !words.allSatisfy(\.isWhitespace) || !attachments.isEmpty else { return }
+        guard !words.allSatisfy(\.isWhitespace) || !attachments.isEmpty else { return false }
         var pending = ChatRow(id: Self.pendingPrefix + UUID().uuidString, kind: .user, text: words, sentAt: .now, delivery: .sending, via: .phone)
         pending.replyTo = replyTo.flatMap(index(of:)).map { rows[$0].quote }
         draft = ""
         flushDraft()
         notReady = nil
-        append(pending)
+        var stillReplacing = replacing
         do {
+            if let replacing, let segment = segmentID {
+                try await backing.turns.truncate(from: replacing, in: segment)
+                cut(from: replacing, keeping: false)
+                stillReplacing = nil
+            }
+            append(pending)
             let segment = if let known = segmentID { known } else { try await backing.sessions.beginUserTurn(source: "phone").segmentID }
             segmentID = segment
             turnSegment = segment
             try await backing.turns.send(text: words, mentions: mentions, attachments: attachments, in: segment, replyTo: replyTo)
         } catch {
             turnSegment = nil
+            if index(of: pending.id) == nil { append(pending) }
+            unsent[pending.id] = Unsent(text: words, media: media, staged: staged, replyTo: replyTo, mentions: mentions, replacing: stillReplacing)
             update(pending.id) { $0.delivery = .failed(error.localizedDescription) }
-            return
+            return false
         }
         await reloadTail(force: true)
         if let sent = rows.last(where: { $0.kind == .user }) { update(sent.id) { $0.delivery = .sent } }
+        return true
+    }
+
+    /// Whether the row is a stored message, which the thread can edit, replay or delete from, and not one still being sent or an approval card.
+    func isStored(_ id: String) -> Bool { seqs[id] != nil }
+
+    /// Whether a failed row can still be sent again or edited.
+    func canResend(_ id: String) -> Bool { unsent[id] != nil }
+
+    /// Sends a message that failed again, with its attachments, in place of the failed row.
+    func resend(_ id: String) async {
+        guard let item = unsent.removeValue(forKey: id) else { return }
+        dropPending(id)
+        if await send(item.text, media: item.media, staged: item.staged, replyTo: item.replyTo, mentions: item.mentions, replacing: item.replacing) { item.staged.forEach(ComposerStaging.discard) }
+    }
+
+    /// Puts a message that failed back in the field, with its attachments, and takes its row away.
+    func editUnsent(_ id: String) {
+        guard let item = unsent.removeValue(forKey: id) else { return }
+        dropPending(id)
+        editRequest = EditRequest(text: item.text, mentions: item.mentions, staged: item.staged)
+    }
+
+    private func dropPending(_ id: String) {
+        rows.removeAll { $0.id == id }
+    }
+
+    /// Puts a stored message of the person's in the field with its attachments, to change and send again. Sending it replaces that message and what followed.
+    func beginEdit(_ id: String) async {
+        guard !status.isRunning, let sessions = backing?.sessions, let row = rows.last(where: { $0.id == id }), row.kind == .user, let message = await sessions.message(id) else { return }
+        let restored = await Self.restore(message, store: sessions.attachments)
+        guard id == rows.last(where: { $0.id == id })?.id else { return }
+        editRequest = EditRequest(text: row.text, mentions: restored.mentions, staged: restored.staged, replacing: id)
+    }
+
+    /// The chips and attachments a stored message had, as the composer holds them. Pictures are copied back out of the attachment store; a file that only reached the message as text comes back as a text file.
+    /// Runs off the main actor: it copies files. O(attachments).
+    @concurrent private static func restore(_ message: SessionManager.StoredMessage, store: AttachmentStore?) async -> (mentions: [Mention], staged: [ComposerAttachment]) {
+        var mentions: [Mention] = [], staged: [ComposerAttachment] = []
+        for block in message.content {
+            switch block {
+            case .mention(let mention) where mention.kind != .file: mentions.append(mention)
+            case .mention(let mention): if let file = try? ComposerStaging.write(text: mention.text, named: textName(mention.name)) { staged.append(file) }
+            case .image(let image): if let url = store?.url(for: image), let file = try? ComposerStaging.copy(url, kind: .image) { staged.append(file) }
+            case .text(let text):
+                if let attached = AttachedFile.split(text), let file = try? ComposerStaging.write(text: attached.text, named: textName(attached.name)) { staged.append(file) }
+            default: break
+            }
+        }
+        return (mentions, staged)
+    }
+
+    private static func textName(_ name: String) -> String { ContentExtractor.kind(of: name) == nil ? name : name + ".txt" }
+
+    /// Answers the person's message `id` again, after taking back everything that followed it.
+    func replay(from id: String) async {
+        guard let backing = await ready(), let segment = segmentID, !status.isRunning, seqs[id] != nil else { return }
+        notReady = nil
+        cut(from: id, keeping: true)
+        turnSegment = segment
+        do { try await backing.turns.replay(from: id, in: segment) } catch {
+            turnSegment = nil
+            status = .failed(error.localizedDescription)
+            await load(segment, backing)
+        }
+    }
+
+    /// Answers again from the message the reply `id` answered.
+    func retry(reply id: String) async {
+        guard let at = index(of: id), let user = rows[..<at].last(where: { $0.kind == .user && seqs[$0.id] != nil }) else { return }
+        await replay(from: user.id)
+    }
+
+    /// Whether a reply has a message of the person's before it to answer again.
+    func canRetry(reply id: String) -> Bool {
+        guard !status.isRunning, let at = index(of: id) else { return false }
+        return rows[..<at].contains { $0.kind == .user && seqs[$0.id] != nil }
+    }
+
+    /// Deletes a message and everything after it, here and in iCloud. The reactions, ratings and quotes on those messages go with them. Returns whether it was deleted.
+    @discardableResult
+    func delete(from id: String) async -> Bool {
+        guard let backing = await ready(), let segment = segmentID, !status.isRunning, seqs[id] != nil else { return false }
+        do { try await backing.turns.truncate(from: id, in: segment) } catch {
+            status = .failed(error.localizedDescription)
+            return false
+        }
+        cut(from: id, keeping: false)
+        await load(segment, backing)
+        return true
+    }
+
+    /// Drops the loaded rows from `id` on, or after it with `keeping`, apart from the approvals waiting at the end. O(rows).
+    private func cut(from id: String, keeping: Bool) {
+        guard let at = index(of: id) else { return }
+        let end = rows.count - overlayCount, start = min(keeping ? at + 1 : at, end)
+        rows[start..<end].forEach { seqs[$0.id] = nil }
+        rows.removeSubrange(start..<end)
+        refreshOverlay()
     }
 
     /// Puts `emoji` on a message as `actor`'s reaction, or clears it when `emoji` is nil or empty. The row shows it at once; a failed save puts the stored reactions back.
@@ -437,8 +584,14 @@ final class ThreadModel {
         let ids = rows.compactMap { seqs[$0.id] != nil && ($0.kind == .user || $0.kind == .rick) ? $0.id : nil }
         async let reactions = sessions.reactions(ofMessages: ids)
         async let ratings = sessions.ratings(ofMessages: ids)
-        let (reacted, rated) = await (reactions, ratings)
+        async let missing = sessions.missing(ofMessages: ids)
+        let (reacted, rated, gone) = await (reactions, ratings, missing)
         guard segment == segmentID else { return }
+        if !gone.isEmpty {
+            // Another device deleted these.
+            rows.removeAll { gone.contains($0.id) && $0.id != streamingID }
+            gone.forEach { seqs[$0] = nil }
+        }
         for i in rows.indices where seqs[rows[i].id] != nil {
             let (reactions, rating) = (reacted[rows[i].id] ?? [:], rated[rows[i].id])
             guard rows[i].reactions != reactions || (rows[i].kind == .rick && rows[i].rating != rating) else { continue }

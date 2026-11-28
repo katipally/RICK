@@ -71,6 +71,11 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
 
     public var isRunning: Bool { busy }
 
+    /// Returns when the running turn has ended and its reply is stored; at once when none runs.
+    public func finishedRunning() async { await turn?.value }
+    /// Told after a turn's reply is stored and its thread is given back, with that thread. The app uses it to notify when nobody is looking at the reply.
+    public var onFinished: (@Sendable (_ segment: String, _ result: TurnResult) async -> Void)?
+
     public init(runner: TurnRunner, kit: PhoneTurnKit, leases: any ThreadLeasing, sessions: SessionManager) {
         self.runner = runner; self.kit = kit; self.leases = leases; self.sessions = sessions
         (updates, continuation) = AsyncStream.makeStream(of: TurnUIUpdate.self, bufferingPolicy: .bufferingNewest(16))
@@ -94,6 +99,26 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         try await start(.retry(segment), in: segment, words: last.words) { last.content }
     }
 
+    /// Takes back the person's message `messageID` and everything after it, then answers it again from the same words and attachments.
+    public func replay(from messageID: String, in segment: String) async throws {
+        guard let message = await sessions.message(messageID), message.role == .user else { throw PhoneTurnError.nothingToRetry }
+        let words = message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+        lastPrompt = nil
+        try await start(.retry(segment), in: segment, words: words, rewind: { [runner] in try await runner.truncate(segment, from: messageID, keeping: true) }) { message.content }
+    }
+
+    /// Takes back the message `messageID` (unless `keeping`) and everything after it. The thread's lease is held for the change, so no other device writes into it meanwhile.
+    public func truncate(from messageID: String, keeping: Bool = false, in segment: String) async throws {
+        guard !busy else { throw PhoneTurnError.busy }
+        let lease = try await acquireLease(segment)
+        do { try await runner.truncate(segment, from: messageID, keeping: keeping) } catch {
+            if let lease { await leases.release(lease) }
+            throw error
+        }
+        lastPrompt = nil
+        if let lease { await leases.release(lease) }
+    }
+
     /// After a relaunch nothing is held in memory, so the thread's newest message from the person stands in. The runner reads that message's attachments from the store itself.
     private func storedPrompt(in segment: String) async throws -> (content: [ContentBlock], words: String) {
         let recent = await sessions.recentMessages(inSegment: segment, limit: Self.retryLookback)
@@ -106,14 +131,18 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         try await start(.continuing(segment), in: segment, words: Self.continuePrompt) { [.text(Self.continuePrompt)] }
     }
 
-    private func start(_ target: TurnRunner.Target, in segment: String, words: String, replyTo: String? = nil, content: () async throws -> [ContentBlock]) async throws {
+    /// `rewind` runs once the thread is leased and before the turn opens, for a turn that first takes messages back.
+    private func start(_ target: TurnRunner.Target, in segment: String, words: String, replyTo: String? = nil, rewind: (@Sendable () async throws -> Void)? = nil, content: () async throws -> [ContentBlock]) async throws {
         guard !busy else { throw PhoneTurnError.busy }
         busy = true
         do {
             let blocks = try await content()
             let lease = try await acquireLease(segment)
             let opened: TurnRunner.Opened
-            do { opened = try await runner.open(target, content: blocks, source: .notch, replyTo: replyTo) } catch {
+            do {
+                try await rewind?()
+                opened = try await runner.open(target, content: blocks, source: .notch, replyTo: replyTo)
+            } catch {
                 if let lease { await leases.release(lease) }
                 throw error
             }
@@ -138,6 +167,7 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         let (runner, leases, kit, sessions, steering) = (runner, leases, kit, sessions, steering)
         let pipe = TurnPipe(continuation: continuation, leases: leases, lease: lease)
         let onEnd: @MainActor @Sendable () -> Void = { [weak self] in self?.turnEnded() }
+        let finished = onFinished
         continuation.yield(.status(.thinking))
         let running = Task.detached(priority: .userInitiated) {
             if let id = opened.userMessageID {
@@ -153,6 +183,7 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
             // Detached so a cancelled turn still gives the thread back.
             if let held = pipe.lease { await Task.detached { await leases.release(held) }.value }
             await onEnd()
+            await finished?(opened.segmentID, result)
         }
         pipe.attach(running)
         turn = running

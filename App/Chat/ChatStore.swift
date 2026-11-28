@@ -28,6 +28,8 @@ struct DisplayMessage: Identifiable, Equatable {
     var reactions: MessageReactions = [:] { didSet { version &+= 1 } }
     /// The person's thumbs up or down on this reply.
     var rating: MessageRating? { didSet { version &+= 1 } }
+    /// The short replies Rick suggested at the end of this reply.
+    var quickReplies: [String] = [] { didSet { version &+= 1 } }
 
     init(id: String, role: MessageRole, images: [ImageSource] = [], segments: [ComposerSegment] = [], reply: Reply = Reply()) {
         self.id = id; self.role = role; self.images = images; self.segments = segments; self.reply = reply
@@ -67,6 +69,7 @@ struct DisplayMessage: Identifiable, Equatable {
             var message = item.role == .assistant ? DisplayMessage(id: item.id, role: item.role, reply: item.reply) : .user(id: item.id, content: item.content, via: item.via.flatMap { TurnChannel(rawValue: $0) }, replyTo: item.replyTo)
             if item.role == .assistant { message.memory = MemoryUse(stored: item.memory) }
             (message.reactions, message.rating) = (item.reactions, item.rating)
+            message.quickReplies = item.quickReplies
             return message
         }
     }
@@ -91,6 +94,10 @@ final class ChatStore {
     var draft: [ComposerSegment] = []
     /// The message the draft answers, set by Reply and cleared when the draft is sent or the chat changes.
     var replyTarget: String?
+    /// The message of the person's the draft replaces: sending it takes that message and everything after it back first.
+    private(set) var editing: String?
+    /// The message a Delete from here waits on, until the person confirms.
+    var pendingDelete: String?
     /// The message `replyTarget` names, when it is still in this chat.
     var replyingTo: DisplayMessage? { replyTarget.flatMap { id in messages.last { $0.id == id } } }
     /// The text field edits all the draft's text as one string, so typing can never drop a chip; the chips show in a row beside it.
@@ -421,7 +428,67 @@ final class ChatStore {
         onUserSend?()
         let target = messageID ?? replyingTo?.id
         replyTarget = nil
-        start(content: ComposerSegment.blocks(from: draft), replyTo: target)
+        start(content: ComposerSegment.blocks(from: draft), replyTo: target, replacing: editing)
+    }
+
+    /// The replies Rick suggested for the reply that just ended, which are stored with it, shown under it.
+    private func showQuickReplies() async {
+        guard let id = latestAssistant?.id, let replies = await sessions.message(id)?.quickReplies, !replies.isEmpty, let at = messages.lastIndex(where: { $0.id == id }) else { return }
+        messages[at].quickReplies = replies
+    }
+
+    // MARK: editing, replaying and deleting
+
+    /// Puts a message of the person's back in the draft, with its attachments. Sending the draft then replaces that message and everything after it.
+    func edit(_ id: String) {
+        guard phase == .idle, let message = messages.last(where: { $0.id == id }), message.role == .user, !message.segments.isEmpty else { return }
+        draft = message.segments
+        editing = id
+        draftID += 1
+    }
+
+    func cancelEdit() {
+        editing = nil
+        draft = []
+        draftID += 1
+    }
+
+    /// Answers the person's message `id` again, after taking back everything that followed it.
+    func replay(from id: String) {
+        guard phase == .idle, let message = messages.last(where: { $0.id == id }), message.role == .user else { return }
+        onUserSend?()
+        start(content: ComposerSegment.blocks(from: message.segments), retry: true, replayFrom: id)
+    }
+
+    /// Answers again from the message the reply `id` answered.
+    func retry(reply id: String) {
+        guard let at = messages.lastIndex(where: { $0.id == id }), let user = messages[..<at].last(where: { $0.role == .user }) else { return }
+        replay(from: user.id)
+    }
+
+    /// Deletes a message and everything after it, here and in iCloud. The reactions, ratings and quotes on the removed messages go with them.
+    func deleteFrom(_ id: String) {
+        pendingDelete = nil
+        guard phase == .idle, let segment = activeSegmentID else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            if let refusal = await claimLease(for: segment) { errorText = refusal; return }
+            defer { releaseLease() }
+            do {
+                try await runner.truncate(segment, from: id, keeping: false)
+                cut(from: id, keeping: false)
+            } catch { errorText = Self.storageFailure(error) }
+        }
+    }
+
+    /// Drops the rows from `id` on (after it, with `keeping`) and what pointed at them.
+    private func cut(from id: String, keeping: Bool) {
+        guard let at = messages.lastIndex(where: { $0.id == id }) else { return }
+        messages.removeSubrange((keeping ? at + 1 : at)...)
+        if let target = replyTarget, !messages.contains(where: { $0.id == target }) { replyTarget = nil }
+        if editing == id { editing = nil }
+        lastPrompt = messages.last { $0.role == .user }.map { ComposerSegment.blocks(from: $0.segments) }
+        errorText = nil
     }
 
     /// Rates a reply, or clears the rating when `value` is nil. The row shows it at once; a failed save puts the stored rating back.
@@ -564,7 +631,7 @@ final class ChatStore {
     }
 
     /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
-    private func start(content: [ContentBlock], source: TurnSource = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil, explain: Bool = false, replyTo: String? = nil) {
+    private func start(content: [ContentBlock], source: TurnSource = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil, explain: Bool = false, replyTo: String? = nil, replacing: String? = nil, replayFrom: String? = nil) {
         guard phase == .idle else { return }
         let source = retry ? lastSource : source
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
@@ -590,6 +657,7 @@ final class ChatStore {
         contextNotice = nil
         let restore = unsent ?? draft
         draft = []
+        editing = nil
         if unsent == nil { draftID += 1 } // dictation hands the same draft back
         let run = runID
         let replyBefore = latestAssistant?.id
@@ -607,14 +675,20 @@ final class ChatStore {
             var settledFailed = false
             defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.stopNotePending { self.stopNotePending = false; self.noteWalkthroughStopped() }; if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
             var userPersisted = retry
+            var taken = false
             defer { self.releaseLease() }
             if let refusal = await self.claimLease(for: activeSegmentID) {
                 errorText = refusal
-                (draft, unsentRun) = (restore, runID)
+                (draft, unsentRun, editing) = (restore, runID, taken ? nil : replacing)
                 return
             }
             do {
                 let shownBefore = activeSegmentID
+                if let segment = activeSegmentID, let from = replacing ?? replayFrom {
+                    try await runner.truncate(segment, from: from, keeping: replayFrom != nil)
+                    cut(from: from, keeping: replayFrom != nil)
+                    taken = true
+                }
                 let opened = try await runner.open(retry ? activeSegmentID.map(TurnRunner.Target.retry) ?? .live : .live, content: content, source: source, replyTo: replyTo)
                 userPersisted = true
                 activeSegmentID = opened.segmentID
@@ -659,6 +733,7 @@ final class ChatStore {
                     }
                 }
                 flushReply()
+                if result.failure == nil { await showQuickReplies() }
                 if result.failure == nil, !Task.isCancelled, cuesSeen == 0 { onReplyUnpointed?() }
                 // An interrupt that landed after the runner read what was shown still cuts the reply.
                 if frozen != nil { cutFinishedReply() }
@@ -672,11 +747,11 @@ final class ChatStore {
                     if source.isChat, !steps.contains(where: { if case .tool(let step) = $0 { step.name == "schedule" } else { false } }) { onUserWords?(words, opened.segmentID) }
                 }
             } catch is CancellationError {
-                if !userPersisted { (draft, unsentRun) = (restore, runID) }
+                if !userPersisted { (draft, unsentRun, editing) = (restore, runID, taken ? nil : replacing) }
             } catch {
                 settledFailed = true
                 errorText = Self.storageFailure(error)
-                if !userPersisted { (draft, unsentRun) = (restore, runID) }
+                if !userPersisted { (draft, unsentRun, editing) = (restore, runID, taken ? nil : replacing) }
             }
         }
     }
@@ -956,7 +1031,7 @@ final class ChatStore {
     private func resetConversation() {
         if let activeSegmentID { runner.forget(activeSegmentID) }
         pendingReply = nil; flushReply()
-        messages = []; lastPrompt = nil; activeSegmentID = nil; replyTarget = nil
+        messages = []; lastPrompt = nil; activeSegmentID = nil; replyTarget = nil; editing = nil; pendingDelete = nil
         lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
         _ = steer.drain(); queued = []
         draft = []; errorText = nil; contextNotice = nil

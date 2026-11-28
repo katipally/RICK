@@ -297,11 +297,15 @@ struct HomeView: View {
     @ViewBuilder
     private func messageRows(_ messages: ArraySlice<DisplayMessage>) -> some View {
         let latestID = chat.latestAssistant?.id
+        let idle = chat.phase == .idle
         ForEach(messages) { message in
             MessageRow(message: message,
-                       onRetry: (message.role == .assistant && chat.canRetry
-                                 && message.id == latestID)
-                           ? { chat.retryLast() } : nil,
+                       onRetry: idle && message.role == .assistant && !message.isNote && !message.isStreaming
+                           ? { message.id == latestID && chat.canRetry ? chat.retryLast() : chat.retry(reply: message.id) } : nil,
+                       onEdit: idle && message.role == .user && !message.segments.isEmpty ? { chat.edit(message.id) } : nil,
+                       onReplay: idle && message.role == .user ? { chat.replay(from: message.id) } : nil,
+                       onDelete: idle ? { chat.pendingDelete = message.id } : nil,
+                       onQuickReply: idle && message.id == latestID && !message.quickReplies.isEmpty ? { chat.sendWidgetPress($0) } : nil,
                        onContinue: message.id == latestID && chat.endedAtBudget && chat.phase == .idle ? { chat.continueAfterBudget() } : nil,
                        onWidgetPress: { chat.sendWidgetPress($0) },
                        onPaste: { if let text = NSPasteboard.general.string(forType: .string) { chat.appendText(text) } },
@@ -375,7 +379,8 @@ struct HomeView: View {
         let blocker = chat.errorText == nil ? chat.core.modelBlocker : nil
         let drawn = Board.shared.ink.count > 0
         let replying = chat.replyingTo
-        let hasContent = replying != nil || chat.errorText != nil || blocker != nil || notice != nil || drawn || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
+        let deleting = chat.pendingDelete.flatMap { id in chat.messages.lastIndex { $0.id == id } }
+        let hasContent = replying != nil || chat.editing != nil || deleting != nil || chat.errorText != nil || blocker != nil || notice != nil || drawn || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
                 vm.routinesRequested = true
@@ -399,6 +404,11 @@ struct HomeView: View {
                 ReplyChip(message: replying) { chat.replyTarget = nil }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+            if chat.editing != nil, chat.phase == .idle { EditingNote(cancel: chat.cancelEdit).transition(.opacity.combined(with: .move(edge: .bottom))) }
+            if let deleting, let id = chat.pendingDelete {
+                DeleteFromNote(count: chat.messages.count - deleting, confirm: { chat.deleteFrom(id) }, cancel: { chat.pendingDelete = nil })
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             if chat.phase == .responding { SteerRow(chat: chat, vm: vm) }
             MemorySuggestionChips(suggester: chat.suggester)
             if let error = chat.errorText ?? blocker?.message {
@@ -410,9 +420,52 @@ struct HomeView: View {
         .rickAnimation(RickMotion.content, value: chat.errorText)
         .rickAnimation(RickMotion.content, value: drawn)
         .rickAnimation(RickMotion.content, value: replying?.id)
+        .rickAnimation(RickMotion.content, value: chat.editing)
+        .rickAnimation(RickMotion.content, value: chat.pendingDelete)
+        .holdsNotchOpen(chat.pendingDelete != nil)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             readings.accessories = height
             reportBodySize()
+        }
+    }
+}
+
+/// Above the composer while a message is being edited: sending replaces that message and everything after it.
+private struct EditingNote: View {
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: RickSpacing.sm) {
+            Label("Editing a message. Sending it replaces what followed.", systemImage: "pencil")
+                .font(.rickFootnote)
+                .foregroundStyle(Color.rickTextSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Cancel", action: cancel)
+                .buttonStyle(.rick(.ghost, size: .bare))
+                .font(.rickCaption.weight(.semibold))
+        }
+    }
+}
+
+/// Asks before a message and everything after it is deleted, here and in iCloud. In the panel itself, since a system dialog would close the notch.
+private struct DeleteFromNote: View {
+    let count: Int
+    let confirm: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: RickSpacing.sm) {
+            Label(count == 1 ? "Delete this message?" : "Delete this message and the \(count - 1) after it?", systemImage: "trash")
+                .font(.rickFootnote)
+                .foregroundStyle(Color.rickError)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Cancel", action: cancel)
+                .buttonStyle(.rick(.ghost, size: .bare))
+                .font(.rickCaption.weight(.semibold))
+            Button("Delete", action: confirm)
+                .buttonStyle(.rick(.ghost, size: .bare))
+                .font(.rickCaption.weight(.semibold))
+                .foregroundStyle(Color.rickError)
         }
     }
 }
@@ -545,8 +598,16 @@ private struct GreetingView: View {
 
 struct MessageRow: View, @MainActor Equatable {
     let message: DisplayMessage
-    /// "Try again": re-sends the exchange; only set on Home's last assistant row.
+    /// "Try again": answers the exchange again, from this reply or this message of the person's. Set while the chat is idle.
     var onRetry: (() -> Void)? = nil
+    /// Puts the person's message back in the draft to change and send again.
+    var onEdit: (() -> Void)? = nil
+    /// Answers the person's message again, after taking back what followed it.
+    var onReplay: (() -> Void)? = nil
+    /// Asks to delete this message and everything after it.
+    var onDelete: (() -> Void)? = nil
+    /// Sends one of the replies Rick suggested as the person's message. Set on the newest reply while the chat is idle.
+    var onQuickReply: ((String) -> Bool)? = nil
     /// Continue after a token limit; only set on Home's last assistant row while it stopped at one.
     var onContinue: (() -> Void)? = nil
     /// Sends a card's button press as a message. Nil where the chat is only being read, which leaves the buttons off.
@@ -569,6 +630,7 @@ struct MessageRow: View, @MainActor Equatable {
     /// The closures act on the same chat every time, so only whether each is offered changes what is drawn.
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
         lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil) && (lhs.onContinue == nil) == (rhs.onContinue == nil)
+            && (lhs.onEdit == nil) == (rhs.onEdit == nil) && (lhs.onReplay == nil) == (rhs.onReplay == nil) && (lhs.onDelete == nil) == (rhs.onDelete == nil) && (lhs.onQuickReply == nil) == (rhs.onQuickReply == nil)
             && (lhs.onWidgetPress == nil) == (rhs.onWidgetPress == nil) && (lhs.onPaste == nil) == (rhs.onPaste == nil)
             && (lhs.onReact == nil) == (rhs.onReact == nil) && (lhs.onReply == nil) == (rhs.onReply == nil) && (lhs.onRate == nil) == (rhs.onRate == nil)
             && (lhs.onJump == nil) == (rhs.onJump == nil) && (lhs.onWatchBrowser == nil) == (rhs.onWatchBrowser == nil) && lhs.flash == rhs.flash
@@ -711,6 +773,10 @@ struct MessageRow: View, @MainActor Equatable {
                         .contextMenu {
                             Button("Copy", action: copyText)
                             if let onPaste { Button("Paste", action: onPaste) }
+                            if onEdit != nil || onReplay != nil || onDelete != nil { Divider() }
+                            if let onEdit { Button("Edit", systemImage: "pencil", action: onEdit) }
+                            if let onReplay { Button("Try again from here", systemImage: "arrow.clockwise", action: onReplay) }
+                            if let onDelete { Button("Delete from here", systemImage: "trash", role: .destructive, action: onDelete) }
                             Divider()
                             Toggle("Show Details", isOn: $showDetails)
                         }
@@ -751,6 +817,16 @@ struct MessageRow: View, @MainActor Equatable {
                 }
                 if showDetails, let memory = message.memory, !message.isStreaming { MemoryUsedNote(use: memory) }
                 footer
+                if let onQuickReply, !message.quickReplies.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: RickSpacing.xs) {
+                            ForEach(message.quickReplies, id: \.self) { reply in
+                                Button(reply) { _ = onQuickReply(reply) }.buttonStyle(.rick(.secondary, size: .compact))
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                }
                 if askingWhy { RatingReasonField(onDone: explain).transition(.opacity) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -767,7 +843,7 @@ struct MessageRow: View, @MainActor Equatable {
             .rickAnimation(.easeOut(duration: Self.actionFade), value: hovering && engages)
             .rickAnimation(.easeOut(duration: Self.actionFade), value: reacting)
             .contextMenu {
-                TurnMenu(message: message, onCopy: copyText, onPaste: onPaste, onRetry: onRetry, showDetails: $showDetails,
+                TurnMenu(message: message, onCopy: copyText, onPaste: onPaste, onRetry: onRetry, onDelete: onDelete, showDetails: $showDetails,
                          onReact: engages && onReact != nil ? react : nil, onReply: engages ? onReply : nil, onRate: engages && onRate != nil ? rate : nil)
             }
             .accessibilityActions {
@@ -804,6 +880,7 @@ private struct TurnMenu: View {
     let onCopy: () -> Void
     let onPaste: (() -> Void)?
     let onRetry: (() -> Void)?
+    let onDelete: (() -> Void)?
     @Binding var showDetails: Bool
     var onReact: ((String) -> Void)?
     var onReply: (() -> Void)?
@@ -850,7 +927,11 @@ private struct TurnMenu: View {
             Button(files.count > 1 ? LocalizedStringKey("Open \(file.name)") : "Open") { NSWorkspace.shared.open(file.url) }
             Button(files.count > 1 ? LocalizedStringKey("Show \(file.name) in Finder") : "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
         }
-        if let onRetry { Button("Try again", action: onRetry) }
+        if let onRetry { Button("Try again", systemImage: "arrow.clockwise", action: onRetry) }
+        if message.hasText, !message.isNote, !message.isStreaming {
+            let reading = MessageReader.shared.isReading(message.id)
+            Button(reading ? "Stop reading" : "Read aloud", systemImage: reading ? "speaker.slash" : "speaker.wave.2") { MessageReader.shared.toggle(id: message.id, text: message.text) }
+        }
         if onReact != nil || onReply != nil || onRate != nil { Divider() }
         if let onReply { Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply) }
         if let onReact {
@@ -864,6 +945,7 @@ private struct TurnMenu: View {
             Button("Good Response", systemImage: message.rating?.value == .up ? "hand.thumbsup.fill" : "hand.thumbsup") { onRate(.up) }
             Button("Bad Response", systemImage: message.rating?.value == .down ? "hand.thumbsdown.fill" : "hand.thumbsdown") { onRate(.down) }
         }
+        if let onDelete { Button("Delete from here", systemImage: "trash", role: .destructive, action: onDelete) }
         Divider()
         Toggle("Show Details", isOn: $showDetails)
     }

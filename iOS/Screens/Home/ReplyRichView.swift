@@ -11,10 +11,13 @@ struct ReplyRichView: View {
     var streaming = false
     /// Sends a card's press as a message and says whether it went.
     let press: (String) -> Bool
+    /// Answers again from the message this reply answered. Offered next to the error of a failed reply.
+    var retry: (() -> Void)?
 
     var body: some View {
         let newestText = reply.parts.lastIndex { if case .text = $0 { true } else { false } }
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            if !reply.thinking.isEmpty { ThinkingDisclosure(text: reply.thinking, live: streaming) }
             // Parts only ever append, so position is a stable identity.
             ForEach(Array(reply.parts.enumerated()), id: \.offset) { index, part in
                 switch part {
@@ -32,7 +35,18 @@ struct ReplyRichView: View {
                 case .tool: EmptyView()
                 }
             }
-            if let problem { Text(problem).font(.rickFootnote).foregroundStyle(Color.rickError) }
+            if let problem {
+                HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                    Text(problem).font(.rickFootnote).foregroundStyle(Color.rickError)
+                    if let retry, case .failed = reply.end {
+                        Button("Retry", action: retry)
+                            .font(.rickCaptionMedium)
+                            .foregroundStyle(Color.rickAccent)
+                            .buttonStyle(.plain)
+                            .frame(minHeight: RickSize.hitTarget)
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
@@ -43,6 +57,34 @@ struct ReplyRichView: View {
         case .failed(let words), .unavailable(let words): words
         default: nil
         }
+    }
+}
+
+/// Rick's reasoning, apart from the answer: open while it is being written and folded once the reply is done. A tap opens or folds it at any time.
+private struct ThinkingDisclosure: View {
+    let text: String
+    let live: Bool
+    @State private var open: Bool
+
+    init(text: String, live: Bool) {
+        self.text = text
+        self.live = live
+        _open = State(initialValue: live)
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            Text(verbatim: text)
+                .font(.rickFootnote)
+                .foregroundStyle(Color.rickTextSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label("Thinking", systemImage: "brain")
+                .font(.rickFootnote)
+                .foregroundStyle(Color.rickTextSecondary)
+        }
+        .onChange(of: live) { _, now in open = now }
+        .rickAnimation(.morph, value: open)
     }
 }
 

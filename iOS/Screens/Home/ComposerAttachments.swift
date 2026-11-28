@@ -53,6 +53,16 @@ enum ComposerStaging {
         return try attachment(id: id, at: target, kind: .image)
     }
 
+    /// A file made from words, for a message put back in the composer whose file reached it only as text.
+    static func write(text: String, named name: String) throws -> ComposerAttachment {
+        let id = UUID()
+        let folder = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent(name)
+        try Data(text.utf8).write(to: target)
+        return try attachment(id: id, at: target, kind: .file)
+    }
+
     private static func attachment(id: UUID, at target: URL, kind: ComposerAttachment.Kind?) throws -> ComposerAttachment {
         let values = try target.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
         let isImage = kind.map { $0 == .image } ?? (values.contentType?.conforms(to: .image) ?? false)
@@ -72,6 +82,17 @@ struct PickedPhoto: Transferable {
         FileRepresentation(importedContentType: .image) { received in
             PickedPhoto(attachment: try ComposerStaging.copy(received.file, kind: .image))
         }
+    }
+}
+
+/// What the system Paste button hands over: a picture as its bytes, or text. Nothing is read from the clipboard until the person taps the button.
+struct PastedClip: Transferable {
+    enum Content: Sendable { case image(Data), text(String) }
+    let content: Content
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: .image) { PastedClip(content: .image($0)) }
+        DataRepresentation(importedContentType: .plainText) { PastedClip(content: .text(String(decoding: $0, as: UTF8.self))) }
     }
 }
 

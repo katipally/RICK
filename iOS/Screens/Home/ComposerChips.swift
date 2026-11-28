@@ -75,3 +75,60 @@ struct BrowsingChip: View {
         .accessibilityHint(Text("Shows the page"))
     }
 }
+
+/// Above the field while a message is being edited: sending it replaces that message and everything after it. The cross drops the edit.
+struct EditingChip: View {
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: RickSpacing.xs) {
+            Image(systemName: "pencil").font(.rickFootnote).accessibilityHidden(true)
+            Text("Editing a message. Sending it replaces what followed.")
+                .font(.rickFootnote)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button(action: cancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.rickRowEmphasis)
+                    .foregroundStyle(Color.rickTextTertiary)
+                    .frame(minWidth: RickSize.hitTarget, minHeight: RickSize.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Stop editing"))
+        }
+        .foregroundStyle(Color.rickTextSecondary)
+        .padding(.leading, RickSpacing.md)
+        .background(Color.rickSurface, in: Capsule())
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The short replies Rick suggested, under its newest message. A tap sends one as the person's message.
+struct QuickReplyChips: View {
+    let replies: [String]
+    let send: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: RickSpacing.sm) {
+                ForEach(replies, id: \.self) { reply in
+                    Button { send(reply) } label: {
+                        Text(verbatim: reply)
+                            .font(.rickCaptionMedium)
+                            .foregroundStyle(Color.rickAccent)
+                            .lineLimit(1)
+                            .padding(.horizontal, RickSpacing.lg)
+                            .frame(minHeight: RickSize.hitTarget)
+                            .background(Color.rickSurface, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Suggested replies"))
+    }
+}

@@ -40,6 +40,12 @@ struct RickComposer: View {
     /// The text the person dismissed the suggestions for, so they come back when the text changes.
     @State private var dismissedFor: String?
     @State private var queues = 0
+    /// Whether the clipboard holds text or a picture. Asking is not reading: it shows no paste prompt.
+    @State private var canPaste = false
+    @State private var taps = 0
+    @State private var stops = 0
+    /// The stored message the field's words replace when sent.
+    @State private var editing: String?
 
     private static let maxAttachments = 10
 
@@ -94,6 +100,10 @@ struct RickComposer: View {
                 QueuedChips(items: queued, edit: unqueue, remove: { _ = thread.unqueue($0.id) })
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomTrailing)))
             }
+            if editing != nil {
+                EditingChip(cancel: cancelEdit)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomLeading)))
+            }
             if let reply {
                 ReplyChip(quote: reply, cancel: clearReply)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomLeading)))
@@ -105,16 +115,20 @@ struct RickComposer: View {
             RickGlassGroup(spacing: RickSpacing.xxs) {
                 HStack(alignment: .bottom, spacing: RickSpacing.xs) {
                     attachMenu
+                    if canPaste, attachments.count < Self.maxAttachments { pasteButton }
                     field(running: running)
                 }
             }
         }
         .rickAnimation(.morph, value: showsChips)
         .rickAnimation(.morph, value: reply?.id)
+        .rickAnimation(.morph, value: editing)
         .rickAnimation(.morph, value: rows.map(\.id))
         .rickAnimation(.morph, value: queued.map(\.id))
         .rickAnimation(.morph, value: app.browser?.isOpen)
         .sensoryFeedback(RickHaptic.snap, trigger: queues)
+        .sensoryFeedback(RickHaptic.snap, trigger: taps)
+        .sensoryFeedback(RickHaptic.medium, trigger: stops)
         .frame(maxWidth: ChatTheme.readableWidth)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, RickSpacing.lg)
@@ -129,6 +143,18 @@ struct RickComposer: View {
             discardAttachments()
             text = thread.draft
             mentions = []
+            editing = nil
+        }
+        .onChange(of: thread.editRequest) { _, request in
+            guard let request else { return }
+            thread.editRequest = nil
+            dictation.cancel()
+            discardAttachments()
+            text = request.text
+            mentions = request.mentions
+            attachments = request.staged
+            editing = request.replacing
+            focused.wrappedValue = true
         }
         .onChange(of: thread.returned) { _, words in
             guard let words else { return }
@@ -137,6 +163,10 @@ struct RickComposer: View {
         }
         .onChange(of: focused.wrappedValue) { _, editing in if editing { dictation.cancel() } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { dictation.cancel() } }
+        .onAppear(perform: checkClipboard)
+        .onChange(of: scenePhase) { checkClipboard() }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in checkClipboard() }
+        .onChange(of: app.cameraRequests) { if CameraCapture.isAvailable { showsCamera = true } }
         .onDisappear { dictation.cancel() }
         .photosPicker(isPresented: $showsPhotos, selection: $photos, maxSelectionCount: max(Self.maxAttachments - attachments.count, 1), matching: .images)
         .onChange(of: photos) { _, items in
@@ -176,6 +206,23 @@ struct RickComposer: View {
         .accessibilityIdentifier("composerAttach")
     }
 
+    private var pasteButton: some View {
+        PasteButton(payloadType: PastedClip.self) { clips in
+            for clip in clips {
+                switch clip.content {
+                case .image(let data): add(count: 1) { [await Self.stage(pasted: data)] }
+                case .text(let pasted): text += (text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + pasted
+                }
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonBorderShape(.circle)
+        .tint(Color.rickTextPrimary)
+        .accessibilityIdentifier("composerPaste")
+    }
+
+    private func checkClipboard() { canPaste = UIPasteboard.general.hasStrings || UIPasteboard.general.hasImages }
+
     private func field(running: Bool) -> some View {
         let prompt: LocalizedStringKey = dictation.isListening ? "Listening…" : "Message Rick"
         return HStack(alignment: .bottom, spacing: RickSpacing.xs) {
@@ -211,27 +258,37 @@ struct RickComposer: View {
 
     private func send() {
         guard canSend else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        taps += 1
         dictation.cancel()
         onSend()
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let sent = attachments
         let answering = reply?.id
         let chips = mentions
+        let replacing = editing
         clearReply()
         if !words.isEmpty, !reduceMotion { flight = SendFlight(text: words) }
         text = ""
         mentions = []
         attachments = []
+        editing = nil
         notice = nil
         Task {
-            await thread.send(words, media: sent.map(\.media), replyTo: answering, mentions: chips)
-            sent.forEach(ComposerStaging.discard)
+            // A message that failed keeps its attachments in the thread, for Resend and Edit.
+            if await thread.send(words, media: sent.map(\.media), staged: sent, replyTo: answering, mentions: chips, replacing: replacing) { sent.forEach(ComposerStaging.discard) }
         }
     }
 
+    /// Drops the edit and what was put back in the field for it.
+    private func cancelEdit() {
+        editing = nil
+        text = ""
+        mentions = []
+        discardAttachments()
+    }
+
     private func stop() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        stops += 1
         thread.stop()
     }
 
@@ -308,7 +365,7 @@ struct RickComposer: View {
 
     /// Dictation fills the field after what is already there. The keyboard goes down so the words are in view; touching the field takes over from the voice.
     private func toggleDictation() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        taps += 1
         if dictation.isListening { dictation.stop(); return }
         focused.wrappedValue = false
         let base = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -379,6 +436,11 @@ struct RickComposer: View {
         urls.map { url in
             do { return .success(try ComposerStaging.copy(url, scoped: true)) } catch { return .failure(StagingFailure(name: url.lastPathComponent)) }
         }
+    }
+
+    @concurrent private static func stage(pasted data: Data) async -> Result<ComposerAttachment, StagingFailure> {
+        guard let image = UIImage(data: data) else { return .failure(StagingFailure(name: String(localized: "the pasted picture"))) }
+        return await stage(image)
     }
 
     @concurrent private static func stage(_ image: UIImage) async -> Result<ComposerAttachment, StagingFailure> {

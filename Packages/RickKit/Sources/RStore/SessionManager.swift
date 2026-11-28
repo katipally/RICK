@@ -284,7 +284,7 @@ public actor SessionManager {
     }
 
     /// `model` and `provider` correct what a reply records once it is known what answered it.
-    public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil, model: String? = nil, provider: String? = nil) async throws {
+    public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil, model: String? = nil, provider: String? = nil, quickReplies: [String]? = nil) async throws {
         let owner = try await database.writer.mappedWrite { [attachments] db -> String? in
             guard let owner = try String.fetchOne(db, sql: "SELECT segment_id FROM message WHERE id = ?", arguments: [messageID]) else { return nil }
             let stored = try content?.map { block -> ContentBlock in
@@ -295,6 +295,7 @@ public actor SessionManager {
             if let stored { changes.append("content_json = ?"); arguments.append(encodeContentStatic(stored)) }
             if let model { changes.append("model = ?"); arguments.append(model) }
             if let provider { changes.append("provider = ?"); arguments.append(provider) }
+            if let quickReplies { changes.append("quick_replies = ?"); arguments.append(quickReplies.isEmpty ? nil : String(decoding: (try? JSONEncoder().encode(quickReplies)) ?? Data(), as: UTF8.self)) }
             try db.execute(sql: "UPDATE message SET \(changes.joined(separator: ", ")) WHERE id = ?", arguments: StatementArguments(arguments + [messageID]))
             // A reply's own pictures count as references too, so deleting its conversation removes their files.
             for file in Self.files(in: stored ?? []) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
@@ -533,6 +534,8 @@ public actor SessionManager {
         public var side = false
         public var pinnedFacts: [String] = []
         public var archived = false
+        /// Kept at the top of the chat list.
+        public var pinned = false
         /// The day a main chat belongs to, as `yyyy-MM-dd`. Nil for a side chat and for chats from before days were recorded.
         public var day: String?
         /// The day chat a side chat branched from, and that chat's day for a "from <date>" label. Nil when it has no parent or the parent has no day.
@@ -551,7 +554,7 @@ public actor SessionManager {
         public let next: SegmentCursor?
     }
 
-    private static let summaryColumns = "id, started_at, title, preview, message_count, last_activity_at, source, side, pinned_facts, archived, day, parent_id, (SELECT p.day FROM segment p WHERE p.id = segment.parent_id) AS parent_day"
+    private static let summaryColumns = "id, started_at, title, preview, message_count, last_activity_at, source, side, pinned_facts, archived, pinned, day, parent_id, (SELECT p.day FROM segment p WHERE p.id = segment.parent_id) AS parent_day"
 
     /// An agent thread is named after the agent as it is now, and says so when the agent was deleted, so its history stays readable.
     private static func title(_ stored: String?, source: String) -> String? {
@@ -565,7 +568,7 @@ public actor SessionManager {
         SegmentSummary(id: try row.decode(forColumn: "id"), startedAt: try row.decode(forColumn: "started_at"), title: title(try row.decode(forColumn: "title"), source: try row.decode(forColumn: "source")),
                        preview: try row.decode(forColumn: "preview"), messageCount: try row.decode(forColumn: "message_count"), lastActivityAt: try row.decode(forColumn: "last_activity_at"), source: try row.decode(forColumn: "source"),
                        side: try row.decode(forColumn: "side"), pinnedFacts: (row["pinned_facts"] as String?).flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [], archived: try row.decode(forColumn: "archived"),
-                       day: try row.decode(forColumn: "day"), parentID: try row.decode(forColumn: "parent_id"), parentDay: try row.decode(forColumn: "parent_day"))
+                       pinned: try row.decode(forColumn: "pinned"), day: try row.decode(forColumn: "day"), parentID: try row.decode(forColumn: "parent_id"), parentDay: try row.decode(forColumn: "parent_day"))
     }
 
     private static func cursor(_ row: Row) -> SegmentCursor? {
@@ -604,6 +607,21 @@ public actor SessionManager {
         return try await createSideChat(title: AgentProfiles.current.first { $0.id == agent }?.name ?? agent, source: source, now: now)
     }
 
+    /// The one side chat of a routine, made on first use: every run posts its prompt and result here, and a reply continues it. Its source carries the routine id, so it follows a rename, which this call applies to the title. O(log S) on `segment_side`.
+    public func routineThread(id routine: String, name: String, now: Date = .now) async throws -> String {
+        let source = Self.routineSource + routine
+        let found = try await database.reader.read { db in try Row.fetchOne(db, sql: "SELECT id, title FROM segment WHERE side = 1 AND source = ? LIMIT 1", arguments: [source]) }
+        guard let found else { return try await createSideChat(title: name, source: source, now: now) }
+        let id: String = found["id"]
+        if (found["title"] as String?) != name {
+            try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE segment SET title = ? WHERE id = ?", arguments: [name, id]) }
+            await changed(id)
+        }
+        return id
+    }
+
+    public static let routineSource = "routine:"
+
     private static func clean(_ facts: [String]) -> [String] {
         Array(facts.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxFactCharacters)) }.filter { !$0.isEmpty }.prefix(maxPinnedFacts))
     }
@@ -625,10 +643,57 @@ public actor SessionManager {
         try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE segment SET archived = ? WHERE id = ? AND side = 1", arguments: [archived, id]) }
     }
 
-    /// Side chats, newest activity first, kept apart from the paged list so an old one still shows. O(log S + L) on the `segment_side` index.
+    public func setPinned(_ pinned: Bool, for id: String) async throws {
+        try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE segment SET pinned = ? WHERE id = ? AND side = 1", arguments: [pinned, id]) }
+    }
+
+    /// Deletes the message `id` (unless `keeping`) and every message after it in its conversation, in one transaction. Their reactions, ratings, memory notes and search rows go with them,
+    /// the sync delete of each is queued by the message delete trigger, and the files no message uses any more are removed once it commits. A saved fold that reaches into the deleted part is cleared, so the model never reads what was removed.
+    /// O(log N + K) for the K messages removed. Returns how many. Replies and quotes that pointed at a removed message can only be among the removed ones, since a message answers an earlier one.
+    @discardableResult
+    public func truncate(inSegment segment: String, from id: String, keeping: Bool = false) async throws -> Int {
+        let removed = try await database.writer.mappedWrite { [attachments] db -> Int in
+            guard let seq = try Int.fetchOne(db, sql: "SELECT seq FROM message WHERE id = ? AND segment_id = ?", arguments: [id, segment]) else { throw ChatError.invalidRequest("That message no longer exists.") }
+            let from = keeping ? seq + 1 : seq
+            let files = try String.fetchAll(db, sql: "SELECT DISTINCT file FROM attachment_ref WHERE message_id IN (SELECT id FROM message WHERE segment_id = ? AND seq >= ?)", arguments: [segment, from])
+            try db.execute(sql: "DELETE FROM message WHERE segment_id = ? AND seq >= ?", arguments: [segment, from])
+            let count = db.changesCount
+            guard count > 0 else { return 0 }
+            try db.execute(sql: "UPDATE segment SET fold_json = NULL WHERE id = ? AND fold_json IS NOT NULL AND COALESCE(json_extract(fold_json, '$.boundary'), 0) >= ?", arguments: [segment, from])
+            try Self.refreshDerived([segment], in: db)
+            let unused = try files.filter { try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM attachment_ref WHERE file = ?)", arguments: [$0])! }
+            if let attachments, !unused.isEmpty { db.afterNextTransaction { _ in attachments.remove(unused) } }
+            return count
+        }
+        if removed > 0 { await changed(segment) }
+        return removed
+    }
+
+    /// One stored message, as it reads in its conversation. A primary key read.
+    public func message(_ id: String) async -> StoredMessage? {
+        try? await database.reader.read { db in
+            try MessageRecord.readable(MessageRecord.filter(Column("id") == id), in: db).first.map { try Self.stored([$0], in: db)[0] }
+        }
+    }
+
+    /// Of these message ids, the ones no longer stored, for a surface that must drop rows another device deleted. O(K log N).
+    public func missing(ofMessages ids: [String]) async -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        let found = try? await database.reader.read { db -> Set<String> in
+            var present: Set<String> = []
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let chunk = Array(ids[start..<min(start + 500, ids.count)])
+                present.formUnion(try String.fetchAll(db, sql: "SELECT id FROM message WHERE id IN (\(databaseQuestionMarks(count: chunk.count)))", arguments: StatementArguments(chunk)))
+            }
+            return present
+        }
+        return found.map { Set(ids).subtracting($0) } ?? []
+    }
+
+    /// Side chats, pinned ones first and then newest activity first, kept apart from the paged list so an old one still shows. O(S log S) for the S side chats, a short list.
     public func sideChats(limit: Int = 100) async throws -> [SegmentSummary] {
         try await database.reader.read { db in
-            try Self.summaries(Row.fetchAll(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE side = 1 ORDER BY last_activity_at DESC, id DESC LIMIT ?", arguments: [limit]))
+            try Self.summaries(Row.fetchAll(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE side = 1 ORDER BY pinned DESC, last_activity_at DESC, id DESC LIMIT ?", arguments: [limit]))
         }
     }
 
@@ -808,6 +873,8 @@ public actor SessionManager {
         public var replyTo: ReplyQuote?
         public var reactions: MessageReactions = [:]
         public var rating: MessageRating?
+        /// The replies Rick suggested at the end of this answer, in the order it wrote them.
+        public var quickReplies: [String] = []
 
         public var reply: Reply {
             let failure = content.compactMap { if case .failure(let message) = $0 { message } else { nil } }.first
@@ -907,6 +974,7 @@ public actor SessionManager {
         return records.map {
             var message = stored($0)
             message.memory = used[$0.id] ?? []; message.via = via[$0.id]
+            message.quickReplies = $0.quickReplies.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
             message.replyTo = $0.replyToId.flatMap { quoted[$0] }; message.reactions = marks[$0.id] ?? [:]; message.rating = rated[$0.id]
             return message
         }

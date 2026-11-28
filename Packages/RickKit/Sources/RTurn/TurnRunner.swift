@@ -267,6 +267,15 @@ public final class TurnRunner: Sendable {
         return id
     }
 
+    /// Takes back a message (unless `keeping`) and everything after it, and drops what is held for the conversation so the next turn reads it as it now stands. Throws while a reply is writing into it.
+    /// A following `.retry` answers the newest message left, which is how a message is replayed.
+    public func truncate(_ segment: String, from messageID: String, keeping: Bool) async throws {
+        guard let sessions else { throw ChatError.invalidRequest("Conversations are not available here.") }
+        guard state.withLock({ $0.conversations[segment]?.busy != true }) else { throw ChatError.invalidRequest("That conversation is still replying. Wait for it to finish.") }
+        try await sessions.truncate(inSegment: segment, from: messageID, keeping: keeping)
+        forget(segment)
+    }
+
     /// Lets go of a conversation `open` claimed, when its turn never reached `run`.
     public func release(_ segment: String) { state.withLock { $0.conversations[segment]?.busy = false } }
 
@@ -307,15 +316,15 @@ public final class TurnRunner: Sendable {
     // MARK: running
 
     /// Runs one turn to its end and reports it to `observe` as it goes. `segment` is the conversation `open` returned, or nil for a turn that keeps none, whose `job.history` stands.
-    /// `beforeEnd` runs once the model has stopped and before the task ends, told whether the turn failed, which budget limit ended it and the tokens it was billed for; it returns false for a turn the engine is leaving running to be resumed at the next launch.
+    /// `beforeEnd` runs once the model has stopped and before the task ends, told whether the turn failed, which budget limit ended it and the usage it was billed for; it returns false for a turn the engine is leaving running to be resumed at the next launch.
     /// Cost per event is O(1) plus one snapshot save a second; the history is read once per turn.
-    public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool, _ limit: TurnLimit?, _ tokens: Int) async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
+    public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool, _ limit: TurnLimit?, _ usage: TurnUsage) async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
                     observe: (TurnUpdate) async -> Void) async -> TurnResult {
         let writer = MemoryWriter(path: .tool, messageID: job.messageID, surface: job.channel == .notch ? job.source.rawValue : job.channel.rawValue)
         return await MemoryWriter.$current.withValue(writer) { await runTurn(job, in: segment, recorder: recorder, beforeEnd: beforeEnd, isolation: isolation, observe: observe) }
     }
 
-    private func runTurn(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool, _ limit: TurnLimit?, _ tokens: Int) async -> Bool)?, isolation: isolated (any Actor)?,
+    private func runTurn(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool, _ limit: TurnLimit?, _ usage: TurnUsage) async -> Bool)?, isolation: isolated (any Actor)?,
                          observe: (TurnUpdate) async -> Void) async -> TurnResult {
         defer { if let segment { release(segment) } }
         let sessions = segment == nil ? nil : self.sessions
@@ -323,7 +332,7 @@ public final class TurnRunner: Sendable {
         var reply = Reply()
         var live: String?
         var answered: (model: String, provider: String)?
-        var failure: String?, unavailable = false, cutOff = false, limited = false, limit: TurnLimit?, outcome: TurnOutcome?, billed = 0
+        var failure: String?, unavailable = false, cutOff = false, limited = false, limit: TurnLimit?, outcome: TurnOutcome?, billed = TurnUsage()
         var pendingSave: Task<Void, Never>?
         var lastCheckpoint = ContinuousClock.now
         var prepared: PreparedTurn?
@@ -402,7 +411,7 @@ public final class TurnRunner: Sendable {
                     outcome = TurnOutcome(kind, detail)
                     await recorder?.record(event); changed = false
                 case .turnStats(_, let reached, let usage):
-                    limited = reached != nil; limit = reached; billed += usage?.total ?? 0
+                    limited = reached != nil; limit = reached; if let usage { billed += usage }
                     reply.apply(event); await recorder?.record(event)
                 case .toolDetail:
                     let steps = reply.parts.count
@@ -471,6 +480,7 @@ public final class TurnRunner: Sendable {
         reply.finish(end)
         reply.attach(running?.takeReplay())
         if !parked, let recorder {
+            if case .complete = end, let running { TaskReplies.shared.hold(running.latestReplies, for: recorder.taskID) }
             await recorder.finish(end)
             await state.withLock { $0.ended }?(recorder.taskID)
         }
@@ -479,8 +489,11 @@ public final class TurnRunner: Sendable {
         var saveError: String?
         if let sessions, let id = live {
             let status = MessageRecord.Status(reply.end), blocks = reply.blocks, previous = pendingSave
+            var suggested: [String]?
+            if case .complete = reply.end { suggested = running?.latestReplies }
+            let replies = suggested
             // An independent task so database cancellation cannot discard the partial answer.
-            let save = Task.detached { await previous?.value; try await sessions.updateStatus(messageID: id, status: status, content: blocks) }
+            let save = Task.detached { await previous?.value; try await sessions.updateStatus(messageID: id, status: status, content: blocks, quickReplies: replies) }
             do { try await save.value } catch { saveError = "Couldn’t save the response: " + error.localizedDescription }
             remember(transcriptMessage(role: .assistant, content: blocks, status: status))
         }
