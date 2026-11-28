@@ -4,6 +4,7 @@ import RBrowser
 import RChat
 import RComputer
 import RHome
+import RStore
 import RToolsCore
 
 /// Everything the tools reach outside the process through. Tests replace the pieces they need.
@@ -59,6 +60,8 @@ public struct ToolSystem: Sendable {
     public var browser: ChromiumBrowser?
     /// Rick's own browser on WebKit, the default route for `browse`. Without one, or with the engine setting on Chrome, `browse` uses `browser`.
     public var webKit: WebKitBrowser?
+    /// Bookmarks and history imported from another browser, which `browse` searches and opens by title; without it those actions find nothing.
+    public var browserData: BrowserDataStore?
     /// Which route `browse` opens on, asked at every `open`.
     public var browserEngine: @Sendable () async -> BrowserEngine = { .webKit }
     /// The link to the user's own browser. With it, `browse` uses that browser when its extension is connected and `extensionAllowed` names it, else `browser`.
@@ -127,11 +130,12 @@ public enum RickTools {
             SystemTool(gate: gate, controls: system.controls, process: system.process, scheduler: system.scheduler, calendar: system.calendar, now: system.now),
             MailTool(gate: gate, script: script),
             MessagesTool(gate: gate, script: script)
-        ] + (system.browser.map { [BrowseTool(gate: gate, browser: route($0, system), paths: paths)] } ?? []) + (system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords, namespace: memoryNamespace)] } ?? [])
+        ] + (system.browser.map { [BrowseTool(gate: gate, browser: route($0, system), paths: paths, data: system.browserData)] } ?? []) + (system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords, namespace: memoryNamespace)] } ?? [])
             + (system.meetings.map { [MeetingSearchTool(gate: gate, meetings: $0, enabled: system.meetingsEnabled, calendar: system.calendar, now: system.now)] } ?? [])
             + (system.personal.map { [PersonalTool(gate: gate, personal: $0, access: { [leaves = system.personalSendsTo != nil] in await system.personalAccess(leaves) }, calendar: system.calendar, now: system.now, sendsTo: system.personalSendsTo)] } ?? [])
             + (system.chats.map { [ChatSearchTool(gate: gate, chats: $0, calendar: system.calendar, now: system.now, current: system.currentChat)] } ?? [])
             + (system.brief.map { [BriefTool(gate: gate, builder: $0, calendar: system.calendar, now: system.now, held: system.heldForBrief, release: system.releaseHeldForBrief, withheld: system.briefWithheld)] } ?? [])
+            + (system.webKit.map { [VaultFillTool(gate: gate, browser: $0)] } ?? [])
     }
 
     static func route(_ chromium: ChromiumBrowser, _ system: ToolSystem) -> any BrowserDriving {

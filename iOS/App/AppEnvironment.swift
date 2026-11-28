@@ -113,8 +113,10 @@ actor AppEnvironment {
             bridges = nil
             alerts = nil
         } else {
+            let cookieBackup = WebKitOptions.cookieBackup(in: home)
             let codecs = SyncCodecs.all(database: database, home: home, settings: settings, memory: memory,
-                                        onScheduleChanged: { NotificationCenter.default.announceScheduleChange() }, onRunRequested: { _ in })
+                                        onScheduleChanged: { NotificationCenter.default.announceScheduleChange() }, onRunRequested: { _ in },
+                                        cookies: CookieHooks(install: { await BrowserDataModel.installCookies($0, backup: cookieBackup) }, remove: { await BrowserDataModel.removeCookies($0, backup: cookieBackup) }))
                 + WorkCodecs.all(database: database, device: deviceID, settings: nil)
             let coordinator = SyncCoordinator(database: database, home: home, codecs: codecs, account: LiveSyncAccount())
             for sink in SyncCodecs.sinks(of: codecs) { await coordinator.addSink(sink) }
@@ -142,7 +144,7 @@ actor AppEnvironment {
                 let model = await settings.value.model.flatMap(SelectedModel.init(setting:))
                 return ModelRouter(selection: model, consent: ConsentLedger()).searchPath(key: TavilySearch.stored(fetcher: fetcher))
             },
-            undo: UndoJournal(directory: home.undo), work: work, browser: browser)
+            undo: UndoJournal(directory: home.undo), work: work, browser: browser, browserData: BrowserDataStore(database: database))
         let kit = PhoneTurnKit(database: database, home: home, settings: settings, tasks: tasks, approver: approver, services: tools, usage: usage)
         let runner = TurnRunner(store: tasks, waits: nil, sessions: sessions) { job in try await kit.prepare(job) }
         let (turns, presence) = await MainActor.run {

@@ -10,6 +10,7 @@ struct NamingContractTests {
         [(.segment, SyncName.segment("a1")), (.message, SyncName.message("m-1")),
          (.memoryItem, SyncName.memory("f1", kind: "fact")), (.memoryItem, SyncName.memory("l1", kind: "lesson")), (.memoryItem, SyncName.memory("profile", kind: "profile")),
          (.settings, SyncName.settings), (.routine, SyncName.routine("r1")), (.routineRun, SyncName.routineRun(routine: "r1", slot: slot)),
+         (.bookmark, SyncName.bookmark("b1")), (.historyEntry, SyncName.historyEntry("h1")), (.cookieSet, SyncName.cookieSet("c1")),
          (.presence, SyncName.presence(device: "d1")), (.macPreference, SyncName.macPreference(device: "d1")), (.lease, SyncName.lease(segment: "s1")),
          (.macTask, SyncName.task("t1")), (.macStep, SyncName.step(task: "t1", n: 3)),
          (.approvalPrompt, SyncName.approval("p1")), (.approvalDecision, SyncName.decision("p1")), (.notice, SyncName.notice("n1"))]
@@ -40,6 +41,7 @@ struct NamingContractTests {
     @Test func zonesMatchTheDesign() {
         let expected: [SyncType: SyncZone] = [
             .segment: .chat, .message: .chat, .memoryItem: .memory, .settings: .config, .routine: .config, .routineRun: .config,
+            .bookmark: .config, .historyEntry: .config, .cookieSet: .config,
             .presence: .work, .macPreference: .work, .lease: .work, .macTask: .work, .macStep: .work, .approvalPrompt: .work, .approvalDecision: .work, .notice: .work
         ]
         for type in SyncType.allCases { #expect(type.zone == expected[type], "\(type)") }

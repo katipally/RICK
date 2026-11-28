@@ -157,6 +157,61 @@ DEFINE SCHEMA
         GRANT READ, CREATE, WRITE TO "_creator"
     );
 
+    // zone: config. Imported browser data: addresses, titles, folders and cookies are encrypted fields (CKRecord.encryptedValues).
+    RECORD TYPE Bookmark (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        url ENCRYPTED STRING,
+        title ENCRYPTED STRING,
+        folder ENCRYPTED STRING,
+        addedAt TIMESTAMP,
+        source STRING,
+        updatedAt TIMESTAMP,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: config
+    RECORD TYPE HistoryEntry (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        url ENCRYPTED STRING,
+        title ENCRYPTED STRING,
+        visits INT64,
+        lastVisit TIMESTAMP,
+        source STRING,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: config
+    RECORD TYPE CookieSet (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        domain ENCRYPTED STRING,
+        cookies ENCRYPTED BYTES,
+        count INT64,
+        source STRING,
+        updatedAt TIMESTAMP,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
     // zone: work
     RECORD TYPE MacTask (
         "___createTime" TIMESTAMP,

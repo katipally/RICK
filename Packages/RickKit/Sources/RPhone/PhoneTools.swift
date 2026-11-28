@@ -20,6 +20,8 @@ public enum PhoneTools {
         public var work: any MacWorking
         /// The browser `browse` drives; without one that tool is not offered.
         public var browser: PhoneBrowser?
+        /// Bookmarks and history imported from another browser, which `browse` searches and opens by title.
+        public var browserData: BrowserDataStore?
         public var calendar: Calendar
         public var now: @Sendable () -> Date
         public init(memory: MemoryStore, chats: any ChatSearching, scheduler: any Scheduling, events: any EventStoring, fetcher: any Fetching, search: WebSearch, searchPath: @escaping @Sendable () async -> SearchPath,

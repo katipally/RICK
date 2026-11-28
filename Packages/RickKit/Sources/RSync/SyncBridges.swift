@@ -6,9 +6,11 @@ public enum SyncCodecs {
     /// The codecs of the chat, memory and config zones. The work codecs (`WorkCodecs.all`) belong to the phone protocol and are appended by the caller that builds the coordinator.
     public static func all(database: RickDatabase, home: RickHome, settings: ConfigFile<RickSettings>, memory: MemoryStore,
                            onScheduleChanged: @escaping @Sendable () async -> Void,
-                           onRunRequested: @escaping @Sendable (_ routineID: String) async -> Void) -> [any RecordCodec] {
+                           onRunRequested: @escaping @Sendable (_ routineID: String) async -> Void,
+                           cookies: CookieHooks = .none) -> [any RecordCodec] {
         [SegmentCodec(), MessageCodec(), MemoryItemCodec(root: home.root, memory: memory), SettingsCodec(database: database, settings: settings),
-         RoutineCodec(database: database, onScheduleChanged: onScheduleChanged, onRunRequested: onRunRequested), RoutineRunCodec()]
+         RoutineCodec(database: database, onScheduleChanged: onScheduleChanged, onRunRequested: onRunRequested), RoutineRunCodec(),
+         BookmarkCodec(), HistoryCodec(), CookieSetCodec(database: database, hooks: cookies)]
     }
 
     /// The codecs that finish an apply after it commits (a settings file write, a memory index refresh, a schedule change). The caller registers each with `Syncing.addSink`.

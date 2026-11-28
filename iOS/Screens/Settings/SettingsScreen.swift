@@ -24,6 +24,7 @@ struct SettingsScreen: View {
                     .listRowBackground(Color.rickSurface)
                     .id(AppModel.SettingsSection.appearance)
                 devicesSection
+                BrowserDataSection()
                 Section { Text(privacy).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) } header: { header("Privacy") }
                     .listRowBackground(Color.rickSurface)
                 Section { LabeledContent("Version") { Text(verbatim: Self.version) } } header: { header("About") }

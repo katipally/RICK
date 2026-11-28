@@ -1,6 +1,7 @@
 import AppKit
 import GRDB
 import Observation
+import RBrowser
 import RChat
 import RCore
 import REngine
@@ -104,9 +105,11 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         }.value
         RickLog.info("Keys copied to iCloud Keychain: \(migrated.copied, privacy: .public), already there: \(migrated.leftLocal.count - migrated.copied, privacy: .public)")
         let device = Self.device, database = core.database, tasks = core.taskStore, away = away
+        let cookieBackup = WebKitOptions.cookieBackup(in: core.home)
         let codecs = SyncCodecs.all(database: database, home: core.home, settings: core.settingsFile, memory: memory,
                                     onScheduleChanged: { NotificationCenter.default.announceScheduleChange() },
-                                    onRunRequested: { [weak self] id in await self?.handleRunRequest(routine: id) })
+                                    onRunRequested: { [weak self] id in await self?.handleRunRequest(routine: id) },
+                                    cookies: CookieHooks(install: { await BrowserDataModel.installCookies($0, backup: cookieBackup) }, remove: { await BrowserDataModel.removeCookies($0, backup: cookieBackup) }))
             + WorkCodecs.all(database: database, device: device.id, settings: self)
         let sync = SyncCoordinator(database: database, home: core.home, codecs: codecs)
         for sink in SyncCodecs.sinks(of: codecs) { await sync.addSink(sink) }

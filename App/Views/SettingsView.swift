@@ -257,6 +257,7 @@ private struct PrivacySettingsView: View {
                 }
                 if core.settingsFile.value.browserEngine == .own { BrowserExtensionView(core: core) }
             }
+            BrowserDataSettingsView(core: core)
             SourcesSettingsView(core: core)
             DataSettingsView(core: core)
             SettingsDisclosure("Advanced") {

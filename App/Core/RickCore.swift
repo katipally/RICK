@@ -223,6 +223,7 @@ final class RickCore {
         let webKit = ToolSystem.webKitBrowser(rickHome: home)
         webKit.onHandoff = { [weak webKit] _ in if let webKit { BrowserWindow.shared.show(webKit) } }
         system.webKit = webKit
+        system.browserData = BrowserDataStore(database: database)
         system.browserEngine = { await MainActor.run { settings.value.browserEngine } }
         system.agreeToExtension = { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "own browser", summary: card, risk: .system, caller: "browser")) }
         system.meetings = meetings

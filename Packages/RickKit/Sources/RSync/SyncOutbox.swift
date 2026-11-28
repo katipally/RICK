@@ -47,6 +47,9 @@ enum SyncOutbox {
             (.message, "SELECT 'Message', 'msg-' || id FROM message WHERE status <> 'streaming'"),
             (.routine, "SELECT 'Routine', 'rt-' || id FROM routines"),
             (.routineRun, "SELECT 'RoutineRun', 'run-' || routine_id || '-' || strftime('%s', slot_at) FROM routine_runs"),
+            (.bookmark, "SELECT 'Bookmark', 'bm-' || id FROM browser_bookmark"),
+            (.historyEntry, "SELECT 'HistoryEntry', 'hist-' || id FROM browser_history WHERE sync = 1"),
+            (.cookieSet, "SELECT 'CookieSet', 'cks-' || id FROM browser_cookie_set"),
         ]
         for (type, select) in sources where types.contains(type) {
             try db.execute(sql: "INSERT OR IGNORE INTO sync_outbox (record_type, record_name, op, queued_at) SELECT *, 'save', CURRENT_TIMESTAMP FROM (\(select))")
