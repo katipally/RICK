@@ -399,12 +399,12 @@ public actor Engine: EngineBackend {
             do { decided = try await host.audit.append(entry) } catch { throw EngineError(.unavailable, "Rick could not write its audit log, so it did not remove the session. Check free disk space.") }
             do { try await host.store.remove(id) } catch {
                 entry.phase = .finished; entry.ref = decided; entry.result = "error: \(error.localizedDescription)"
-                _ = try? await host.audit.append(entry)
+                do { _ = try await host.audit.append(entry) } catch { RickLog.fault("The failed removal of session \(id) is missing from the audit log: \(RickLog.kind(error), privacy: .public)") }
                 if error is TaskStoreError { throw EngineError(.usage, error.localizedDescription) }
                 throw error
             }
             entry.phase = .finished; entry.ref = decided; entry.result = "ok"
-            _ = try? await host.audit.append(entry)
+            do { _ = try await host.audit.append(entry) } catch { RickLog.fault("The removal of session \(id) is missing its finish row in the audit log: \(RickLog.kind(error), privacy: .public)") }
             return .none
         case .taskExport(let id):
             guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }

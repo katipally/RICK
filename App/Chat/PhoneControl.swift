@@ -4,6 +4,7 @@ import Observation
 import RChat
 import RComputer
 import RCore
+import RHome
 import RLink
 
 /// Who drives this Mac while an iPhone views it: nobody, a task, one phone, or the person at the Mac. A phone takes control only from an open "View screen"; it pauses the tasks that drive the screen
@@ -290,6 +291,8 @@ final class PhoneControl {
                 try await work(remote)
             } catch let refusal as RemoteHand.Refusal {
                 push(ControlState(driver: .phone, reason: refusal.reason), to: device)
+            } catch where !(error is CancellationError) {
+                RickLog.error("A control action from the phone failed: \(RickLog.kind(error), privacy: .public)")
             } catch {}
         }
     }

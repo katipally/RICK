@@ -283,7 +283,7 @@ public final class MeetingService: Sendable {
         guard installed else {
             await recorder.finish()
             await system?.stop()
-            try? await store.finishRecording(id: id, ended: Date(), reason: .quit)
+            do { try await store.finishRecording(id: id, ended: Date(), reason: .quit) } catch { RickLog.error("Meeting \(id) could not be closed at quit: \(RickLog.kind(error), privacy: .public)") }
             return
         }
         mic.withLock { $0 = recorder }
@@ -306,7 +306,7 @@ public final class MeetingService: Sendable {
         await session.mic.finish()
         await session.system?.stop()
         let id = session.record.id
-        try? await store.finishRecording(id: id, ended: Date(), reason: reason)
+        do { try await store.finishRecording(id: id, ended: Date(), reason: reason) } catch { RickLog.error("Meeting \(id) could not be marked finished: \(RickLog.kind(error), privacy: .public)") }
         if process { startPipeline(id, title: session.record.title, from: .transcribing) } else {
             state.withLock { state in
                 state.processing[id] = nil
@@ -380,8 +380,10 @@ public final class MeetingService: Sendable {
         } catch {
             if Task.isCancelled || error is CancellationError { return }
             RickLog.error("Meeting \(id) failed: \(error.localizedDescription)")
-            try? await store.setNote(id: id, MeetingNote.failedPrefix + error.localizedDescription)
-            try? await store.setState(id: id, .failed)
+            do {
+                try await store.setNote(id: id, MeetingNote.failedPrefix + error.localizedDescription)
+                try await store.setState(id: id, .failed)
+            } catch { RickLog.error("Meeting \(id) could not be marked failed: \(RickLog.kind(error), privacy: .public)") }
         }
     }
 

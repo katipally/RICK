@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import RChat
 import RCore
+import RHome
 import RStore
 import RSync
 #if os(macOS)
@@ -135,6 +136,8 @@ public final class PresencePublisher {
                                      presence.lidAwake, presence.lidWanted, presence.holdRelease?.rawValue, presence.curtain.rawValue, presence.activeTask, stamp, device.appVersion])
             }
             await sync.enqueue([SyncKey(.presence, SyncName.presence(device: device.id))])
-        } catch {}
+        } catch {
+            RickLog.error("This device's presence could not be saved: \(RickLog.kind(error), privacy: .public)")
+        }
     }
 }

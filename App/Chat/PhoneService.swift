@@ -345,7 +345,8 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         if Date.now.timeIntervalSince(requested) < WorkLimits.queueExpiry {
             guard await run(routine: id) else { return }
         }
-        try? await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE routines SET run_handled_at = run_requested_at WHERE id = ?", arguments: [id]) }
+        do { try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE routines SET run_handled_at = run_requested_at WHERE id = ?", arguments: [id]) } }
+        catch { RickLog.error("A run requested from the iPhone could not be marked handled, so it may run again: \(RickLog.kind(error), privacy: .public)") }
     }
 
     /// False when the run could not be tried yet, so the request stays open.
