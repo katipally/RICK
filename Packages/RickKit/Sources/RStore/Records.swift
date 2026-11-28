@@ -23,7 +23,7 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
     public static let databaseColumnDecodingStrategy = DatabaseColumnDecodingStrategy.convertFromSnakeCase
 
     public enum CloseReason: String, Codable, Sendable {
-        case idle, topicShift = "topic_shift", manual, shutdown
+        case idle, shutdown
     }
 
     public var id: String

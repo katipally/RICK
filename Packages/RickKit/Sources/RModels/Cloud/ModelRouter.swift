@@ -200,14 +200,14 @@ public struct ModelRouter: Sendable {
         return Effort.quickest(of: levels)
     }
 
-    /// The backend of the selected model. `box` collects what its provider throws, so a failure keeps its real class. `local` is Apple's on-device model, loaded only when it is the selection.
-    func backend(local: DeferredBackend, box: FailureBox = FailureBox()) async throws -> LocalBackend {
+    /// The backend of the selected model. `local` is Apple's on-device model, loaded only when it is the selection.
+    func backend(local: DeferredBackend) async throws -> LocalBackend {
         switch selection {
         case nil: throw ModelFailure.noModelSelected
         case .apple?: return await local()
         case .pcc?:
             let model = Self.pcc
-            var backend = Self.overNetwork(LocalBackend(model: Self.recording(model, box, "pcc"), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { [estimate = TranscriptTokens()] in estimate.estimate($0, $1) }))
+            var backend = Self.overNetwork(LocalBackend(model: Self.recording(model, "pcc"), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { [estimate = TranscriptTokens()] in estimate.estimate($0, $1) }))
             backend.provider = "Apple"
             backend.modelName = SelectedModel.pcc.name
             return backend
@@ -221,10 +221,10 @@ public struct ModelRouter: Sendable {
             let wire = profile.wire == .openAIChat && ModelCatalog.traits(provider, id).responsesOnlyWithTools ? CloudWire.openAIResponses : profile.wire
             let ttl: CacheTTL = profile.longCache && contextSize >= SystemPrompt.largeFrom && !machinePaced ? .hour : .fiveMinutes
             let model: any LanguageModel = switch wire {
-            case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: profile.dialect, effort: effort(provider), ttl: ttl), box, label)
-            case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider), learned: learned), box, label)
-            case .openAIResponses: Self.recording(OpenAIResponsesModel(transport: transport, modelID: id, baseURL: base, effort: effort(provider), vision: seesImages(provider)), box, label)
-            case .openAIChat: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: quirks, learned: learned, effort: effort(provider), ttl: ttl, vision: seesImages(provider)), box, label)
+            case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: profile.dialect, effort: effort(provider), ttl: ttl), label)
+            case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider), learned: learned), label)
+            case .openAIResponses: Self.recording(OpenAIResponsesModel(transport: transport, modelID: id, baseURL: base, effort: effort(provider), vision: seesImages(provider)), label)
+            case .openAIChat: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: quirks, learned: learned, effort: effort(provider), ttl: ttl, vision: seesImages(provider)), label)
             }
             var backend = Self.overNetwork(LocalBackend(model: model, contextSize: contextSize, generationOptions: GenerationOptions(), tokenCount: { [estimate = TranscriptTokens(deferring: provider.searchesToolsItself)] in estimate.estimate($0, $1) }))
             backend.replyCeiling = RickLimits.Context.replyCeiling(window: backend.contextSize)
@@ -306,46 +306,29 @@ public struct ModelRouter: Sendable {
         return backend
     }
 
-    private static func recording(_ model: some LanguageModel, _ box: FailureBox, _ label: String) -> any LanguageModel { RecordedModel(base: model, box: box, label: label) }
-}
-
-
-/// The error a provider actually threw. The chat layer rewrites errors into sentences, and the router needs the class they had.
-final class FailureBox: Hashable, Sendable {
-    private let error = OSAllocatedUnfairLock<Error?>(initialState: nil)
-    private let toolRound = OSAllocatedUnfairLock(initialState: false)
-    func record(_ failure: Error?) { error.withLock { $0 = failure } }
-    /// A round that finished while tools were on offer may have called one, and a tool that ran cannot be proven not to have, so the turn is not replayed.
-    func finishedRound(offeringTools: Bool) { if offeringTools { toolRound.withLock { $0 = true } } }
-    var toolsMayHaveRun: Bool { toolRound.withLock { $0 } }
-    func take() -> Error? { error.withLock { defer { $0 = nil }; return $0 } }
-    static func == (a: FailureBox, b: FailureBox) -> Bool { a === b }
-    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+    private static func recording(_ model: some LanguageModel, _ label: String) -> any LanguageModel { RecordedModel(base: model, label: label) }
 }
 
 struct RecordedModel<Base: LanguageModel>: LanguageModel {
-    struct Config: Hashable, Sendable { var base: Base.Executor.Configuration; var box: FailureBox; var label: String }
+    struct Config: Hashable, Sendable { var base: Base.Executor.Configuration; var label: String }
     typealias Executor = RecordedExecutor<Base>
     var base: Base
-    var box: FailureBox
     var label: String
     var capabilities: LanguageModelCapabilities { base.capabilities }
-    var executorConfiguration: Config { Config(base: base.executorConfiguration, box: box, label: label) }
+    var executorConfiguration: Config { Config(base: base.executorConfiguration, label: label) }
 }
 
 struct RecordedExecutor<Base: LanguageModel>: LanguageModelExecutor {
     typealias Configuration = RecordedModel<Base>.Config
     typealias Model = RecordedModel<Base>
     let inner: Base.Executor
-    let box: FailureBox
     let label: String
-    init(configuration: Configuration) throws { inner = try Base.Executor(configuration: configuration.base); box = configuration.box; label = configuration.label }
+    init(configuration: Configuration) throws { inner = try Base.Executor(configuration: configuration.base); label = configuration.label }
 
     func prewarm(model: Model, transcript: Transcript) { inner.prewarm(model: model.base, transcript: transcript) }
 
     func respond(to request: LanguageModelExecutorGenerationRequest, model: Model, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
         RickLog.info("model round on \(label, privacy: .public), tools \(request.enabledToolDefinitions.count), mode \(request.generationOptions.toolCallingMode.map { "\($0)" } ?? "default", privacy: .public)\(TurnTag.logSuffix, privacy: .public)")
-        do { try await inner.respond(to: request, model: model.base, streamingInto: channel); box.record(nil); box.finishedRound(offeringTools: !request.enabledToolDefinitions.isEmpty && request.generationOptions.toolCallingMode != .disallowed) }
-        catch { box.record(error); throw error }
+        try await inner.respond(to: request, model: model.base, streamingInto: channel)
     }
 }

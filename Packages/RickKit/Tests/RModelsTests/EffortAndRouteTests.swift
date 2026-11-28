@@ -112,9 +112,7 @@ private func thinkingConfig(_ body: [String: Any]) -> [String: Any]? { (body["ge
     #expect(sent(.google, "gemini-3.6-flash") == .off && sent(.google, "gemini-2.5-flash") == .off)
     #expect(sent(.google, "gemini-4-argon") == .low && sent(.google, "gemini-2.5-pro") == .low)
     #expect(sent(.openrouter, "any/model") == .off && sent(.custom, "llama3") == .off)
-#if false
-    for provider in CloudProvider.allCases where provider != .custom { #expect(sent(provider, provider.defaultModel) == Effort.quickest(of: Effort.levels(provider: provider.rawValue, modelID: provider.defaultModel))) }
-#endif
+    for provider in CloudProvider.allCases { for model in provider.models { #expect(sent(provider, model) == Effort.quickest(of: Effort.levels(provider: provider.rawValue, modelID: model)), "\(provider.rawValue) \(model)") } }
     #expect(sent(.openai, "gpt-5.6-terra") == .off && sent(.google, "gemini-3.8-flash") == .off && sent(.minimax, "MiniMax-M3.1-Flash") == .default, "the mid-tier defaults think as little as they can")
     #expect(sent(.anthropic, "claude-opus-5-5", stored: "high") == .high && sent(.google, "gemini-4-argon", stored: "medium") == .medium, "a higher level stays selectable")
     #expect(sent(.minimax, "MiniMax-M3", stored: "high") == .high && sent(.openai, "gpt-5.6-sol", stored: "default") == .off)

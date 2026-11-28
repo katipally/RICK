@@ -430,7 +430,7 @@ private let claude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
     defer { try? keychain.delete("anthropic") }
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("leaked")) }
     let consent = ConsentLedger()
-    let backend = try await ModelRouter(selection: claude, consent: consent, keychain: keychain, session: session).backend(local: DeferredBackend(localBackend()), box: FailureBox())
+    let backend = try await ModelRouter(selection: claude, consent: consent, keychain: keychain, session: session).backend(local: DeferredBackend(localBackend()))
     var budget = TurnBudget(); budget.rounds = 1
     let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in }
     await #expect(throws: ChatError.self) { try await runCloud(loop) }
@@ -446,7 +446,7 @@ private let claude = SelectedModel.cloud(.anthropic, id: "claude-sonnet-5-5")
 @Test func withoutAKeyTheRequestIsNeverBuilt() async throws {
     let keychain = Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)"), seen = Seen()
     let session = StubCloud.session(key: freshKey()) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("x")) }
-    let backend = try await ModelRouter(selection: .cloud(.google, id: "gemini-3.8-flash"), consent: ConsentLedger([.google]), keychain: keychain, session: session).backend(local: DeferredBackend(localBackend()), box: FailureBox())
+    let backend = try await ModelRouter(selection: .cloud(.google, id: "gemini-3.8-flash"), consent: ConsentLedger([.google]), keychain: keychain, session: session).backend(local: DeferredBackend(localBackend()))
     let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, pause: { _ in }) { _ in }
     do { _ = try await runCloud(loop); Issue.record("expected a throw") }
     catch let error as ChatError { #expect(error.localizedDescription.contains("API key")) }
@@ -581,7 +581,7 @@ func realGeminiAnswers() async throws {
 @Test func aWireThatPingsGetsNinetySecondsOfSilenceOneThatDoesNotGetFiveMinutesAndALocalOneNinety() async throws {
     func stall(_ selection: SelectedModel) async throws -> Duration {
         let router = ModelRouter(selection: selection, consent: ConsentLedger([.anthropic, .openrouter, .openai]), keychain: Keychain(service: "com.katipally.rick.tests.\(UUID().uuidString)"))
-        return try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox()).modelStall
+        return try await router.backend(local: DeferredBackend(localBackend())).modelStall
     }
     #expect(try await stall(.cloud(.anthropic, id: "claude-sonnet-5-5")) == ModelRouter.cloudKeepAliveStall)
     #expect(try await stall(.cloud(.openrouter, id: "anthropic/claude-sonnet-5.5")) == ModelRouter.cloudKeepAliveStall)

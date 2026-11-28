@@ -102,7 +102,6 @@ extension RickCore {
     }
 
     private nonisolated static let recentMemory: TimeInterval = 4 * 3_600
-    private nonisolated static let lessonsPerTurn = 3
     /// The spoken reply's first token waits on this read; under half the 250 ms embed default, it keeps keywords and cached vectors.
     private nonisolated static let voiceRecallBudget = Duration.milliseconds(120)
 

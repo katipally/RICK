@@ -27,6 +27,5 @@ public enum LidHelperRules {
 public enum PowerIdentity {
     public static let lidHelperService = "com.katipally.rick.lidhelper"
     public static let keeperBundleID = "com.katipally.rick.keeper"
-    public static let lidHelperBundleID = "com.katipally.rick.lidhelper"
     public static let appBundleID = "com.katipally.rick"
 }

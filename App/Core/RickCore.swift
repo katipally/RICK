@@ -283,7 +283,6 @@ final class RickCore {
     }
 
     /// What a reply on this Mac would use: Apple's on-device model, whose window is known without loading anything.
-    /// `backend.wasUsed` tells whether a turn ended up on it.
     /// The window comes from `refreshModelStatus`, which reads it only when availability changes: building the backend to learn it cost 20 ms of every turn, on the main actor.
     func deferredModel() -> (backend: DeferredBackend, seesImages: Bool) {
         let loaded = OSAllocatedUnfairLock<LocalBackend?>(initialState: nil)
@@ -417,6 +416,7 @@ final class RickCore {
         // A model picked while the list was loading owns `capabilities`; this read belongs to the one before it.
         if router.selection == selectedModel { capabilities = read }
     }
+    deinit { networkWatch?.cancel(); onlineWatch?.cancel() }
     /// Reads the lists again each time the network comes back, including those that could not be read while it was down.
     func watchNetwork() {
         guard networkWatch == nil else { return }

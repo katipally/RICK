@@ -139,9 +139,6 @@ public protocol MacWorking: Sendable {
 
 public protocol PhoneTaskLookup: Sendable { func owns(_ task: TaskID) async -> Bool }
 
-/// The phone's own tools' approvals (not the Mac's): shown as the same sheet; the answer is allowOnce or deny only.
-public typealias PhoneApprovalPresenter = ApprovalPresenter
-
 public struct MacDeviceInfo: Sendable {
     public var id: String, name: String, model: String, appVersion: String
     public init(id: String, name: String, model: String, appVersion: String) { self.id = id; self.name = name; self.model = model; self.appVersion = appVersion }

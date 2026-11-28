@@ -32,6 +32,16 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: path.appendingPathComponent("rick.sqlite").path))
 }
 
+@Test func aConversationClosedForAReasonNoLongerWrittenStillLoads() async throws {
+    let store = try RickDatabase.inMemory()
+    let session = Session()
+    var segment = Segment(sessionId: session.id)
+    segment.closeReason = "topic_shift"
+    try await store.writer.write { db in try session.insert(db); try segment.insert(db) }
+    let fetched = try await store.reader.read { try Segment.fetchOne($0, key: segment.id) }
+    #expect(fetched?.closeReason == "topic_shift")
+}
+
 @Test func deletingConversationCascadesMessages() async throws {
     let store = try RickDatabase.inMemory()
     let session = Session()

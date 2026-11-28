@@ -27,8 +27,6 @@ public final class LinkDirectUpgrade {
     static let answerWait = Duration.seconds(45)
 
     public private(set) var state = State.idle
-    /// When the next attempt starts; nil while one runs or none is waiting.
-    public private(set) var nextAttempt: Date?
     /// The app is in front and has no link, so an attempt is possible.
     public private(set) var wanted = false
 
@@ -59,7 +57,6 @@ public final class LinkDirectUpgrade {
     func stop() {
         wanted = false
         task?.cancel()
-        nextAttempt = nil
         if state == .trying { state = .idle }
     }
 
@@ -82,12 +79,10 @@ public final class LinkDirectUpgrade {
     /// The new task waits for the one it replaces to finish, which is what keeps two attempts from overlapping.
     private func schedule(after delay: TimeInterval) {
         let previous = task
-        nextAttempt = Date().addingTimeInterval(delay)
         task = Task {
             await previous?.value
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, wanted else { return }
-            nextAttempt = nil
             state = .trying
             let outcome = await attempt()
             // Moving onto the new link stops this task, so a success is recorded before the cancellation check.

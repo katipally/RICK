@@ -19,7 +19,7 @@ private let testModels: [CloudProvider: String] = [.anthropic: "claude-sonnet-5-
 private func blocker(_ router: ModelRouter) -> FailureKind? { router.blocker()?.kind }
 
 private func send(through router: ModelRouter, _ provider: CloudProvider) async throws {
-    let backend = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox())
+    let backend = try await router.backend(local: DeferredBackend(localBackend()))
     var budget = TurnBudget(); budget.rounds = 1
     _ = try await runCloud(TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in })
 }
@@ -178,7 +178,7 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
             seen.add(request, body)
             return StubCloud.Reply(chunks: seen.count == 1 ? openAIToolCall(id: "c1", name: "probe", json: [#"{"query":"x"}"#], reasoning: "plan") : openAIText("Done"))
         }
-        let backend = try await makeRouter(.custom, session: session, entered: address, model: "m").0.backend(local: DeferredBackend(localBackend()), box: FailureBox())
+        let backend = try await makeRouter(.custom, session: session, entered: address, model: "m").0.backend(local: DeferredBackend(localBackend()))
         _ = try await runCloud(cloudLoop(backend.model, tools: [CloudProbe()]))
         return seen.requests.last?.body ?? [:]
     }
@@ -251,7 +251,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: chunks) }
     let (router, keychain) = try makeRouter(.minimax, session: session, key: key)
     defer { try? keychain.delete("minimax") }
-    let backend = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox())
+    let backend = try await router.backend(local: DeferredBackend(localBackend()))
     var budget = TurnBudget(); budget.rounds = 1
     let outcome = try await runCloud(TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in })
     #expect(!outcome.added.isEmpty)
@@ -265,7 +265,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     }
     let (router, keychain) = try makeRouter(.minimax, session: session, key: key)
     defer { try? keychain.delete("minimax") }
-    let backend = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox())
+    let backend = try await router.backend(local: DeferredBackend(localBackend()))
     _ = try await runCloud(cloudLoop(backend.model, tools: [CloudProbe()]))
     let second = try #require(seen.requests.dropFirst().first)
     let blocks = (second.body["messages"] as? [[String: Any]])?.flatMap { $0["content"] as? [[String: Any]] ?? [] } ?? []
@@ -417,7 +417,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
         var (router, keychain) = try makeRouter(provider, session: session, key: key, entered: entered, model: model)
         defer { try? keychain.delete(provider.rawValue) }
         router.efforts = effort.map { [provider.rawValue: $0] } ?? [:]
-        let made = try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox()).model
+        let made = try await router.backend(local: DeferredBackend(localBackend())).model
         let transport = (made as? RecordedModel<AnthropicModel>)?.base.transport ?? (made as? RecordedModel<GoogleModel>)?.base.transport ?? (made as? RecordedModel<OpenAIChatModel>)?.base.transport
         return try #require(transport).firstLineTimeout
     }
@@ -487,7 +487,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let address = "http://localhost:8000/v1", shared = CloudModelList()
     func window(_ model: String, listed: Bool) async throws -> Int {
         let (router, _) = try makeRouter(.custom, session: session, entered: address, model: model, catalog: listed ? shared : CloudModelList())
-        return try await router.backend(local: DeferredBackend(localBackend()), box: FailureBox()).contextSize
+        return try await router.backend(local: DeferredBackend(localBackend())).contextSize
     }
     #expect(try await window("tiny", listed: false) == 8_192)
     #expect(try await window("huge", listed: true) == ModelRouter.cloudContextTokens)
@@ -500,7 +500,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let shared = CloudModelList()
     let (first, keychain) = try makeRouter(.openrouter, session: session, key: key, model: "tiny", catalog: shared)
     defer { try? keychain.delete("openrouter") }
-    #expect(try await first.backend(local: DeferredBackend(localBackend()), box: FailureBox()).contextSize == 4_096 && seen.count == 1)
+    #expect(try await first.backend(local: DeferredBackend(localBackend())).contextSize == 4_096 && seen.count == 1)
     #expect(await first.contextTokens(.openrouter) == 4_096 && seen.count == 1)
 }
 
@@ -517,7 +517,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
 @Test func aCloudReplyIsNeverAskedToExceedAQuarterOfTheWindow() async throws {
     let (small, keychain) = try makeRouter(.custom, entered: "http://localhost:8000/v1", model: "m")
     defer { try? keychain.delete("custom") }
-    let backend = try await small.backend(local: DeferredBackend(localBackend()), box: FailureBox())
+    let backend = try await small.backend(local: DeferredBackend(localBackend()))
     #expect(backend.options(maximumResponseTokens: ModelRouter.cloudReplyTokens).maximumResponseTokens == 2_048)
     #expect(backend.options(maximumResponseTokens: 512).maximumResponseTokens == 512)
     #expect(localBackend().options(maximumResponseTokens: ModelRouter.cloudReplyTokens).maximumResponseTokens == ModelRouter.cloudReplyTokens)
@@ -527,7 +527,7 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     let key = stubKey()
     let (hosted, keychain) = try makeRouter(.openai, key: key)
     defer { try? keychain.delete("openai") }
-    #expect(try await hosted.backend(local: DeferredBackend(localBackend()), box: FailureBox()).contextSize == 200_000)
+    #expect(try await hosted.backend(local: DeferredBackend(localBackend())).contextSize == 200_000)
     #expect(await hosted.contextTokens(.openai) == 200_000)
     let (custom, _) = try makeRouter(.custom, entered: "http://localhost:8000/v1", model: "m")
     #expect(await custom.contextTokens(.custom) == 8_192)

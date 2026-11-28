@@ -53,7 +53,6 @@ public final class LearnedRoutes: Sendable {
     public static let maxRoutes = 40
     /// Two strikes: one miss can be a busy screen or a slow app, a second means the route no longer fits. A demoted route is never offered again, is the first evicted, and a newer verified run of a similar goal replaces it.
     public static let demoteAfter = 2
-    static let maxGoalCharacters = SkillReview.maxRequestCharacters
     static let maxCallsPerStep = 4, maxArgumentCharacters = 160, maxValueCharacters = 40
     static let minTextWithApp = 0.3, minTextAlone = 0.6, appBonus = 0.25, replaces = 0.6
     private static let textKeys: Set<String> = ["text", "body", "subject", "content", "message", "value", "note", "input", "prompt", "query"]

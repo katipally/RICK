@@ -35,8 +35,6 @@ public actor KeeperClient {
         self.path = path; self.onPush = onPush; self.onLink = onLink
     }
 
-    public var isLinked: Bool { linked }
-
     public func start() {
         guard loop == nil else { return }
         loop = Task { await run() }

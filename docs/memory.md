@@ -204,7 +204,7 @@ Routines > **Memory** shows:
 - `Packages/RickKit/Sources/RHome/MemoryLint.swift`: the daily maintenance rules.
 - `Packages/RickKit/Sources/RHome/Lessons.swift`: lesson vetting.
 - `Packages/RickKit/Sources/RHome/MemorySuggestions.swift`: grounding and the sensitive list.
-- `Packages/RickKit/Sources/RTools/MemoryTools.swift`: the `memory` and `memory_edit` tools.
+- `Packages/RickKit/Sources/RToolsCore/MemoryTools.swift`: the `memory` and `memory_edit` tools.
 - `App/Chat/MemorySuggester.swift`: the reflect pass, automatic saves, lessons, the notice and the daily lint.
 - `Packages/RickKit/Sources/RStore/RickDatabase+Reflect.swift`: which messages the reflect pass reads, with Rick's prior reply or "withheld".
 - `Packages/RickKit/Sources/RMCP/Retrospective.swift`: the one lesson after a task that went wrong.
