@@ -31,13 +31,13 @@ private func decodeClocks(_ record: CKRecord) -> [String: Int] {
     record.data("clocks").flatMap { try? JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
 }
 
-/// `segment` rows as `Segment` records. The six edited fields merge field by field on a millisecond clock; the rest are fixed when the segment is made.
+/// `segment` rows as `Segment` records. The seven edited fields merge field by field on a millisecond clock; the rest are fixed when the segment is made.
 /// A segment's counters and preview are derived and never sent; `ended_at` and `close_reason` belong to the device.
 public struct SegmentCodec: RecordCodec {
     private static let prefix = "seg-"
     /// Record field, local column, and how the column reads.
     private static let fields: [(field: String, column: String)] = [
-        ("title", "title"), ("summary", "summary"), ("pinnedFacts", "pinned_facts"), ("archived", "archived"), ("memory", "memory"), ("foldJson", "fold_json"),
+        ("title", "title"), ("summary", "summary"), ("pinnedFacts", "pinned_facts"), ("archived", "archived"), ("memory", "memory"), ("foldJson", "fold_json"), ("pinned", "pinned"),
     ]
     /// Set on the segment a message arrived for before its own record did; the real record replaces it.
     static let placeholder = "sync_pending"
@@ -57,6 +57,7 @@ public struct SegmentCodec: RecordCodec {
         record.set("summary", row["summary"] as String?)
         record.set("pinnedFacts", (row["pinned_facts"] as String?).map { Data($0.utf8) })
         record.set("archived", (row["archived"] as Bool) ? 1 : 0)
+        record.set("pinned", (row["pinned"] as Bool) ? 1 : 0)
         record.set("memory", row["memory"] as String?)
         record.set("foldJson", (row["fold_json"] as String?).map { Data($0.utf8) })
         record.set("clocks", encodeClocks(try SyncStore.clocks(of: key, in: db)))
@@ -72,7 +73,7 @@ public struct SegmentCodec: RecordCodec {
         let values: [String: (any DatabaseValueConvertible)?] = [
             "title": record.string("title"), "summary": record.string("summary"),
             "pinnedFacts": record.data("pinnedFacts").map { String(decoding: $0, as: UTF8.self) } ?? "[]",
-            "archived": (record.int("archived") ?? 0) != 0, "memory": record.string("memory"),
+            "archived": (record.int("archived") ?? 0) != 0, "pinned": (record.int("pinned") ?? 0) != 0, "memory": record.string("memory"),
             "foldJson": record.data("foldJson").map { String(decoding: $0, as: UTF8.self) },
         ]
         let remote = decodeClocks(record)
@@ -221,6 +222,7 @@ public struct MessageCodec: RecordCodec {
         record.set("reactionsJson", Self.encode(try reactionMarks(of: id, in: db)))
         record.set("ratingJson", try ratingMark(of: id, in: db).flatMap { try? JSONEncoder().encode($0) })
         record.set("replyToId", row["reply_to_id"] as String?)
+        record.set("quickReplies", row["quick_replies"] as String?)
         record.set("runId", row["run_id"] as String?)
         if record.recordChangeTag == nil {
             record.set("originDevice", try SyncStore.deviceID(in: db))
@@ -296,8 +298,8 @@ public struct MessageCodec: RecordCodec {
                 try mergeRating(of: id, record: record, in: db)
             } else {
                 try db.execute(sql: """
-                    UPDATE message SET status = ?, content_json = ?, model = ?, provider = ?, input_tokens = ?, output_tokens = ?, context = ?, run_id = ?, active = active AND ? WHERE id = ?
-                    """, arguments: [status, json, record.string("model"), record.string("provider"), record.int("inputTokens"), record.int("outputTokens"), context, record.string("runId"), active, id])
+                    UPDATE message SET status = ?, content_json = ?, model = ?, provider = ?, input_tokens = ?, output_tokens = ?, context = ?, run_id = ?, quick_replies = ?, active = active AND ? WHERE id = ?
+                    """, arguments: [status, json, record.string("model"), record.string("provider"), record.int("inputTokens"), record.int("outputTokens"), context, record.string("runId"), record.string("quickReplies"), active, id])
                 try replaceSideRows(of: id, record: record, json: json, in: db)
             }
             return .applied(touched: [segment])
@@ -315,10 +317,10 @@ public struct MessageCodec: RecordCodec {
             RickLog.notice("Two devices added message \(seq) to one conversation; the later one moved to \(slot)")
         }
         try db.execute(sql: """
-            INSERT INTO message (id, segment_id, seq, role, status, content_json, run_id, model, provider, input_tokens, output_tokens, created_at, active, kind, context, reply_to_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO message (id, segment_id, seq, role, status, content_json, run_id, model, provider, input_tokens, output_tokens, created_at, active, kind, context, reply_to_id, quick_replies)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [id, segment, slot, role, status, json, record.string("runId"), record.string("model"), record.string("provider"), record.int("inputTokens"),
-                             record.int("outputTokens"), createdAt, active, record.string("kind") ?? "chat", context, record.string("replyToId")])
+                             record.int("outputTokens"), createdAt, active, record.string("kind") ?? "chat", context, record.string("replyToId"), record.string("quickReplies")])
         try replaceSideRows(of: id, record: record, json: json, in: db)
         return .applied(touched: [segment])
     }

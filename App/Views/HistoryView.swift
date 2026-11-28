@@ -254,6 +254,15 @@ struct HistoryView: View {
         }
     }
 
+    private func togglePin(_ segment: SessionManager.SegmentSummary) {
+        Task {
+            do {
+                try await sessions.setPinned(!segment.pinned, for: segment.id)
+                ui.browser?.setPinned(segment.id, !segment.pinned)
+            } catch { report.fail(ChatStore.storageFailure(error)) }
+        }
+    }
+
     private func savePinned(_ facts: [String], for segment: SessionManager.SegmentSummary) {
         Task {
             do {
@@ -288,6 +297,7 @@ struct HistoryView: View {
                 running: segment.side ? running : 0,
                 showRunning: onShowActivity,
                 toggleArchive: segment.side ? { toggleArchive(segment) } : nil,
+                togglePin: segment.side ? { togglePin(segment) } : nil,
                 savePinned: segment.side ? { facts in savePinned(facts, for: segment) } : nil
             )
             .id(entry.id)
@@ -339,6 +349,7 @@ private struct ConversationCard: View {
     var running = 0
     var showRunning: () -> Void = {}
     var toggleArchive: (() -> Void)? = nil
+    var togglePin: (() -> Void)? = nil
     var savePinned: (([String]) -> Void)? = nil
 
     @State private var isHovering = false
@@ -350,6 +361,7 @@ private struct ConversationCard: View {
     }
 
     private var archived: Bool { segment?.archived ?? false }
+    private var pinned: Bool { segment?.pinned ?? false }
 
     var body: some View {
         Button(action: open) {
@@ -364,6 +376,9 @@ private struct ConversationCard: View {
                             .font(.rickBody.weight(.medium))
                             .foregroundStyle(Color.rickTextPrimary)
                             .lineLimit(1)
+                        if pinned {
+                            Image(systemName: "pin.fill").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary).accessibilityLabel("Pinned")
+                        }
                     }
                     if let snippet {
                         Text(snippet)
@@ -396,6 +411,7 @@ private struct ConversationCard: View {
                 // Hover-revealed management, mirrored in the context menu and the accessibility actions.
                 if isHovering {
                     HStack(spacing: RickSpacing.hair) {
+                        if let togglePin { IconAction(symbol: pinned ? "pin.slash" : "pin.fill", label: pinned ? "Unpin chat" : "Pin chat", action: togglePin) }
                         if savePinned != nil { IconAction(symbol: "pin", label: "Pinned facts") { editingPinned = true } }
                         if let rename { IconAction(symbol: "pencil", label: "Rename conversation", action: rename) }
                         if let toggleArchive {
@@ -421,6 +437,7 @@ private struct ConversationCard: View {
                 .strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline)
         )
         .contextMenu {
+            if let togglePin { Button(pinned ? "Unpin" : "Pin", action: togglePin) }
             if let rename { Button("Rename…", action: rename) }
             if savePinned != nil { Button("Pinned facts…") { editingPinned = true } }
             if let toggleArchive { Button(archived ? "Unarchive" : "Archive", action: toggleArchive) }
@@ -432,6 +449,7 @@ private struct ConversationCard: View {
         .tracksHover($isHovering)
         .opacity(switchable ? 1 : RickOpacity.dimmed)
         .help(switchable ? "" : String(localized: "Available when Rick finishes its reply"))
+        .accessibilityAction(named: Text(pinned ? "Unpin" : "Pin")) { togglePin?() }
         .accessibilityAction(named: Text("Rename")) { rename?() }
         .accessibilityAction(named: Text("Delete")) { delete?() }
         .accessibilityAction(named: Text("Pinned facts")) { if savePinned != nil { editingPinned = true } }

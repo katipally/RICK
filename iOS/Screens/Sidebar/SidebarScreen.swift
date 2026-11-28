@@ -122,9 +122,18 @@ struct SidebarScreen: View {
                 .listRowInsets(Self.rowInsets)
                 .listRowSeparator(.hidden)
         }
+        if !chats.pinned.isEmpty {
+            Section {
+                ForEach(chats.pinned) { row($0) }
+            } header: {
+                Text("Pinned").textCase(.uppercase).tracking(0.5).font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary).accessibilityAddTraits(.isHeader)
+                    .padding(.leading, RickSpacing.md)
+                    .textCase(nil)
+            }
+        }
         Section {
             ForEach(chats.sideChats) { row($0) }
-            if chats.sideChats.isEmpty { note("No side chats yet.") }
+            if chats.sideChats.isEmpty, chats.pinned.isEmpty { note("No side chats yet.") }
         } header: {
             HStack(spacing: RickSpacing.sm) {
                 Text("Side chats").textCase(.uppercase).tracking(0.5).font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary).accessibilityAddTraits(.isHeader)
@@ -199,6 +208,9 @@ struct SidebarScreen: View {
                 renaming = true
             }
         } label: { Label("Rename", systemImage: "pencil") }
+        if chat.side {
+            Button { app.choose { Task { await app.chats.setPinned(chat.id, !chat.pinned) } } } label: { Label(chat.pinned ? "Unpin" : "Pin", systemImage: chat.pinned ? "pin.slash" : "pin") }
+        }
         if chat.archived {
             Button { app.choose { Task { await app.chats.setArchived(chat.id, false) } } } label: { Label("Unarchive", systemImage: "tray.and.arrow.up") }
         } else {

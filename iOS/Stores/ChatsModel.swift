@@ -2,12 +2,14 @@ import Foundation
 import RHome
 import RStore
 
-/// What the sidebar lists: the main chat, side chats and archived ones, and the matches of a search.
+/// What the sidebar lists: the main chat, pinned and other side chats and archived ones, and the matches of a search.
 @MainActor @Observable
 final class ChatsModel {
     typealias Summary = SessionManager.SegmentSummary
 
     private(set) var main: Summary?
+    /// Pinned side chats, which sit above the others.
+    private(set) var pinned: [Summary] = []
     private(set) var sideChats: [Summary] = []
     private(set) var archived: [Summary] = []
     private(set) var results: [Summary] = []
@@ -33,7 +35,8 @@ final class ChatsModel {
         async let found = sessions.mainChat()
         let chats = (try? await sessions.sideChats(limit: Self.sideChatLimit)) ?? []
         main = await found
-        sideChats = chats.filter { !$0.archived }
+        pinned = chats.filter { $0.pinned && !$0.archived }
+        sideChats = chats.filter { !$0.pinned && !$0.archived }
         archived = chats.filter(\.archived)
     }
 
@@ -70,6 +73,10 @@ final class ChatsModel {
 
     func setArchived(_ id: String, _ on: Bool) async {
         await change("archive") { try await $0.setArchived(on, for: id) }
+    }
+
+    func setPinned(_ id: String, _ on: Bool) async {
+        await change("pin") { try await $0.setPinned(on, for: id) }
     }
 
     func rename(_ id: String, to title: String) async {

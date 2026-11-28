@@ -112,6 +112,12 @@ final class HistoryBrowser {
 
     func setArchived(_ id: String, _ archived: Bool) { change(id) { $0.archived = archived } }
 
+    /// Pinned side chats move to the top of the list, the rest keep their order. O(side chats).
+    func setPinned(_ id: String, _ pinned: Bool) {
+        change(id) { $0.pinned = pinned }
+        sideEntries = sideEntries.filter { $0.summary.pinned } + sideEntries.filter { !$0.summary.pinned }
+    }
+
     private func fetch(after cursor: SessionManager.SegmentCursor?) async throws -> ([Entry], SessionManager.SegmentCursor?) {
         let page = try await sessions.search(query, after: cursor)
         return (page.hits.map { Entry(summary: $0.summary, hit: $0) }, page.next)
