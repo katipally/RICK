@@ -1,6 +1,18 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Camera" : {
+      "comment" : "Title of the Home Screen quick action that opens the camera",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera"
+          }
+        }
+      }
+    },
     "CFBundleDisplayName" : {
       "comment" : "Bundle display name",
       "extractionState" : "manual",
@@ -21,6 +33,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick"
+          }
+        }
+      }
+    },
+    "New chat" : {
+      "comment" : "Title of the Home Screen quick action that starts a new chat",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New chat"
           }
         }
       }
@@ -49,6 +73,54 @@
         }
       }
     },
+    "NSContactsUsageDescription" : {
+      "comment" : "Permission prompt text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick looks up a person's phone number or email in your contacts when you ask it to and you have turned Contacts on in What Rick can see."
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription" : {
+      "comment" : "Face ID usage description",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick asks for Face ID before it allows a risky request from a notification."
+          }
+        }
+      }
+    },
+    "NSFocusStatusUsageDescription" : {
+      "comment" : "Permission prompt text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is. You choose this in What Rick can see."
+          }
+        }
+      }
+    },
+    "NSHealthShareUsageDescription" : {
+      "comment" : "Permission prompt text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick reads the steps, sleep or resting heart rate you turn on in What Rick can see, only when you ask about them. Rick never writes to Health."
+          }
+        }
+      }
+    },
     "NSLocalNetworkUsageDescription" : {
       "comment" : "Privacy - Local Network Usage Description",
       "extractionState" : "manual",
@@ -57,6 +129,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick finds your Mac on your Wi-Fi network to stay connected to it, so your tasks and approvals reach it faster."
+          }
+        }
+      }
+    },
+    "NSLocationWhenInUseUsageDescription" : {
+      "comment" : "Permission prompt text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick reads your approximate location, to about a kilometre, only while the app is open and only when you ask something that depends on where you are."
           }
         }
       }
@@ -117,6 +201,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick turns what you say into text on this iPhone, to dictate a message or hold a voice conversation."
+          }
+        }
+      }
+    },
+    "Voice" : {
+      "comment" : "Title of the Home Screen quick action that opens the voice screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voice"
           }
         }
       }

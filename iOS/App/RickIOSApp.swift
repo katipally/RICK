@@ -1,3 +1,4 @@
+import CoreSpotlight
 import RPhone
 import RStore
 import RSync
@@ -37,6 +38,9 @@ struct RickIOSApp: App {
                     await shareIngest.run(into: app)
                 }
                 .onOpenURL(perform: open)
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    if let link = DeepLink(activity: activity) { delegate.route(link.url) }
+                }
                 .task {
                     guard let graph = try? await AppEnvironment.shared.resolve() else { return }
                     attachments = graph.attachments
@@ -51,16 +55,8 @@ struct RickIOSApp: App {
         }
     }
 
-    /// The Live Activity's links: `rick://task/<id>` and `rick://approval/<task id>`.
-    private func open(_ url: URL) {
-        guard url.scheme == "rick" else { return }
-        let id = url.lastPathComponent
-        switch url.host() {
-        case "task": app.open(.task(id))
-        case "approval": app.open(.newestApproval(task: id))
-        default: break
-        }
-    }
+    /// Every `rick://` link: the Live Activity's, a notification's, a Home Screen quick action's and a search result's. `DeepLink` says where each leads.
+    private func open(_ url: URL) { delegate.route(url) }
 
     /// `-RickResetFirstRun YES` shows it once more.
     private func showFirstRunOnce() {

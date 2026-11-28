@@ -4440,6 +4440,30 @@
           }
         }
       }
+    },
+    "notice.needsYouQuick.title" : {
+      "comment" : "Title of the alert when the Mac needs the person's approval and it may be allowed from the alert",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your OK"
+          }
+        }
+      }
+    },
+    "notice.needsYouSecure.title" : {
+      "comment" : "Title of the alert when the Mac needs the person's approval and allowing it asks for Face ID first",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your OK"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"

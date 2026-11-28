@@ -31,6 +31,11 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.katipally.rick.ios.refresh</string>
+		<string>com.katipally.rick.ios.processing</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSBonjourServices</key>
@@ -41,8 +46,18 @@
 	<string>Rick reads and edits your calendar when you ask it to.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Rick uses the camera when you take a photo to send in a message.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Rick looks up a person's phone number or email in your contacts when you ask it to and you have turned Contacts on in What Rick can see.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Rick asks for Face ID before it allows a risky request from a notification.</string>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is. You choose this in What Rick can see.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Rick reads the steps, sleep or resting heart rate you turn on in What Rick can see, only when you ask about them. Rick never writes to Health.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Rick finds your Mac on your Wi-Fi network to stay connected to it, so your tasks and approvals reach it faster.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Rick reads your approximate location, to about a kilometre, only while the app is open and only when you ask something that depends on where you are.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Rick listens through the microphone when you dictate a message or talk with Rick by voice. What you say is turned into text on this iPhone and sent as a message.</string>
 	<key>NSPersonalVoiceUsageDescription</key>
@@ -55,11 +70,42 @@
 	<string>Rick turns what you say into text on this iPhone, to dictate a message or hold a voice conversation.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<key>RickKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)com.katipally.rick.shared</string>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>square.and.pencil</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>New chat</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.katipally.rick.shortcut.new</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>waveform</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Voice</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.katipally.rick.shortcut.voice</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>camera</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Camera</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.katipally.rick.shortcut.camera</string>
+		</dict>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>fetch</string>
+		<string>processing</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>

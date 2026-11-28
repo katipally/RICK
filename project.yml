@@ -243,6 +243,12 @@ targets:
       - path: iOSShared/ShareInbox.swift
       - path: iOSShared/RickTaskAttributes.swift
       - path: iOSShared/StopMacTaskIntent.swift
+      - path: iOSShared/IslandIntents.swift
+      - path: iOSShared/ThreadPeek.swift
+      - path: iOSShared/ReplyCategories.swift
+      # Shared with the Mac: the system-search index and the chat, memory and routine entities. The iPhone supplies its own RickRuntime, SpotlightSync and DeepLink for them.
+      - path: App/Spotlight/SpotlightIndex.swift
+      - path: App/Intents/RickEntities.swift
     dependencies:
       - package: RickKit
         products: [RBrowser, RCore, RChat, RDesign, RHome, RLink, RModels, RPhone, RStore, RSync, RToolsCore, RTurn]
@@ -252,6 +258,8 @@ targets:
         products: [MarkdownUI]
       - target: RickShare
       - target: RickWidgets
+      - target: RickNotify
+      - target: RickNotifyService
     info:
       path: iOS/Info.plist
       properties:
@@ -260,8 +268,28 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.katipally.rick.ios
             CFBundleURLSchemes: [rick]
-        UIBackgroundModes: [remote-notification]
+        # fetch and processing are for the background refresh and the short routines the phone runs when no Mac does (iOS/App/BackgroundWork.swift).
+        UIBackgroundModes: [remote-notification, fetch, processing]
+        BGTaskSchedulerPermittedIdentifiers: [com.katipally.rick.ios.refresh, com.katipally.rick.ios.processing]
         NSSupportsLiveActivities: true
+        # Lets the app update an activity as often as a task changes, instead of the system's default budget.
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        NSFaceIDUsageDescription: Rick asks for Face ID before it allows a risky request from a notification.
+        NSContactsUsageDescription: Rick looks up a person's phone number or email in your contacts when you ask it to and you have turned Contacts on in What Rick can see.
+        NSFocusStatusUsageDescription: Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is. You choose this in What Rick can see.
+        NSHealthShareUsageDescription: Rick reads the steps, sleep or resting heart rate you turn on in What Rick can see, only when you ask about them. Rick never writes to Health.
+        NSLocationWhenInUseUsageDescription: Rick reads your approximate location, to about a kilometre, only while the app is open and only when you ask something that depends on where you are.
+        # Home Screen quick actions. The titles are looked up in InfoPlist.xcstrings.
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: com.katipally.rick.shortcut.new
+            UIApplicationShortcutItemTitle: New chat
+            UIApplicationShortcutItemIconSymbolName: square.and.pencil
+          - UIApplicationShortcutItemType: com.katipally.rick.shortcut.voice
+            UIApplicationShortcutItemTitle: Voice
+            UIApplicationShortcutItemIconSymbolName: waveform
+          - UIApplicationShortcutItemType: com.katipally.rick.shortcut.camera
+            UIApplicationShortcutItemTitle: Camera
+            UIApplicationShortcutItemIconSymbolName: camera
         UILaunchScreen:
           UIColorName: LaunchBackground
         # Without it iPhones cap every animation (the mark, bubbles landing, the send flight) at 60 Hz, even on ProMotion.
@@ -285,6 +313,9 @@ targets:
         com.apple.developer.icloud-services: [CloudKit]
         keychain-access-groups: [$(AppIdentifierPrefix)com.katipally.rick.shared]
         com.apple.security.application-groups: [group.com.katipally.rick]
+        # Read-only Health access for the metrics the person turns on (RPhone/PhoneContext.swift). No clinical records.
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
     settings:
       base:
         PRODUCT_NAME: Rick
@@ -331,6 +362,7 @@ targets:
               NSExtensionActivationSupportsWebURLWithMaxCount: 5
               NSExtensionActivationSupportsImageWithMaxCount: 10
               NSExtensionActivationSupportsFileWithMaxCount: 10
+              NSExtensionActivationSupportsMovieWithMaxCount: 3
     entitlements:
       path: iOSShare/RickShare.entitlements
       properties:
@@ -360,6 +392,7 @@ targets:
         excludes: [Info.plist]
       - path: iOSShared/RickTaskAttributes.swift
       - path: iOSShared/StopMacTaskIntent.swift
+      - path: iOSShared/IslandIntents.swift
     info:
       path: iOSWidgets/Info.plist
       properties:
@@ -374,6 +407,86 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.widgets
         SWIFT_VERSION: "6.0"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) RICK_WIDGET"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+  # The expanded view of Rick's reply notifications: the last few messages of the chat, read from the App Group (iOSShared/ThreadPeek.swift). Its Info.plist lists the categories ReplyCategories registers.
+  RickNotify:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: iOSNotify
+        excludes: [Info.plist, RickNotify.entitlements]
+      - path: iOSShared/ThreadPeek.swift
+    info:
+      path: iOSNotify/Info.plist
+      properties:
+        CFBundleDisplayName: Rick
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
+          NSExtensionPrincipalClass: RickNotificationViewController
+          NSExtensionAttributes:
+            UNNotificationExtensionCategory: [rick.reply, rick.reply.0, rick.reply.1, rick.reply.2, rick.reply.3, rick.reply.4, rick.reply.5, rick.reply.6, rick.reply.7, rick.reply.8, rick.reply.9, rick.reply.10, rick.reply.11]
+            UNNotificationExtensionDefaultContentHidden: true
+            UNNotificationExtensionInitialContentSizeRatio: 0.3
+            UNNotificationExtensionUserInteractionEnabled: false
+    entitlements:
+      path: iOSNotify/RickNotify.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.katipally.rick]
+    settings:
+      base:
+        PRODUCT_NAME: RickNotify
+        PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.notify
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+  # Runs on delivery of the Mac's question and finished alerts, whose category CloudKit fixes, and swaps it for one that carries the suggested answers as buttons (iOSShared/ReplyCategories.swift keeps the slots in the App Group).
+  RickNotifyService:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: iOSNotifyService
+        excludes: [Info.plist, RickNotifyService.entitlements]
+      - path: iOSShared/ReplyCategories.swift
+      - path: iOSShared/ThreadPeek.swift
+    info:
+      path: iOSNotifyService/Info.plist
+      properties:
+        CFBundleDisplayName: Rick
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: RickNotificationService
+    entitlements:
+      path: iOSNotifyService/RickNotifyService.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.katipally.rick]
+    settings:
+      base:
+        PRODUCT_NAME: RickNotifyService
+        PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.notifyservice
+        SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: $(RICK_TEAM_ID)

@@ -50,6 +50,9 @@ final class AppModel {
         var id: String { String(describing: self) }
     }
 
+    /// The routine a `rick://routine/ID` link names. The Routines page scrolls to it, opens it and clears this.
+    var routineFocus: String?
+
     let thread = ThreadModel()
     let work = WorkModel()
     let chats = ChatsModel()
@@ -70,6 +73,8 @@ final class AppModel {
     var panelPath: [PanelPage] = []
     var memoryIntent: MemoryIntent?
     var settingsSection: SettingsSection?
+    /// Counts requests to open the camera, which the composer answers. A counter and not a flag, so a second request while the first is still open is noticed.
+    private(set) var cameraRequests = 0
     /// Counts menu choices, so one selection haptic covers every context menu.
     private(set) var picks = 0
     /// Set by a request to search chats; the chat list takes the focus and clears it.
@@ -82,6 +87,8 @@ final class AppModel {
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var awaiting: NoticeTarget?
     @ObservationIgnored private var pendingView: (target: ViewTarget, task: TaskID?)?
+    /// A link that arrived before the services were built waits here for `bootstrap`.
+    @ObservationIgnored private var pendingLink: DeepLink?
 
     /// How long after the first rows the sync and the other models start. Nothing here runs before the first frame.
     private static let deferral = Duration.seconds(1)
@@ -119,6 +126,10 @@ final class AppModel {
         }
         await thread.showMain()
         startDeferred(built)
+        if let link = pendingLink {
+            pendingLink = nil
+            open(link)
+        }
     }
 
     /// What a context menu's action runs through, so its choice is felt.
@@ -176,6 +187,45 @@ final class AppModel {
 
     /// Whether the open thread already shows what an alert is about, so a banner would repeat it.
     var showsThread: Bool { route.isEmpty && sheet == nil && openSide == nil }
+
+    /// A `rick://` link, a Home Screen quick action or a tapped search result. A link only shows something; one that names nothing Rick knows leaves the home screen as it is.
+    func open(_ link: DeepLink) {
+        guard services != nil else { pendingLink = link; return }
+        openSide = nil
+        switch link {
+        case .open: sheet = nil; panelPath = []
+        case .newChat:
+            sheet = nil
+            Task { if let id = await chats.newSideChat() { await thread.show(segment: id) } }
+        case .voice: present(.voice)
+        case .camera:
+            sheet = nil
+            cameraRequests += 1
+        case .chat(let id):
+            sheet = nil
+            Task { [self] in
+                if await services?.sessions.segment(id) != nil { await thread.show(segment: id) } else { await thread.showMain() }
+            }
+        case .task(let id): open(NoticeTarget.task(id))
+        case .approval(let task): open(NoticeTarget.newestApproval(task: task))
+        case .memory: showPanel(compact: false, page: .memory)
+        case .routines:
+            routineFocus = nil
+            showPanel(compact: false, page: .routines)
+        case .routine(let id):
+            routineFocus = id
+            showPanel(compact: false, page: .routines)
+        case .goals: showPanel(compact: false, page: .goals)
+        case .settings(let section):
+            settingsSection = switch section {
+            case .model?: .model
+            case .appearance?: .appearance
+            case .devices?: .devices
+            case nil: nil
+            }
+            showPanel(compact: false, page: .settings)
+        }
+    }
 
     /// A tapped alert. A task opens at once (its sheet fills in as the task syncs). The request may not have arrived yet on a cold launch, so it waits for the snapshot that holds it and gives up after `awaitLimit`.
     func open(_ target: NoticeTarget) {

@@ -30,6 +30,10 @@ actor AppEnvironment {
         let bridges: SyncBridges?
         let presence: PresencePublisher?
         let alerts: NoticeAlertSubscriber?
+        /// Runs the short routines no Mac has taken, in a background window. Nil with `-RickSync off`.
+        let routineRunner: PhoneRoutineRunner?
+        /// Keeps system search in step with chats, memories and routines.
+        let spotlight: SpotlightSync
     }
 
     private var task: Task<Graph, any Error>?
@@ -41,7 +45,12 @@ actor AppEnvironment {
     func resolve() async throws -> Graph {
         let made = task ?? Task.detached(priority: .userInitiated) { try await Self.build() }
         task = made
-        let built = try await made.value
+        let built: Graph
+        do { built = try await made.value } catch {
+            // A failed build is not kept, so Retry builds again.
+            task = nil
+            throw error
+        }
         graph = built
         return built
     }
@@ -55,11 +64,19 @@ actor AppEnvironment {
         await graph.alerts?.ensure()
         await WorkPruning.run(database: graph.database, sync: graph.sync)
         await graph.blobs?.drain()
+        Task(priority: .utility) { await graph.spotlight.start() }
     }
 
     /// Everything here pauses on `.background` and resumes on `.active`; nothing repeats on a timer.
     /// `shown` names the attachments on screen, which the cache must not evict when the app goes to the background.
     func scenePhaseChanged(_ phase: ScenePhase, keeping shown: Set<String>) async {
+        switch phase {
+        case .active:
+            BackgroundWork.cancel()
+            await TaskActivityCenter.endSuggestions()
+        case .background: BackgroundWork.schedule()
+        default: break
+        }
         guard let graph else { return }
         switch phase {
         case .active:
@@ -145,7 +162,8 @@ actor AppEnvironment {
                 let model = await settings.value.model.flatMap(SelectedModel.init(setting:))
                 return ModelRouter(selection: model, consent: ConsentLedger()).searchPath(key: TavilySearch.stored(fetcher: fetcher))
             },
-            undo: UndoJournal(directory: home.undo), work: work, goals: goals, browser: browser, browserData: BrowserDataStore(database: database))
+            undo: UndoJournal(directory: home.undo), work: work, goals: goals, browser: browser, browserData: BrowserDataStore(database: database),
+            context: PhoneContext(location: LiveLocationReader(), contacts: LiveContactsReader(), health: LiveHealthReader()))
         let kit = PhoneTurnKit(database: database, home: home, settings: settings, tasks: tasks, approver: approver, services: tools, usage: usage)
         let runner = TurnRunner(store: tasks, waits: nil, sessions: sessions) { job in try await kit.prepare(job) }
         let (turns, presence) = await MainActor.run {
@@ -156,11 +174,19 @@ actor AppEnvironment {
 
         let link = await MainActor.run { () -> LinkClient? in syncDisabled ? nil : LinkClient(deviceID: deviceID, deviceName: deviceName, containerID: SyncZone.containerID) }
         let observed: any Syncing = blobs.map { IdleDrainingSync(base: base, blobs: $0) } ?? base
+        let routineRunner = await MainActor.run { () -> PhoneRoutineRunner? in
+            turns.onFinished = { [sessions] segment, result in await ReplyAlerts.finished(segment, result, sessions: sessions) }
+            guard !syncDisabled else { return nil }
+            return PhoneRoutineRunner(claims: RoutineClaims(database: database, sync: base, deviceName: deviceName), turns: turns, sessions: sessions) { routine, thread, summary in
+                await ReplyNotifier.shared.note(title: routine.name, body: summary, thread: thread)
+            }
+        }
         let services = AppServices(
             sessions: sessions, turns: turns, approvals: approvals, work: work, sync: observed, routines: routines, goals: goals, memory: memory, lessons: lessons,
             settings: settings, usage: usage, keysSynced: Keychain.syncsKeys && Keychain.sharedGroup != nil, link: link, browser: browser,
             afterSyncStart: { await AppEnvironment.shared.startDeferred() })
-        return Graph(services: services, database: database, sync: base, attachments: attachments, blobs: blobs, bridges: bridges, presence: presence, alerts: alerts)
+        return Graph(services: services, database: database, sync: base, attachments: attachments, blobs: blobs, bridges: bridges, presence: presence, alerts: alerts, routineRunner: routineRunner,
+                     spotlight: SpotlightSync(sessions: sessions, memory: memory, routines: routines))
     }
 }
 
