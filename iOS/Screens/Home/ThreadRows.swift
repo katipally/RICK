@@ -7,21 +7,20 @@ import SwiftUI
 enum ThreadRows {
     static let rick = ChatRole.user(id: "rick", displayName: "Rick")
 
-    /// `stop` is non-nil only for the row a running turn is answering, where it shows under the bubble.
     @MainActor @ChatContentBuilder
-    static func message(_ row: ChatRow, thread: ThreadModel, stop: (() -> Void)?) -> some ChatContent {
+    static func message(_ row: ChatRow, thread: ThreadModel) -> some ChatContent {
         switch row.kind {
         case .user:
             if row.media.isEmpty {
                 Message(row.text, role: .me, timestamp: row.sentAt)
                     .messageStatus(delivery(of: row))
-                    .messageFooter { RowFooter(note: note(of: row), stop: stop, alignment: .trailing) }
+                    .messageFooter { RowFooter(note: note(of: row)) }
                     .contentVersion(row.contentVersion)
             } else {
                 Message(row.text, role: .me, timestamp: row.sentAt)
                     .messageStatus(delivery(of: row))
                     .messageAttachment { RowMedia(media: row.media, alignment: .trailing) }
-                    .messageFooter { RowFooter(note: note(of: row), stop: stop, alignment: .trailing) }
+                    .messageFooter { RowFooter(note: note(of: row)) }
                     .contentVersion(row.contentVersion)
             }
         case .rick:
@@ -33,18 +32,16 @@ enum ThreadRows {
                             ReplyRichView(reply: reply, press: { press($0, thread: thread) })
                             if case .unavailable = reply.end { OpenSettingsButton() }
                             else if case .failed = reply.end, thread.newestReplyID == row.id { OpenSettingsButton(untilSetUp: true) }
+                            else if case .limited = reply.end, thread.newestReplyID == row.id { ContinueButton(thread: thread) }
                         }
                     }
-                    .messageFooter { RowFooter(note: nil, stop: stop, alignment: .leading) }
                     .contentVersion(row.contentVersion)
             } else if !row.media.isEmpty {
                 Message(row.text, role: rick, timestamp: row.sentAt)
                     .messageAttachment { RowMedia(media: row.media, alignment: .leading) }
-                    .messageFooter { RowFooter(note: nil, stop: stop, alignment: .leading) }
                     .contentVersion(row.contentVersion)
             } else {
                 Message(row.text, role: rick, timestamp: row.sentAt)
-                    .messageFooter { RowFooter(note: nil, stop: stop, alignment: .leading) }
                     .contentVersion(row.contentVersion)
             }
         case .system:
@@ -114,32 +111,41 @@ enum ThreadRows {
         }
     }
 
-    /// A line under a bubble and, while a turn runs, the Stop that ends it. Sits in the transcript, so it scrolls and wraps with the text and never hides behind the input bar.
-    private struct RowFooter: View {
-        let note: String?
-        let stop: (() -> Void)?
-        let alignment: HorizontalAlignment
+    /// Under the newest reply that stopped at its budget, since its work may be unfinished. Hidden while a turn runs, whose own reply replaces this one as the newest.
+    private struct ContinueButton: View {
+        let thread: ThreadModel
 
         var body: some View {
-            VStack(alignment: alignment, spacing: RickSpacing.hair) {
-                if let note {
-                    Text(note)
+            if !thread.status.isRunning {
+                VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                    Text("Stopped at its limit")
                         .font(.rickFootnote)
-                        .foregroundStyle(Color.rickTextTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let stop {
-                    Button(action: stop) {
-                        Text("Stop")
+                        .foregroundStyle(Color.rickTextSecondary)
+                    Button { Task { await thread.continueAfterLimit() } } label: {
+                        Text("Continue")
                             .font(.rickCaptionMedium)
-                            .foregroundStyle(Color.rickError)
+                            .foregroundStyle(Color.rickAccent)
                             .padding(.horizontal, RickSpacing.lg)
                             .frame(minHeight: RickSize.hitTarget)
                             .background(Color.rickSurface, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("Stops Rick's reply")
+                    .accessibilityHint(Text("Picks up where Rick stopped"))
                 }
+            }
+        }
+    }
+
+    /// A line under a bubble. Sits in the transcript, so it scrolls and wraps with the text and never hides behind the input bar.
+    private struct RowFooter: View {
+        let note: String?
+
+        var body: some View {
+            if let note {
+                Text(note)
+                    .font(.rickFootnote)
+                    .foregroundStyle(Color.rickTextTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

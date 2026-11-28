@@ -4,18 +4,21 @@ import SwiftChat
 import SwiftUI
 import UIKit
 
-/// The home screen is the main chat: swift-chat's transcript and input bar, with Rick's header pinned above them.
+/// The home screen is the main chat: swift-chat's transcript, Rick's header pinned above it and Rick's own composer below.
 struct HomeScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsMenu = false
+    @FocusState private var composing: Bool
     /// Where the header ends, in window coordinates: the menu hangs from it.
     @State private var headerBottom: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
+    @State private var sends = 0
 
     var body: some View {
         let thread = app.thread
         Chat(thread.rows, typingUsers: awaitsReply(thread) ? [ThreadRows.rick] : []) { row in
-            ThreadRows.message(row, thread: thread, stop: stoppable(row, in: thread) ? { thread.stop() } : nil)
+            ThreadRows.message(row, thread: thread)
         }
         .id(thread.segmentID)
         .rickChat()
@@ -23,10 +26,8 @@ struct HomeScreen: View {
             HomeHeader(showsMenu: $showsMenu)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerBottom = $0 }
         }
-        .chatEmptyView { EmptyThread() }
-        .chatInitialInputText(thread.draft) // ThreadModel keeps draft out of observation: tracking it would rebuild this on every keystroke
-        .onChatInputTextChanged { text in MainActor.assumeIsolated { thread.draft = text } } // swift-chat runs its callbacks on the main actor (Documentation/main-thread.md)
-        .onChatSend { text, media in await thread.send(text, media: media) }
+        .chatEmptyView { if thread.hasLoaded { EmptyThread() } }
+        .onChatBackgroundTap { composing = false }
         .chatLoadsOlderMessages { await thread.loadOlder() }
         .chatHasOlderMessages(thread.hasOlder)
         .onMessagesEvictable { ids in thread.evict(Array(ids)) }
@@ -40,6 +41,11 @@ struct HomeScreen: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            RickComposer(thread: thread, focused: $composing) { sends += 1 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+        }
+        .background { TranscriptScroll(clearance: composerHeight, sends: sends) }
         .overlay { if showsMenu { menu } }
         .rickAnimation(showsMenu ? Animation.spring(RickMotion.calm) : RickMotion.page, value: showsMenu)
         .background { LiveWorkInterest() }
@@ -67,10 +73,6 @@ struct HomeScreen: View {
         case .thinking, .step: thread.rows.last.map { $0.kind != .rick || ($0.text.isEmpty && $0.reply == nil) } ?? true
         case .idle, .needsYou, .macWorking, .failed: false
         }
-    }
-
-    private func stoppable(_ row: ChatRow, in thread: ThreadModel) -> Bool {
-        thread.status.isRunning && row.id == thread.rows.last?.id && (row.kind == .user || row.kind == .rick)
     }
 }
 

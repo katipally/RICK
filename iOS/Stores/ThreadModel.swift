@@ -12,6 +12,8 @@ final class ThreadModel {
     private(set) var rows: [ChatRow] = []
     private(set) var status = ThreadStatus.idle
     private(set) var hasOlder = false
+    /// False until the first page has been read, or the database failed to open, so a chat that exists never shows as empty while it loads.
+    private(set) var hasLoaded = false
     private(set) var segmentID: String?
     /// Why the newest reply could not be written because the model was not ready (no model, no key). The stored reply keeps only that it failed, so the reason lives here, with its row's id.
     private(set) var notReady: (id: String, reason: String)?
@@ -77,6 +79,7 @@ final class ThreadModel {
     /// The database would not open: sends say so instead of waiting for it.
     func fail(_ message: String) {
         startFailed = true
+        hasLoaded = true
         status = .failed(message)
         resumeWaiters()
     }
@@ -116,6 +119,7 @@ final class ThreadModel {
         overlayCount = 0
         hasOlder = page.fetched == Self.firstPage
         rows = page.rows
+        hasLoaded = true
         LaunchSignpost.endRows()
         refreshOverlay()
     }
@@ -215,6 +219,18 @@ final class ThreadModel {
         notReady = nil
         turnSegment = segment
         do { try await backing.turns.retry(in: segment) } catch {
+            turnSegment = nil
+            status = .failed(error.localizedDescription)
+            await reloadTail(force: true)
+        }
+    }
+
+    /// Goes on from a reply that stopped at its limit: the new reply streams in after it, with no message from the person between.
+    func continueAfterLimit() async {
+        guard let backing = await ready(), let segment = segmentID else { return }
+        notReady = nil
+        turnSegment = segment
+        do { try await backing.turns.continueAfterLimit(in: segment) } catch {
             turnSegment = nil
             status = .failed(error.localizedDescription)
             await reloadTail(force: true)

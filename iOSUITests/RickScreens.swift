@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Walks every screen of the phone app and saves a screenshot of each. The app runs without sync, so no account is needed.
@@ -64,7 +65,7 @@ final class RickScreens: XCTestCase {
 
     func testThreadShowsTimestampSeparators() {
         openHome()
-        let separator = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Today'")).firstMatch
+        let separator = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Today' OR label BEGINSWITH 'Yesterday'")).firstMatch
         for _ in 0..<6 where !separator.isHittable { app.swipeDown() }
         XCTAssertTrue(separator.isHittable)
         shot("thread-top")
@@ -147,7 +148,7 @@ final class RickScreens: XCTestCase {
         let row = app.staticTexts["Morning brief"]
         guard row.exists else { return }
         row.tap()
-        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5))
         shot("routine-sheet")
     }
 
@@ -189,11 +190,118 @@ final class RickScreens: XCTestCase {
         shot("mac-work-sheet")
     }
 
+    private var composerField: XCUIElement { app.descendants(matching: .any)["composerField"] }
+
     private func send(_ text: String) {
-        let input = app.textViews.firstMatch
-        input.tap()
-        input.typeText(text)
-        app.buttons["chat.send"].tap()
+        composerField.tap()
+        composerField.typeText(text)
+        app.buttons["composerSend"].tap()
+    }
+
+    private func clearComposer() {
+        let text = composerField.value as? String ?? ""
+        guard text != "Message Rick", !text.isEmpty else { return }
+        composerField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
+    }
+
+    func testComposerSlotFollowsTheText() {
+        openHome()
+        let mic = app.buttons["composerMic"]
+        let send = app.buttons["composerSend"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.exists)
+        shot("composer-idle")
+        composerField.tap()
+        clearComposer()
+        XCTAssertTrue(mic.exists)
+        composerField.typeText("Hello")
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertFalse(mic.exists)
+        shot("composer-typing")
+        clearComposer()
+        XCTAssertTrue(mic.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.exists)
+    }
+
+    /// The simulator has no speech to hear, so this checks the button, the permission path and that touching the field takes the microphone back.
+    /// Permission alerts are answered here, in the open, because an interruption monitor firing on a later tap invalidates the element it was aiming at.
+    func testDictationStartsAndStopsOnTouch() {
+        openHome()
+        let mic = app.buttons["composerMic"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 5))
+        mic.tap()
+        let stop = app.buttons["Stop dictating"]
+        let unavailable = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Dictation isn' OR label BEGINSWITH 'Allow Microphone'")).firstMatch
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        let allow = alert.buttons.matching(NSPredicate(format: "label IN {'Allow', 'OK', 'Allow While Using App'}")).firstMatch
+        let deadline = Date.now.addingTimeInterval(15)
+        while !stop.exists, !unavailable.exists, Date.now < deadline {
+            if allow.exists { allow.tap() }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        XCTAssertTrue(stop.exists || unavailable.exists)
+        shot("composer-dictating")
+        guard stop.exists else { return }
+        XCTAssertTrue(composerField.waitForExistence(timeout: 5))
+        composerField.tap()
+        XCTAssertTrue(app.buttons["composerMic"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Stop dictating"].exists)
+    }
+
+    /// Needs a model that is slow to answer: with none set up the turn fails at once and there is no Stop to see.
+    func testComposerShowsStopWhileATurnRuns() throws {
+        openHome()
+        send("Hello")
+        let stop = app.buttons["composerStop"]
+        try XCTSkipUnless(stop.waitForExistence(timeout: 3), "needs a model that is slow to answer")
+        shot("composer-working")
+        XCTAssertFalse(app.buttons["composerMic"].exists)
+        if stop.exists { stop.tap() }
+        XCTAssertTrue(app.buttons["composerMic"].waitForExistence(timeout: 20))
+    }
+
+    func testPastedImageBecomesAnAttachment() throws {
+        openHome()
+        let size = CGSize(width: 64, height: 64)
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        composerField.tap()
+        composerField.press(forDuration: 1.2)
+        let paste = app.menuItems["Paste"]
+        try XCTSkipUnless(paste.waitForExistence(timeout: 5), "the system offered no Paste for an image")
+        paste.tap()
+        let allow = app.alerts.buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove'")).firstMatch.waitForExistence(timeout: 10))
+        shot("composer-pasted-image")
+    }
+
+    func testComposerGrowsWithLongTextAndStops() {
+        openHome()
+        composerField.tap()
+        clearComposer()
+        let one = composerField.frame.height
+        composerField.typeText(String(repeating: "A long line that wraps. ", count: 12))
+        XCTAssertGreaterThan(composerField.frame.height, one)
+        XCTAssertLessThan(composerField.frame.maxY, app.frame.maxY)
+        shot("composer-long")
+        clearComposer()
+    }
+
+    func testComposerSurvivesLandscape() {
+        openHome()
+        composerField.tap()
+        clearComposer()
+        composerField.typeText("Hello")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(composerField.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["composerSend"].isHittable)
+        shot("composer-landscape")
+        XCUIDevice.shared.orientation = .portrait
+        clearComposer()
     }
 
     func testSendWithoutKeyFailsClearly() {
@@ -215,17 +323,59 @@ final class RickScreens: XCTestCase {
         XCTAssertTrue(openSettings.waitForExistence(timeout: 20))
         shot("open-settings-after-relaunch")
         let reasons = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'model' OR label CONTAINS[c] 'key'"))
-        let before = reasons.count
-        send("Again")
-        let second = NSPredicate { _, _ in reasons.count > before }
-        wait(for: [XCTNSPredicateExpectation(predicate: second, object: nil)], timeout: 20)
+        let words = "Again \(UUID().uuidString.prefix(6))"
+        let ask = app.staticTexts[words]
+        send(words)
+        let answered = NSPredicate { _, _ in
+            ask.exists && reasons.allElementsBoundByIndex.contains { $0.frame.minY > ask.frame.maxY }
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: answered, object: nil)], timeout: 20)
         XCTAssertEqual(app.buttons.matching(identifier: "Open Settings").count, 1)
+    }
+
+    private func waitUntil(_ element: XCUIElement, _ format: String, timeout: TimeInterval = 10) {
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: format), object: element)], timeout: timeout)
+    }
+
+    /// The pending approval is the last row of the seeded thread, so its Review button is the lowest thing the transcript draws, and the card pads 16 pt below it.
+    func testKeyboardUpLeavesTheLastMessageAboveTheComposer() {
+        openHome()
+        let review = app.buttons["Review"]
+        func assertClearOfComposer(_ when: String) {
+            for _ in 0..<3 { app.swipeUp(velocity: .fast) }
+            XCTAssertTrue(review.exists, when)
+            XCTAssertLessThanOrEqual(review.frame.maxY + 16, composerField.frame.minY, when)
+        }
+        composerField.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        assertClearOfComposer("keyboard up")
+        shot("keyboard-bottom")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        waitUntil(app.keyboards.firstMatch, "exists == false")
+        assertClearOfComposer("keyboard down")
+    }
+
+    func testSendingFromHighUpScrollsToTheBottom() {
+        openHome()
+        let top = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Today' OR label BEGINSWITH 'Yesterday'")).firstMatch
+        composerField.tap()
+        composerField.typeText("Scroll check")
+        for _ in 0..<6 where !top.isHittable { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(top.isHittable)
+        app.buttons["composerSend"].tap()
+        let review = app.buttons["Review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        waitUntil(review, "isHittable == true")
+        shot("sent-from-top")
+        XCTAssertTrue(review.isHittable)
+        XCTAssertLessThanOrEqual(review.frame.maxY, composerField.frame.minY)
     }
 
     func testAttachMenu() {
         openHome()
-        app.buttons["chat.attach"].tap()
+        app.buttons["composerAttach"].tap()
         XCTAssertTrue(app.buttons["Photos"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Files"].exists)
         shot("attach-menu")
     }
 
@@ -233,7 +383,7 @@ final class RickScreens: XCTestCase {
         openHome()
         app.buttons["Open sidebar"].tap()
         app.buttons["Settings"].tap()
-        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Choose'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model'")).firstMatch.tap()
         let company = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Anthropic'")).firstMatch
         _ = company.waitForExistence(timeout: 5)
         shot("model-menu")

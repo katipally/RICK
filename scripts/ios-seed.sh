@@ -21,7 +21,7 @@ ROOT="$DATA/Library/Application Support/Rick"
 DB="$ROOT/data/rick.sqlite"
 PL="$DATA/Library/Preferences/$B.plist"
 [[ -f $DB ]] || { echo "no database at $DB: launch the app once first" >&2; exit 1; }
-forget() { for k in rick.appearance rick.accent rick.draft.main; do /usr/libexec/PlistBuddy -c "Delete :$k" "$PL" 2>/dev/null || true; done; }
+forget() { for k in rick.appearance rick.accent rick.draft.main rick.draft.seg-main; do /usr/libexec/PlistBuddy -c "Delete :$k" "$PL" 2>/dev/null || true; done; }
 
 if [[ $mode == empty ]]; then
   sqlite3 "$DB" "DELETE FROM message; DELETE FROM segment; DELETE FROM session; DELETE FROM mac_step; DELETE FROM mac_task; DELETE FROM approval_prompt; DELETE FROM presence; DELETE FROM routines;"

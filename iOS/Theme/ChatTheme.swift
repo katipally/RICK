@@ -9,16 +9,13 @@ enum ChatTheme {
 }
 
 extension View {
-    /// Dresses a swift-chat `Chat` in Rick's look and gives it the input bar the app wants, so the screen supplies only data and handlers.
-    /// Suggestion chips stay off: nothing here calls `chatInputSuggestions`.
+    /// Dresses a swift-chat `Chat` in Rick's look and takes away its input bar, which the screen replaces with `RickComposer`.
     func rickChat() -> some View {
         chatStyle(.messages)
             .chatBubbleStyle(Color.rickAccent)
             .chatBubbleTextColor(Color.rickOnAccent)
             .chatIncomingBubbleStyle(Color.rickSurfaceActive)
             .chatIncomingBubbleTextColor(Color.rickTextPrimary)
-            .chatInputPlaceholder(String(localized: "Message Rick"))
-            .chatInputCapabilities([.camera, .photoLibrary, .files])
-            .chatInputControlTint(Color.rickAccent)
+            .chatInputHidden(true)
     }
 }

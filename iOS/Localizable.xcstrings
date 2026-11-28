@@ -2,7 +2,7 @@
   "sourceLanguage" : "en",
   "strings" : {
     "%@ asleep" : {
-      "comment" : "Header status line: the Mac's name, then that it is asleep",
+      "comment" : "Your Mac sheet status line: the Mac's name, then that it is asleep",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -14,7 +14,7 @@
       }
     },
     "%@ in low power mode" : {
-      "comment" : "Header status line: the Mac's name, then that it is in low power mode",
+      "comment" : "Your Mac sheet status line: the Mac's name, then that it is in low power mode",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -26,7 +26,7 @@
       }
     },
     "%@ on battery" : {
-      "comment" : "Header status line: the Mac's name, then that it runs on battery",
+      "comment" : "Your Mac sheet status line: the Mac's name, then that it runs on battery",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -38,13 +38,25 @@
       }
     },
     "%@ online" : {
-      "comment" : "Header status line: the Mac's name, then that it is online",
+      "comment" : "Your Mac sheet status line: the Mac's name, then that it is online",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ online"
+          }
+        }
+      }
+    },
+    "%@ online, plugged in" : {
+      "comment" : "Your Mac sheet status line: the Mac's name, then that it is online and plugged in",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ online, plugged in"
           }
         }
       }
@@ -121,6 +133,30 @@
         }
       }
     },
+    "a photo" : {
+      "comment" : "Message bar: how a photo that could not be added is named in the error",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "a photo"
+          }
+        }
+      }
+    },
+    "Adding" : {
+      "comment" : "VoiceOver label of the placeholder shown while an attachment is being added",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adding"
+          }
+        }
+      }
+    },
     "Allow Local Network for Rick in Settings to reach your Mac directly on this network." : {
       "comment" : "Your Mac sheet: shown when iOS has denied this app the local network",
       "extractionState" : "manual",
@@ -129,6 +165,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Allow Local Network for Rick in Settings to reach your Mac directly on this network."
+          }
+        }
+      }
+    },
+    "Allow Microphone and Speech Recognition for Rick in Settings to dictate." : {
+      "comment" : "Message bar: shown when dictation was tapped without microphone or speech permission",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Microphone and Speech Recognition for Rick in Settings to dictate."
           }
         }
       }
@@ -157,14 +205,14 @@
         }
       }
     },
-    "Allowing from your iPhone covers this one action only. Rick asks again next time." : {
+    "Allowing from your %@ covers this one action only. Rick asks again next time." : {
       "comment" : "Approval sheet: scope of an allow from the phone",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Allowing from your iPhone covers this one action only. Rick asks again next time."
+            "value" : "Allowing from your %@ covers this one action only. Rick asks again next time."
           }
         }
       }
@@ -241,6 +289,18 @@
         }
       }
     },
+    "Attach" : {
+      "comment" : "VoiceOver label of the plus button in the message bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attach"
+          }
+        }
+      }
+    },
     "Blue" : {
       "comment" : "Settings > Accent: a color name",
       "extractionState" : "manual",
@@ -249,6 +309,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Blue"
+          }
+        }
+      }
+    },
+    "Camera" : {
+      "comment" : "Message bar attach menu: take a photo",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera"
           }
         }
       }
@@ -373,6 +445,30 @@
         }
       }
     },
+    "Connection" : {
+      "comment" : "Your Mac sheet: before how this iPhone reaches the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection"
+          }
+        }
+      }
+    },
+    "Continue" : {
+      "comment" : "Reply footer: asks Rick to pick up a reply that stopped at its limit",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continue"
+          }
+        }
+      }
+    },
     "Control" : {
       "comment" : "Accessibility label of the Control key on the key bar",
       "extractionState" : "manual",
@@ -417,6 +513,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copy code"
+          }
+        }
+      }
+    },
+    "Couldn't attach %@." : {
+      "comment" : "Message bar: shown when picked files could not be added; the argument is their names",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't attach %@."
           }
         }
       }
@@ -489,6 +597,54 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deny"
+          }
+        }
+      }
+    },
+    "Dictate" : {
+      "comment" : "Message bar: the microphone button that starts dictation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dictate"
+          }
+        }
+      }
+    },
+    "Dictation isn't available right now." : {
+      "comment" : "Message bar: shown when speech recognition could not start or stopped with an error",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dictation isn't available right now."
+          }
+        }
+      }
+    },
+    "Direct on this network" : {
+      "comment" : "Your Mac sheet: the iPhone talks to the Mac straight over the local network",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct on this network"
+          }
+        }
+      }
+    },
+    "Direct over the internet" : {
+      "comment" : "Your Mac sheet: the iPhone talks to the Mac straight over the internet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct over the internet"
           }
         }
       }
@@ -625,6 +781,18 @@
         }
       }
     },
+    "Files" : {
+      "comment" : "Message bar attach menu: pick files",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Files"
+          }
+        }
+      }
+    },
     "Give back" : {
       "comment" : "Button on the Mac screen viewer: hand control of the Mac back",
       "extractionState" : "manual",
@@ -709,14 +877,14 @@
         }
       }
     },
-    "iCloud is restricted on this iPhone." : {
+    "iCloud is restricted on this %@." : {
       "comment" : "Why sync is unavailable: restricted",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iCloud is restricted on this iPhone."
+            "value" : "iCloud is restricted on this %@."
           }
         }
       }
@@ -793,6 +961,18 @@
         }
       }
     },
+    "It is removed from your Mac too, because keys sync through iCloud Keychain. Rick stops sending your messages to %@." : {
+      "comment" : "Confirmation message; the argument is the model company",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It is removed from your Mac too, because keys sync through iCloud Keychain. Rick stops sending your messages to %@."
+          }
+        }
+      }
+    },
     "It is too long to review here, so you can only deny it. You can approve it on your Mac." : {
       "comment" : "Approval sheet: a truncated request cannot be allowed from the phone",
       "extractionState" : "manual",
@@ -861,6 +1041,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Light"
+          }
+        }
+      }
+    },
+    "Listening…" : {
+      "comment" : "Placeholder in the message field while dictation is listening",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listening…"
           }
         }
       }
@@ -1262,7 +1454,7 @@
       }
     },
     "Offline" : {
-      "comment" : "Status line in the header when the phone has no connection",
+      "comment" : "Your Mac sheet: status line when the phone has no connection",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -1537,6 +1729,30 @@
         }
       }
     },
+    "Photos" : {
+      "comment" : "Message bar attach menu: pick photos from the library",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos"
+          }
+        }
+      }
+    },
+    "Picks up where Rick stopped" : {
+      "comment" : "VoiceOver hint of the Continue button under a reply that stopped at its limit",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Picks up where Rick stopped"
+          }
+        }
+      }
+    },
     "Pink" : {
       "comment" : "Settings > Accent: a color name",
       "extractionState" : "manual",
@@ -1593,6 +1809,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Refused"
+          }
+        }
+      }
+    },
+    "Remove %@" : {
+      "comment" : "VoiceOver label of the button that takes an attachment off the message; the argument is its name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove %@"
+          }
+        }
+      }
+    },
+    "Remove key" : {
+      "comment" : "Button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove key"
+          }
+        }
+      }
+    },
+    "Remove your %@ key?" : {
+      "comment" : "Confirmation title; the argument is the model company",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove your %@ key?"
           }
         }
       }
@@ -1682,7 +1934,7 @@
       }
     },
     "Rick is closed on %@" : {
-      "comment" : "Header status line when Rick is not running on the Mac with this name",
+      "comment" : "Your Mac sheet: status line when Rick is not running on the Mac with this name",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -1773,6 +2025,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search chats"
+          }
+        }
+      }
+    },
+    "Send" : {
+      "comment" : "VoiceOver label and name of the button that sends the message",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send"
           }
         }
       }
@@ -1958,13 +2222,25 @@
       }
     },
     "Stop" : {
-      "comment" : "Button under a bubble that ends the running reply",
+      "comment" : "Message bar: the button that ends the running reply",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stop"
+          }
+        }
+      }
+    },
+    "Stop dictating" : {
+      "comment" : "Message bar: the microphone button while dictation is listening",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop dictating"
           }
         }
       }
@@ -2006,7 +2282,7 @@
       }
     },
     "Stops Rick's reply" : {
-      "comment" : "VoiceOver hint of the Stop button",
+      "comment" : "VoiceOver hint of the Stop button in the message bar",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -2173,14 +2449,14 @@
         }
       }
     },
-    "This iPhone" : {
+    "This %@" : {
       "comment" : "Approval card: the device asking, when the request comes from the phone itself",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This iPhone"
+            "value" : "This %@"
           }
         }
       }
@@ -2953,14 +3229,14 @@
         }
       }
     },
-    "iCloud is restricted on this iPhone. Rick still works here." : {
+    "iCloud is restricted on this %@. Rick still works here." : {
       "comment" : "First run: iCloud row",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iCloud is restricted on this iPhone. Rick still works here."
+            "value" : "iCloud is restricted on this %@. Rick still works here."
           }
         }
       }
@@ -3397,14 +3673,14 @@
         }
       }
     },
-    "On this iPhone" : {
+    "On this %@" : {
       "comment" : "Where a piece of work runs",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On this iPhone"
+            "value" : "On this %@"
           }
         }
       }
@@ -3673,14 +3949,14 @@
         }
       }
     },
-    "Rick is ready on this iPhone" : {
+    "Rick is ready on this %@" : {
       "comment" : "First run title",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rick is ready on this iPhone"
+            "value" : "Rick is ready on this %@"
           }
         }
       }
@@ -3757,26 +4033,26 @@
         }
       }
     },
-    "Saved on this iPhone only" : {
+    "Saved on this %@ only" : {
       "comment" : "API key state",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saved on this iPhone only"
+            "value" : "Saved on this %@ only"
           }
         }
       }
     },
-    "Saved on this iPhone." : {
+    "Saved on this %@." : {
       "comment" : "First run: key row",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saved on this iPhone."
+            "value" : "Saved on this %@."
           }
         }
       }
@@ -4069,14 +4345,26 @@
         }
       }
     },
-    "You asked on this iPhone" : {
+    "You asked on this %@" : {
       "comment" : "Where a fact came from",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You asked on this iPhone"
+            "value" : "You asked on this %@"
+          }
+        }
+      }
+    },
+    "You can attach up to %lld items." : {
+      "comment" : "Message bar: shown when more photos or files are picked than a message can hold",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can attach up to %lld items."
           }
         }
       }
