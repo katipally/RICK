@@ -3,8 +3,8 @@ import RStore
 import RSync
 import SwiftUI
 
-/// The chat list: the main chat, side chats, archived ones, search, Settings and how sync is doing.
-/// It is the sidebar column when there is width for one and the content of `SidebarDrawer` when there is not, and it closes the drawer when a choice is made.
+/// The chat list: the main chat, side chats, archived ones, search and how sync is doing.
+/// It is the sidebar column when there is width for one and the panel beneath the page card when there is not, and it slides the card back when a choice is made.
 struct SidebarScreen: View {
     private typealias Chat = ChatsModel.Summary
 
@@ -18,8 +18,12 @@ struct SidebarScreen: View {
     @State private var renaming = false
     @State private var renamingID = ""
     @State private var newTitle = ""
+    @State private var deletingID: String?
+    @FocusState private var searchFocused: Bool
 
     private static let debounce = Duration.milliseconds(250)
+    /// Lets the card finish sliding before the keyboard rises over the list.
+    private static let focusDelay = Duration.milliseconds(350)
     private static let rowInsets = EdgeInsets(top: RickSpacing.hair, leading: RickSpacing.sm, bottom: RickSpacing.hair, trailing: RickSpacing.sm)
 
     private var searching: Bool { !query.allSatisfy(\.isWhitespace) }
@@ -34,6 +38,17 @@ struct SidebarScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .task { await app.chats.refresh() }
         .task(id: query) { await search() }
+        .task(id: app.focusesChatSearch) {
+            guard app.focusesChatSearch else { return }
+            try? await Task.sleep(for: Self.focusDelay)
+            searchFocused = true
+            app.focusesChatSearch = false
+        }
+        .confirmationDialog("Delete this chat?", isPresented: Binding { deletingID != nil } set: { if !$0 { deletingID = nil } }, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { if let id = deletingID { Task { await app.deleteChat(id) } } }
+        } message: {
+            Text("This can't be undone.")
+        }
         .alert("Rename chat", isPresented: $renaming) {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
@@ -45,18 +60,14 @@ struct SidebarScreen: View {
     // MARK: top
 
     private var header: some View {
-        HStack(spacing: RickSpacing.sm) {
-            RickMarkView(size: RickSize.pillMark).accessibilityHidden(true)
-            Text("Rick").font(.rickTitle).foregroundStyle(Color.rickTextPrimary).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: RickSpacing.sm)
-            if sizeClass == .compact {
-                SidebarIconButton(systemName: "xmark", label: "Close sidebar") { app.showsSidebar = false }
-                    .keyboardShortcut(.cancelAction)
-            }
-        }
-        .padding(.horizontal, RickSpacing.lg)
-        .padding(.vertical, RickSpacing.sm)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        Text("Chats")
+            .font(.rickDisplay)
+            .foregroundStyle(Color.rickTextPrimary)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, RickSpacing.lg)
+            .padding(.vertical, RickSpacing.sm)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var searchField: some View {
@@ -66,11 +77,12 @@ struct SidebarScreen: View {
                 .font(.rickBody)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
+                .focused($searchFocused)
             if !query.isEmpty { SidebarIconButton(systemName: "xmark.circle.fill", label: "Clear search") { query = "" } }
         }
         .padding(.leading, RickSpacing.md)
         .frame(minHeight: RickSize.hitTarget)
-        .background(Color.rickWell, in: RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
+        .background(Color.rickSurface, in: RoundedRectangle(cornerRadius: RickRadius.pill, style: .continuous))
         .padding(.horizontal, RickSpacing.lg)
         .padding(.bottom, RickSpacing.sm)
     }
@@ -115,9 +127,9 @@ struct SidebarScreen: View {
             if chats.sideChats.isEmpty { note("No side chats yet.") }
         } header: {
             HStack(spacing: RickSpacing.sm) {
-                Text("Side chats").font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary).accessibilityAddTraits(.isHeader)
+                Text("Side chats").textCase(.uppercase).tracking(0.5).font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: RickSpacing.sm)
-                SidebarIconButton(systemName: "square.and.pencil", label: "New side chat") { startSideChat() }
+                SidebarIconButton(systemName: "plus", label: "New side chat") { startSideChat() }
             }
             .padding(.leading, RickSpacing.md)
             .textCase(nil)
@@ -177,19 +189,22 @@ struct SidebarScreen: View {
 
     // MARK: choices
 
-    /// Leading edge, so the drawer's swipe toward the edge to close never meets a row's own swipe.
+    /// On the leading edge of a row, so its swipe never meets a swipe of the page card toward its own edge.
     @ViewBuilder
     private func actions(for chat: Chat) -> some View {
         Button {
-            newTitle = chat.title ?? ""
-            renamingID = chat.id
-            renaming = true
+            app.choose {
+                newTitle = chat.title ?? ""
+                renamingID = chat.id
+                renaming = true
+            }
         } label: { Label("Rename", systemImage: "pencil") }
         if chat.archived {
-            Button { Task { await app.chats.setArchived(chat.id, false) } } label: { Label("Unarchive", systemImage: "tray.and.arrow.up") }
+            Button { app.choose { Task { await app.chats.setArchived(chat.id, false) } } } label: { Label("Unarchive", systemImage: "tray.and.arrow.up") }
         } else {
-            Button { Task { await app.chats.setArchived(chat.id, true) } } label: { Label("Archive", systemImage: "archivebox") }
+            Button { app.choose { Task { await app.chats.setArchived(chat.id, true) } } } label: { Label("Archive", systemImage: "archivebox") }
         }
+        Button(role: .destructive) { app.choose { deletingID = chat.id } } label: { Label("Delete", systemImage: "trash") }
     }
 
     private func rename() {
@@ -198,7 +213,7 @@ struct SidebarScreen: View {
     }
 
     private func close() {
-        if sizeClass == .compact { app.showsSidebar = false }
+        if sizeClass == .compact { app.openSide = nil }
     }
 
     /// Nil is the main chat.
@@ -218,19 +233,9 @@ struct SidebarScreen: View {
     // MARK: bottom
 
     private var footer: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.xs) {
-            Button {
-                close()
-                if app.route.last != .settings { app.route.append(.settings) }
-            } label: {
-                Label("Settings", systemImage: "gearshape")
-                    .font(.rickRow)
-                    .foregroundStyle(Color.rickTextPrimary)
-                    .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            SyncLine()
+        HStack(spacing: RickSpacing.md) {
+            SyncLine().frame(maxWidth: .infinity, alignment: .leading)
+            ComposeButton { startSideChat() }
         }
         .padding(.horizontal, RickSpacing.lg)
         .padding(.vertical, RickSpacing.sm)
@@ -294,9 +299,8 @@ private struct ChatListRow: View {
         }
         .buttonStyle(.plain)
         .listRowBackground(
-            RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous)
+            RoundedRectangle(cornerRadius: RickRadius.attach, style: .continuous)
                 .fill(selected ? Color.rickSurfaceActive : Color.clear)
-                .overlay(alignment: .leading) { if selected { Capsule().fill(Color.rickAccent).frame(width: RickSize.rule).padding(.vertical, RickSpacing.sm) } }
                 .padding(.horizontal, RickSpacing.sm)
         )
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -312,7 +316,7 @@ private struct ChatListRow: View {
     }
 }
 
-/// A plain icon button with a touch target all round, for use inside the sidebar's own surface, which is already glass.
+/// A plain icon button with a touch target all round, for use on the sidebar's own surface.
 private struct SidebarIconButton: View {
     let systemName: String
     let label: LocalizedStringKey
@@ -329,5 +333,23 @@ private struct SidebarIconButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+/// The accent circle that starts a side chat, a touch target at any text size.
+private struct ComposeButton: View {
+    let action: () -> Void
+    @ScaledMetric(relativeTo: .body) private var side = RickSize.hitTarget
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "square.and.pencil")
+                .font(.rickInputGlyph)
+                .foregroundStyle(Color.rickOnAccent)
+                .frame(width: max(side, RickSize.hitTarget), height: max(side, RickSize.hitTarget))
+                .background(Color.rickAccent, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("New side chat")
     }
 }

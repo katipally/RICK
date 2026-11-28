@@ -8,10 +8,7 @@ import UIKit
 struct HomeScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showsMenu = false
     @FocusState private var composing: Bool
-    /// Where the header ends, in window coordinates: the menu hangs from it.
-    @State private var headerBottom: CGFloat = 0
     @State private var composerHeight: CGFloat = 0
     @State private var sends = 0
 
@@ -23,8 +20,7 @@ struct HomeScreen: View {
         .id(thread.segmentID)
         .rickChat()
         .chatHeader {
-            HomeHeader(showsMenu: $showsMenu)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerBottom = $0 }
+            HomeHeader()
         }
         .chatEmptyView { if thread.hasLoaded { EmptyThread() } }
         .onChatBackgroundTap { composing = false }
@@ -46,25 +42,9 @@ struct HomeScreen: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
         }
         .background { TranscriptScroll(clearance: composerHeight, sends: sends) }
-        .overlay { if showsMenu { menu } }
-        .rickAnimation(showsMenu ? Animation.spring(RickMotion.calm) : RickMotion.page, value: showsMenu)
         .background { LiveWorkInterest() }
     }
 
-    /// The menu and the scrim behind it. The scrim starts under the header so the header's button stays live and undimmed.
-    private var menu: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.rickScrim
-                .padding(.top, headerBottom)
-                .onTapGesture { showsMenu = false }
-                .accessibilityHidden(true)
-            HomeMenu(isPresented: $showsMenu)
-                .padding(.top, headerBottom)
-                .padding(.trailing, RickSpacing.lg)
-                .padding(.leading, RickSpacing.lg)
-        }
-        .ignoresSafeArea()
-        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .topTrailing)))
     }
 
     /// Typing dots while a turn runs and nothing of the reply has landed yet.

@@ -36,6 +36,13 @@ final class MemoryModel {
         await refresh()
     }
 
+    /// A fact the person typed. Its source is its own words, since nothing in a chat said it.
+    func add(_ text: String) async throws {
+        guard let store else { return }
+        try await store.remember(text, source: text, writer: MemoryWriter(path: .settings))
+        await refresh()
+    }
+
     func forget(_ id: String) async throws {
         guard let owner = await owner(of: id) else { return }
         try await owner.forget(id: id)

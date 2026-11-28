@@ -10,19 +10,24 @@ struct MemoryScreen: View {
     @State private var loaded = false
     @State private var kind: MemoryKind?
     @State private var editingProfile: ProfileLine?
+    @State private var query = ""
+    @State private var searching = false
+    @State private var adding = false
 
     var body: some View {
         let memory = app.memory
         let kinds = MemoryKind.allCases.filter { present in memory.facts.contains { $0.kind == present } }
         let active = kind.flatMap { kinds.contains($0) ? $0 : nil }
-        let shown = active.map { wanted in memory.facts.filter { $0.kind == wanted } } ?? memory.facts
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let byKind = active.map { wanted in memory.facts.filter { $0.kind == wanted } } ?? memory.facts
+        let shown = words.isEmpty ? byKind : byKind.filter { $0.text.localizedStandardContains(words) }
         List {
             Section { profile(memory.profile) } header: { RickSectionHeader(title: "About you").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
                 .listRowBackground(Color.rickSurface)
             Section {
                 if kinds.count > 1 { chips(kinds, active: active).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
                 if shown.isEmpty {
-                    if loaded { RickEmptyState(inline: "Nothing remembered yet. Rick saves what matters as you chat.") }
+                    if loaded { RickEmptyState(inline: words.isEmpty ? "Nothing remembered yet. Rick saves what matters as you chat." : "Nothing remembered matches that.") }
                 } else {
                     ForEach(shown) { FactRow(fact: $0) }
                 }
@@ -46,9 +51,22 @@ struct MemoryScreen: View {
         .background(Color.rickSolid)
         .navigationTitle("Memory")
         .navigationBarTitleDisplayMode(.large)
+        .searchable(text: $query, isPresented: $searching, prompt: Text("Search memory"))
+        .toolbar { ToolbarItem(placement: .primaryAction) { Button("Add a fact", systemImage: "plus") { adding = true } } }
         .task {
             await app.memory.refresh()
             loaded = true
+        }
+        .onChange(of: app.memoryIntent, initial: true) { _, intent in
+            guard let intent else { return }
+            app.memoryIntent = nil
+            switch intent {
+            case .search: searching = true
+            case .add: adding = true
+            }
+        }
+        .sheet(isPresented: $adding) {
+            TextEditSheet(title: "Add a fact", label: "What Rick should remember", text: "") { try await app.memory.add($0) }
         }
         .sheet(item: $editingProfile) { line in
             let label = line.label ?? ""
@@ -123,7 +141,7 @@ private struct ProfileLine: Identifiable {
     }
 }
 
-private struct LessonsScreen: View {
+struct LessonsScreen: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {

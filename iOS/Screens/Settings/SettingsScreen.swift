@@ -17,25 +17,33 @@ struct SettingsScreen: View {
 
     var body: some View {
         @Bindable var settings = app.settings
-        List {
-            modelSection
-            Section { appearance(settings: $settings.appearance); accent(settings: $settings.accent) } header: { header("Appearance") }
-                .listRowBackground(Color.rickSurface)
-            devicesSection
-            Section { Text(privacy).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) } header: { header("Privacy") }
-                .listRowBackground(Color.rickSurface)
-            Section { LabeledContent("Version") { Text(verbatim: Self.version) } } header: { header("About") }
-                .listRowBackground(Color.rickSurface)
+        ScrollViewReader { proxy in
+            List {
+                modelSection
+                Section { appearance(settings: $settings.appearance); accent(settings: $settings.accent) } header: { header("Appearance") }
+                    .listRowBackground(Color.rickSurface)
+                    .id(AppModel.SettingsSection.appearance)
+                devicesSection
+                Section { Text(privacy).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) } header: { header("Privacy") }
+                    .listRowBackground(Color.rickSurface)
+                Section { LabeledContent("Version") { Text(verbatim: Self.version) } } header: { header("About") }
+                    .listRowBackground(Color.rickSurface)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .readableColumn()
+            .background(Color.rickSolid)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.large)
+            .sensoryFeedback(.selection, trigger: settings.accent)
+            .sensoryFeedback(.selection, trigger: settings.appearance)
+            .task { await app.settings.refresh() }
+            .onChange(of: app.settingsSection, initial: true) { _, section in
+                guard let section else { return }
+                app.settingsSection = nil
+                withAnimation { proxy.scrollTo(section, anchor: .top) }
+            }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .readableColumn()
-        .background(Color.rickSolid)
-        .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.large)
-        .sensoryFeedback(.selection, trigger: settings.accent)
-        .sensoryFeedback(.selection, trigger: settings.appearance)
-        .task { await app.settings.refresh() }
     }
 
     private func header(_ title: LocalizedStringKey) -> some View { RickSectionHeader(title: title).textCase(nil) }
@@ -74,6 +82,7 @@ struct SettingsScreen: View {
             if settings.selectedProvider == nil { Text("Pick a model to add its key.") }
         }
         .listRowBackground(Color.rickSurface)
+        .id(AppModel.SettingsSection.model)
     }
 
     // MARK: appearance
@@ -134,6 +143,7 @@ struct SettingsScreen: View {
             .disabled(syncing || !app.sync.canFetch)
         } header: { header("Devices and sync") }
         .listRowBackground(Color.rickSurface)
+        .id(AppModel.SettingsSection.devices)
     }
 
     @ViewBuilder

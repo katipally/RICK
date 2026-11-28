@@ -16,26 +16,26 @@ extension ThreadStatus {
 /// The sidebar button, Rick's status capsule and the menu button, melted together in the one glass group the header holds.
 /// The capsule says only what Rick is doing; the Mac's reachability lives in the sheet it opens.
 struct HomeHeader: View {
-    @Binding var showsMenu: Bool
     @Environment(AppModel.self) private var app
+    @Environment(\.horizontalSizeClass) private var sizeClass
     /// The mark's check or cross, held for a beat after a turn ends before it settles back to idle.
     @State private var beat: RickMarkState?
 
+    private var compact: Bool { sizeClass != .regular }
+
     var body: some View {
         let thread = app.thread
-        RickGlassGroup {
-            HStack(spacing: RickSpacing.sm) {
-                RickGlassIconButton(systemName: "sidebar.left", label: "Open sidebar") { app.showsSidebar.toggle() }
+                chatsButton
                 Spacer(minLength: 0)
                 Button { app.sheet = .yourMac } label: {
                     StatusCapsule(title: "Rick", status: statusLine, state: beat ?? markState, tone: statusTone)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("Opens your Mac")
+                .accessibilityHint("Opens Your Mac")
                 .accessibilityIdentifier("statusCapsule")
                 Spacer(minLength: 0)
-                menuButton
+                panelButton
             }
         }
         .padding(.horizontal, RickSpacing.lg)
@@ -51,14 +51,35 @@ struct HomeHeader: View {
 
     private var needsYou: Bool { !app.routines.groups.needsYou.isEmpty }
 
-    private var menuButton: some View {
-        Button { showsMenu.toggle() } label: { RickGlassIcon(systemName: "ellipsis", label: "Rick menu", badge: needsYou ? Color.rickWarning : nil) }
+    private var chatsButton: some View {
+        Button {
+            if compact { app.showChats(compact: true) } else { app.showsSidebar.toggle() }
+        } label: { RickGlassIcon(systemName: "sidebar.left", label: "Open chats") }
             .buttonStyle(.plain)
-            .accessibilityValue(needsYou ? Text("Needs you") : Text(""))
+            .contextMenu {
+                Button("New side chat", systemImage: "square.and.pencil") {
+                    app.choose { Task { if let id = await app.chats.newSideChat() { await app.thread.show(segment: id) } } }
+                }
+                Button("Search chats", systemImage: "magnifyingglass") { app.choose { app.searchChats(compact: compact) } }
+            }
     }
 
-    private var markState: RickMarkState {
-        switch app.thread.status {
+    private var panelButton: some View {
+        Button { app.showPanel(compact: compact) } label: { RickGlassMarkIcon(label: "Rick menu", badge: needsYou ? Color.rickWarning : nil) }
+            .buttonStyle(.plain)
+            .accessibilityValue(needsYou ? Text("Needs you") : Text(""))
+            .contextMenu {
+                Button("View screen", systemImage: "display") { app.choose { app.watch(.display) } }
+                    .disabled(app.viewer.unreachable != nil)
+                Button("Your Mac", systemImage: "macbook") { app.choose { app.present(.yourMac) } }
+                Button("Routines", systemImage: "checklist") { app.choose { app.showPanel(compact: compact, page: .routines) } }
+            }
+    }
+}
+
+extension ThreadModel {
+    var markState: RickMarkState {
+        switch status {
         case .idle: .idle
         case .thinking, .step, .macWorking: .working
         case .needsYou: .needsYou
@@ -66,76 +87,19 @@ struct HomeHeader: View {
         }
     }
 
-    private var statusLine: String? {
-        switch app.thread.status {
+    var statusLine: String? {
+        switch status {
         case .thinking: String(localized: "Thinking")
-        case .failed where app.thread.notReady != nil: String(localized: "Needs setup")
+        case .failed where notReady != nil: String(localized: "Needs setup")
         case .step(let words), .needsYou(let words), .macWorking(let words), .failed(let words): words
         case .idle: nil
         }
     }
 
-    private var statusTone: RickTone? {
-        switch app.thread.status {
+    var statusTone: RickTone? {
+        switch status {
         case .needsYou: .warning
         case .idle, .thinking, .step, .macWorking, .failed: nil
-        }
-    }
-}
-
-/// The dropdown under the header: Routines, Memory, New side chat. Glass, because it belongs to the navigation layer, and solid under Reduce Transparency.
-struct HomeMenu: View {
-    @Binding var isPresented: Bool
-    @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        let needsYou = app.routines.groups.needsYou.count
-        VStack(spacing: 0) {
-            row(String(localized: "Routines"), symbol: "checklist", detail: needsYou > 0 ? String(localized: "\(needsYou) needs you") : nil) { app.route.append(.routines) }
-            divider
-            row(String(localized: "Memory"), symbol: "brain.head.profile") { app.route.append(.memory) }
-            divider
-            row(String(localized: "New side chat"), symbol: "square.and.pencil") {
-                Task { if let id = await app.chats.newSideChat() { await app.thread.show(segment: id) } }
-            }
-        }
-        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : RickSize.sheetMin)
-        .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { isPresented = false }
-    }
-
-    private var divider: some View {
-        Rectangle().fill(Color.rickStroke).frame(height: RickSize.hairline)
-    }
-
-    private func row(_ title: String, symbol: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
-        Button {
-            isPresented = false
-            action()
-        } label: {
-            HStack(spacing: RickSpacing.md) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(title).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
-                    if let detail { Text(detail).font(.rickFootnote).foregroundStyle(Color.rickWarning) }
-                }
-                Spacer(minLength: RickSpacing.sm)
-                if !typeSize.isAccessibilitySize { Image(systemName: symbol).font(.rickBody).foregroundStyle(Color.rickTextSecondary).accessibilityHidden(true) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, RickSpacing.lg)
-            .padding(.vertical, RickSpacing.sm)
-            .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(MenuRowStyle())
-    }
-
-    private struct MenuRowStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label.background(configuration.isPressed ? Color.rickSurfaceActive : Color.clear)
         }
     }
 }

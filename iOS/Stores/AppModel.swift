@@ -33,9 +33,17 @@ struct AppServices: Sendable {
 /// Creating it does no IO. `bootstrap()` builds the services off the main actor, shows the first 60 rows and defers everything else until after the first frame.
 @MainActor @Observable
 final class AppModel {
-    enum Route: Hashable { case routines, memory, settings }
+    enum Route: Hashable { case settings }
+    /// The two panels the page card slides aside to show on a narrow screen.
+    enum Side: Hashable { case chats, rick }
+    /// The pages Rick's panel pushes inside itself.
+    enum PanelPage: Hashable { case routines, memory, lessons, settings }
+    /// What Memory does the moment it opens, set by a context menu and cleared by the page.
+    enum MemoryIntent { case search, add }
+    /// Where Settings scrolls to when it opens, set by a context menu and cleared by the page.
+    enum SettingsSection: Hashable { case model, appearance, devices }
     enum Sheet: Identifiable, Hashable {
-        case yourMac, macWork(TaskID), approval(String), routine(String), firstRun
+        case yourMac, macWork(TaskID), approval(String), routine(String), firstRun, rickPanel
         var id: String { String(describing: self) }
     }
 
@@ -50,7 +58,16 @@ final class AppModel {
 
     var route: [Route] = []
     var sheet: Sheet?
+    /// The sidebar column on a wide screen. A narrow one uses `openSide`.
     var showsSidebar = false
+    var openSide: Side?
+    var panelPath: [PanelPage] = []
+    var memoryIntent: MemoryIntent?
+    var settingsSection: SettingsSection?
+    /// Counts menu choices, so one selection haptic covers every context menu.
+    private(set) var picks = 0
+    /// Set by a request to search chats; the chat list takes the focus and clears it.
+    var focusesChatSearch = false
 
     @ObservationIgnored private let makeServices: @Sendable () async throws -> AppServices
     @ObservationIgnored private var services: AppServices?
@@ -95,8 +112,45 @@ final class AppModel {
         startDeferred(built)
     }
 
-    /// Opens the viewer. A sheet in the way closes first, and the viewer opens once it is gone, since a screen cannot cover one that is still leaving.
+    /// What a context menu's action runs through, so its choice is felt.
+    func choose(_ action: () -> Void) {
+        picks += 1
+        action()
+    }
+
+    /// The chat list: a narrow screen slides the card aside, a wide one shows the column.
+    func showChats(compact: Bool) {
+        if compact { openSide = .chats } else { showsSidebar = true }
+    }
+
+    /// Rick's panel: a narrow screen slides the card aside, a wide one raises a sheet. A page opens at once when one is named.
+    func showPanel(compact: Bool, page: PanelPage? = nil) {
+        panelPath = page.map { [$0] } ?? []
+        if compact { openSide = .rick } else { sheet = .rickPanel }
+    }
+
+    func searchChats(compact: Bool) {
+        focusesChatSearch = true
+        showChats(compact: compact)
+    }
+
+    /// Raises a sheet over whatever side is open, closing the side as it comes.
+    func present(_ next: Sheet) {
+        openSide = nil
+        sheet = next
+    }
+
+    /// Deletes a chat for good, then shows the main chat if it was the open one.
+    func deleteChat(_ id: String) async {
+        guard let sessions = services?.sessions else { return }
+        do { try await sessions.deleteSegment(id) } catch { RickLog.error("Could not delete a chat: \(error.localizedDescription)") }
+        if thread.segmentID == id { await thread.showMain() }
+        await chats.refresh()
+    }
+
+    /// Opens the viewer. A side in the way closes first, and so does a sheet, and the viewer opens once the sheet is gone, since a screen cannot cover one that is still leaving.
     func watch(_ target: ViewTarget, task: TaskID? = nil) {
+        openSide = nil
         guard sheet != nil else { return viewer.open(target, task: task) }
         pendingView = (target, task)
         sheet = nil
@@ -109,7 +163,7 @@ final class AppModel {
     }
 
     /// Whether the open thread already shows what an alert is about, so a banner would repeat it.
-    var showsThread: Bool { route.isEmpty && sheet == nil }
+    var showsThread: Bool { route.isEmpty && sheet == nil && openSide == nil }
 
     /// A tapped alert. A task opens at once (its sheet fills in as the task syncs). The request may not have arrived yet on a cold launch, so it waits for the snapshot that holds it and gives up after `awaitLimit`.
     func open(_ target: NoticeTarget) {

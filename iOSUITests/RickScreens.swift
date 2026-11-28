@@ -110,8 +110,8 @@ final class RickScreens: XCTestCase {
 
     func testSidebar() {
         openHome()
-        app.buttons["Open sidebar"].tap()
-        XCTAssertTrue(app.buttons["Close sidebar"].waitForExistence(timeout: 5))
+        app.buttons["Open chats"].tap()
+        XCTAssertTrue(app.buttons["Close chats"].waitForExistence(timeout: 5))
         shot("sidebar")
     }
 
@@ -166,8 +166,8 @@ final class RickScreens: XCTestCase {
 
     func testSettings() {
         openHome()
-        app.buttons["Open sidebar"].tap()
-        app.buttons["Settings"].tap()
+        app.buttons["Rick menu"].tap()
+        menuRow("Settings").tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         shot("settings")
     }
@@ -381,8 +381,8 @@ final class RickScreens: XCTestCase {
 
     func testModelPickerAndKeyEntry() {
         openHome()
-        app.buttons["Open sidebar"].tap()
-        app.buttons["Settings"].tap()
+        app.buttons["Rick menu"].tap()
+        menuRow("Settings").tap()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model'")).firstMatch.tap()
         let company = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Anthropic'")).firstMatch
         _ = company.waitForExistence(timeout: 5)
@@ -398,8 +398,8 @@ final class RickScreens: XCTestCase {
 
     func testAppearanceAndAccentChangeTheApp() {
         openHome()
-        app.buttons["Open sidebar"].tap()
-        app.buttons["Settings"].tap()
+        app.buttons["Rick menu"].tap()
+        menuRow("Settings").tap()
         app.buttons["Dark"].tap()
         app.buttons["Green"].tap()
         shot("settings-dark-green")
