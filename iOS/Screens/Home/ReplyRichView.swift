@@ -46,7 +46,8 @@ struct ReplyRichView: View {
 /// Splits at blank lines outside code fences into blocks that each keep their own view, so a finished block is never parsed again.
 private struct ReplyMarkdown: View {
     let text: String
-    @ScaledMetric(relativeTo: .body) private var bodySize = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize
+    @ScaledMetric(relativeTo: .body) private var bodySize = ReplyMarkdown.designBodySize
+    private static let designBodySize = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize
 
     var body: some View {
         let blocks = Self.blocks(of: text)

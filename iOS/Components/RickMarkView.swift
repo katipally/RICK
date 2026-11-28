@@ -71,11 +71,11 @@ struct RickMarkView: View {
 
     var body: some View {
         let kind = state.kind, still = reduceMotion || lowPower
-        let interval = kind == .idle && !still ? RickMotion.Mark.idleFrameInterval : RickMotion.Mark.calmFrameInterval
+        let interval = still ? RickMotion.Mark.calmFrameInterval : RickMotion.Mark.motionFrameInterval
         TimelineView(.animation(minimumInterval: interval, paused: scenePhase != .active || (kind.rests || kind == .idle) && (settled || still))) { context in
             let dots = pose.advance(to: context.date.timeIntervalSinceReferenceDate, state: state, still: still)
             let base = color, tint = state.glow ?? base
-            Canvas { canvas, size in
+            Canvas(rendersAsynchronously: true) { canvas, size in
                 let unit = min(size.width, size.height) / Self.span
                 canvas.translateBy(x: size.width / 2, y: size.height / 2)
                 canvas.scaleBy(x: unit, y: unit)
