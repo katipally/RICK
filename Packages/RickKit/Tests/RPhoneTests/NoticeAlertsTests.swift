@@ -30,15 +30,21 @@ struct NoticeAlertsTests {
             #expect(info.alertLocalizationKey == "notice.body")
             #expect(info.alertLocalizationArgs == ["title"])
             #expect(info.alertBody == nil)
-            #expect(info.desiredKeys == ["kind", "taskId", "approvalId"])
+            #expect(info.desiredKeys == ["kind", "taskId", "approvalId", "title", "replies"])
             #expect(info.shouldSendContentAvailable)
             #expect(!info.shouldBadge)
         }
     }
 
-    @Test func onlyApprovalsOfferActions() throws {
+    @Test func approvalsOfferTheButtonsTheirRiskAllows() throws {
         #expect(try subscription(.needsYou).notificationInfo?.category == NoticeAlerts.reviewCategory)
-        for kind in [WorkNotice.Kind.finished, .failed, .nudge] { #expect(try subscription(kind).notificationInfo?.category == NoticeAlerts.plainCategory) }
+        #expect(try subscription(.needsYouQuick).notificationInfo?.category == NoticeAlerts.quickCategory)
+        #expect(try subscription(.needsYouSecure).notificationInfo?.category == NoticeAlerts.secureCategory)
+    }
+
+    @Test func aMacTasksEndOrQuestionOffersAReplyField() throws {
+        for kind in [WorkNotice.Kind.question, .finished, .failed] { #expect(try subscription(kind).notificationInfo?.category == NoticeAlerts.replyCategory) }
+        #expect(try subscription(.nudge).notificationInfo?.category == NoticeAlerts.plainCategory)
     }
 
     private func payload(subscription: String, fields: [String: String]) -> [AnyHashable: Any] {

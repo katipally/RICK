@@ -6,7 +6,8 @@ import RPhone
 import RSync
 import UIKit
 
-/// Keeps one Live Activity for the Mac task that matters most: a task this phone started or one waiting on an approval, with a pending approval first.
+/// Keeps one Live Activity for the Mac task that matters most: a task this phone started, a routine run, or one waiting on an approval, with a pending approval first. A second kind of activity holds Rick's last
+/// reply and the answers it suggested, for the time between leaving the app and coming back.
 /// The app updates it from the work snapshot while it runs and from a CloudKit push that wakes it. With no push server, nothing updates it while the app is suspended and no push arrives, so it carries a stale date and says so.
 @MainActor
 enum TaskActivityCenter {
@@ -15,6 +16,8 @@ enum TaskActivityCenter {
     /// How long a finished task's outcome stays on the lock screen.
     private static let lingerAfter: TimeInterval = 300
     private static let detailMax = 120
+    /// A suggested reply that was never answered stops asking after this long.
+    private static let suggestionStale: TimeInterval = 1800
     /// Tasks whose activity the person swiped away, so a later change does not bring it back.
     private static var dismissed: Set<String> = []
 
@@ -47,8 +50,36 @@ enum TaskActivityCenter {
         }
     }
 
-    private static var running: [Activity<RickTaskAttributes>] {
+    private static var live: [Activity<RickTaskAttributes>] {
         Activity<RickTaskAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+    }
+
+    private static var running: [Activity<RickTaskAttributes>] { live.filter { $0.attributes.kind != .reply } }
+
+    private static var suggestions: [Activity<RickTaskAttributes>] { live.filter { $0.attributes.kind == .reply } }
+
+    /// Shows Rick's last reply in `thread` with the answers it suggested. A reply that suggested none ends the thread's activity. Started only while the app is in front, which is the system's rule;
+    /// from the background it can only update the one that is already there.
+    static func suggest(thread: String, title: String, preview: String, replies: [String]) async {
+        let replies = replies.prefix(RickTaskAttributes.maxReplies).map { String($0.prefix(RickTaskAttributes.maxReplyLength)) }
+        let existing = suggestions.first { $0.attributes.taskID == thread }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled, !replies.isEmpty else {
+            await existing?.end(nil, dismissalPolicy: .immediate)
+            return
+        }
+        let state = RickTaskAttributes.ContentState(phase: .needsInput, detail: String(preview.prefix(detailMax)), stepsDone: 0, stepsTotal: 0, stopping: false, replies: replies)
+        let content = ActivityContent(state: state, staleDate: .now.addingTimeInterval(suggestionStale), relevanceScore: 40)
+        if let existing {
+            await existing.update(content)
+        } else if UIApplication.shared.applicationState == .active {
+            for other in suggestions { await other.end(nil, dismissalPolicy: .immediate) }
+            do { _ = try Activity.request(attributes: RickTaskAttributes(taskID: thread, title: title, macName: nil, kind: .reply), content: content, pushType: nil) } catch { RickLog.error("Could not start the reply's Live Activity: \(error.localizedDescription)") }
+        }
+    }
+
+    /// The person is back in Rick, where the replies show under the answer.
+    static func endSuggestions() async {
+        for activity in suggestions { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 
     private static func apply(_ snapshot: MacWorkSnapshot, steps: (String) async -> [MacStepView]) async {
@@ -64,14 +95,14 @@ enum TaskActivityCenter {
             if activity.content.state != latest { await activity.update(content) }
         } else if !dismissed.contains(target.id), UIApplication.shared.applicationState == .active {
             // The system only starts an activity from the foreground.
-            let attributes = RickTaskAttributes(taskID: target.id, title: target.title, macName: target.deviceName)
+            let attributes = RickTaskAttributes(taskID: target.id, title: target.title, macName: target.deviceName, kind: target.origin == "routine" ? .routine : .task)
             do { watch(try Activity.request(attributes: attributes, content: content, pushType: nil), task: target.id) } catch { RickLog.error("Could not start the task's Live Activity: \(error.localizedDescription)") }
         }
     }
 
     private static func pick(_ snapshot: MacWorkSnapshot) -> MacTaskView? {
         let asking = Set(snapshot.approvals.filter { $0.state == .pending }.compactMap(\.taskID))
-        let live = snapshot.tasks.filter { !$0.state.isTerminal && ($0.origin == "phone" || asking.contains($0.id)) }
+        let live = snapshot.tasks.filter { !$0.state.isTerminal && ($0.origin == "phone" || $0.origin == "routine" || asking.contains($0.id)) }
         return live.first { asking.contains($0.id) } ?? live.first
     }
 
@@ -107,7 +138,8 @@ enum TaskActivityCenter {
         let detail = asked.map { "\($0.tool) · \($0.action)" } ?? task.progress
         return RickTaskAttributes.ContentState(phase: phase, detail: String(detail.prefix(detailMax)),
                                                stepsDone: ahead == 0 ? max(task.stepCount, past.count) : past.filter { $0.status == .ok }.count,
-                                               stepsTotal: ahead == 0 ? 0 : past.count + ahead, stopping: task.cancelRequested && !task.state.isTerminal)
+                                               stepsTotal: ahead == 0 ? 0 : past.count + ahead, stopping: task.cancelRequested && !task.state.isTerminal,
+                                               approvalID: asked?.id, approvalInPlace: asked.map { RemoteApprovalPolicy.way(for: $0) == .direct })
     }
 
     private static func watch(_ activity: Activity<RickTaskAttributes>, task: String) {

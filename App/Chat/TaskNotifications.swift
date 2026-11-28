@@ -3,6 +3,7 @@ import RChat
 import RCore
 import RHome
 import RMeetings
+import RPhone
 import RStore
 import UserNotifications
 
@@ -56,11 +57,11 @@ enum TaskNotificationPolicy {
         }
     }
 
-    /// A banner is easy to hit by accident and says little, so it never allows what a person should read first:
-    /// high-stakes actions and anything marked ask-every-time (destructive shell, sensitive apps) are Open only.
-    /// What a banner allows is allow-once; "always allow" is never offered.
-    /// A banner also never approves what it cannot show whole: only a one-line request within the banner's length.
-    static func mayDecideFromNotification(_ request: ApprovalRequest) -> Bool { !request.risk.isHighStakes && !request.askEveryTime && fitsBanner(request) }
+    /// A banner is easy to hit by accident and says little, so it follows the phone's rule (`RemoteApprovalPolicy`): only a low-risk, one-line request within the banner's length gets Approve,
+    /// and high-stakes actions, anything marked ask-every-time (destructive shell, sensitive apps) and anything the hardline refuses are Open only. What a banner allows is allow-once.
+    static func mayDecideFromNotification(_ request: ApprovalRequest) -> Bool {
+        RemoteApprovalPolicy.way(tool: request.tool, summary: request.summary, truncated: false, risk: request.badge, askEveryTime: request.askEveryTime) == .direct
+    }
 
     private static func fitsBanner(_ request: ApprovalRequest) -> Bool { request.detail.isEmpty && request.headline.count <= bodyLimit }
 

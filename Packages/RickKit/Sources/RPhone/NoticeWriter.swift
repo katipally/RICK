@@ -25,16 +25,22 @@ public final class NoticeWriter {
         self.sync = sync; self.database = database; self.enabled = enabled; self.away = away; self.now = now
     }
 
-    public func needsYou(title: String, task: TaskID? = nil, approval: String) async {
+    /// `way` says what the phone may do with the request from its alert (`RemoteApprovalPolicy`), which picks the alert's buttons.
+    public func needsYou(title: String, task: TaskID? = nil, approval: String, way: RemoteApprovalPolicy.Way = .never) async {
         guard await wanted() else { return }
-        await write(WorkNotice(kind: .needsYou, title: Self.shown(title), taskID: task, approvalID: approval, createdAt: now()))
+        let kind: WorkNotice.Kind = switch way {
+        case .direct: .needsYouQuick
+        case .faceID: .needsYouSecure
+        case .never: .needsYou
+        }
+        await write(WorkNotice(kind: kind, title: Self.shown(title), taskID: task, approvalID: approval, createdAt: now()))
     }
 
-    /// A task's question has no request to open, so the notice names the task as the phone knows it (the Mac's own id differs for a task a phone started).
-    public func question(title: String, task: TaskID) async {
+    /// A task's question has no request to open, so the notice names the task as the phone knows it (the Mac's own id differs for a task a phone started). `replies` are the choices the question offered.
+    public func question(title: String, task: TaskID, replies: [String] = []) async {
         guard await wanted() else { return }
         let shownTask = try? await database.reader.read { db in try String.fetchOne(db, sql: "SELECT id FROM mac_task WHERE id = ? OR engine_task = ? LIMIT 1", arguments: [task, task]) }
-        await write(WorkNotice(kind: .question, title: Self.shown(title), taskID: shownTask ?? task, createdAt: now()))
+        await write(WorkNotice(kind: .question, title: Self.shown(title), taskID: shownTask ?? task, createdAt: now(), replies: replies))
     }
 
     /// At most `nudgesPerDay` a day. The caller has already passed the quiet-hours and Focus checks.

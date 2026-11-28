@@ -30,7 +30,7 @@ final class TaskNotificationTests: XCTestCase {
         let blocked = BlockedRun.note(["Send mail to Bob"]) ?? ""
         let note = decide(ended(.completed, outcome: .completed, summary: blocked))
         XCTAssertEqual(note?.kind, .failed)
-        XCTAssertTrue(note?.body.hasPrefix("Blocked, needs approval: Send mail to Bob") == true && note?.body.contains("Routines cannot approve on their own") == true)
+        XCTAssertTrue(note?.body.hasPrefix("Blocked, needs approval: Send mail to Bob") == true && note?.body.contains("Nobody approved it") == true)
         XCTAssertEqual(decide(ended(.completed, summary: "Done. Blocked, needs approval is not at the start."))?.kind, .finished)
     }
 

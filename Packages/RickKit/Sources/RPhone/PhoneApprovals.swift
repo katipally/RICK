@@ -15,6 +15,7 @@ public final class PhoneApprovals {
         let tool: String, action: String, summary: String, risk: String, shownRisk: String?
         let truncated: Bool
         let scopes: [ApprovalDecision]
+        let askEveryTime: Bool
         let createdAt: Date, expiresAt: Date
     }
 
@@ -84,7 +85,7 @@ public final class PhoneApprovals {
         guard await eligible(request), running, approver.pending.contains(where: { $0.id == pending.id }) else { return }
         let head = String(request.summary.prefix(WorkLimits.summaryMax * 2))
         let shown = Published(tool: request.tool, action: request.action, summary: MacStepMapper.clip(Redaction.redact(head), WorkLimits.summaryMax), risk: request.risk.rawValue,
-                              shownRisk: request.shownRisk?.rawValue, truncated: request.summary.count > WorkLimits.summaryMax, scopes: request.scopes, createdAt: .now, expiresAt: pending.expiresAt)
+                              shownRisk: request.shownRisk?.rawValue, truncated: request.summary.count > WorkLimits.summaryMax, scopes: request.scopes, askEveryTime: request.askEveryTime, createdAt: .now, expiresAt: pending.expiresAt)
         published[pending.id] = shown
         let tasks = [request.taskID, request.parentTaskID].compactMap { $0 }
         let id = pending.id, me = device
@@ -92,23 +93,25 @@ public final class PhoneApprovals {
             let key = try? await self.database.writer.mappedWrite { db -> SyncKey in
                 let task = try String.fetchOne(db, sql: "SELECT id FROM mac_task WHERE id IN (?, ?) OR engine_task IN (?, ?) LIMIT 1", arguments: [tasks.first, tasks.last, tasks.first, tasks.last])
                 try db.execute(sql: """
-                    INSERT OR REPLACE INTO approval_prompt (id, task_id, tool, action, summary, truncated, risk, shown_risk, device, device_name, expires_at, created_at, state, scopes)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, arguments: [id, task, shown.tool, shown.action, shown.summary, shown.truncated, shown.risk, shown.shownRisk, me.id, me.name, shown.expiresAt, shown.createdAt, ApprovalState.pending.rawValue, ApprovalScopes.encode(shown.scopes)])
+                    INSERT OR REPLACE INTO approval_prompt (id, task_id, tool, action, summary, truncated, risk, shown_risk, device, device_name, expires_at, created_at, state, scopes, ask_every_time)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [id, task, shown.tool, shown.action, shown.summary, shown.truncated, shown.risk, shown.shownRisk, me.id, me.name, shown.expiresAt, shown.createdAt, ApprovalState.pending.rawValue, ApprovalScopes.encode(shown.scopes), shown.askEveryTime])
                 return SyncKey(.approvalPrompt, SyncName.approval(id))
             }
             guard let key else { return }
             await self.send(key)
         }
-        await notices.needsYou(title: request.taskLabel ?? request.tool, task: request.parentTaskID ?? request.taskID, approval: id)
+        let way = RemoteApprovalPolicy.way(tool: request.tool, summary: request.summary, truncated: shown.truncated, risk: request.badge, askEveryTime: request.askEveryTime)
+        await notices.needsYou(title: request.taskLabel ?? request.tool, task: request.parentTaskID ?? request.taskID, approval: id, way: way)
     }
 
-    /// The task is one a phone started, or the person is away from the Mac and an iPhone has been seen lately.
+    /// The task is one a phone started, a routine run parked on this approval, or the person is away from the Mac and an iPhone has been seen lately.
     private func eligible(_ request: ApprovalRequest) async -> Bool {
         for task in [request.taskID, request.parentTaskID].compactMap({ $0 }) {
             if await relay.owns(task) { return true }
         }
-        guard request.caller == "task", away() else { return false }
+        // A parked routine run waits for an answer wherever the person is, so its card always goes out when an iPhone is known.
+        guard request.routineID != nil || (request.caller == "task" && away()) else { return false }
         let cutoff = Date.now.addingTimeInterval(-WorkLimits.projectionPresenceWindow)
         return (try? await database.reader.read { db in
             try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM presence WHERE platform = 'ios' AND heartbeat_at > ?)", arguments: [cutoff])
@@ -139,6 +142,7 @@ public final class PhoneApprovals {
             return
         }
         if decision != .deny {
+            // The decision record does not say whether it came from the card or a banner button, so an askEveryTime request is kept out of banners and the Island on the phone (`RemoteApprovalPolicy`), not refused here.
             let same = answer.tool == shown.tool && answer.action == shown.action && answer.summary == shown.summary && answer.risk == shown.risk && answer.shownRisk == shown.shownRisk && answer.truncated == shown.truncated
             guard same, !shown.truncated, now < shown.expiresAt else {
                 RickLog.error("Ignored a phone approval that did not match the prompt the Mac showed")

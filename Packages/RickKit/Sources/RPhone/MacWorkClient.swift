@@ -137,7 +137,7 @@ public final class MacWorkClient: MacWorking {
             return ApprovalView(id: row["id"], taskID: (row["task_key"] as String?) ?? row["task_id"], taskTitle: row["task_title"], tool: row["tool"], action: row["action"], summary: row["summary"],
                                 truncated: row["truncated"], risk: Risk(rawValue: row["risk"]) ?? .externalEffect, shownRisk: (row["shown_risk"] as String?).flatMap { Risk(rawValue: $0) },
                                 deviceName: row["device_name"], expiresAt: expires, createdAt: row["created_at"], state: stored == .pending && expires <= now ? .expired : stored,
-                                decidedBy: row["decided_by"], decidedAt: row["decided_at"], scopes: ApprovalScopes.decode(row["scopes"]))
+                                decidedBy: row["decided_by"], decidedAt: row["decided_at"], scopes: ApprovalScopes.decode(row["scopes"]), askEveryTime: row["ask_every_time"] ?? false)
         }
         return MacWorkSnapshot(tasks: tasks, approvals: approvals, macs: macs)
     }

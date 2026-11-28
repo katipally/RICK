@@ -3,7 +3,8 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// A Mac task on the lock screen and in the Dynamic Island: its title, how far along it is, what state it is in, and Stop. Tapping anywhere else opens the task, or its request when it waits for an approval.
+/// A Mac task, a routine run or a reply waiting for an answer, on the lock screen and in the Dynamic Island: its title, how far along it is, what state it is in, and the buttons that fit it
+/// (Approve and Deny while it waits on a request, the suggested replies after a reply, Stop while it runs). Tapping anywhere else opens the task, the request, or the chat.
 struct MacTaskActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RickTaskAttributes.self) { context in
@@ -14,7 +15,7 @@ struct MacTaskActivity: Widget {
             let state = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: state.phase.symbol).foregroundStyle(state.phase.tint).imageScale(.large)
+                    PhaseIcon(phase: state.phase, stopping: state.stopping).imageScale(.large)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if let steps = state.stepsText { steps.font(.caption).monospacedDigit().foregroundStyle(.secondary) }
@@ -27,22 +28,47 @@ struct MacTaskActivity: Widget {
                         Text(state.phase.title(stopping: state.stopping)).font(.subheadline).foregroundStyle(state.phase.tint)
                         if !state.detail.isEmpty { Text(verbatim: state.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                         ProgressBar(state: state)
-                        StopButton(taskID: context.attributes.taskID, state: state)
+                        ActionRow(attributes: context.attributes, state: state)
                     }
                 }
             } compactLeading: {
-                Image(systemName: state.phase.symbol).foregroundStyle(state.phase.tint)
+                PhaseIcon(phase: state.phase, stopping: state.stopping)
             } compactTrailing: {
-                if state.stepsTotal > 0 {
-                    ProgressView(value: Double(min(state.stepsDone, state.stepsTotal)), total: Double(state.stepsTotal)).progressViewStyle(.circular).tint(state.phase.tint)
-                } else if state.stepsDone > 0 {
-                    Text(state.stepsDone, format: .number).monospacedDigit()
-                }
+                CompactTrailing(state: state)
             } minimal: {
-                Image(systemName: state.phase.symbol).foregroundStyle(state.phase.tint)
+                PhaseIcon(phase: state.phase, stopping: state.stopping)
             }
             .widgetURL(context.attributes.link(for: state))
             .keylineTint(state.phase.tint)
+        }
+    }
+}
+
+private struct PhaseIcon: View {
+    let phase: RickTaskAttributes.Phase
+    let stopping: Bool
+
+    var body: some View {
+        Image(systemName: phase.symbol)
+            .foregroundStyle(phase.tint)
+            .accessibilityLabel(Text(phase.title(stopping: stopping)))
+    }
+}
+
+/// In landscape the compact Dynamic Island has no room to grow, so the trailing side gives up its count for nothing.
+private struct CompactTrailing: View {
+    @Environment(\.isDynamicIslandLimitedInWidth) private var limited
+    let state: RickTaskAttributes.ContentState
+
+    var body: some View {
+        if limited {
+            EmptyView()
+        } else if state.stepsTotal > 0 {
+            ProgressView(value: Double(min(state.stepsDone, state.stepsTotal)), total: Double(state.stepsTotal)).progressViewStyle(.circular).tint(state.phase.tint)
+                .accessibilityLabel(state.stepsText ?? Text(""))
+        } else if state.stepsDone > 0 {
+            Text(state.stepsDone, format: .number).monospacedDigit()
+                .accessibilityLabel(state.stepsText ?? Text(""))
         }
     }
 }
@@ -55,18 +81,19 @@ private struct LockScreenView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Label { Text(state.phase.title(stopping: state.stopping)) } icon: { Image(systemName: state.phase.symbol) }
+                Label { Text(state.phase.title(stopping: state.stopping)) } icon: { Image(systemName: state.phase.symbol).accessibilityHidden(true) }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(state.phase.tint)
                 Spacer(minLength: 8)
                 if let mac = attributes.macName { Text(verbatim: mac).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }
             Text(verbatim: attributes.title).font(.headline).lineLimit(2)
-            if !state.detail.isEmpty { Text(verbatim: state.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+            if !state.detail.isEmpty { Text(verbatim: state.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(state.replies?.isEmpty == false ? 4 : 2) }
             ProgressBar(state: state)
-            if isStale && !state.phase.isFinished { Text("Open Rick to refresh").font(.caption).foregroundStyle(.secondary) }
-            StopButton(taskID: attributes.taskID, state: state)
+            if isStale && !state.phase.isFinished && attributes.kind != .reply { Text("Open Rick to refresh").font(.caption).foregroundStyle(.secondary) }
+            ActionRow(attributes: attributes, state: state)
         }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -77,10 +104,71 @@ private struct ProgressBar: View {
         if state.stepsTotal > 0 {
             VStack(alignment: .leading, spacing: 4) {
                 ProgressView(value: Double(min(state.stepsDone, state.stepsTotal)), total: Double(state.stepsTotal)).tint(state.phase.tint)
+                    .accessibilityLabel(state.stepsText ?? Text(""))
                 state.stepsText.font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         } else if let steps = state.stepsText {
             steps.font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// One row of buttons, by what the activity is waiting for: the request first, then the suggested replies, then Stop.
+private struct ActionRow: View {
+    let attributes: RickTaskAttributes
+    let state: RickTaskAttributes.ContentState
+
+    var body: some View {
+        if let approval = state.approvalID, !state.phase.isFinished {
+            ApprovalButtons(approval: approval, inPlace: state.approvalInPlace == true, task: attributes.taskID)
+        } else if let replies = state.replies, !replies.isEmpty {
+            ReplyButtons(thread: attributes.taskID, replies: replies)
+        } else if attributes.kind != .reply {
+            StopButton(taskID: attributes.taskID, state: state)
+        }
+    }
+}
+
+private struct ApprovalButtons: View {
+    let approval: String
+    let inPlace: Bool
+    let task: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(intent: DecideApprovalIntent(approvalID: approval, allow: false)) { Text("Deny").frame(maxWidth: .infinity) }
+                .buttonStyle(.bordered).tint(.red)
+                .accessibilityHint(Text("Declines the request without opening Rick"))
+            if inPlace {
+                Button(intent: DecideApprovalIntent(approvalID: approval, allow: true)) { Text("Approve").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).tint(.green)
+                    .accessibilityHint(Text("Allows this request once without opening Rick"))
+            } else if let link = URL(string: "rick://approval/\(task)") {
+                Link(destination: link) { Text("Review").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityHint(Text("Opens Rick, which asks for your face before it allows this"))
+            }
+        }
+    }
+}
+
+/// The suggested replies side by side when they fit, one under another when they do not, so a long one is never cut.
+private struct ReplyButtons: View {
+    let thread: String
+    let replies: [String]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { buttons }
+            VStack(spacing: 6) { buttons }
+        }
+    }
+
+    private var buttons: some View {
+        ForEach(Array(replies.prefix(RickTaskAttributes.maxReplies).enumerated()), id: \.offset) { _, reply in
+            Button(intent: QuickReplyIntent(thread: thread, text: reply)) { Text(verbatim: reply).lineLimit(1).frame(maxWidth: .infinity) }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(Text("Reply: \(reply)"))
         }
     }
 }
@@ -97,6 +185,7 @@ private struct StopButton: View {
             .buttonStyle(.bordered)
             .tint(.red)
             .disabled(state.stopping)
+            .accessibilityHint(Text("Stops the work on your Mac"))
         }
     }
 }
@@ -109,9 +198,12 @@ private extension RickTaskAttributes.ContentState {
 }
 
 private extension RickTaskAttributes {
-    /// A task waiting on an approval opens the request, since that is what needs the person.
+    /// A task waiting on an approval opens the request, a reply opens its chat, and anything else opens the task.
     func link(for state: ContentState) -> URL? {
-        URL(string: "rick://\(state.phase == .needsApproval ? "approval" : "task")/\(taskID)")
+        switch kind {
+        case .reply?: URL(string: "rick://chat/\(taskID)")
+        default: URL(string: "rick://\(state.phase == .needsApproval ? "approval" : "task")/\(taskID)")
+        }
     }
 }
 

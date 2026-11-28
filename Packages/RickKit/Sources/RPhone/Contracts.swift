@@ -87,12 +87,14 @@ public struct ApprovalView: Identifiable, Sendable, Equatable {
     public var decidedBy: String?, decidedAt: Date?
     /// The answers beyond allow once that the asking Mac or phone accepts for this request, in the order a card lists them. Empty from a Mac that does not say.
     public var scopes: [ApprovalDecision]
+    /// The Mac's own flag for a request a person must read first; `RemoteApprovalPolicy` keeps such a request out of a banner or the Island.
+    public var askEveryTime: Bool
     public var requiresHold: Bool { (shownRisk ?? risk).isHighStakes }
 
     public init(id: String, taskID: TaskID? = nil, taskTitle: String? = nil, tool: String, action: String, summary: String, truncated: Bool = false, risk: Risk, shownRisk: Risk? = nil,
-                deviceName: String, expiresAt: Date, createdAt: Date, state: ApprovalState, decidedBy: String? = nil, decidedAt: Date? = nil, scopes: [ApprovalDecision] = []) {
+                deviceName: String, expiresAt: Date, createdAt: Date, state: ApprovalState, decidedBy: String? = nil, decidedAt: Date? = nil, scopes: [ApprovalDecision] = [], askEveryTime: Bool = false) {
         self.id = id; self.taskID = taskID; self.taskTitle = taskTitle; self.tool = tool; self.action = action; self.summary = summary; self.truncated = truncated; self.risk = risk; self.shownRisk = shownRisk
-        self.deviceName = deviceName; self.expiresAt = expiresAt; self.createdAt = createdAt; self.state = state; self.decidedBy = decidedBy; self.decidedAt = decidedAt; self.scopes = scopes
+        self.deviceName = deviceName; self.expiresAt = expiresAt; self.createdAt = createdAt; self.state = state; self.decidedBy = decidedBy; self.decidedAt = decidedAt; self.scopes = scopes; self.askEveryTime = askEveryTime
     }
 }
 

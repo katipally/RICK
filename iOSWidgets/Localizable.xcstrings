@@ -1,7 +1,354 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-
+    "%lld of %lld steps" : {
+      "comment" : "Live Activity progress: steps done, then steps planned",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld steps"
+          }
+        }
+      }
+    },
+    "%lld steps" : {
+      "comment" : "Live Activity progress: steps done when none are planned",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld steps"
+          }
+        }
+      }
+    },
+    "Allow" : {
+      "comment" : "Parameter name: whether the request is allowed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow"
+          }
+        }
+      }
+    },
+    "Allows this request once without opening Rick" : {
+      "comment" : "Accessibility hint of the Approve button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allows this request once without opening Rick"
+          }
+        }
+      }
+    },
+    "Answer a Mac request" : {
+      "comment" : "Title of the Approve and Deny buttons' intent",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Answer a Mac request"
+          }
+        }
+      }
+    },
+    "Approve" : {
+      "comment" : "Live Activity button that allows a request once",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approve"
+          }
+        }
+      }
+    },
+    "Asking you" : {
+      "comment" : "Live Activity state: Rick asks the person a question",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asking you"
+          }
+        }
+      }
+    },
+    "Chat" : {
+      "comment" : "Parameter name: the chat a reply goes to",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat"
+          }
+        }
+      }
+    },
+    "Declines the request without opening Rick" : {
+      "comment" : "Accessibility hint of the Deny button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Declines the request without opening Rick"
+          }
+        }
+      }
+    },
+    "Deny" : {
+      "comment" : "Live Activity button that declines a request",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deny"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "comment" : "Live Activity state: the task finished",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Done"
+          }
+        }
+      }
+    },
+    "Failed" : {
+      "comment" : "Live Activity state: the task did not finish",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed"
+          }
+        }
+      }
+    },
+    "Needs your OK" : {
+      "comment" : "Live Activity state: the Mac asks for approval",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your OK"
+          }
+        }
+      }
+    },
+    "Open Rick to refresh" : {
+      "comment" : "Live Activity note when its information is out of date",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Rick to refresh"
+          }
+        }
+      }
+    },
+    "Opens Rick, which asks for your face before it allows this" : {
+      "comment" : "Accessibility hint of the Review button on a risky request",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens Rick, which asks for your face before it allows this"
+          }
+        }
+      }
+    },
+    "Queued" : {
+      "comment" : "Live Activity state: the task waits to start",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Queued"
+          }
+        }
+      }
+    },
+    "Reply" : {
+      "comment" : "Parameter name: the words of a reply",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reply"
+          }
+        }
+      }
+    },
+    "Reply: %@" : {
+      "comment" : "Accessibility label of a suggested reply button; the argument is the reply",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reply: %@"
+          }
+        }
+      }
+    },
+    "Request" : {
+      "comment" : "Parameter name: the request a button answers",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request"
+          }
+        }
+      }
+    },
+    "Review" : {
+      "comment" : "Live Activity button that opens a request in the app",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review"
+          }
+        }
+      }
+    },
+    "Send a suggested reply" : {
+      "comment" : "Title of the suggested reply buttons' intent",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send a suggested reply"
+          }
+        }
+      }
+    },
+    "Stop" : {
+      "comment" : "Live Activity button that stops the task",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop"
+          }
+        }
+      }
+    },
+    "Stop Mac task" : {
+      "comment" : "Title of the Stop button's intent",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Mac task"
+          }
+        }
+      }
+    },
+    "Stopped" : {
+      "comment" : "Live Activity state: the task was stopped",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped"
+          }
+        }
+      }
+    },
+    "Stopping" : {
+      "comment" : "Live Activity state and button label while a stop is pending",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping"
+          }
+        }
+      }
+    },
+    "Stops the work on your Mac" : {
+      "comment" : "Accessibility hint of the Stop button",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stops the work on your Mac"
+          }
+        }
+      }
+    },
+    "Task" : {
+      "comment" : "Parameter name: the task a button acts on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task"
+          }
+        }
+      }
+    },
+    "Waiting for your Mac" : {
+      "comment" : "Live Activity state: the task waits for the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for your Mac"
+          }
+        }
+      }
+    },
+    "Working" : {
+      "comment" : "Live Activity state: the task is running",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Working"
+          }
+        }
+      }
+    }
   },
   "version" : "1.0"
 }
