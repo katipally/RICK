@@ -309,6 +309,7 @@ struct HomeView: View {
                        onReply: { chat.replyTarget = message.id },
                        onRate: { chat.rate(messageID: message.id, value: $0, reason: $1) },
                        onJump: jump(to:),
+                       onWatchBrowser: { chat.core.showBrowser() },
                        flash: message.id == flashed)
                 .equatable()
                 .fixedSize(horizontal: false, vertical: true)
@@ -560,6 +561,8 @@ struct MessageRow: View, @MainActor Equatable {
     var onRate: ((MessageRating.Value?, String?) -> Void)? = nil
     /// Takes the transcript to the message a reply quotes.
     var onJump: ((String) -> Void)? = nil
+    /// Brings Rick's browser window forward, from a `browse` step. Nil where the chat is only being read.
+    var onWatchBrowser: (() -> Void)? = nil
     /// Shows the highlight that follows a jump to this row.
     var flash = false
 
@@ -568,7 +571,7 @@ struct MessageRow: View, @MainActor Equatable {
         lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil) && (lhs.onContinue == nil) == (rhs.onContinue == nil)
             && (lhs.onWidgetPress == nil) == (rhs.onWidgetPress == nil) && (lhs.onPaste == nil) == (rhs.onPaste == nil)
             && (lhs.onReact == nil) == (rhs.onReact == nil) && (lhs.onReply == nil) == (rhs.onReply == nil) && (lhs.onRate == nil) == (rhs.onRate == nil)
-            && (lhs.onJump == nil) == (rhs.onJump == nil) && lhs.flash == rhs.flash
+            && (lhs.onJump == nil) == (rhs.onJump == nil) && (lhs.onWatchBrowser == nil) == (rhs.onWatchBrowser == nil) && lhs.flash == rhs.flash
     }
 
     @AppStorage(TurnDetail.key) private var showDetails = false
@@ -739,7 +742,7 @@ struct MessageRow: View, @MainActor Equatable {
                     case .image(let source): ReplyImage(source: source, cacheKey: "\(message.id)#\(index)")
                     case .tool(let step):
                         // A running step is the pill's to show; it joins the list once it has finished.
-                        if showDetails, step.status != .running { ToolStepRow(step: step) }
+                        if showDetails, step.status != .running { ToolStepRow(step: step, onWatch: step.name == "browse" ? onWatchBrowser : nil) }
                     }
                 }
                 if message.isStreaming, !showDetails || message.thinking.isEmpty, shownParts == 0 { StatusSpace() }
@@ -999,6 +1002,7 @@ private struct SquareBox: Layout {
 /// One tool or desktop step: a compact row that expands to its full argument and result.
 private struct ToolStepRow: View {
     let step: ToolStep
+    var onWatch: (() -> Void)?
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.rickContentHidden) private var hidden
@@ -1028,36 +1032,39 @@ private struct ToolStepRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing: RickSpacing.xs) {
-                    Image(systemName: symbol)
-                        .foregroundStyle(tint)
-                        .contentTransition(.symbolEffect(.replace))
-                        .symbolEffect(.variableColor.iterative, isActive: step.status == .running && !reduceMotion && !hidden)
-                        .rickAnimation(.snap, value: symbol)
-                    if !isDriverStep { Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1).layoutPriority(1) }
-                    Text(step.argument)
-                        .foregroundStyle(isDriverStep ? Color.rickTextSecondary : Color.rickTextTertiary)
-                        .lineLimit(1).truncationMode(.middle)
-                    if step.status == .failed || step.status == .denied, let reason = step.result.split(whereSeparator: \.isNewline).first {
-                        Text(reason).foregroundStyle(tint).lineLimit(1).truncationMode(.tail)
+            HStack(spacing: RickSpacing.sm) {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: RickSpacing.xs) {
+                        Image(systemName: symbol)
+                            .foregroundStyle(tint)
+                            .contentTransition(.symbolEffect(.replace))
+                            .symbolEffect(.variableColor.iterative, isActive: step.status == .running && !reduceMotion && !hidden)
+                            .rickAnimation(.snap, value: symbol)
+                        if !isDriverStep { Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1).layoutPriority(1) }
+                        Text(step.argument)
+                            .foregroundStyle(isDriverStep ? Color.rickTextSecondary : Color.rickTextTertiary)
+                            .lineLimit(1).truncationMode(.middle)
+                        if step.status == .failed || step.status == .denied, let reason = step.result.split(whereSeparator: \.isNewline).first {
+                            Text(reason).foregroundStyle(tint).lineLimit(1).truncationMode(.tail)
+                        }
+                        Spacer(minLength: 0)
+                        if let duration = step.duration {
+                            Text(Duration.seconds(duration), format: .units(allowed: [.minutes, .seconds], width: .narrow, fractionalPart: .show(length: 1)))
+                                .font(.rickFootnote).monospacedDigit()
+                                .foregroundStyle(Color.rickTextTertiary)
+                                .layoutPriority(1)
+                        }
+                        RickChevron(open: expanded)
                     }
-                    Spacer(minLength: 0)
-                    if let duration = step.duration {
-                        Text(Duration.seconds(duration), format: .units(allowed: [.minutes, .seconds], width: .narrow, fractionalPart: .show(length: 1)))
-                            .font(.rickFootnote).monospacedDigit()
-                            .foregroundStyle(Color.rickTextTertiary)
-                            .layoutPriority(1)
-                    }
-                    RickChevron(open: expanded)
+                    .font(.rickCaption)
+                    .foregroundStyle(Color.rickTextSecondary)
+                    .rickHitTarget()
                 }
-                .font(.rickCaption)
-                .foregroundStyle(Color.rickTextSecondary)
-                .rickHitTarget()
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .accessibilityLabel(isDriverStep ? step.argument : "\(step.name) \(step.argument)")
+                if let onWatch { Button("Watch", systemImage: "eye", action: onWatch).buttonStyle(.rick(.secondary, size: .compact)) }
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-            .accessibilityLabel(isDriverStep ? step.argument : "\(step.name) \(step.argument)")
             if expanded {
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     if !step.argument.isEmpty { Text(step.argument) }

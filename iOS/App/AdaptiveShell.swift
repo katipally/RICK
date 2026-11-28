@@ -1,3 +1,4 @@
+import RBrowser
 import RDesign
 import SwiftUI
 
@@ -6,6 +7,8 @@ import SwiftUI
 struct AdaptiveShell: View {
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// True from the browser sheet opening until it has fully left, so the keep-alive never takes the web view while the sheet animates out.
+    @State private var browserSheetShown = false
 
     var body: some View {
         @Bindable var app = app
@@ -21,9 +24,13 @@ struct AdaptiveShell: View {
             }
         }
         .onChange(of: sizeClass) { app.openSide = nil }
+        .background {
+            if let browser = app.browser, browser.isOpen, !browserSheetShown { BrowserKeepAlive(browser: browser.browser) }
+        }
+        .onChange(of: app.sheet) { if app.sheet == .browser { browserSheetShown = true } }
         .sensoryFeedback(RickHaptic.push, trigger: app.picks)
         .onAppear { LaunchSignpost.endFrame() }
-        .sheet(item: sheet, onDismiss: app.sheetDismissed) { sheetContent($0) }
+        .sheet(item: sheet, onDismiss: { browserSheetShown = false; app.sheetDismissed() }) { sheetContent($0) }
         .fullScreenCover(isPresented: firstRun) { FirstRunScreen() }
         .fullScreenCover(isPresented: viewing) { ViewerScreen() }
     }
@@ -66,6 +73,7 @@ struct AdaptiveShell: View {
         case .approval(let id): ApprovalSheet(approvalID: id)
         case .routine(let id): RoutineSheet(routineID: id)
         case .rickPanel: RickPanel().presentationBackground(Color.rickSolid).presentationDragIndicator(.visible)
+        case .browser: BrowserSheet()
         case .firstRun: EmptyView()
         }
     }

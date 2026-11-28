@@ -178,6 +178,7 @@ public enum SettingsSchema {
         SettingSpec("notch_displays", .choice(["all", "notchOrMain", "active"]), "Displays that show a notch: all, the notched or main one, or the one with the front window."),
         SettingSpec("notch_hover_opens", .bool, "Resting the pointer on a closed notch opens it."),
         SettingSpec("summon_shortcut", .object, "The global shortcut that opens Rick to type. Recorded in Settings.", gate: .locked),
+        SettingSpec("browser_engine", .choice(["webkit", "chrome", "own"]), "Which browser the chat browser uses: Rick's own, a Chrome window, or your own browser through its extension.", gate: .locked),
         SettingSpec("browser_use_real_profile", .bool, "The chat browser may start from a copy of your browser logins.", gate: .confirmOn),
         SettingSpec("browser_consent", .list(maxCount: 20), "Browsers whose logins may be copied.", gate: .locked),
         SettingSpec("browser_extension", .list(maxCount: 20), "Browsers Rick may drive through its extension.", gate: .locked),

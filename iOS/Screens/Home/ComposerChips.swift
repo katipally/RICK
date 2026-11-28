@@ -50,3 +50,28 @@ struct QueuedChips: View {
     }
 }
 
+/// Above the field while Rick has a page open: it opens the sheet where the person can watch it, or take over when Rick has asked them to.
+struct BrowsingChip: View {
+    let needsYou: Bool
+    let open: () -> Void
+
+    var body: some View {
+        let tint = needsYou ? Color.rickWarning : Color.rickTextSecondary
+        Button(action: open) {
+            HStack(spacing: RickSpacing.xs) {
+                Image(systemName: needsYou ? "hand.raised.fill" : "safari").accessibilityHidden(true)
+                Text(needsYou ? "Rick needs you" : "Rick is browsing")
+                Image(systemName: "chevron.right").font(.rickCaption).accessibilityHidden(true)
+            }
+            .font(.rickCaptionMedium)
+            .foregroundStyle(tint)
+            .padding(.horizontal, RickSpacing.md)
+            .frame(minHeight: RickSize.hitTarget)
+            .background(needsYou ? Color.rickWarning.opacity(RickOpacity.wash) : Color.rickSurface, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityHint(Text("Shows the page"))
+    }
+}

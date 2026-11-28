@@ -25,6 +25,8 @@ struct AppServices: Sendable {
     let keysSynced: Bool
     /// The phone's direct link to a Mac; nil with `-RickSync off`, when no CloudKit object may exist.
     let link: LinkClient?
+    /// The browser `browse` drives on the phone and the browser sheet shows.
+    let browser: PhoneBrowser
     /// Runs once after sync has started, for what must wait for it (the file scan, the notice subscription).
     let afterSyncStart: @Sendable () async -> Void
 }
@@ -43,7 +45,7 @@ final class AppModel {
     /// Where Settings scrolls to when it opens, set by a context menu and cleared by the page.
     enum SettingsSection: Hashable { case model, appearance, devices }
     enum Sheet: Identifiable, Hashable {
-        case yourMac, macWork(TaskID), approval(String), routine(String), firstRun, rickPanel
+        case yourMac, macWork(TaskID), approval(String), routine(String), firstRun, rickPanel, browser
         var id: String { String(describing: self) }
     }
 
@@ -58,6 +60,8 @@ final class AppModel {
 
     var route: [Route] = []
     var sheet: Sheet?
+    /// Rick's browser, set once the services are built. `isOpen` drives a "Rick is browsing" chip, and `showBrowser()` opens the watch sheet.
+    private(set) var browser: PhoneBrowser?
     /// The sidebar column on a wide screen. A narrow one uses `openSide`.
     var showsSidebar = false
     var openSide: Side?
@@ -102,6 +106,8 @@ final class AppModel {
         settings.attach(settings: built.settings, usage: built.usage, keysSynced: built.keysSynced)
         sync.attach(built.sync, link: built.link)
         viewer.attach(link: built.link)
+        browser = built.browser
+        built.browser.onNeedsYou { [weak self] in self?.showBrowser() }
         work.onChange = { [routines, thread, weak self] snapshot in
             routines.apply(snapshot)
             self?.sync.preferMac(from: snapshot.macs)
@@ -128,6 +134,9 @@ final class AppModel {
         panelPath = page.map { [$0] } ?? []
         if compact { openSide = .rick } else { sheet = .rickPanel }
     }
+
+    /// Raises the sheet that shows the page Rick is browsing, where the person can take over.
+    func showBrowser() { present(.browser) }
 
     func searchChats(compact: Bool) {
         focusesChatSearch = true
@@ -237,6 +246,7 @@ final class AppModel {
 
     /// Foreground resumes the thread and the Mac observation and fetches (at most every 15 s). Background stops the Mac observation and its polling, gives a running turn the system's grace and saves the draft.
     func scenePhaseChanged(_ phase: ScenePhase) {
+        browser?.appIsActive(phase != .background)
         guard let turns = services?.turns else { return }
         switch phase {
         case .active:

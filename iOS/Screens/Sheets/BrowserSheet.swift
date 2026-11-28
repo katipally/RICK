@@ -1,0 +1,22 @@
+import RBrowser
+import RDesign
+import SwiftUI
+
+/// The page Rick is browsing, large enough to use: the person watches, takes over to sign in or pay, and gives the page back.
+struct BrowserSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Group {
+            if let browser = app.browser {
+                BrowserWatchView(browser: browser.browser) { dismiss() }
+            } else {
+                RickEmptyState(symbol: "globe", title: "Nothing open")
+            }
+        }
+        .background(Color.rickSolid)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+}

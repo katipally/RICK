@@ -1,6 +1,7 @@
 import Foundation
 import RBrowser
 import RChat
+import RHome
 
 /// The user's own signed-in browser, driven through Rick's extension. Each method is one message to it; the extension keeps its tabs in a "Rick" tab group.
 struct ExtensionBrowser: BrowserDriving {
@@ -76,13 +77,18 @@ struct ExtensionBrowser: BrowserDriving {
     }
 }
 
-/// Chooses the route for `browse`, never the model: the user's own browser when its extension is connected and allowed, else Rick's own.
-/// A session that began in the user's browser stays there until `close`; if the link drops, calls fail instead of moving to another browser.
+/// Chooses the route for `browse`, never the model, by the engine setting read at each `open`: Rick's own browser on WebKit, a Chrome window, or the user's own browser when its extension is connected and allowed, else Rick's own.
+/// A session stays where it began until `close`: in the user's browser even if the link drops, where calls fail instead of moving to another browser; in WebKit while it has a tab open.
 struct BrowserRouter: BrowserDriving {
     let chromium: ChromiumBrowser
-    let bridge: ExtensionBridge
+    let bridge: ExtensionBridge?
     let allowed: @Sendable () async -> Set<String>
     let agree: @Sendable (String) async throws -> Void
+    var webKit: WebKitBrowser?
+    var engine: @Sendable () async -> BrowserEngine = { .own }
+
+    /// Rick's own route when the setting asks for it or there is no other: WebKit when it exists, else the Chrome window.
+    private var rickOwn: any BrowserDriving { if let webKit { webKit } else { chromium } }
 
     static func eligible(connected: Set<String>, allowed: Set<String>) -> ExtensionTarget? {
         ExtensionTarget.all.first { connected.contains($0.key) && allowed.contains($0.key) }
@@ -90,13 +96,15 @@ struct BrowserRouter: BrowserDriving {
 
     private func driver(opening: Bool = false) async throws -> any BrowserDriving {
         let allowed = await allowed()
-        if let key = bridge.active, let target = ExtensionTarget.all.first(where: { $0.key == key }) {
+        if let bridge, let key = bridge.active, let target = ExtensionTarget.all.first(where: { $0.key == key }) {
             guard bridge.connected.contains(key), allowed.contains(key) else {
                 throw ChatError.invalidRequest("Your \(target.name) disconnected from Rick or is no longer allowed, so the page is out of reach. Use close, then open to start again.")
             }
             return ExtensionBrowser(bridge: bridge, browser: key, name: target.name)
         }
-        guard opening, let target = Self.eligible(connected: bridge.connected, allowed: allowed) else { return chromium }
+        if !opening, let webKit, await webKit.presence.tabCount > 0 { return webKit }
+        let engine = await engine()
+        guard opening, engine == .own, let bridge, let target = Self.eligible(connected: bridge.connected, allowed: allowed) else { return engine == .chrome ? chromium : rickOwn }
         if bridge.firstUse(target.key) {
             do { try await agree("Let Rick browse in your own \(target.name), signed in as you, in a tab group named Rick.") } catch { bridge.forget(target.key); throw error }
         }
@@ -105,8 +113,9 @@ struct BrowserRouter: BrowserDriving {
 
     func open(_ url: URL, newTab: Bool) async throws -> PageState {
         let route = try await driver(opening: true)
+        if let webKit, !(route is WebKitBrowser), await webKit.presence.tabCount > 0 { await webKit.close() }
         let page = try await route.open(url, newTab: newTab)
-        if let route = route as? ExtensionBrowser { bridge.active = route.browser }
+        if let route = route as? ExtensionBrowser { bridge?.active = route.browser }
         return page
     }
     func snapshot(fresh: Bool) async throws -> PageSnapshot { try await driver().snapshot(fresh: fresh) }
@@ -132,10 +141,11 @@ struct BrowserRouter: BrowserDriving {
     func blank() async { if let route = try? await driver() { await route.blank() } }
 
     func close() async {
-        if bridge.active != nil, let key = bridge.active, let target = ExtensionTarget.all.first(where: { $0.key == key }) {
+        if let bridge, let key = bridge.active, let target = ExtensionTarget.all.first(where: { $0.key == key }) {
             await ExtensionBrowser(bridge: bridge, browser: key, name: target.name).close()
         }
-        bridge.active = nil
+        bridge?.active = nil
+        await webKit?.close()
         await chromium.close()
     }
 }

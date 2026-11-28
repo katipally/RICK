@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import RBrowser
 import RChat
 import RHome
 import RToolsCore
@@ -17,13 +18,21 @@ public enum PhoneTools {
         public var searchPath: @Sendable () async -> SearchPath
         public var undo: UndoJournal
         public var work: any MacWorking
+        /// The browser `browse` drives; without one that tool is not offered.
+        public var browser: PhoneBrowser?
         public var calendar: Calendar
         public var now: @Sendable () -> Date
         public init(memory: MemoryStore, chats: any ChatSearching, scheduler: any Scheduling, events: any EventStoring, fetcher: any Fetching, search: WebSearch, searchPath: @escaping @Sendable () async -> SearchPath,
-                    undo: UndoJournal, work: any MacWorking, calendar: Calendar = .current, now: @escaping @Sendable () -> Date = { Date() }) {
+                    undo: UndoJournal, work: any MacWorking, goals: GoalStore? = nil, browser: PhoneBrowser? = nil, browserData: BrowserDataStore? = nil, calendar: Calendar = .current, now: @escaping @Sendable () -> Date = { Date() }) {
             self.memory = memory; self.chats = chats; self.scheduler = scheduler; self.events = events; self.fetcher = fetcher; self.search = search; self.searchPath = searchPath
-            self.undo = undo; self.work = work; self.calendar = calendar; self.now = now
+            self.undo = undo; self.work = work; self.goals = goals; self.browser = browser; self.browserData = browserData; self.calendar = calendar; self.now = now
         }
+    }
+
+    /// Where `browse` may upload from: nowhere. The app's own folder is protected whole, so no file of Rick's can leave through a page.
+    private static var sandboxPaths: FilePaths {
+        let home = URL(filePath: NSHomeDirectory())
+        return FilePaths(home: home, protected: [home])
     }
 
     /// `react` places Rick's reaction on the message the turn answers.
@@ -43,6 +52,10 @@ public enum PhoneTools {
             UpdatePlanTool(gate: ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller), plan: plan),
             AskUserTool(box: question, approver: approver, trace: trace, taskID: taskID, caller: caller)
         ]
+        if let phoneBrowser = services.browser {
+            tools.append(BrowseTool(gate: gate, browser: phoneBrowser.browser, paths: Self.sandboxPaths, data: services.browserData))
+            tools.append(VaultFillTool(gate: gate, browser: phoneBrowser.browser))
+        }
         if let react { tools.append(ReactTool(approver: approver, trace: trace, taskID: taskID, caller: caller, place: react)) }
         tools.append(MacHandoffTool(gate: gate, work: services.work, conversation: conversation))
         return tools

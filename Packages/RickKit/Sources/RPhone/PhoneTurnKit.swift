@@ -13,8 +13,11 @@ import os
 /// The phone's `prepare`: the model, the request and the tools of one turn, built the way the Mac builds them and without what the phone does not have. The system prompt is the Mac's, byte for byte;
 /// every difference rides the turn's context.
 public final class PhoneTurnKit: Sendable {
-    /// Constant text, so it caches with the message it rides on.
-    public static let phoneNote = "This message came from the Rick app on the user's iPhone. Reads are on a small screen: short plain answers, no wide tables. You have no screen, shell, files, Mail, Messages or browser here. Use the mac tool for work that needs the Mac. Say plainly when you handed work to it."
+    /// Fixed for a given install (the browser is built once), so it caches with the message it rides on.
+    public static func phoneNote(hasBrowser: Bool) -> String {
+        let browser = hasBrowser ? " You do have a browser, the browse tool, which runs on this phone and stops when the app goes to the background." : ""
+        return "This message came from the Rick app on the user's iPhone. Reads are on a small screen: short plain answers, no wide tables. You have no screen, shell, files, Mail or Messages here.\(browser) Use the mac tool for work that needs the Mac's apps or the user's own desktop browser sessions. Say plainly when you handed work to it."
+    }
     /// Phone turns are watched; long work is what the `mac` tool is for.
     static let wallClock = Duration.seconds(10 * 60)
     /// The voice budget the Mac uses: embeddings never delay the first token.
@@ -61,7 +64,7 @@ public final class PhoneTurnKit: Sendable {
         let earlier = job.foldSummary == nil ? job.history.compactMap(\.context) : []
         let recall = await recalled(for: job, shown: ([notes] + earlier).joined(separator: "\n"), contextTokens: window)
         let (work, workIDs) = await finished
-        let context = [Self.nowLine(services.calendar, services.now()), Self.phoneNote, job.thread?.note ?? "", job.pinnedNotes ?? "", work, recall].filter { !$0.isEmpty }.joined(separator: "\n")
+        let context = [Self.nowLine(services.calendar, services.now()), Self.phoneNote(hasBrowser: services.browser != nil), job.thread?.note ?? "", job.pinnedNotes ?? "", work, recall].filter { !$0.isEmpty }.joined(separator: "\n")
         told.withLock { if $0.count + workIDs.count > Self.toldCap { $0.removeAll() }; $0.formUnion(workIDs) }
 
         var system = SystemPrompt.text(customInstructions: limits.customInstructions, chatOnly: chatOnly)

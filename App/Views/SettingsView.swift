@@ -246,11 +246,16 @@ private struct PrivacySettingsView: View {
             }
             SensitiveAppsView(core: core)
             SettingsSection("Browser") {
-                SettingsToggle("Use a copy of my browser logins",
-                               footnote: "Rick's browser starts from a copy of your last-used browser profile's cookies and logins, so pages you are already signed in to stay signed in. Your own browser is never touched. Turning this off deletes the copy.",
-                               isOn: Binding(get: { core.settingsFile.value.browserUseRealProfile }, set: { value in report.perform { try await core.setBrowserUseRealProfile(value) } }))
-                if core.settingsFile.value.browserUseRealProfile { BrowserConsentView(core: core) }
-                BrowserExtensionView(core: core)
+                SettingsRow("Rick browses with", footnote: "Rick's browser is a window Rick opens inside Rick, where you can watch and take over. Chrome is a separate Chrome window Rick starts. Your browser is your own signed-in browser, through Rick's extension.") {
+                    SettingsMenu(selection: Binding(get: { core.settingsFile.value.browserEngine }, set: { value in report.attempt { try core.setBrowserEngine(value) } }), options: BrowserEngine.allCases, title: \.title)
+                }
+                if core.settingsFile.value.browserEngine == .chrome {
+                    SettingsToggle("Use a copy of my browser logins",
+                                   footnote: "Rick's Chrome window starts from a copy of your last-used browser profile's cookies and logins, so pages you are already signed in to stay signed in. Your own browser is never touched. Turning this off deletes the copy.",
+                                   isOn: Binding(get: { core.settingsFile.value.browserUseRealProfile }, set: { value in report.perform { try await core.setBrowserUseRealProfile(value) } }))
+                    if core.settingsFile.value.browserUseRealProfile { BrowserConsentView(core: core) }
+                }
+                if core.settingsFile.value.browserEngine == .own { BrowserExtensionView(core: core) }
             }
             SourcesSettingsView(core: core)
             DataSettingsView(core: core)

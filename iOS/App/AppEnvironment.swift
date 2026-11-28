@@ -5,6 +5,7 @@ import RChat
 import RCore
 import RHome
 import RLink
+import RBrowser
 import RModels
 import RPhone
 import RStore
@@ -128,6 +129,12 @@ actor AppEnvironment {
         let work = MacWorkClient(sync: base, database: database, deviceID: deviceID)
         let leases = LeaseService(sync: base, database: database, deviceID: deviceID, deviceName: deviceName)
         let fetcher = PhoneFetcher()
+        let browser = await MainActor.run {
+            var options = WebKitOptions()
+            options.cookieBackup = WebKitOptions.cookieBackup(in: home)
+            options.desktopMode = UIDevice.current.userInterfaceIdiom == .pad
+            return PhoneBrowser(options: options)
+        }
         let tools = PhoneTools.Services(
             memory: memory, chats: sessions, scheduler: PhoneScheduler(routines: routines), events: EventKitStore.shared, fetcher: fetcher,
             search: WebSearch(online: { ModelRouter.isOnline }),
@@ -135,7 +142,7 @@ actor AppEnvironment {
                 let model = await settings.value.model.flatMap(SelectedModel.init(setting:))
                 return ModelRouter(selection: model, consent: ConsentLedger()).searchPath(key: TavilySearch.stored(fetcher: fetcher))
             },
-            undo: UndoJournal(directory: home.undo), work: work)
+            undo: UndoJournal(directory: home.undo), work: work, browser: browser)
         let kit = PhoneTurnKit(database: database, home: home, settings: settings, tasks: tasks, approver: approver, services: tools, usage: usage)
         let runner = TurnRunner(store: tasks, waits: nil, sessions: sessions) { job in try await kit.prepare(job) }
         let (turns, presence) = await MainActor.run {
@@ -148,7 +155,7 @@ actor AppEnvironment {
         let observed: any Syncing = blobs.map { IdleDrainingSync(base: base, blobs: $0) } ?? base
         let services = AppServices(
             sessions: sessions, turns: turns, approvals: approvals, work: work, sync: observed, routines: routines, memory: memory, lessons: lessons,
-            settings: settings, usage: usage, keysSynced: Keychain.syncsKeys && Keychain.sharedGroup != nil, link: link,
+            settings: settings, usage: usage, keysSynced: Keychain.syncsKeys && Keychain.sharedGroup != nil, link: link, browser: browser,
             afterSyncStart: { await AppEnvironment.shared.startDeferred() })
         return Graph(services: services, database: database, sync: base, attachments: attachments, blobs: blobs, bridges: bridges, presence: presence, alerts: alerts)
     }

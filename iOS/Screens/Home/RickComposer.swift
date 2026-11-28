@@ -86,6 +86,10 @@ struct RickComposer: View {
             if let message = notice ?? dictation.failure {
                 Text(message).font(.rickFootnote).foregroundStyle(Color.rickError).frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let browser = app.browser, browser.isOpen {
+                BrowsingChip(needsYou: browser.needsYou) { app.showBrowser() }
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomLeading)))
+            }
             if !queued.isEmpty {
                 QueuedChips(items: queued, edit: unqueue, remove: { _ = thread.unqueue($0.id) })
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomTrailing)))
@@ -109,6 +113,7 @@ struct RickComposer: View {
         .rickAnimation(.morph, value: reply?.id)
         .rickAnimation(.morph, value: rows.map(\.id))
         .rickAnimation(.morph, value: queued.map(\.id))
+        .rickAnimation(.morph, value: app.browser?.isOpen)
         .sensoryFeedback(RickHaptic.snap, trigger: queues)
         .frame(maxWidth: ChatTheme.readableWidth)
         .frame(maxWidth: .infinity)

@@ -57,6 +57,10 @@ public struct ToolSystem: Sendable {
     public var briefWithheld = false
     /// The Chrome window the `browse` tool drives; without one that tool is not offered.
     public var browser: ChromiumBrowser?
+    /// Rick's own browser on WebKit, the default route for `browse`. Without one, or with the engine setting on Chrome, `browse` uses `browser`.
+    public var webKit: WebKitBrowser?
+    /// Which route `browse` opens on, asked at every `open`.
+    public var browserEngine: @Sendable () async -> BrowserEngine = { .webKit }
     /// The link to the user's own browser. With it, `browse` uses that browser when its extension is connected and `extensionAllowed` names it, else `browser`.
     public var extensionBridge: ExtensionBridge?
     /// The extension browsers (by key) the user allows Rick to drive.
@@ -79,6 +83,14 @@ public struct ToolSystem: Sendable {
     public func closeBrowsers() async {
         guard let browser else { return }
         await RickTools.route(browser, self).close()
+    }
+
+    /// Rick's own browser, for `webKit`. Its cookies are kept in Rick's home so sign-ins last, and a page's navigations are judged by the turn's Sentinel check.
+    @MainActor
+    public static func webKitBrowser(rickHome: RickHome) -> WebKitBrowser {
+        var options = WebKitOptions()
+        options.cookieBackup = WebKitOptions.cookieBackup(in: rickHome)
+        return WebKitBrowser(options: options, judge: { NavigationJudge.judge })
     }
 
     public static func live(rickHome: RickHome, searchInsideFiles: @escaping @Sendable () async -> Bool = { true }, useRealProfile: @escaping @Sendable () async -> Bool = { false }, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
@@ -123,7 +135,7 @@ public enum RickTools {
     }
 
     static func route(_ chromium: ChromiumBrowser, _ system: ToolSystem) -> any BrowserDriving {
-        system.extensionBridge.map { BrowserRouter(chromium: chromium, bridge: $0, allowed: system.extensionAllowed, agree: system.agreeToExtension) } ?? chromium
+        system.extensionBridge == nil && system.webKit == nil ? chromium : BrowserRouter(chromium: chromium, bridge: system.extensionBridge, allowed: system.extensionAllowed, agree: system.agreeToExtension, webKit: system.webKit, engine: system.browserEngine)
     }
 
     /// `card`, built for one turn. It is kept out of `make` so a small window defers it with the other rarely used tools,

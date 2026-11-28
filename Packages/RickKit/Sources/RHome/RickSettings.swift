@@ -7,6 +7,9 @@ public enum ApprovalMode: String, Codable, Sendable, CaseIterable { case askOnce
 /// Which displays show a notch: every one, the one with a camera notch (or the main display when none has one), or the one holding the front window.
 public enum NotchDisplays: String, Codable, Sendable, CaseIterable { case all, notchOrMain, active }
 
+/// Which browser `browse` opens: Rick's own on WebKit, a Chrome window Rick starts, or the person's own browser through its extension.
+public enum BrowserEngine: String, Codable, Sendable, CaseIterable { case webKit = "webkit", chrome, own }
+
 /// A system-wide key combination: a virtual key code, Carbon modifier masks, and the key as it was typed, for display.
 public struct HotKeySetting: Codable, Sendable, Equatable {
     public var keyCode: Int
@@ -44,6 +47,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var notchHoverOpens = true
     /// Opens Rick to type from any app, or closes it when it is open and has the keyboard. Nil until the person records one.
     public var summonShortcut: HotKeySetting?
+    /// Which browser `browse` opens: Rick's own, a Chrome window Rick starts, or the person's own browser through its extension.
+    public var browserEngine = BrowserEngine.webKit
     /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
     public var browserUseRealProfile = false
     /// Browsers by name whose logins may be copied. Nil means the one Rick would use by default, as before this was a choice.
@@ -130,7 +135,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
+        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case curtainMode
@@ -166,6 +171,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         c.fillRaw(&notchDisplays, .notchDisplays)
         try c.fill(&notchHoverOpens, .notchHoverOpens)
         try c.fill(&summonShortcut, .summonShortcut)
+        c.fillRaw(&browserEngine, .browserEngine)
         try c.fill(&browserUseRealProfile, .browserUseRealProfile)
         try c.fill(&browserConsent, .browserConsent)
         try c.fill(&browserExtension, .browserExtension)

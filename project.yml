@@ -62,7 +62,7 @@ targets:
             subpath: Contents/Library/LaunchDaemons
     dependencies:
       - package: RickKit
-        products: [RAgents, RApps, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RLink, RMCP, RMeetings, RModels, RPhone, RSources, RStore, RSync, RTools, RToolsCore, RTurn]
+        products: [RAgents, RApps, RBrowser, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RLink, RMCP, RMeetings, RModels, RPhone, RSources, RStore, RSync, RTools, RToolsCore, RTurn]
       - target: RickCLI
         embed: true
         codeSign: true
@@ -245,7 +245,7 @@ targets:
       - path: iOSShared/StopMacTaskIntent.swift
     dependencies:
       - package: RickKit
-        products: [RCore, RChat, RDesign, RHome, RLink, RModels, RPhone, RStore, RSync, RToolsCore, RTurn]
+        products: [RBrowser, RCore, RChat, RDesign, RHome, RLink, RModels, RPhone, RStore, RSync, RToolsCore, RTurn]
       - package: SwiftChat
         products: [SwiftChat]
       - package: MarkdownUI

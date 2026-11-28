@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import Observation
 import RApps
+import RBrowser
 import RChat
 import RComputer
 import REngine
@@ -219,6 +220,10 @@ final class RickCore {
         system.scheduler = ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: nil)
         system.search = WebSearch(online: { ModelRouter.isOnline })
         system.extensionAllowed = { await MainActor.run { Set(settings.value.browserExtension) } }
+        let webKit = ToolSystem.webKitBrowser(rickHome: home)
+        webKit.onHandoff = { [weak webKit] _ in if let webKit { BrowserWindow.shared.show(webKit) } }
+        system.webKit = webKit
+        system.browserEngine = { await MainActor.run { settings.value.browserEngine } }
         system.agreeToExtension = { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "own browser", summary: card, risk: .system, caller: "browser")) }
         system.meetings = meetings
         system.meetingAdmin = meetings
@@ -616,6 +621,11 @@ final class RickCore {
     func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key } } }
     func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = [] } }
     func setSearchInsideFiles(_ enabled: Bool) throws { try settingsFile.update { $0.searchInsideFiles = enabled }; FileSearch.apply(settingsFile.value) }
+    func setBrowserEngine(_ engine: BrowserEngine) throws { try settingsFile.update { $0.browserEngine = engine } }
+
+    /// Brings up the window that shows Rick's browser, where the person can watch and take over.
+    func showBrowser() { if let webKit = toolSystem.webKit { BrowserWindow.shared.show(webKit) } }
+
     /// Consent to start Rick's browser from a copy of the user's browser logins. Turning it off deletes the copy.
     func setBrowserUseRealProfile(_ enabled: Bool) async throws {
         try settingsFile.update { $0.browserUseRealProfile = enabled }

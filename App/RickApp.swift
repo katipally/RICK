@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         status.button?.setAccessibilityLabel("Rick")
         let menu = NSMenu()
         menu.addItem(withTitle: String(localized: "Open Rick"), action: #selector(openRick), keyEquivalent: "")
+        menu.addItem(withTitle: String(localized: "Show Rick’s Browser"), action: #selector(showBrowser), keyEquivalent: "")
         menu.addItem(withTitle: String(localized: "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: String(localized: "Set Up Rick…"), action: #selector(setUpRick), keyEquivalent: "")
         demoItem = menu.addItem(withTitle: String(localized: "Show Rick How…"), action: #selector(showRickHow), keyEquivalent: "")
@@ -101,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         freeMode.isHidden = true; freeModeItem = freeMode
         menu.addItem(withTitle: String(localized: "Quit Rick"), action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items { entry.target = self }
-        if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 7) }
+        if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 8) }
         menu.delegate = self
         status.menu = menu; item = status
         stopHotKey = GlobalHotKey(keyCode: kVK_Escape, modifiers: cmdKey) { [weak self] in self?.stopEverythingNow() }
@@ -413,6 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         return true
     }
     @objc fileprivate func openRick() { manager?.openChat() }
+    @objc fileprivate func showBrowser() { core?.showBrowser() }
     @objc fileprivate func openSettings() { manager?.openSettings() }
     @objc fileprivate func setUpRick() { OnboardingLauncher.shared.show() }
     @objc fileprivate func showRickHow() { if let core { DemoSession.shared.toggle(core: core) } }

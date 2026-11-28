@@ -306,6 +306,16 @@ struct BrowserConsentView: View {
     }
 }
 
+extension BrowserEngine {
+    var title: String {
+        switch self {
+        case .webKit: String(localized: "Rick's browser")
+        case .chrome: String(localized: "Chrome")
+        case .own: String(localized: "Your browser")
+        }
+    }
+}
+
 /// Rick's extension in the user's own browsers: the connection each browser needs, whether its extension is connected, and whether Rick may use it.
 struct BrowserExtensionView: View {
     private static let connectionRefresh = Duration.seconds(15)
