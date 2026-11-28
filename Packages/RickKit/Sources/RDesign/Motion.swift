@@ -12,6 +12,8 @@ public enum RickMotion {
     public static var expressive: Spring { Spring(duration: 0.48, bounce: 0.48) }
     /// Unhurried. Opening large surfaces and ambient change.
     public static var calm: Spring { Spring(duration: 0.5, bounce: 0.2) }
+    /// No overshoot, settles in about 0.3s. A surface sliding to rest where it was carried to: a card or a drawer that must not bounce past its edge.
+    public static var slide: Spring { Spring(duration: 0.3, bounce: 0) }
     private static var morphSpring: Spring { Spring(duration: 0.4, bounce: 0.2) }
     private static var valueSpring: Spring { Spring(duration: 0.35, bounce: 0) }
 
@@ -28,6 +30,27 @@ public enum RickMotion {
     public static let flip = Animation.spring(morphSpring)
     /// One step of a countdown ring.
     public static let tick = Animation.linear(duration: 1)
+    /// The page card of the phone's shell: it slides sideways to show a panel beneath it.
+    public enum PushCard {
+        /// The panel's width as a share of the container, up to `RickSize.sheetMax`.
+        public static let reveal: CGFloat = 0.78
+        /// How far past full travel a drag moves for each point of finger: past the edge the card gives, it does not follow.
+        public static let rubberBand: CGFloat = 0.3
+        /// A release past this share of the travel, counting where the card was headed, opens it.
+        public static let commit: CGFloat = 0.5
+        /// Seconds of the finger's velocity added to where it lifted, to tell a flick from a slow drag.
+        public static let lookahead: TimeInterval = 0.2
+        /// The card's corner radius when fully open: large enough to read as a device corner.
+        public static let cornerRadius: CGFloat = 44
+        /// The panel starts this share of its width off its edge and glides in to meet the card.
+        public static let parallax: CGFloat = 0.24
+        /// The share of `rickShadow` laid over the card at full travel, so the panel reads as the thing in front without dimming the card to a scrim.
+        public static let dim = 0.2
+        /// How far from the screen's edge a pan may start, in points: the chats side, then the Rick side.
+        public static let leadingEdge: CGFloat = 12
+        public static let trailingEdge: CGFloat = 24
+    }
+
     /// Reduce Motion replaces a movement with a cross-fade of this length.
     public static let reducedFade: TimeInterval = 0.15
     /// How far a pressed control shrinks.
@@ -298,4 +321,14 @@ private struct RickPress: ViewModifier {
             .opacity(isPressed && reduceMotion ? RickOpacity.pressed : 1)
             .rickAnimation(isPressed ? RickMotion.Role.press : .release, value: isPressed)
     }
+}
+
+/// What a touch feels like, by meaning. Attach with `.sensoryFeedback(RickHaptic.snap, trigger:)`.
+public enum RickHaptic {
+    /// A surface lands in place: a card or drawer settling open or shut.
+    public static var snap: SensoryFeedback { .impact(weight: .light) }
+    /// A choice moves forward: a row pushes its page.
+    public static var push: SensoryFeedback { .selection }
+    /// An action resolves.
+    public static var commit: SensoryFeedback { .success }
 }
