@@ -74,6 +74,7 @@ struct AdaptiveShell: View {
         case .routine(let id): RoutineSheet(routineID: id)
         case .rickPanel: RickPanel().presentationBackground(Color.rickSolid).presentationDragIndicator(.visible)
         case .browser: BrowserSheet()
+        case .voice: VoiceScreen()
         case .firstRun: EmptyView()
         }
     }

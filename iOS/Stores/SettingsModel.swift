@@ -22,6 +22,9 @@ final class SettingsModel {
     /// The provider of the selected `provider:model` setting. Nil for the on-device models and before one is picked.
     var selectedProvider: CloudProvider? { file?.value.model.flatMap(Self.provider(of:)) }
 
+    /// The person's own spellings, which a voice conversation applies to what it heard.
+    var voiceDictionary: [String] { file?.value.voiceDictionary ?? [] }
+
     /// Whether a turn can start from what is known here: a model is picked and, when its provider needs one, the key is stored.
     var canRunTurn: Bool { !modelName.isEmpty && !(selectedProvider.map { $0.keyRequired && apiKeyState == .missing } ?? false) }
 

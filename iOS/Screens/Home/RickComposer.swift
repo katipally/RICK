@@ -198,7 +198,7 @@ struct RickComposer: View {
                     return .handled
                 }
                 .accessibilityIdentifier("composerField")
-            SendStopButton(slot: slot(running: running), dictation: dictation, enabled: canSend, send: send, queue: queue, stop: stop, dictate: toggleDictation)
+            SendStopButton(slot: slot(running: running), dictation: dictation, enabled: canSend, send: send, queue: queue, stop: stop, dictate: toggleDictation, voice: openVoice)
         }
         .padding(RickSpacing.xxs)
         .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.attach, style: .continuous))
@@ -314,6 +314,13 @@ struct RickComposer: View {
         let base = text.trimmingCharacters(in: .whitespacesAndNewlines)
         notice = nil
         dictation.start { spoken in text = base.isEmpty ? spoken : base + " " + spoken }
+    }
+
+    /// Long-pressing the mic opens the voice conversation.
+    private func openVoice() {
+        dictation.cancel()
+        focused.wrappedValue = false
+        app.present(.voice)
     }
 
     private func remove(_ attachment: ComposerAttachment) {
@@ -433,6 +440,7 @@ private struct SendStopButton: View {
     let queue: () -> Void
     let stop: () -> Void
     let dictate: () -> Void
+    let voice: () -> Void
     @ScaledMetric(relativeTo: .body) private var side = RickSize.hitTarget
 
     var body: some View {
@@ -453,6 +461,10 @@ private struct SendStopButton: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel(label)
         .accessibilityHint(hint)
+        .contextMenu {
+            if case .dictate = slot { Button("Voice mode", systemImage: "waveform", action: voice) }
+        }
+        .accessibilityAction(named: Text("Voice mode")) { if case .dictate = slot { voice() } }
         .accessibilityIdentifier(identifier)
     }
 

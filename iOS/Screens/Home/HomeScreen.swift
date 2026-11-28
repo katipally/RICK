@@ -54,6 +54,12 @@ struct HomeScreen: View {
                 if row.kind == .rick, row.id == thread.rows.last?.id, !thread.status.isRunning {
                     ChatContextMenuItem(String(localized: "Try again"), systemImage: "arrow.clockwise") { Task { await thread.retry() } }
                 }
+                if settled, !row.text.isEmpty {
+                    let reading = ReadAloud.shared.isReading(row.id)
+                    ChatContextMenuItem(reading ? String(localized: "Stop reading") : String(localized: "Read aloud"), systemImage: reading ? "speaker.slash" : "speaker.wave.2") {
+                        ReadAloud.shared.toggle(messageID: row.id, in: thread)
+                    }
+                }
                 if settled {
                     ChatContextMenuItem(String(localized: "Helpful"), systemImage: row.rating?.value == .up ? "hand.thumbsup.fill" : "hand.thumbsup") {
                         thread.rate(messageID: row.id, value: row.rating?.value == .up ? nil : .up)

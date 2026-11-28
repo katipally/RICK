@@ -68,7 +68,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rick listens through the microphone when you dictate a message, and sends what you say as text."
+            "value" : "Rick listens through the microphone when you dictate a message or talk with Rick by voice. What you say is turned into text on this iPhone and sent as a message."
+          }
+        }
+      }
+    },
+    "NSPersonalVoiceUsageDescription" : {
+      "comment" : "Privacy - Personal Voice Usage Description",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick speaks in your Personal Voice when you choose it in Settings."
           }
         }
       }
@@ -104,7 +116,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rick turns what you dictate into text."
+            "value" : "Rick turns what you say into text on this iPhone, to dictate a message or hold a voice conversation."
           }
         }
       }

@@ -272,8 +272,9 @@ targets:
         NSPhotoLibraryUsageDescription: Rick attaches the photos you pick to a message.
         NSCalendarsFullAccessUsageDescription: Rick reads and edits your calendar when you ask it to.
         NSRemindersFullAccessUsageDescription: Rick reads and edits your reminders when you ask it to.
-        NSMicrophoneUsageDescription: Rick listens through the microphone when you dictate a message, and sends what you say as text.
-        NSSpeechRecognitionUsageDescription: Rick turns what you dictate into text.
+        NSMicrophoneUsageDescription: Rick listens through the microphone when you dictate a message or talk with Rick by voice. What you say is turned into text on this iPhone and sent as a message.
+        NSSpeechRecognitionUsageDescription: Rick turns what you say into text on this iPhone, to dictate a message or hold a voice conversation.
+        NSPersonalVoiceUsageDescription: Rick speaks in your Personal Voice when you choose it in Settings.
         NSLocalNetworkUsageDescription: Rick finds your Mac on your Wi-Fi network to stay connected to it, so your tasks and approvals reach it faster.
         NSBonjourServices: [_rick._tcp]
     entitlements:

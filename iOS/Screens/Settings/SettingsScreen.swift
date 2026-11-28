@@ -23,6 +23,7 @@ struct SettingsScreen: View {
                 Section { appearance(settings: $settings.appearance); accent(settings: $settings.accent) } header: { header("Appearance") }
                     .listRowBackground(Color.rickSurface)
                     .id(AppModel.SettingsSection.appearance)
+                VoiceSettingsSection()
                 devicesSection
                 BrowserDataSection()
                 Section { Text(privacy).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) } header: { header("Privacy") }
