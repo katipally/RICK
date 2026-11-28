@@ -75,7 +75,7 @@ struct BackgroundTasksStrip: View {
     }
 
     nonisolated static func status(_ status: TaskStatus, outcome: TaskOutcome? = nil) -> String {
-        if status == .failed, outcome == .limitReached { return String(localized: "Stopped at its limit", comment: "Background task status") }
+        if status == .failed, outcome == .limitReached { return String(localized: "Stopped at its limit", comment: "Status of a run that used up its budget") }
         return switch status {
         case .queued: String(localized: "Queued", comment: "Background task status")
         case .running: String(localized: "Working", comment: "Background task status")
@@ -83,8 +83,8 @@ struct BackgroundTasksStrip: View {
         case .needsApproval: String(localized: "Needs approval", comment: "Background task status")
         case .needsInput: String(localized: "Asking you", comment: "Background task status")
         case .paused: String(localized: "Paused", comment: "Background task status")
-        case .completed: String(localized: "Done", comment: "Background task status")
-        case .failed: String(localized: "Failed", comment: "Background task status")
+        case .completed: String(localized: "Done", comment: "Status of a run that finished")
+        case .failed: String(localized: "Failed", comment: "Status of a run that failed")
         case .cancelled: String(localized: "Stopped", comment: "Background task status")
         }
     }

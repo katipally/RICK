@@ -15,9 +15,9 @@ struct RoutineSlashFormView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 RickTextField("What", text: $form.what, lines: 1...4, writingTools: true, focusOnAppear: true) { if form.canCreate, !creating { onCreate() } }
-                RickSegmented(label: "What happens", options: [false, true], selection: $form.runs) { $0 ? String(localized: "Rick does it", comment: "Routine form: Rick carries out the task each time") : String(localized: "Remind me", comment: "Routine form: a notice at the time") }
+                RickSegmented(label: "What happens", options: [false, true], selection: $form.runs) { $0 ? String(localized: "Rick does it", comment: "Routine form: Rick carries out the task each time") : String(localized: "Remind me", comment: "Routine action: a notice at the time") }
                 DatePicker("When", selection: $form.when, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
-                RickSegmented(label: "How often", options: [false, true], selection: $form.repeats) { $0 ? String(localized: "Repeat", comment: "Routine form: runs again and again") : String(localized: "Once", comment: "Routine form: one time") }
+                RickSegmented(label: "How often", options: [false, true], selection: $form.repeats) { $0 ? String(localized: "Repeat", comment: "Routine form: runs again and again") : String(localized: "Once", comment: "Routine schedule: one time") }
                 if form.repeats {
                     SettingsMenu(selection: $form.pattern, options: RoutineSlashForm.Pattern.allCases, title: \.title)
                 }

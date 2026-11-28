@@ -208,7 +208,7 @@ final class RoutinesModel {
             case .ok: String(localized: "Ran", comment: "Routine run status")
             case .quiet: String(localized: "Quiet", comment: "Routine run status")
             case .blocked: String(localized: "Blocked", comment: "Routine run status")
-            case .failed: String(localized: "Failed", comment: "Routine run status")
+            case .failed: String(localized: "Failed", comment: "Status of a run that failed")
             }
         }
     }

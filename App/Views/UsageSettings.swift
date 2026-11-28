@@ -17,12 +17,12 @@ struct UsageSettingsView: View {
         let settings = core.settingsFile.value
         SettingsSection("Usage") {
             SettingsRow("Used today", footnote: "Input and output tokens, cached ones included, as the provider counted them. The count starts again at \(resets.formatted(date: .omitted, time: .shortened)).") {
-                Text("\(Self.short(today.used)) of \(Self.short(settings.dailyUsageLimit + today.granted))", comment: "Settings > Usage: tokens used today of the day's limit, such as 1.2M of 20M")
+                Text("\(Self.short(today.used)) of \(Self.short(settings.dailyUsageLimit + today.granted))", comment: "Settings > Usage: tokens used of a limit, such as 1.2M of 20M")
                     .font(.rickCaption).monospacedDigit().foregroundStyle(Color.rickTextSecondary)
                     .accessibilityLabel(Text("\(today.used) tokens used today", comment: "VoiceOver: the exact count of tokens used today"))
             }
             SettingsRow("Background learning today", footnote: "What Rick works out on its own between chats, such as what to remember. It counts toward Used today, and stops for the day at the Routines and background work limit.") {
-                Text("\(Self.short(background.used)) of \(Self.short(settings.unattendedUsageLimit))", comment: "Settings > Usage: tokens background learning used today of its daily cap, such as 120K of 500K")
+                Text("\(Self.short(background.used)) of \(Self.short(settings.unattendedUsageLimit))", comment: "Settings > Usage: tokens used of a limit, such as 1.2M of 20M")
                     .font(.rickCaption).monospacedDigit().foregroundStyle(Color.rickTextSecondary)
                     .accessibilityLabel(Text("\(background.used) tokens used by background learning today", comment: "VoiceOver: the exact count of tokens background learning used today"))
             }
