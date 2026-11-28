@@ -43,6 +43,8 @@ final class Takeover: Sendable {
         var asking: Set<UUID> = []
         /// The tap would not start although Input Monitoring is allowed; tried again once no turn drives.
         var failed = false
+        /// Called when the person's hand moves while the iPhone holds control.
+        var remote: (@Sendable () -> Void)?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let control: TaskControl
@@ -95,6 +97,24 @@ final class Takeover: Sendable {
         if let holder = ended?.holder, !still, control.hold(for: holder)?.reason == .hand { control.release(holder) }
     }
 
+    private static let remoteHolder: TaskID = "iphone"
+    private let remoteID = UUID()
+
+    /// While the iPhone holds control, the person's own input calls `onHand`, filtered as a takeover is. False without Input Monitoring, when nothing can watch.
+    @MainActor @discardableResult
+    func watchRemote(_ onHand: @escaping @Sendable () -> Void) -> Bool {
+        state.withLock { $0.remote = onHand }
+        return drive(remoteID, holder: Self.remoteHolder, pid: nil, foreground: true)
+    }
+
+    @MainActor func unwatchRemote() {
+        state.withLock { $0.remote = nil }
+        end(remoteID)
+    }
+
+    /// The iPhone changed the screen, so a turn that read it earlier must read it again before it acts.
+    func noteRemoteInput() { state.withLock { $0.generation += 1 } }
+
     /// Whether some turn has driven the person's own pointer, the only case where mouse travel or a scroll can take over. Read by the tap on every move, so O(turns) under the lock.
     var pointerCounts: Bool { state.withLock { $0.drives.values.contains { $0.foreground } } }
 
@@ -128,17 +148,22 @@ final class Takeover: Sendable {
         pause(for: input, at: time)
     }
 
-    /// Holds every turn `input` made at `time` takes over that is not held yet, then abandons the driver call in flight. O(turns).
+    /// Holds every turn `input` made at `time` takes over that is not held yet, then abandons the driver call in flight. The iPhone has no hold (`TaskControl` holds only delegated tasks and
+    /// the chat), so its watch ends here instead and `onHand` is told once. O(turns).
     func pause(for input: Input, at time: ContinuousClock.Instant = .now) {
-        let holders = state.withLock { state -> Set<TaskID> in
+        let (holders, onHand) = state.withLock { state -> (Set<TaskID>, (@Sendable () -> Void)?) in
             let asking = state.asking
             let taken = Set(state.drives.filter { id, drive in
                 drive.since <= time && control.hold(for: drive.holder) == nil && (asking.contains(id) ? Self.takesOver(input, asking: drive) : Self.takesOver(input, drive))
             }.map { $0.value.holder })
             if !taken.isEmpty { state.generation += 1 }
-            return taken
+            guard taken.contains(Self.remoteHolder) else { return (taken, nil) }
+            state.drives = state.drives.filter { $0.value.holder != Self.remoteHolder }
+            defer { state.remote = nil }
+            return (taken, state.remote)
         }
         guard !holders.isEmpty else { return }
+        onHand?()
         for holder in holders { control.pause(holder, .hand) }
         Task { [host] in await host.cancelInFlight() }
     }

@@ -183,6 +183,8 @@ struct PillContent: View {
             meetingPrompt
         case .paused:
             paused
+        case .remote:
+            row(stop: PillStop(help: "Take back control", esc: false) { chat.core.phone?.takeBack() }) { stateLabel("iphone", tint: .rickWarning) }
         case .meetingRecording:
             row(stop: PillStop(help: "Stop recording", esc: false) { chat.core.meetings?.stop() }) { recordingLabel }
         case .meetingProcessing:

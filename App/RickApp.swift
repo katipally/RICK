@@ -206,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.phone = phone
                 core.onQuiesce { await phone.stop() }
                 notifier.onReminder = { [weak self] in self?.manager?.openRoutines() }
+                notifier.onHandBack = { [weak phone] in phone?.takeBack(); TaskControl.shared.release($0) }
                 let pills = ReminderPills(center: core.proactive, store: core.routineStore)
                 pills.start()
                 core.onQuiesce { pills.stop() }
@@ -503,7 +504,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         return finished ? nil : current.withLock { $0 }
     }
 
-    func applicationWillTerminate(_ notification: Notification) { core?.phone?.lockCurtain() }
+    func applicationWillTerminate(_ notification: Notification) {
+        core?.phone?.takeBack()
+        core?.phone?.lockCurtain()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let chat else { return .terminateNow }

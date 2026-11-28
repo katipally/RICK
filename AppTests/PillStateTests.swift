@@ -53,6 +53,13 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { running(&$0); $0.voice = .listening }, .listening(stop: false))
     }
 
+    func testAnIPhoneHoldingControlHidesResumeButNotAnApproval() {
+        let held: (inout PillState.Inputs) -> Void = { $0.remote = true; $0.paused = true; $0.responding = true; $0.status = .thinking }
+        XCTAssertEqual(resolve(held), .remote, "Resume would run the agent beside the iPhone")
+        XCTAssertEqual(resolve { held(&$0); $0.approval = true }, .approval)
+        XCTAssertEqual(resolve { held(&$0); $0.remote = false }, .paused, "taken back: Resume returns")
+    }
+
     func testAHoldLeftOverAfterTheRunEndedShowsNoPausedPill() {
         XCTAssertEqual(resolve { $0.paused = true }, .composer)
         XCTAssertEqual(resolve { $0.paused = true; $0.responding = true; $0.status = .thinking }, .paused)

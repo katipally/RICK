@@ -98,6 +98,8 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let open: (TaskID) -> Void
     /// Tasks held by the person's own hands that already got a banner, so one pause says it once.
     private var handHeld: Set<TaskID> = []
+    /// Set by the app: the person pressed Hand back on a paused task's notification. An iPhone that holds control gives it up first, so the task does not drive beside it.
+    var onHandBack: (TaskID) -> Void = { TaskControl.shared.release($0) }
     /// Set by the app: the person answered a meeting offer from its notification. True is Record.
     var onMeetingAnswer: ((UUID, Bool) -> Void)?
     /// Set by the app: the person tapped a reminder's notification.
@@ -327,7 +329,7 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
         case Action.reply:
             if !tasks.answer(task, to: asked, text: text) { open(task) }
         case Action.handBack:
-            if !task.isEmpty { TaskControl.shared.release(task) }
+            if !task.isEmpty { onHandBack(task) }
         default:
             if !task.isEmpty { open(task) }
         }

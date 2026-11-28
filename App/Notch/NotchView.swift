@@ -84,7 +84,7 @@ struct NotchView: View {
     /// The one pill's state, from voice, approvals, scroll and the running reply; see `PillState.resolve`. A closed notch has no tab or scroll position.
     private var pill: PillState {
         PillState.resolve(.init(voice: voicePhase, clickDictation: voice?.source == .click,
-                                approval: awaitingApproval, countdown: core?.cancelWindow.current != nil, question: awaitingAnswer, paused: chat?.handHeld ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .chats, scrolledUp: isOpen && homeUI.scrolledUp,
+                                approval: awaitingApproval, countdown: core?.cancelWindow.current != nil, question: awaitingAnswer, paused: chat?.handHeld ?? false, remote: core?.phone?.driving ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .chats, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
                                 failed: !isOpen && chat?.showsFailure == true, speaking: vm.isSpeaking, open: isOpen, glance: glanceReply,
                                 meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer, offline: !isOpen && core?.modelOffline == true,

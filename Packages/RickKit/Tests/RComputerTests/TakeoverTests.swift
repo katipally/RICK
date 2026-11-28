@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import RChat
 @testable import RComputer
@@ -86,6 +87,25 @@ struct TakeoverTests {
         takeover.end(first)
         #expect(control.hold(for: TaskControl.chat)?.reason == .person)
         control.release(TaskControl.chat)
+    }
+
+    @Test func thePersonsHandOverTheIPhonesControlIsToldOnceAndEndsTheWatch() {
+        let takeover = self.takeover, hands = OSAllocatedUnfairLock(initialState: 0)
+        #expect(takeover.watchRemote { hands.withLock { $0 += 1 } } == false, "no Input Monitoring, so nothing can watch")
+        takeover.noteRemoteInput()
+        #expect(takeover.generation == 1)
+        takeover.pause(for: .key(target: 8))
+        takeover.pause(for: .move)
+        takeover.pause(for: .scroll)
+        #expect(hands.withLock { $0 } == 1)
+        #expect(takeover.generation == 2, "the first input is the takeover and the rest find nothing to take")
+        takeover.unwatchRemote()
+        takeover.watchRemote { hands.withLock { $0 += 10 } }
+        takeover.pause(for: .move)
+        #expect(hands.withLock { $0 } == 11)
+        takeover.unwatchRemote()
+        takeover.pause(for: .move)
+        #expect(hands.withLock { $0 } == 11)
     }
 
     @Test func aCallCutShortByATakeoverAnswersThatTheUserTookOverAndAStopStillThrows() async throws {

@@ -194,5 +194,9 @@ final class DelegateInbox {
     }
 
     func takeOver(_ id: TaskID) { TaskControl.shared.pause(id, .person) }
-    func handBack(_ id: TaskID) { TaskControl.shared.release(id) }
+    /// An iPhone that holds control gives it up first, so the task does not drive beside it.
+    func handBack(_ id: TaskID) {
+        core?.phone?.takeBack()
+        TaskControl.shared.release(id)
+    }
 }

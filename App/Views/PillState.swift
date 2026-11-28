@@ -29,6 +29,8 @@ enum PillState: Equatable {
     case question
     /// The person's own mouse or keyboard stopped Rick while it used the real input: Resume and Stop.
     case paused
+    /// An iPhone holds control of this Mac: Take back.
+    case remote
     /// The reply finished while the notch stayed closed.
     case done
     /// A background task finished while the notch stayed closed.
@@ -93,6 +95,7 @@ enum PillState: Equatable {
         switch self {
         case .hidden, .composer, .approval, .countdown, .question, .meetingPrompt, .latest, .suggestionCard, .card: nil
         case .paused: String(localized: "Paused, you took over", comment: "Pill: Rick stopped because the person moved the mouse or pressed a key while it was using them")
+        case .remote: String(localized: "iPhone is driving", comment: "Pill: an iPhone has taken control of this Mac")
         case .suggestion: detail ?? String(localized: "Rick has a suggestion", comment: "Pill: Rick offers something unprompted")
         case .meetingRecording: String(localized: "Recording a meeting", comment: "Pill: a meeting is being recorded")
         case .meetingProcessing: String(localized: "Writing up your meeting", comment: "Pill: a recorded meeting is being transcribed and summarized")
@@ -135,6 +138,8 @@ enum PillState: Equatable {
         var question = false
         /// The person's own hands stopped the chat turn; see `ChatStore.handHeld`.
         var paused = false
+        /// An iPhone holds control of this Mac.
+        var remote = false
         /// A background task finished unseen. Only a closed notch says so, so the open panel passes false.
         var taskDone = false
         var tab = NotchViewModel.Tab.chats
@@ -176,6 +181,7 @@ enum PillState: Equatable {
         if input.approval { return .approval }
         if input.countdown { return .countdown }
         if input.question { return .question }
+        if input.remote { return .remote }
         if input.meeting == .prompt { return .meetingPrompt }
         let busy = input.responding || input.status != nil
         if input.paused, busy { return .paused }
