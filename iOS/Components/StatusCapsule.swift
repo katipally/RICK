@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Rick's presence in the header: a glass avatar holding the mark, and under it a separate glass pill with Rick's name and the one line that matters now.
 /// The pill hugs its text and truncates it to the room the header gives, so it never reaches the buttons beside it.
-/// It speaks as one element, "Rick, working, exporting attachments", and takes its tap and hint from the button that wraps it.
+/// The avatar opens Rick's menu and the pill opens Your Mac, each its own button that speaks for itself: "Rick, working" and "Exporting attachments".
 /// The header's `RickGlassGroup` must keep a spacing under the gap between the two shapes, or they melt back into one.
 struct StatusCapsule: View {
     let title: String
@@ -14,55 +14,75 @@ struct StatusCapsule: View {
     let state: RickMarkState
     /// Colors a dot before the status. The status text carries the meaning, so the dot is hidden from VoiceOver.
     var tone: RickTone?
+    let openPanel: () -> Void
+    let openMac: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .footnote) private var dot = RickSize.dot
 
     var body: some View {
         VStack(spacing: RickSpacing.xxs) {
-            Avatar(state: state)
-            VStack(spacing: 0) {
-                HStack(spacing: RickSpacing.xxs) {
-                    Text(title).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary)
-                    Image(systemName: "chevron.forward")
-                        .font(.rickGlyph)
-                        .foregroundStyle(Color.rickTextSecondary)
-                        .accessibilityHidden(true)
-                }
-                ZStack {
-                    if let status {
-                        HStack(spacing: RickSpacing.xs) {
-                            if let tone {
-                                Circle().fill(tone.color).frame(width: dot, height: dot).accessibilityHidden(true)
-                            }
-                            Text(status)
-                                .font(.rickFootnote)
-                                .foregroundStyle(Color.rickTextSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        .id(status)
-                        .transition(RickMotion.swap(reduceMotion: reduceMotion))
-                    }
-                }
-            }
-            .padding(.horizontal, RickSpacing.md)
-            .padding(.vertical, RickSpacing.xs)
-            .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
+            Button(action: openPanel) { Avatar(state: state) }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(avatarLabel)
+                .accessibilityHint(Text("Opens Rick's menu"))
+                .accessibilityIdentifier("statusCapsule")
+            Button(action: openMac) { pill }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(pillLabel)
+                .accessibilityHint(Text("Opens Your Mac"))
+                .accessibilityIdentifier("statusPill")
         }
         .rickAnimation(RickMotion.panel, value: status)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spokenLabel)
     }
 
-    private var spokenLabel: String {
-        [title, status ?? stateName].compactMap { $0 }.joined(separator: ", ")
+    private var pill: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: RickSpacing.xxs) {
+                Text(title).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary)
+                Image(systemName: "chevron.forward")
+                    .font(.rickGlyph)
+                    .foregroundStyle(Color.rickTextSecondary)
+                    .accessibilityHidden(true)
+            }
+            ZStack {
+                if let status {
+                    HStack(spacing: RickSpacing.xs) {
+                        if let tone {
+                            Circle().fill(tone.color).frame(width: dot, height: dot).accessibilityHidden(true)
+                        }
+                        Text(status)
+                            .font(.rickFootnote)
+                            .foregroundStyle(Color.rickTextSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .id(status)
+                    .transition(RickMotion.swap(reduceMotion: reduceMotion))
+                }
+            }
+        }
+        .padding(.horizontal, RickSpacing.md)
+        .padding(.vertical, RickSpacing.xs)
+        .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
+    }
+
+    private var avatarLabel: String {
+        [title, stateName].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private var pillLabel: String {
+        status ?? String(localized: "Your Mac")
     }
 
     private var stateName: String? {
         switch state {
         case .idle: nil
         case .working: String(localized: "working")
+        case .listening: String(localized: "listening")
+        case .speaking: String(localized: "speaking")
         case .needsYou: String(localized: "needs your OK")
         case .complete: String(localized: "done")
         case .error: String(localized: "problem")

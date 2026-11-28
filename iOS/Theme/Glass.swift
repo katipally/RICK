@@ -59,7 +59,7 @@ struct RickGlassMarkIcon: View {
     var badge: Color?
 
     var body: some View {
-        RickGlassGlyph(badge: badge) { RickMarkView(state: state, size: RickSize.fieldMark) }
+        RickGlassGlyph(badge: badge) { RickMarkView(state: state, size: StatusCapsuleSize.mark) }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .accessibilityLabel(label)
     }

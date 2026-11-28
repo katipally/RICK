@@ -416,8 +416,13 @@ struct NotchView: View {
         }
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
+    /// Shown until Rick has started. A start that failed leaves nothing to wait for, so a slow one says so instead of spinning on.
+    private var starting: some View {
+        RickLoading(slow: String(localized: "Rick is still starting. If this stays, quit Rick and open it again."), action: "Quit Rick") { NSApp.terminate(nil) }
+    }
+
     @ViewBuilder private var onboardingContent: some View {
-        if let core, let chat { OnboardingView(core: core, chat: chat, step: $vm.onboardingStep, finish: { vm.finishOnboarding(core: core) }) } else { ProgressView().controlSize(.small) }
+        if let core, let chat { OnboardingView(core: core, chat: chat, step: $vm.onboardingStep, finish: { vm.finishOnboarding(core: core) }) } else { starting }
     }
     private func panelBody<Body: View>(size: CGSize, @ViewBuilder _ body: () -> Body) -> some View {
         body()
@@ -438,7 +443,7 @@ struct NotchView: View {
         if let core, let chat {
             ChatsTabView(core: core, chat: chat, ui: historyUI, homeUI: homeUI, vm: vm, scrollToLatestTick: latestTick,
                          onDelete: { chat.conversationDeleted($0) }, onSwitch: switchChat)
-        } else { ProgressView().controlSize(.small) }
+        } else { starting }
     }
 
     @ViewBuilder private var otherContent: some View {
@@ -451,7 +456,7 @@ struct NotchView: View {
             case .connections: ConnectionsTabView(core: core, draft: settingsDraft)
             case .settings: SettingsView(core: core, draft: settingsDraft)
             }
-        } else { ProgressView().controlSize(.small) }
+        } else { starting }
     }
 }
 
