@@ -26,7 +26,7 @@ public enum ThreadStatus: Sendable, Equatable { case idle, thinking, step(String
 
 /// What the screen shows of a running turn. `.reply` carries the whole reply so far, so a newer one replaces an older one.
 /// `reacted` means Rick put a reaction on the person's message, which the thread reads again from the store. `ended` comes after `finished`, once a new turn may start.
-public enum TurnUIUpdate: Sendable { case replyStarted(id: String), reply(id: String, Reply), status(ThreadStatus), reacted, finished(TurnResult) }
+public enum TurnUIUpdate: Sendable { case replyStarted(id: String), reply(id: String, Reply), status(ThreadStatus), reacted, finished(TurnResult), ended }
 
 public enum PhoneTurnError: Error, LocalizedError, Equatable {
     case busy, needsICloud, nothingToRetry, nothingToSend
@@ -52,6 +52,8 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
     /// Newest values win, with room for the few updates that must not be lost between two frames (a reply starting, a status, the end).
     public nonisolated let updates: AsyncStream<TurnUIUpdate>
     private nonisolated let continuation: AsyncStream<TurnUIUpdate>.Continuation
+    /// Messages sent while a turn runs. The loop takes them in between rounds; what is left when the turn ends is the caller's to send or give back.
+    public nonisolated let steering = SteerQueue()
     private let runner: TurnRunner
     private let kit: PhoneTurnKit
     private let leases: any ThreadLeasing
@@ -79,9 +81,9 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
     // MARK: starting
 
     /// Returns once the person's message is stored and the turn is running on its own task; the reply arrives through `updates`. `replyTo` is a message of the thread the person answers.
-    public func send(text: String, attachments: [PhoneAttachment], in segment: String, replyTo: String? = nil) async throws {
+    public func send(text: String, mentions: [Mention] = [], attachments: [PhoneAttachment], in segment: String, replyTo: String? = nil) async throws {
         try await start(.existing(segment), in: segment, words: text, replyTo: replyTo) {
-            let content = try await AttachmentContent.blocks(text: text, attachments: attachments, characters: await self.kit.attachmentCharacters())
+            let content = try await AttachmentContent.blocks(text: text, mentions: mentions, attachments: attachments, characters: await self.kit.attachmentCharacters())
             self.lastPrompt = (content, text)
             return content
         }
@@ -133,7 +135,7 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
     }
 
     private func launch(_ opened: TurnRunner.Opened, content: [ContentBlock], words: String, lease: ThreadLease?) {
-        let (runner, leases, kit, sessions) = (runner, leases, kit, sessions)
+        let (runner, leases, kit, sessions, steering) = (runner, leases, kit, sessions, steering)
         let pipe = TurnPipe(continuation: continuation, leases: leases, lease: lease)
         let onEnd: @MainActor @Sendable () -> Void = { [weak self] in self?.turnEnded() }
         continuation.yield(.status(.thinking))
@@ -144,6 +146,7 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
             let recorder = await TurnRecorder.begin(goal: words, origin: TaskRecord.chatOrigin, conversation: opened.segmentID, store: kit.tasks)
             var job = TurnJob(taskID: recorder?.taskID, source: .notch, prompt: words, content: content, userWords: words)
             job.channel = .phone
+            job.steer = steering
             job.messageID = opened.userMessageID
             let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { pipe.observe($0) }
             pipe.finish(result)
@@ -159,6 +162,7 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         turn = nil
         busy = false
         endGrace()
+        continuation.yield(.ended)
     }
 
     // MARK: ending
@@ -204,8 +208,8 @@ enum AttachmentContent {
     /// Measured: no.
     static let pdfDeadline = Duration.seconds(10), pdfGrace = Duration.seconds(2)
 
-    @concurrent static func blocks(text: String, attachments: [PhoneAttachment], characters: Int) async throws -> [ContentBlock] {
-        var blocks: [ContentBlock] = text.allSatisfy(\.isWhitespace) ? [] : [.text(text)]
+    @concurrent static func blocks(text: String, mentions: [Mention] = [], attachments: [PhoneAttachment], characters: Int) async throws -> [ContentBlock] {
+        var blocks: [ContentBlock] = text.allSatisfy(\.isWhitespace) ? [] : MentionedText.blocks(text, mentions: mentions)
         for attachment in attachments {
             switch attachment.kind {
             case .image: blocks.append(.image(ImageSource(mediaType: "image/jpeg", base64Data: try jpeg(at: attachment.url, named: attachment.name).base64EncodedString(), name: attachment.name)))

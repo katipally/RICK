@@ -20,6 +20,10 @@ final class ThreadModel {
     private(set) var notReady: (id: String, reason: String)?
     /// The newest reply in the thread, which is the only one a setup problem can still be about.
     var newestReplyID: String? { rows.dropLast(overlayCount).last(where: { $0.kind == .rick })?.id }
+    /// Messages sent while the turn runs that it has not taken in yet. Empty in a thread the turn is not running in.
+    var queuedHere: [SteerQueue.Item] { showsTurn ? queued : [] }
+    /// What was queued and never landed because the reply was stopped or failed. The field takes it and clears this.
+    var returned: String?
 
     /// Kept out of observation: the input owns the text while the person types, and tracking it would rebuild the screen on every key. A change is saved after 400 ms of quiet.
     var draft: String {
@@ -43,6 +47,8 @@ final class ThreadModel {
         var fetched = 0
     }
 
+    private var queued: [SteerQueue.Item] = []
+    @ObservationIgnored private var settling: (segment: String?, clean: Bool) = (nil, false)
     @ObservationIgnored private var draftText = ""
     @ObservationIgnored private var draftSave: Task<Void, Never>?
     @ObservationIgnored private var draftDirty = false
@@ -190,7 +196,7 @@ final class ThreadModel {
     // MARK: sending
 
     /// `replyTo` is the id of a row of this thread the person is answering. `mentions` are the chips whose `@name` tokens are in `text`.
-    func send(_ text: String?, media: [MessageMedia], replyTo: String? = nil) async {
+    func send(_ text: String?, media: [MessageMedia], replyTo: String? = nil, mentions: [Mention] = []) async {
         guard let backing = await ready() else { return }
         let words = text ?? ""
         let attachments = media.compactMap(Self.attachment)
@@ -205,7 +211,7 @@ final class ThreadModel {
             let segment = if let known = segmentID { known } else { try await backing.sessions.beginUserTurn(source: "phone").segmentID }
             segmentID = segment
             turnSegment = segment
-            try await backing.turns.send(text: words, attachments: attachments, in: segment, replyTo: replyTo)
+            try await backing.turns.send(text: words, mentions: mentions, attachments: attachments, in: segment, replyTo: replyTo)
         } catch {
             turnSegment = nil
             update(pending.id) { $0.delivery = .failed(error.localizedDescription) }
@@ -275,6 +281,45 @@ final class ThreadModel {
         Task { await turns.stop() }
     }
 
+    // MARK: queueing
+
+    /// Sends the words to the running reply, which takes them in at its next step. With no reply of this thread running, it is an ordinary send. Returns why it could not be queued, or nil.
+    func queue(_ text: String, mentions: [Mention]) -> String? {
+        guard let turns = backing?.turns, turns.isRunning else {
+            Task { await send(text, media: [], mentions: mentions) }
+            return nil
+        }
+        guard showsTurn else { return String(localized: "Rick is replying in another chat. Wait for it to finish.") }
+        let words = MentionedText.plain(text, mentions: mentions)
+        guard words.trimmingCharacters(in: .whitespacesAndNewlines).count <= SteerQueue.maxCharacters else {
+            return String(localized: "That message is too long to send while Rick is replying. Wait for the reply, or shorten it.")
+        }
+        guard turns.steering.push(words) != nil else { return String(localized: "Too many messages are waiting. Send more when this reply ends.") }
+        queued = turns.steering.pending
+        return nil
+    }
+
+    /// Takes a queued message back, as the words to edit. Nil when the reply already took it in.
+    func unqueue(_ id: Int) -> String? {
+        guard let steering = backing?.turns.steering, let item = queued.first(where: { $0.id == id }), steering.withdraw(id) else { return nil }
+        queued = steering.pending
+        return item.text
+    }
+
+    /// Runs when the turn is fully over. What was queued and never landed goes out as the next message. After a stop or a failure it goes back to the field, so nothing is lost or restarted.
+    /// If the thread on screen moved on meanwhile, it waits in that thread's draft.
+    private func settleQueue() async {
+        let items = backing?.turns.steering.drain() ?? []
+        queued = []
+        guard !items.isEmpty else { return }
+        let text = SteerQueue.joined(items)
+        guard settling.segment == segmentID else {
+            if let segment = settling.segment { Self.store([Self.savedDraft(for: segment), text].filter { !$0.isEmpty }.joined(separator: "\n\n"), for: Self.draftKey(segment)) }
+            return
+        }
+        if settling.clean { await send(text, media: []) } else { returned = text }
+    }
+
     /// The newest row that is a message, not an answered approval sitting among them or one waiting at the end.
     private var newestMessage: Int? {
         rows[..<(rows.count - overlayCount)].lastIndex { if case .approvalResolved = $0.kind { false } else { true } }
@@ -300,9 +345,13 @@ final class ThreadModel {
     private func apply(_ update: TurnUIUpdate) async {
         switch update {
         case .replyStarted(let id):
+            // A reply starting while another streams means the turn took in a queued message and went on.
+            let steered = streamingID != nil && streamingID != id
             streamingID = id
+            if steered { queued = backing?.turns.steering.pending ?? [] }
             guard showsTurn, index(of: id) == nil else { return }
             append(ChatRow(id: id, kind: .rick, sentAt: .now))
+            if steered { await reloadTail(force: true) }
         case .reply(let id, let reply):
             streamingID = id
             guard !paused, showsTurn else { return }
@@ -316,12 +365,15 @@ final class ThreadModel {
             await reloadTail(force: true, annotations: true)
         case .finished(let result):
             streamingID = nil
+            settling = (turnSegment, result.failure == nil && (result.end == .complete || result.end == .limited))
             turnSegment = nil
             await reloadTail(force: true)
             if case .unavailable(let reason) = result.end, let id = newestReplyID {
                 notReady = (id, reason)
                 self.update(id) { $0.reply = Reply(blocks: [], end: .unavailable(reason), provider: nil) }
             }
+        case .ended:
+            await settleQueue()
         }
     }
 

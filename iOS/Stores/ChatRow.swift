@@ -103,8 +103,23 @@ extension ChatRow {
         return rows
     }
 
+    /// The words as typed: text blocks on their own lines, and a chip other than a file inline as its `@name`.
     private static func text(of blocks: [ContentBlock]) -> String {
-        blocks.compactMap { if case .text(let text) = $0, !text.hasPrefix(AttachedFile.marker) { text } else { nil } }.joined(separator: "\n")
+        var words = ""
+        var afterText = false
+        for block in blocks {
+            switch block {
+            case .text(let text) where !text.hasPrefix(AttachedFile.marker):
+                if afterText { words += "\n" }
+                words += text
+                afterText = true
+            case .mention(let mention) where mention.kind != .file:
+                words += "@" + mention.name
+                afterText = false
+            default: break
+            }
+        }
+        return words
     }
 
     /// The replay is what the model was sent, a payload the screen never draws and a row would otherwise hold for as long as it is loaded.

@@ -7,7 +7,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Rick's message bar: a plus for photos, camera and files, a glass field that grows with the text, and one button that dictates, sends and, while a turn runs, stops it.
+/// Rick's message bar: a plus for photos, camera and files, a glass field that grows with the text, and one button that dictates, sends and, while a turn runs, stops it or queues what is typed.
+/// A leading `/` lists commands and a trailing `@` lists what can be mentioned.
 /// It sits in the chat's bottom safe area, so the keyboard lifts it and the transcript scrolls behind its glass.
 struct RickComposer: View {
     let thread: ThreadModel
@@ -17,7 +18,9 @@ struct RickComposer: View {
     let clearReply: () -> Void
     let onSend: () -> Void
 
+    @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -32,6 +35,11 @@ struct RickComposer: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var dictation = Dictation()
     @State private var flight: SendFlight?
+    @State private var mentions: [Mention] = []
+    @State private var highlighted = 0
+    /// The text the person dismissed the suggestions for, so they come back when the text changes.
+    @State private var dismissedFor: String?
+    @State private var queues = 0
 
     private static let maxAttachments = 10
 
@@ -47,17 +55,40 @@ struct RickComposer: View {
     /// A tall field keeps the transcript in view: fewer lines in landscape and at accessibility sizes, where each line is large.
     private var maxLines: Int { verticalSizeClass == .compact ? 3 : typeSize.isAccessibilitySize ? 4 : 6 }
     private var canSend: Bool { importing == 0 && (!attachments.isEmpty || text.contains { !$0.isWhitespace }) }
+    private var canQueue: Bool { text.contains { !$0.isWhitespace } }
     private var showsChips: Bool { !attachments.isEmpty || importing > 0 }
 
     private func slot(running: Bool) -> SendStopButton.Slot {
-        if running { .stop } else if canSend || !Dictation.isSupported { .send } else { .dictate(listening: dictation.isListening) }
+        if running { canQueue ? .queue : .stop } else if canSend || !Dictation.isSupported { .send } else { .dictate(listening: dictation.isListening) }
+    }
+
+    /// Fewer rows where height is short: landscape and accessibility sizes.
+    private var suggestionRows: Int { verticalSizeClass == .compact || typeSize.isAccessibilitySize ? 3 : 5 }
+
+    private var suggestions: [ComposerSuggestion] {
+        guard dismissedFor != text, let trigger = ComposerTrigger(text: text) else { return [] }
+        let rows = switch trigger {
+        case .command(let query): ComposerSuggestion.commands(matching: query, replying: reply != nil, canViewScreen: app.viewer.unreachable == nil)
+        case .mention(_, let query): ComposerSuggestion.mentions(matching: query)
+        }
+        return Array(rows.prefix(suggestionRows))
     }
 
     var body: some View {
         let running = thread.status.isRunning
+        let rows = suggestions
+        let queued = thread.queuedHere
         VStack(spacing: RickSpacing.sm) {
+            if !rows.isEmpty {
+                SuggestionList(rows: rows, highlighted: min(highlighted, rows.count - 1), pick: accept)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottom)))
+            }
             if let message = notice ?? dictation.failure {
                 Text(message).font(.rickFootnote).foregroundStyle(Color.rickError).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !queued.isEmpty {
+                QueuedChips(items: queued, edit: unqueue, remove: { _ = thread.unqueue($0.id) })
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomTrailing)))
             }
             if let reply {
                 ReplyChip(quote: reply, cancel: clearReply)
@@ -76,15 +107,28 @@ struct RickComposer: View {
         }
         .rickAnimation(.morph, value: showsChips)
         .rickAnimation(.morph, value: reply?.id)
+        .rickAnimation(.morph, value: rows.map(\.id))
+        .rickAnimation(.morph, value: queued.map(\.id))
+        .sensoryFeedback(RickHaptic.snap, trigger: queues)
         .frame(maxWidth: ChatTheme.readableWidth)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, RickSpacing.lg)
         .padding(.bottom, RickSpacing.xs)
-        .onChange(of: text) { _, new in thread.draft = new }
+        .onChange(of: text) { _, new in
+            thread.draft = new
+            highlighted = 0
+            mentions.removeAll { !new.contains(MentionedText.token($0)) }
+        }
         .onChange(of: thread.segmentID) {
             dictation.cancel()
             discardAttachments()
             text = thread.draft
+            mentions = []
+        }
+        .onChange(of: thread.returned) { _, words in
+            guard let words else { return }
+            thread.returned = nil
+            text = text.isEmpty ? words : words + "\n\n" + text
         }
         .onChange(of: focused.wrappedValue) { _, editing in if editing { dictation.cancel() } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { dictation.cancel() } }
@@ -139,8 +183,17 @@ struct RickComposer: View {
                 .padding(.vertical, RickSpacing.xs)
                 .frame(minHeight: side - 2 * RickSpacing.xxs)
                 .pasteDestination(for: PickedPhoto.self) { land($0.map { .success($0.attachment) }) }
+                .onKeyPress(.downArrow) { step(1) }
+                .onKeyPress(.upArrow) { step(-1) }
+                .onKeyPress(.tab) { acceptHighlighted(needsQuery: false) }
+                .onKeyPress(.return) { acceptHighlighted(needsQuery: true) }
+                .onKeyPress(.escape) {
+                    guard !suggestions.isEmpty else { return .ignored }
+                    dismissedFor = text
+                    return .handled
+                }
                 .accessibilityIdentifier("composerField")
-            SendStopButton(slot: slot(running: running), dictation: dictation, enabled: canSend, send: send, stop: stop, dictate: toggleDictation)
+            SendStopButton(slot: slot(running: running), dictation: dictation, enabled: canSend, send: send, queue: queue, stop: stop, dictate: toggleDictation)
         }
         .padding(RickSpacing.xxs)
         .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.attach, style: .continuous))
@@ -159,13 +212,15 @@ struct RickComposer: View {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let sent = attachments
         let answering = reply?.id
+        let chips = mentions
         clearReply()
         if !words.isEmpty, !reduceMotion { flight = SendFlight(text: words) }
         text = ""
+        mentions = []
         attachments = []
         notice = nil
         Task {
-            await thread.send(words, media: sent.map(\.media), replyTo: answering)
+            await thread.send(words, media: sent.map(\.media), replyTo: answering, mentions: chips)
             sent.forEach(ComposerStaging.discard)
         }
     }
@@ -173,6 +228,77 @@ struct RickComposer: View {
     private func stop() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         thread.stop()
+    }
+
+    /// Sends the words to the reply that is running. A reply being answered stays chosen, since a message in progress cannot carry it.
+    private func queue() {
+        guard attachments.isEmpty, importing == 0 else {
+            notice = String(localized: "Attachments can’t join a reply in progress. Remove them, or wait for the reply.")
+            return
+        }
+        dictation.cancel()
+        if let failure = thread.queue(text, mentions: mentions) {
+            notice = failure
+            return
+        }
+        queues += 1
+        text = ""
+        mentions = []
+        notice = nil
+    }
+
+    /// Puts a queued message back in the field, in front of what is there.
+    private func unqueue(_ item: SteerQueue.Item) {
+        guard let words = thread.unqueue(item.id) else { return }
+        text = text.isEmpty ? words : words + "\n\n" + text
+        focused.wrappedValue = true
+    }
+
+    // MARK: suggestions
+
+    private func step(_ delta: Int) -> KeyPress.Result {
+        let count = suggestions.count
+        guard count > 0 else { return .ignored }
+        highlighted = (min(highlighted, count - 1) + delta + count) % count
+        return .handled
+    }
+
+    /// Tab takes the highlighted row. Return does too once something is typed after the `/` or `@`, and a bare one is an ordinary newline.
+    private func acceptHighlighted(needsQuery: Bool) -> KeyPress.Result {
+        let rows = suggestions
+        guard !rows.isEmpty, !needsQuery || !(ComposerTrigger(text: text)?.query.isEmpty ?? true) else { return .ignored }
+        accept(rows[min(highlighted, rows.count - 1)])
+        return .handled
+    }
+
+    private func accept(_ row: ComposerSuggestion) {
+        switch row.pick {
+        case .command(let command): run(command)
+        case .mention(let mention):
+            guard case .mention(let head, _)? = ComposerTrigger(text: text) else { return }
+            text = head + MentionedText.token(mention) + " "
+            mentions.append(mention)
+        }
+    }
+
+    private func run(_ command: PhoneCommand) {
+        text = ""
+        if command == .clear { return clearReply() }
+        let compact = sizeClass != .regular
+        if command != .chat { focused.wrappedValue = false }
+        app.choose {
+            switch command {
+            case .chat: Task { if let id = await app.chats.newSideChat() { await app.thread.show(segment: id) } }
+            case .routines: app.showPanel(compact: compact, page: .routines)
+            case .goals: app.showPanel(compact: compact, page: .goals)
+            case .memory: app.showPanel(compact: compact, page: .memory)
+            case .settings: app.showPanel(compact: compact, page: .settings)
+            case .browser: app.showBrowser()
+            case .mac: app.present(.yourMac)
+            case .screen: app.watch(.display)
+            case .clear: break
+            }
+        }
     }
 
     /// Dictation fills the field after what is already there. The keyboard goes down so the words are in view; touching the field takes over from the voice.
@@ -290,6 +416,8 @@ private struct SendStopButton: View {
     enum Slot: Equatable {
         case dictate(listening: Bool)
         case send
+        /// Rick is working and there is text: it waits for the reply to take it in.
+        case queue
         case stop
     }
 
@@ -297,6 +425,7 @@ private struct SendStopButton: View {
     let dictation: Dictation
     let enabled: Bool
     let send: () -> Void
+    let queue: () -> Void
     let stop: () -> Void
     let dictate: () -> Void
     @ScaledMetric(relativeTo: .body) private var side = RickSize.hitTarget
@@ -314,11 +443,11 @@ private struct SendStopButton: View {
         }
         .buttonStyle(.rick(.ghost, size: .bare))
         .disabled(slot == .send && !enabled)
-        .keyboardShortcut(slot == .send ? KeyboardShortcut(.return, modifiers: .command) : nil)
+        .keyboardShortcut(slot == .send || slot == .queue ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .rickAnimation(.morph, value: slot)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel(label)
-        .accessibilityHint(slot == .stop ? Text("Stops Rick's reply") : Text(verbatim: ""))
+        .accessibilityHint(hint)
         .accessibilityIdentifier(identifier)
     }
 
@@ -326,14 +455,23 @@ private struct SendStopButton: View {
         switch slot {
         case .dictate: dictate()
         case .send: send()
+        case .queue: queue()
         case .stop: stop()
+        }
+    }
+
+    private var hint: Text {
+        switch slot {
+        case .stop: Text("Stops Rick's reply")
+        case .queue: Text("Rick reads it at his next step")
+        case .dictate, .send: Text(verbatim: "")
         }
     }
 
     private var symbol: String {
         switch slot {
         case .dictate(let listening): listening ? "mic.fill" : "mic"
-        case .send: "arrow.up"
+        case .send, .queue: "arrow.up"
         case .stop: "stop.fill"
         }
     }
@@ -350,6 +488,7 @@ private struct SendStopButton: View {
         switch slot {
         case .dictate(let listening): listening ? Text("Stop dictating") : Text("Dictate")
         case .send: Text("Send")
+        case .queue: Text("Queue message")
         case .stop: Text("Stop")
         }
     }
@@ -358,6 +497,7 @@ private struct SendStopButton: View {
         switch slot {
         case .dictate: "composerMic"
         case .send: "composerSend"
+        case .queue: "composerQueue"
         case .stop: "composerStop"
         }
     }
