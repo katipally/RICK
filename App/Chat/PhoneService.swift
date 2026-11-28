@@ -28,12 +28,17 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         let leases: LeaseService
         let blobs: BlobTransfer
         let link: LinkHost
+        let viewer: PhoneViewer
+        let control: PhoneControl
         let triggers: [(center: NotificationCenter, token: any NSObjectProtocol)]
         let status: Task<Void, Never>
     }
 
     /// How iCloud sync stands, or nil while the iPhone link is off.
     private(set) var link: SyncStatus?
+
+    /// An iPhone holds control of this Mac, for the pill.
+    private(set) var driving = false
 
     @ObservationIgnored private let core: RickCore
     @ObservationIgnored private let chat: ChatStore
@@ -51,6 +56,7 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
 
     init(core: RickCore, chat: ChatStore, hub: KeeperHub, away: @escaping @MainActor () -> Bool) {
         self.core = core; self.chat = chat; self.hub = hub; self.away = away
+        TaskControl.shared.observe { [weak self] in Task { @MainActor in self?.running?.control.refresh() } }
     }
 
     // MARK: lifecycle
@@ -108,13 +114,18 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         let relay = MacWorkRelay(sync: sync, database: database, delegate: delegate, tasks: tasks,
                                  engineEvents: { id, since in try await tasks.subscribe(id, since: since) }, approver: core.approver, device: device)
         let notify: @MainActor () -> Bool = { [core] in core.notifyTaskUpdates }
+        let link = LinkHost(macID: device.id, name: device.name, containerID: SyncZone.containerID)
+        let viewer = PhoneViewer(send: { try await link.send($0, to: $1) }, target: { [weak self] in await self?.phoneTarget() }, viewing: { [weak self] in self?.curtain.phoneViewing = $0 },
+                                  media: { link.sendMedia($0, to: $1) }, drops: { link.mediaDrops(for: $0) })
+        let control = PhoneControl(send: { try await link.send($0, to: $1) }, frame: { [weak self] device, shown in if let rect = viewer.contentRect(for: device) { return rect }; return await self?.stillFrame(shown) }, target: { [weak self] in await self?.phoneTarget() },
+                                   tasks: { [weak self] in self?.drivingTasks() ?? [] }, peers: { Set(link.peers.map(\.device)) }, driving: { [weak self] in self?.driving = $0 })
         let publisher = PresencePublisher(sync: sync, database: database, device: device, platform: "mac", power: { [weak self] in self?.presenceInputs() ?? PresenceInputs() })
         running = Running(sync: sync, bridges: bridges, relay: relay,
                           approvals: PhoneApprovals(approver: core.approver, sync: sync, database: database, relay: relay, away: away, device: device, notify: notify),
                           publisher: publisher, notices: NoticeWriter(sync: sync, database: database, enabled: notify, away: away),
                           leases: LeaseService(sync: sync, database: database, deviceID: device.id, deviceName: device.name),
                           blobs: BlobTransfer(database: database, directory: core.home.attachments),
-                          link: LinkHost(macID: device.id, name: device.name, containerID: SyncZone.containerID),
+                          link: link, viewer: viewer, control: control,
                           triggers: fetchTriggers(sync: sync, bridges: bridges),
                           status: Task { [weak self] in for await status in sync.status { self?.link = status; if case .idle = status { self?.drainBlobs() } } })
         guard let running = self.running else { return }
@@ -123,6 +134,9 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         await bridges.start()
         await relay.start()
         running.approvals.start()
+        viewer.onEnd = { [weak control] in control?.viewingEnded($0) }
+        running.link.onControl = { peer, message in control.handle(message, from: peer.device); viewer.handle(message, from: peer.device, over: peer.kind) }
+        running.link.onMediaDrop = { viewer.mediaDropped(for: $0) }
         running.link.start()
         publisher.start()
         NSApplication.shared.registerForRemoteNotifications()
@@ -130,6 +144,7 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         generation += 1
         await refreshPhoneWork()
         track()
+        watchChat()
         drainBlobs()
         await sync.fetchNow(.launch)
         await scanRunRequests()
@@ -147,6 +162,8 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         draining?.cancel()
         draining = nil
         old.approvals.stop()
+        old.control.stop()
+        await old.viewer.stopAll()
         old.link.stop()
         old.publisher.stop()
         await old.relay.stop()
@@ -198,9 +215,26 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
             Task { @MainActor in
                 guard let self, armed == self.generation else { return }
                 self.running?.publisher.changed()
+                self.running?.control.refresh()
                 await self.refreshPhoneWork()
                 guard armed == self.generation else { return }
                 self.track()
+            }
+        }
+    }
+
+    /// A chat turn that starts while an iPhone holds control is held too. Kept apart from `track` so a status line change does not write presence. Each change re-arms this.
+    private func watchChat() {
+        guard tracking else { return }
+        let armed = generation
+        withObservationTracking {
+            _ = chat.phase
+            _ = chat.foregroundStatus
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, armed == self.generation else { return }
+                self.running?.control.refresh()
+                self.watchChat()
             }
         }
     }
@@ -218,6 +252,36 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         }
         phoneWork = false
     }
+
+    /// The window of the task the iPhone started that is running now, for "View screen". O(active tasks).
+    private func phoneTarget() async -> TaskControl.Target? {
+        for task in core.backgroundTasks.items where task.isActive {
+            if await owns(task.id), let target = TaskControl.shared.target(for: task.id) { return target }
+        }
+        return nil
+    }
+
+    /// The tasks and chat turn that may drive the screen, which an iPhone taking control holds. O(active tasks).
+    private func drivingTasks() -> [TaskID] {
+        core.backgroundTasks.items.filter { $0.isActive && TaskControl.shared.canHold($0.id) }.map(\.id)
+            + (chat.phase == .responding && chat.foregroundStatus?.onMac == true ? [TaskControl.chat] : [])
+    }
+
+    /// What a still shows, for input while no video runs: the task's window, or the display the still would show (under the task's window, else the main one). Global points.
+    private func stillFrame(_ shown: ViewTarget) async -> CGRect? {
+        let task = await phoneTarget()
+        let window = task.flatMap { task in
+            (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(task.windowID)) as? [[String: Any]])?.first
+                .flatMap { $0[kCGWindowBounds as String] as? NSDictionary }.flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+        }
+        if shown == .task { return window }
+        var display = CGMainDisplayID(), count: UInt32 = 0
+        if let window { _ = CGGetDisplaysWithPoint(CGPoint(x: window.midX, y: window.midY), 1, &display, &count) }
+        return CGDisplayBounds(display)
+    }
+
+    /// The person on this Mac takes control back from the iPhone.
+    func takeBack() { running?.control.takeBack() }
 
     /// The curtain's current state, for the Mac settings.
     var curtainState: CurtainState { curtain.state }

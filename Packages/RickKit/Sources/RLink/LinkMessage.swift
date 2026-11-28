@@ -69,13 +69,41 @@ public struct LinkControl: Codable, Equatable, Sendable {
 struct Hello: Codable, Equatable, Sendable { var version: Int }
 struct HelloAck: Codable, Equatable, Sendable { var macID: String; var macName: String; var version: Int }
 
-/// What travels sealed on the reliable lane. A lane for video or input would be its own transport and its own cases here or beside them, not a change to these.
-enum LinkMessage: Codable, Equatable, Sendable {
+/// What travels sealed on the reliable lane. Video rides it as `.media`, whose bytes are binary (see `MediaFrame`); a QUIC datagram lane would be its own transport beside this, not a change to these cases.
+enum LinkMessage: Equatable, Sendable {
     case hello(Hello)
     case helloAck(HelloAck)
     case ping(UInt64)
     case pong(UInt64)
     case control(LinkControl)
+    case media(MediaFrame)
+
+    /// Media starts with `MediaFrame.tag`; every other case is JSON, which starts with `{`.
+    func wire() throws -> Data {
+        switch self {
+        case .hello(let hello): try Wire.encode(Json.hello(hello))
+        case .helloAck(let ack): try Wire.encode(Json.helloAck(ack))
+        case .ping(let n): try Wire.encode(Json.ping(n))
+        case .pong(let n): try Wire.encode(Json.pong(n))
+        case .control(let control): try Wire.encode(Json.control(control))
+        case .media(let frame): try frame.wire()
+        }
+    }
+
+    init(wire: Data) throws {
+        if wire.first == MediaFrame.tag { self = .media(try MediaFrame(wire: wire)); return }
+        switch try Wire.decode(Json.self, from: wire) {
+        case .hello(let hello): self = .hello(hello)
+        case .helloAck(let ack): self = .helloAck(ack)
+        case .ping(let n): self = .ping(n)
+        case .pong(let n): self = .pong(n)
+        case .control(let control): self = .control(control)
+        }
+    }
+
+    private enum Json: Codable {
+        case hello(Hello), helloAck(HelloAck), ping(UInt64), pong(UInt64), control(LinkControl)
+    }
 }
 
 /// How the phone reaches the Mac right now.

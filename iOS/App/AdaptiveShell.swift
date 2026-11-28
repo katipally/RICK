@@ -20,8 +20,9 @@ struct AdaptiveShell: View {
             }
         }
         .onAppear { LaunchSignpost.endFrame() }
-        .sheet(item: sheet) { sheetContent($0) }
+        .sheet(item: sheet, onDismiss: app.sheetDismissed) { sheetContent($0) }
         .fullScreenCover(isPresented: firstRun) { FirstRunScreen() }
+        .fullScreenCover(isPresented: viewing) { ViewerScreen() }
     }
 
     private var pages: some View {
@@ -46,6 +47,10 @@ struct AdaptiveShell: View {
 
     private var sheet: Binding<AppModel.Sheet?> {
         Binding { app.sheet == .firstRun ? nil : app.sheet } set: { app.sheet = $0 }
+    }
+
+    private var viewing: Binding<Bool> {
+        Binding { app.viewer.isOpen } set: { if !$0 { app.viewer.close() } }
     }
 
     private var firstRun: Binding<Bool> {

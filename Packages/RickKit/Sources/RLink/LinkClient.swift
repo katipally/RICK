@@ -24,6 +24,8 @@ public final class LinkClient {
     @ObservationIgnored public var preferredMac: String?
     /// A control message from the Mac, already authenticated.
     @ObservationIgnored public var onControl: (LinkControl) -> Void = { _ in }
+    /// A video frame from the Mac, already authenticated. Frames arrive in order on the link.
+    @ObservationIgnored public var onMedia: ((MediaFrame) -> Void)?
 
     @ObservationIgnored private let deviceID: String
     @ObservationIgnored private let deviceName: String
@@ -37,6 +39,8 @@ public final class LinkClient {
     @ObservationIgnored private var monitor: NWPathMonitor?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var session: Session?
+    @ObservationIgnored private var coalesced: [(key: String, control: LinkControl)] = []
+    @ObservationIgnored private var draining = false
     @ObservationIgnored private var keepalive: Task<Void, Never>?
     @ObservationIgnored private var grace: Task<Void, Never>?
     @ObservationIgnored private var adopting: CheckedContinuation<Bool, Never>?
@@ -104,6 +108,29 @@ public final class LinkClient {
     public func send(_ control: LinkControl) async throws {
         guard let session else { throw LinkError.closed }
         try await session.send(.control(control))
+    }
+
+    /// Sends `control` once the link has taken the one before it. While that wait lasts, a later call with the same `key` replaces this one, so a flood of pointer moves costs one in flight
+    /// and one waiting. Order is kept among coalesced sends but not against `send`: use this for moves only and `send` for buttons and keys. O(keys) per call.
+    public func sendCoalesced(_ control: LinkControl, key: String) {
+        if let at = coalesced.firstIndex(where: { $0.key == key }) { coalesced[at].control = control } else { coalesced.append((key, control)) }
+        guard !draining else { return }
+        draining = true
+        Task { await drain() }
+    }
+
+    private func drain() async {
+        defer { draining = false }
+        while !coalesced.isEmpty {
+            let next = coalesced.removeFirst()
+            guard let session else {
+                coalesced = []
+                return
+            }
+            await withCheckedContinuation { (taken: CheckedContinuation<Void, Never>) in
+                Task { do { try await session.send(.control(next.control)) { taken.resume() } } catch { taken.resume() } }
+            }
+        }
     }
 
     /// The connection under the link, which a later lane for video or input rides. Nil while offline.
@@ -317,6 +344,7 @@ public final class LinkClient {
                 case .ping(let n): try await session.send(.pong(n))
                 case .pong: break
                 case .control(let control) where self.session === session: onControl(control)
+                case .media(let frame) where self.session === session: onMedia?(frame)
                 default: throw LinkError.malformed
                 }
             }

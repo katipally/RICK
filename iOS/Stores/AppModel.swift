@@ -46,6 +46,7 @@ final class AppModel {
     let memory = MemoryModel()
     let settings = SettingsModel()
     let sync = SyncModel()
+    let viewer = ViewerModel()
 
     var route: [Route] = []
     var sheet: Sheet?
@@ -59,6 +60,7 @@ final class AppModel {
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var awaiting: NoticeTarget?
+    @ObservationIgnored private var pendingView: (target: ViewTarget, task: TaskID?)?
 
     /// How long after the first rows the sync and the other models start. Nothing here runs before the first frame.
     private static let deferral = Duration.seconds(1)
@@ -85,6 +87,7 @@ final class AppModel {
         memory.attach(memory: built.memory, lessons: built.lessons)
         settings.attach(settings: built.settings, usage: built.usage, keysSynced: built.keysSynced)
         sync.attach(built.sync, link: built.link)
+        viewer.attach(link: built.link)
         work.onChange = { [routines, thread, weak self] snapshot in
             routines.apply(snapshot)
             self?.sync.preferMac(from: snapshot.macs)
@@ -93,6 +96,19 @@ final class AppModel {
         }
         await thread.showMain()
         startDeferred(built)
+    }
+
+    /// Opens the viewer. A sheet in the way closes first, and the viewer opens once it is gone, since a screen cannot cover one that is still leaving.
+    func watch(_ target: ViewTarget, task: TaskID? = nil) {
+        guard sheet != nil else { return viewer.open(target, task: task) }
+        pendingView = (target, task)
+        sheet = nil
+    }
+
+    func sheetDismissed() {
+        guard let pending = pendingView else { return }
+        pendingView = nil
+        viewer.open(pending.target, task: pending.task)
     }
 
     /// Whether the open thread already shows what an alert is about, so a banner would repeat it.
@@ -176,12 +192,14 @@ final class AppModel {
             turns.sceneDidForeground()
             thread.resume()
             work.resume()
+            viewer.resume()
             sync.foregrounded(true)
             Task { [sync] in await sync.fetch(.activate) }
         case .background:
             turns.sceneDidBackground()
             thread.pause()
             work.suspend()
+            viewer.suspend()
             sync.foregrounded(false)
         default: break
         }

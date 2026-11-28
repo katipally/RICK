@@ -18,6 +18,17 @@ struct FrameTests {
         #expect(try decoder.push(stream).map(Array.init) == (0..<50).map { [UInt8($0)] })
     }
 
+    @Test func aFrameCutAfterCompleteOnesKeepsItsStartWhileTheBufferIsTrimmed() throws {
+        var decoder = FrameDecoder(maxLength: Frame.limit)
+        let first = Data(repeating: 1, count: 40), second = Data(repeating: 2, count: 500), third = Data(repeating: 3, count: 7)
+        let stream = [first, second, third].map(Frame.encode).reduce(Data(), +)
+        let cut = 4 + first.count + 4 + 100
+        #expect(try decoder.push(stream.prefix(cut)) == [first])
+        #expect(try decoder.push(stream.dropFirst(cut).prefix(300)).isEmpty)
+        #expect(try decoder.push(stream.dropFirst(cut + 300)) == [second, third])
+        #expect(try decoder.push(Frame.encode(first)) == [first])
+    }
+
     @Test func aHalfHeaderWaitsForTheRest() throws {
         var decoder = FrameDecoder()
         #expect(try decoder.push(Data([0, 0])).isEmpty)
@@ -49,7 +60,7 @@ struct LinkControlTests {
 
     @Test func anUnknownKindStillDecodesSoTheReceiverCanIgnoreIt() throws {
         let future = LinkMessage.control(LinkControl(kind: "kind-from-a-later-version", body: Data("{\"anything\":[1,2]}".utf8)))
-        let decoded = try Wire.decode(LinkMessage.self, from: try Wire.encode(future))
+        let decoded = try LinkMessage(wire: try future.wire())
         #expect(decoded == future)
     }
 

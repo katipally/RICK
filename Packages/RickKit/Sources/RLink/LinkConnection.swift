@@ -79,9 +79,12 @@ final class Link: @unchecked Sendable {
         }
     }
 
-    /// Queues the bytes in call order. A failed send closes the link, which ends the pending receive.
-    func enqueue(_ data: Data) {
-        connection.send(content: data, completion: .contentProcessed { [weak self] error in if error != nil { self?.close() } })
+    /// Queues the bytes in call order. A failed send closes the link, which ends the pending receive. `completion` runs once the network stack has taken the bytes, or failed to.
+    func enqueue(_ data: Data, completion: (@Sendable () -> Void)? = nil) {
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            if error != nil { self?.close() }
+            completion?()
+        })
     }
 
     /// Every owner closes: the watchdog, the read, the run and a failed send. Network logs a second cancel.
@@ -105,14 +108,14 @@ actor Session {
         self.decoder = decoder
     }
 
-    func send(_ message: LinkMessage) throws {
-        link.enqueue(Frame.encode(try channel.seal(Wire.encode(message))))
+    func send(_ message: LinkMessage, completion: (@Sendable () -> Void)? = nil) throws {
+        link.enqueue(Frame.encode(try channel.seal(message.wire())), completion: completion)
     }
 
     func next() async throws -> [LinkMessage] {
         let data = try await link.receive()
         lastReceived = Date()
-        return try decoder.push(data).map { try Wire.decode(LinkMessage.self, from: try channel.open($0)) }
+        return try decoder.push(data).map { try LinkMessage(wire: try channel.open($0)) }
     }
 
     /// The peer proved it holds the keys, so frames may be as large as `Frame.limit`.

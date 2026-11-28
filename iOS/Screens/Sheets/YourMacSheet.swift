@@ -44,6 +44,7 @@ struct YourMacSheet: View {
     @ViewBuilder
     private func known(_ mac: MacPresenceView) -> some View {
         header(mac)
+        viewScreen
         if let task = rightNow { rightNowCard(task) }
         settings(mac)
         facts
@@ -64,6 +65,19 @@ struct YourMacSheet: View {
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextSecondary)
             }
+        }
+    }
+
+    /// Nothing streams until this is tapped, and the viewer stops when it closes.
+    private var viewScreen: some View {
+        let reason = app.viewer.unreachable
+        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            Button { app.watch(.display) } label: {
+                Label("View screen", systemImage: "display").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            }
+            .buttonStyle(.rick(.secondary))
+            .disabled(reason != nil)
+            if let reason { Text(reason).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
         }
     }
 

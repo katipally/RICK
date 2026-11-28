@@ -47,8 +47,14 @@
     "Allow Input Monitoring" : {
 
     },
+    "Allow Input Monitoring on the Mac so the person there can take back control" : {
+      "comment" : "Shown on an iPhone that asks for control while the Mac cannot see its own keyboard and mouse, so nobody there could take control back"
+    },
     "Another app or macOS already uses this shortcut. Record a different one." : {
       "comment" : "Shortcut recorder: the combination is taken"
+    },
+    "Another iPhone has control" : {
+      "comment" : "Shown on an iPhone that asks for control while a different iPhone holds it"
     },
     "Apple’s models cost nothing per token, so they are not counted." : {
       "comment" : "Settings > Usage: footnote"
@@ -157,6 +163,9 @@
     },
     "iPhone" : {
 
+    },
+    "iPhone is driving" : {
+      "comment" : "Pill: an iPhone has taken control of this Mac"
     },
     "Keep awake with the lid closed" : {
 
@@ -320,6 +329,9 @@
     "Say “%@” to open the notch" : {
       "comment" : "Settings > Voice and setup: the wake word switch; the argument is the phrase, Hey Rick"
     },
+    "Screen capture keeps stopping." : {
+      "comment" : "Shown on an iPhone when the Mac's screen capture keeps ending and it sends still pictures instead"
+    },
     "Search key: %@" : {
       "comment" : "A problem erasing the saved search key"
     },
@@ -337,6 +349,9 @@
     },
     "Sign in to iCloud in System Settings to link your iPhone." : {
 
+    },
+    "Someone is using the Mac" : {
+      "comment" : "Shown on an iPhone whose control ended because the person touched the Mac's keyboard or mouse"
     },
     "Space" : {
       "comment" : "Keyboard key name"
@@ -362,6 +377,9 @@
     "Syncing" : {
 
     },
+    "Take back control" : {
+      "comment" : "Pill: the person on the Mac ends the iPhone's control"
+    },
     "Take work from my iPhone" : {
 
     },
@@ -377,8 +395,20 @@
     "The screen blacks out only while your iPhone is running a task or viewing the Mac. The Mac stays unlocked for Rick, and touching the keyboard, mouse or trackpad locks it at once. Needs Input Monitoring." : {
 
     },
+    "The video encoder could not start." : {
+      "comment" : "Shown on an iPhone when the Mac cannot start its video encoder and sends still pictures instead"
+    },
+    "The window Rick was using is gone" : {
+      "comment" : "Shown on an iPhone that asks for control after the window it was viewing closed"
+    },
     "This deletes every fact, your profile lines, lessons, the archive and the undo history. It cannot be undone." : {
       "comment" : "Routines > Memory: Forget all confirmation message"
+    },
+    "This Mac is not set up to stream video." : {
+      "comment" : "Shown on an iPhone when the Mac cannot stream video and sends still pictures instead"
+    },
+    "Two phones are already viewing this Mac." : {
+      "comment" : "Shown on an iPhone that asks to view the Mac while two others already do"
     },
     "Type the shortcut" : {
       "comment" : "Shortcut recorder: waiting for keys"

@@ -46,12 +46,16 @@ public final class LinkHost {
     /// A control message from a phone, already authenticated.
     @ObservationIgnored public var onControl: (Peer, LinkControl) -> Void = { _, _ in }
 
+    /// A phone's video fell behind and a delta frame was dropped, so the stream cannot continue until a keyframe: force an IDR. Once per episode, with the phone's device id.
+    @ObservationIgnored public var onMediaDrop: ((String) -> Void)?
+
     @ObservationIgnored private let macID: String
     @ObservationIgnored private let name: String
     @ObservationIgnored private let rendezvous: LinkRendezvous
     /// Made on the first offer, so a Mac nobody offers to never builds one.
     @ObservationIgnored private var direct: DirectHost?
     @ObservationIgnored private var lives: [UUID: Live] = [:]
+    @ObservationIgnored private var media: [String: MediaSlot] = [:]
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var keys: Task<LinkTrust.Mac, any Error>?
     @ObservationIgnored private var active = false
@@ -106,9 +110,48 @@ public final class LinkHost {
 
     /// Sends to the phone `device` over its direct connection if it has one, else its newest. Throws `.closed` when it has none. O(links).
     public func send(_ control: LinkControl, to device: String) async throws {
-        let rank: (Live) -> (Int, Date) = { ($0.peer?.kind == .direct ? 1 : 0, $0.opened) }
-        guard let session = lives.values.filter({ $0.peer?.device == device }).max(by: { rank($0) < rank($1) })?.session else { throw LinkError.closed }
+        guard let session = session(for: device) else { throw LinkError.closed }
         try await session.send(.control(control))
+    }
+
+    /// Sends a video frame to `device`, newest wins: one frame goes out at a time and a newer one replaces the one waiting (`MediaSlot`). Controls never queue behind more than the one frame
+    /// already handed to the network, because the next frame is only handed over once the last was taken.
+    /// A frame too big for one sealed link frame is dropped like a lost one, and the governor steps the video down when drops keep coming.
+    public func sendMedia(_ frame: MediaFrame, to device: String) {
+        guard frame.wireSize <= Frame.limit - SecureChannel.overhead else {
+            media[device, default: MediaSlot()].reject()
+            onMediaDrop?(device)
+            return
+        }
+        let outcome = media[device, default: MediaSlot()].offer(frame)
+        if outcome.needsKeyframe { onMediaDrop?(device) }
+        if let frame = outcome.send { transmit(frame, to: device) }
+    }
+
+    /// Frames dropped for `device` since the Mac started: a frame replaced while waiting, or a delta frame refused while a keyframe was needed.
+    public func mediaDrops(for device: String) -> Int { media[device]?.drops ?? 0 }
+
+    /// The path a lane for datagrams would replace: it would send `frame.wire()` unreliably on the QUIC connection and skip the slot's in-flight wait.
+    private func transmit(_ frame: MediaFrame, to device: String) {
+        guard let session = session(for: device) else {
+            media[device]?.disconnect()
+            onMediaDrop?(device)
+            return
+        }
+        let taken: @Sendable () -> Void = { [weak self] in Task { @MainActor in self?.mediaTaken(by: device) } }
+        Task {
+            do { try await session.send(.media(frame), completion: taken) } catch { taken() }
+        }
+    }
+
+    private func mediaTaken(by device: String) {
+        if let next = media[device]?.sent() { transmit(next, to: device) }
+    }
+
+    /// The phone's direct connection if it has one, else its newest.
+    private func session(for device: String) -> Session? {
+        let rank: (Live) -> (Int, Date) = { ($0.peer?.kind == .direct ? 1 : 0, $0.opened) }
+        return lives.values.filter { $0.peer?.device == device }.max(by: { rank($0) < rank($1) })?.session
     }
 
     // MARK: Listening
@@ -255,6 +298,10 @@ public final class LinkHost {
         live.link.close()
         live.direct?.cancel()
         peers = lives.values.compactMap(\.peer)
+        if let device = live.peer?.device, session(for: device) == nil, media[device] != nil {
+            media[device]?.disconnect()
+            onMediaDrop?(device)
+        }
     }
 
     // MARK: Offers

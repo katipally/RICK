@@ -12,6 +12,9 @@
         }
       }
     },
+    "A password field has the keyboard, so Rick will not type." : {
+      "comment" : "Shown on an iPhone: its typing was refused because a password field has the keyboard"
+    },
     "App you marked sensitive" : {
       "comment" : "Why an approval card is shown even on Auto, before the app's name"
     },
@@ -113,6 +116,21 @@
     },
     "Sensitive app: %@\n\n%@\n\nThis can expose passwords, move money or change what Rick may control, so Rick asks every time. Use Stop to cancel." : {
       "comment" : "Approval prompt shown before Rick acts in a sensitive app; the second argument says what Rick will do"
+    },
+    "That app is private, so Rick will not touch it." : {
+      "comment" : "Shown on an iPhone: its input was refused because the app is sensitive"
+    },
+    "That did not land." : {
+      "comment" : "Shown on an iPhone: its input did not reach the Mac"
+    },
+    "That point is outside the window." : {
+      "comment" : "Shown on an iPhone: its click landed outside the window it controls"
+    },
+    "That window is gone." : {
+      "comment" : "Shown on an iPhone: its input was refused because the window it controls closed"
+    },
+    "The Mac is locked." : {
+      "comment" : "Shown on an iPhone: its input was refused because the Mac is locked"
     },
     "Waiting for image" : {
       "comment" : "A description of the image not being found.",

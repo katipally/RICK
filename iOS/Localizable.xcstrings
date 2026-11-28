@@ -49,6 +49,18 @@
         }
       }
     },
+    "%lld characters" : {
+      "comment" : "Count of characters in the pasted text, in the confirmation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld characters"
+          }
+        }
+      }
+    },
     "%lld earlier steps" : {
       "comment" : "Mac work card: steps scrolled out of the short list",
       "extractionState" : "manual",
@@ -301,6 +313,18 @@
         }
       }
     },
+    "Close text box" : {
+      "comment" : "Key bar button: close the box that types text on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close text box"
+          }
+        }
+      }
+    },
     "Collapsed" : {
       "comment" : "Sidebar: VoiceOver value of a closed section",
       "extractionState" : "manual",
@@ -313,6 +337,18 @@
         }
       }
     },
+    "Command" : {
+      "comment" : "Accessibility label of the Command key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Command"
+          }
+        }
+      }
+    },
     "Confirmed" : {
       "comment" : "VoiceOver value of a hold to confirm control once the hold completed",
       "extractionState" : "manual",
@@ -321,6 +357,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Confirmed"
+          }
+        }
+      }
+    },
+    "Connecting" : {
+      "comment" : "Viewer status: asking the Mac for frames",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting"
+          }
+        }
+      }
+    },
+    "Control" : {
+      "comment" : "Accessibility label of the Control key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Control"
           }
         }
       }
@@ -433,6 +493,18 @@
         }
       }
     },
+    "Direct touch" : {
+      "comment" : "Button label: a tap clicks where the finger lands",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct touch"
+          }
+        }
+      }
+    },
     "Disabled" : {
       "comment" : "VoiceOver value of a hold to confirm control that cannot be used",
       "extractionState" : "manual",
@@ -469,6 +541,18 @@
         }
       }
     },
+    "Down arrow" : {
+      "comment" : "Accessibility label of the down arrow key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Down arrow"
+          }
+        }
+      }
+    },
     "Downloads the file" : {
       "comment" : "VoiceOver hint on a file that is in iCloud",
       "extractionState" : "manual",
@@ -477,6 +561,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Downloads the file"
+          }
+        }
+      }
+    },
+    "Escape" : {
+      "comment" : "Accessibility label of the Escape key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escape"
           }
         }
       }
@@ -529,6 +625,18 @@
         }
       }
     },
+    "Give back" : {
+      "comment" : "Button on the Mac screen viewer: hand control of the Mac back",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Give back"
+          }
+        }
+      }
+    },
     "Green" : {
       "comment" : "Settings > Accent: a color name",
       "extractionState" : "manual",
@@ -537,6 +645,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Green"
+          }
+        }
+      }
+    },
+    "Hide keyboard" : {
+      "comment" : "Key bar button: hide the on-screen keyboard",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide keyboard"
+          }
+        }
+      }
+    },
+    "Hide text" : {
+      "comment" : "Text box button: hide the text, for passwords",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide text"
           }
         }
       }
@@ -697,6 +829,30 @@
         }
       }
     },
+    "Latest view of the task" : {
+      "comment" : "Mac work card: VoiceOver label of the small picture of the task",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Latest view of the task"
+          }
+        }
+      }
+    },
+    "Left arrow" : {
+      "comment" : "Accessibility label of the left arrow key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left arrow"
+          }
+        }
+      }
+    },
     "Light" : {
       "comment" : "Settings > Appearance: always light",
       "extractionState" : "manual",
@@ -709,6 +865,30 @@
         }
       }
     },
+    "Live" : {
+      "comment" : "Viewer status: frames are arriving from the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Live"
+          }
+        }
+      }
+    },
+    "Live, low quality" : {
+      "comment" : "Viewer status: frames arrive, but the Mac is sending its lowest video quality",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Live, low quality"
+          }
+        }
+      }
+    },
     "Locked, unlock at the Mac." : {
       "comment" : "Your Mac sheet: what the Mac's curtain is doing",
       "extractionState" : "manual",
@@ -717,6 +897,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Locked, unlock at the Mac."
+          }
+        }
+      }
+    },
+    "Mac in use" : {
+      "comment" : "Note on the Mac screen viewer: someone is using the Mac, so the phone cannot take over",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac in use"
+          }
+        }
+      }
+    },
+    "Mac locked" : {
+      "comment" : "Viewer status: the Mac's screen is locked",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac locked"
           }
         }
       }
@@ -789,6 +993,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Needs approval"
+          }
+        }
+      }
+    },
+    "Needs permission" : {
+      "comment" : "Viewer status: the Mac has not allowed Rick to see its screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs permission"
           }
         }
       }
@@ -889,6 +1105,18 @@
         }
       }
     },
+    "No task" : {
+      "comment" : "Viewer status: no task is running to watch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No task"
+          }
+        }
+      }
+    },
     "Nobody answered in time, so it was not allowed." : {
       "comment" : "Approval sheet: an expired request",
       "extractionState" : "manual",
@@ -897,6 +1125,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nobody answered in time, so it was not allowed."
+          }
+        }
+      }
+    },
+    "Not reachable" : {
+      "comment" : "Viewer status: no direct link to the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not reachable"
           }
         }
       }
@@ -933,6 +1173,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nothing"
+          }
+        }
+      }
+    },
+    "Nothing to watch right now. The window shows up while a task runs on your Mac." : {
+      "comment" : "Viewer: explains the no task state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing to watch right now. The window shows up while a task runs on your Mac."
           }
         }
       }
@@ -1105,6 +1357,18 @@
         }
       }
     },
+    "Open text box" : {
+      "comment" : "Key bar button: open the box that types text on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open text box"
+          }
+        }
+      }
+    },
     "Open the lid to continue." : {
       "comment" : "Your Mac sheet: what the Mac's curtain is doing",
       "extractionState" : "manual",
@@ -1177,6 +1441,18 @@
         }
       }
     },
+    "Option" : {
+      "comment" : "Accessibility label of the Option key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Option"
+          }
+        }
+      }
+    },
     "Orange" : {
       "comment" : "Settings > Accent: a color name",
       "extractionState" : "manual",
@@ -1185,6 +1461,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Orange"
+          }
+        }
+      }
+    },
+    "Paused" : {
+      "comment" : "Viewer status: the Mac is not sending frames",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused"
           }
         }
       }
@@ -1285,6 +1573,18 @@
         }
       }
     },
+    "Reconnecting" : {
+      "comment" : "Viewer status: the stream went quiet and is being asked for again",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reconnecting"
+          }
+        }
+      }
+    },
     "Refused" : {
       "comment" : "Mac work sheet: VoiceOver value of a step the Mac refused",
       "extractionState" : "manual",
@@ -1369,6 +1669,18 @@
         }
       }
     },
+    "Rick hides this app's window. It shows again when you switch away." : {
+      "comment" : "Viewer: explains the sensitive app state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick hides this app's window. It shows again when you switch away."
+          }
+        }
+      }
+    },
     "Rick is closed on %@" : {
       "comment" : "Header status line when Rick is not running on the Mac with this name",
       "extractionState" : "manual",
@@ -1401,6 +1713,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick menu"
+          }
+        }
+      }
+    },
+    "Right arrow" : {
+      "comment" : "Accessibility label of the right arrow key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right arrow"
           }
         }
       }
@@ -1453,6 +1777,30 @@
         }
       }
     },
+    "Send text" : {
+      "comment" : "Text box button: type the text on the Mac without pressing Return",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send text"
+          }
+        }
+      }
+    },
+    "Sensitive app hidden" : {
+      "comment" : "Viewer status: the Mac is showing an app Rick hides",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sensitive app hidden"
+          }
+        }
+      }
+    },
     "Sent from Mac" : {
       "comment" : "Line under a message the person sent from their Mac",
       "extractionState" : "manual",
@@ -1461,6 +1809,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sent from Mac"
+          }
+        }
+      }
+    },
+    "Shift" : {
+      "comment" : "Accessibility label of the Shift key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shift"
+          }
+        }
+      }
+    },
+    "Show keyboard" : {
+      "comment" : "Key bar button: show the on-screen keyboard",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show keyboard"
+          }
+        }
+      }
+    },
+    "Show text" : {
+      "comment" : "Text box button: show the hidden text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show text"
           }
         }
       }
@@ -1705,6 +2089,30 @@
         }
       }
     },
+    "Tab" : {
+      "comment" : "Accessibility label of the Tab key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tab"
+          }
+        }
+      }
+    },
+    "Take over" : {
+      "comment" : "Button on the Mac screen viewer: take control of the Mac from this phone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Take over"
+          }
+        }
+      }
+    },
     "Tap to try again." : {
       "comment" : "Sidebar: after the sync error line",
       "extractionState" : "manual",
@@ -1749,6 +2157,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The Mac sent no details."
+          }
+        }
+      }
+    },
+    "The stream went quiet. Asking your Mac again." : {
+      "comment" : "Viewer: explains the reconnecting state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The stream went quiet. Asking your Mac again."
           }
         }
       }
@@ -1861,6 +2281,18 @@
         }
       }
     },
+    "Trackpad mode" : {
+      "comment" : "Button label: the finger moves a pointer like a trackpad",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trackpad mode"
+          }
+        }
+      }
+    },
     "Try again" : {
       "comment" : "Message long-press menu item that asks Rick to answer again",
       "extractionState" : "manual",
@@ -1873,6 +2305,54 @@
         }
       }
     },
+    "Turn on Screen Recording for Rick in System Settings on your Mac." : {
+      "comment" : "Viewer: explains the missing permission state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on Screen Recording for Rick in System Settings on your Mac."
+          }
+        }
+      }
+    },
+    "Type it" : {
+      "comment" : "Confirmation button that types the pasted text on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Type it"
+          }
+        }
+      }
+    },
+    "Type this on your Mac?" : {
+      "comment" : "Confirmation title before typing pasted text that is long or has several lines",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Type this on your Mac?"
+          }
+        }
+      }
+    },
+    "Type to your Mac" : {
+      "comment" : "Placeholder of the box that types on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Type to your Mac"
+          }
+        }
+      }
+    },
     "Unarchive" : {
       "comment" : "Sidebar: bring an archived chat back",
       "extractionState" : "manual",
@@ -1881,6 +2361,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unarchive"
+          }
+        }
+      }
+    },
+    "Unlock your Mac to see it here." : {
+      "comment" : "Viewer: explains the locked state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unlock your Mac to see it here."
+          }
+        }
+      }
+    },
+    "Up arrow" : {
+      "comment" : "Accessibility label of the up arrow key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Up arrow"
+          }
+        }
+      }
+    },
+    "View screen" : {
+      "comment" : "Button in Your Mac that opens a live view of the Mac's screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View screen"
           }
         }
       }
@@ -1917,6 +2433,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Waiting for your Mac."
+          }
+        }
+      }
+    },
+    "Watch live" : {
+      "comment" : "Button on a Mac work card that opens a live view of the task's window",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watch live"
           }
         }
       }
@@ -3553,6 +4081,18 @@
         }
       }
     },
+    "You're driving" : {
+      "comment" : "Status chip on the Mac screen viewer: this phone controls the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're driving"
+          }
+        }
+      }
+    },
     "You're offline. Rick reaches your Mac again when you're back online." : {
       "comment" : "Your Mac sheet: shown while offline",
       "extractionState" : "manual",
@@ -3585,6 +4125,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Your Mac"
+          }
+        }
+      }
+    },
+    "Your Mac isn't reachable directly right now. It needs to be awake with Rick running." : {
+      "comment" : "Viewer and View screen button: why the Mac cannot be viewed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac isn't reachable directly right now. It needs to be awake with Rick running."
+          }
+        }
+      }
+    },
+    "Your Mac's screen" : {
+      "comment" : "Viewer: VoiceOver label of the picture of the Mac's screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac's screen"
           }
         }
       }

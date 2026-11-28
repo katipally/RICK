@@ -22,7 +22,9 @@ struct MacWorkCard: View {
         let task: MacTaskView
         let lastSeen: Date?
         @Environment(AppModel.self) private var app
+        @Environment(\.displayScale) private var displayScale
         @State private var steps = Steps()
+        @State private var width: CGFloat = 0
 
         /// The most finished steps the card lists. The full list is the sheet.
         private nonisolated static let visibleSteps = 3
@@ -34,14 +36,45 @@ struct MacWorkCard: View {
                 if task.queued { waiting }
                 if !steps.shown.isEmpty { stepList } else if !task.state.isTerminal, !task.progress.isEmpty { Text(verbatim: task.progress).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) }
                 if let fraction = steps.fraction { ProgressView(value: fraction).tint(Color.rickAccent) }
+                if running { live }
                 if !task.state.isTerminal { action }
             }
             .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text(verbatim: "\(String(localized: "On your Mac")), \(task.look.title), \(task.title)"))
+            .task(id: running && app.viewer.linkUp && width > 0 ? app.viewer.wakes : -1) {
+                if running { app.viewer.requestStill(of: task.id, longSide: width, scale: displayScale) }
+            }
             .task(id: task.updatedAt) {
                 steps = Steps(await app.work.steps(of: task.id))
                 app.thread.cardChanged(task.id)
+            }
+        }
+
+        /// On the Mac now, not waiting for it.
+        private var running: Bool { !task.state.isTerminal && task.state != .requested && !task.queued }
+
+        /// One small frame from when the card appeared, and the way into the live view.
+        private var live: some View {
+            let reason = app.viewer.unreachable
+            return VStack(alignment: .leading, spacing: RickSpacing.sm) {
+                if let still = app.viewer.still, still.task == task.id {
+                    Image(decorative: still.image, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(min(max(CGFloat(still.image.width) / CGFloat(still.image.height), 0.75), 2), contentMode: .fit)
+                        .background(Color.rickWell)
+                        .clipShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
+                        .accessibilityLabel(Text("Latest view of the task"))
+                }
+                Button { app.watch(.task, task: task.id) } label: {
+                    Label("Watch live", systemImage: "eye").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.secondary))
+                .disabled(reason != nil)
+                if let reason { Text(reason).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             }
         }
 
