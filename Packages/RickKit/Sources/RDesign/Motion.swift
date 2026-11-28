@@ -205,6 +205,9 @@ public enum RickMotion {
         public static let idleFrameInterval = 1.0 / 15
         public static let calmFrameInterval = 1.0 / 30
         public static let voiceFrameInterval = 1.0 / 60
+        /// The phone draws every moving state at this rate: the mark sits on glass over the transcript, where an uneven or 30 a second clock shows as stutter on a 120 Hz screen,
+        /// and a steady 60 keeps the same pace as the Mac while re-rendering that glass half as often as the display would.
+        public static let motionFrameInterval = 1.0 / 60
     }
 
     /// Board ink drawing itself on: the stroke runs out on `stroke`, then the arrow head and any words fade in on `settle`, once the stroke is done.

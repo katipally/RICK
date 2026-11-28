@@ -245,6 +245,8 @@ targets:
           - CFBundleURLName: com.katipally.rick.ios
             CFBundleURLSchemes: [rick]
         UIBackgroundModes: [remote-notification]
+        # Without it iPhones cap every animation (the mark, bubbles landing, the send flight) at 60 Hz, even on ProMotion.
+        CADisableMinimumFrameDurationOnPhone: true
         RickKeychainGroup: $(AppIdentifierPrefix)com.katipally.rick.shared
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Rick uses the camera when you take a photo to send in a message.
