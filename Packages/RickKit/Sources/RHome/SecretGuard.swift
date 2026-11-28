@@ -33,13 +33,16 @@ public enum SecretGuard {
     /// Card numbers run 13 to 19 digits.
     static let cardDigits = 13...19
 
+    /// Matched on the `MemorySuggestions.plain` text, so a full-width or zero-width-split key reads as the plain one.
     public static func looksSecret(_ text: String) -> Bool {
-        containsKeyShape(text) || matches(contextShapes, text)
+        let text = MemorySuggestions.plain(text)
+        return matches(keyShapes, text) || matches(contextShapes, text)
             || text.split(whereSeparator: \.isWhitespace).contains(where: isOpaqueToken) || hasCardNumber(text)
+            || rejoined(text).contains { isOpaqueToken(Substring($0)) || matches(keyShapes, $0) }
     }
 
     /// True for a key, token or private key by its shape alone, which suits file contents where a sentence about a password is no secret.
-    public static func containsKeyShape(_ text: String) -> Bool { matches(keyShapes, text) }
+    public static func containsKeyShape(_ text: String) -> Bool { matches(keyShapes, MemorySuggestions.plain(text)) }
 
     private static func matches(_ shapes: [NSRegularExpression], _ text: String) -> Bool {
         shapes.contains { $0.hasMatch(in: text) }
@@ -53,12 +56,28 @@ public enum SecretGuard {
             && token.contains { $0.isNumber } && token.contains { $0.isLetter }
     }
 
+    /// A key shown in groups ("AB12 CD34 EF56 ...") or wrapped onto lines, joined back: a run of chunks split by one space or newline, each only key characters, every chunk but
+    /// the last as long as the first, that length 4 to `opaqueTokenLength` - 1 (a longer chunk is judged alone). Prose seldom has six same-length words in a row that mix letters
+    /// and digits, which `isOpaqueToken` still requires of the joined run. O(length).
+    private static func rejoined(_ text: String) -> [String] {
+        var runs: [String] = [], run: [Substring] = []
+        func close() { if run.count > 1 { runs.append(run.joined()) }; run = [] }
+        for chunk in text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == " " || $0.isNewline }) {
+            guard !chunk.isEmpty, chunk.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_-+=".contains($0)) }) else { close(); continue }
+            if let first = run.first, let last = run.last, last.count == first.count, chunk.count <= first.count { run.append(chunk); continue }
+            close()
+            if (4..<opaqueTokenLength).contains(chunk.count) { run = [chunk] }
+        }
+        close()
+        return runs
+    }
+
     private static func hasCardNumber(_ text: String) -> Bool {
         var run: [Int] = []
         var separators = 0
         func isCard() -> Bool { cardDigits.contains(run.count) && luhn(run) }
         for character in text + "." {
-            if let digit = character.wholeNumberValue, character.isASCII { run.append(digit); separators = 0 }
+            if let digit = character.wholeNumberValue, character.unicodeScalars.first?.properties.numericType == .decimal { run.append(digit); separators = 0 }
             else if (character == " " || character == "-") && !run.isEmpty && separators == 0 { separators = 1 }
             else { if isCard() { return true }; run = []; separators = 0 }
         }

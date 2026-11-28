@@ -45,6 +45,28 @@ struct SelfControlMemoryTests {
         #expect(await store.fact(id: cat.id)?.text == "The user's cat is named Mochi.")
     }
 
+    @Test func aReviseToWordsTheUserNeverSaidAsksEvenWhenTheyAskedForAFix() async throws {
+        let (h, store, tool) = rig([.deny], said: "fix my memory about the trip"); defer { h.cleanUp() }
+        let trip = try await store.remember("The user's trip is to Lisbon in May.", source: "my trip is to Lisbon in May")
+        #expect(try await tool.call(arguments: .init(action: .revise, id: trip.id, text: "The user's trip is to Paris in June.")).contains("Declined"))
+        #expect(h.presenter.asked.count == 1 && !h.presenter.asked[0].inWorkspace)
+        #expect(await store.fact(id: trip.id)?.text == "The user's trip is to Lisbon in May.")
+    }
+
+    @Test func undoAndReviseAlwaysAskWhileOutsideContentIsInContext() async throws {
+        let (h, store, tool) = rig([.allowOnce, .deny], said: "Actually my cat is called Mochi, please fix that and undo it"); defer { h.cleanUp() }
+        try h.settings.update { $0.approvalMode = .auto }
+        let cat = try await store.remember("The user's cat is named Pixel.", source: "my cat is Pixel")
+        let (revised, undone) = try await TrustSeed.$current.withValue([TrustSeed.brought]) {
+            let revised = try await tool.call(arguments: .init(action: .revise, id: cat.id, text: "The user's cat is named Mochi."))
+            let id = revised.components(separatedBy: "[Undo with id ").last.map { String($0.prefix { $0 != "]" }) }
+            return (revised, try await tool.call(arguments: .init(action: .undo, id: id)))
+        }
+        #expect(revised.hasPrefix("Changed") && undone.contains("Declined"))
+        #expect(h.presenter.asked.count == 2 && h.presenter.asked.allSatisfy { $0.alwaysAsk && $0.summary.hasPrefix(MemoryTool.outsideReason) })
+        #expect(await store.fact(id: cat.id)?.text == "The user's cat is named Mochi.")
+    }
+
     @Test func reviseRefusesUnknownIdsSecretsAndAnotherAgentsFacts() async throws {
         let (h, store, tool) = rig(); defer { h.cleanUp() }
         let cat = try await store.remember("The user's cat is named Pixel.", source: "q")

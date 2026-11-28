@@ -32,14 +32,14 @@ public enum MemoryLint {
         return actions
     }
 
-    /// Lessons only. Protected lessons are never touched. Archive `.stale` when never injected and created over 45 days ago, or last injected over 90 days ago;
-    /// `.contradicted` when misses >= 3 and misses * 2 >= injected; past 60 live lessons, the least recently injected go `.stale`. O(L log L).
+    /// Lessons only. Protected lessons are never touched. Archive `.stale` when never injected over 45 days after it was created or its counting began (`MemoryUsage.since`), or last injected over 90 days ago;
+    /// `.contradicted` when misses >= 3 and misses * 2 >= injected; past 60 live lessons, the least recently injected go `.stale`. A lesson with no usage entry is not counted yet, so it is never unused. O(L log L).
     public static func planLessons(_ lessons: [MemoryFact], usage: [String: MemoryUsage], now: Date) -> [Action] {
         let day = 86_400.0
         var actions: [Action] = [], live: [(fact: MemoryFact, last: Date)] = []
         for lesson in lessons where !lesson.isProtected {
             let use = usage[lesson.id] ?? MemoryUsage()
-            let unused = use.injected == 0 && now.timeIntervalSince(lesson.created) > Double(lessonUnusedDays) * day
+            let unused = usage[lesson.id].map { $0.injected == 0 && now.timeIntervalSince(max(lesson.created, $0.since ?? lesson.created)) > Double(lessonUnusedDays) * day } ?? false
             let idle = use.lastInjected.map { now.timeIntervalSince($0) > Double(lessonIdleDays) * day } ?? false
             if use.misses >= lessonMisses && use.misses * 2 >= use.injected { actions.append(.archive(id: lesson.id, reason: .contradicted, by: "lint")) }
             else if unused || idle { actions.append(.archive(id: lesson.id, reason: .stale, by: "lint")) }

@@ -35,7 +35,9 @@ extension ChatStore {
     /// Moves a topic out of `segment` into a side chat that starts from the lines about it, and leaves a link in `segment`. O(moveLookback).
     func moveTopic(_ topic: String, keywords: [String], from segment: String) async {
         let lines = await sessions.recentMessages(inSegment: segment, limit: Self.moveLookback).filter { $0.kind == "chat" && !$0.content.isTaskReport }.compactMap { message -> (user: Bool, text: String)? in
-            message.transcriptMessage?.plainText.nonBlank.map { (message.role == .user, String($0.prefix(Self.moveCharacters))) }
+            guard let said = message.transcriptMessage else { return nil }
+            // A person's row keeps only what they typed: its whole text would carry an attached file's body into the side chat as a "You:" line.
+            return (message.role == .user ? said.content.typedWords : said.plainText).nonBlank.map { (message.role == .user, String($0.prefix(Self.moveCharacters))) }
         }
         let about = lines.filter { line in keywords.contains { line.text.localizedCaseInsensitiveContains($0) } }
         // Rick's lines are quoted blocks of their own, so the side chat never reads an address Rick repeated from a page as one the person typed.

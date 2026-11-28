@@ -9,7 +9,7 @@ public struct ReflectMark: Codable, Sendable, Equatable {
 }
 
 /// The changes a model proposes to memory after reading what the person wrote and Rick's reply before it: add, update, merge, archive or lesson. Nothing here reads a model or a file:
-/// a proposal is accepted only whole, and only when every op but a merge quotes the person's own message word for word, a lesson also rests on that reply, and the store would take what it writes.
+/// an op is accepted only when it (unless a merge) quotes the person's own message word for word, a lesson also rests on that reply, and the store would take what it writes; one that fails is left out alone.
 public enum MemoryOps {
     public static let maxOps = 6
     public static let windowMessages = 40
@@ -113,72 +113,114 @@ public enum MemoryOps {
         public var did: String
     }
 
-    /// Lowercase, without accents, straight quotes, single-spaced: how a quote and a message are compared, never how they are stored.
-    public static func fold(_ text: String) -> String { MemoryStore.fold(text).folding(options: .diacriticInsensitive, locale: nil) }
+    /// Lowercase, without accents, straight quotes, plain hyphens, single-spaced, `plain` (NFKC, so "…" reads as "..."): how a quote and a message are compared, never how they are stored.
+    public static func fold(_ text: String) -> String {
+        MemoryStore.fold(MemorySuggestions.plain(text).replacingOccurrences(of: "[\u{2010}-\u{2015}\u{2212}]", with: "-", options: .regularExpression))
+            .folding(options: .diacriticInsensitive, locale: nil)
+    }
 
     /// The messages the model reads: those with words of the person's own, no attachment, nothing that looks like a secret, and not pasted (longer than `messageCharacters`
     /// or more than `pasteLines` line breaks), which is left out whole rather than cut.
     public static func window(_ messages: [Message]) -> [Message] {
         messages.filter {
-            !$0.hasAttachments && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !SecretGuard.looksSecret($0.text)
+            !$0.hasAttachments && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !SecretGuard.looksSecret(MemorySuggestions.plain($0.text))
                 && $0.text.count <= messageCharacters && $0.text.filter(\.isNewline).count <= pasteLines
         }
     }
 
-    /// The oldest messages of `window` whose words fit `characters`, and at least the first one, so a small model's window shortens the pass instead of failing it. O(window).
+    /// The oldest messages of `window` whose input, prior included, fits `characters`, so a small model's window shortens the pass instead of failing it. When the first alone does not fit,
+    /// its prior is cut first, then its own words, and it is still read, so the mark moves past it. O(window).
     public static func fitting(_ window: [Message], characters: Int) -> [Message] {
         var used = 0, kept: [Message] = []
         for message in window {
-            used += message.text.count + 60
-            guard kept.isEmpty || used <= characters else { break }
+            used += size(message)
+            guard used <= characters else {
+                if kept.isEmpty { kept.append(clipped(message, to: characters)) }
+                break
+            }
             kept.append(message)
         }
         return kept
     }
 
-    /// Every op or none. `window` is what the model read, in order; `known` the facts its index listed, by id; `lessons` the ids of the lessons it was shown.
-    /// A merge may cite no message (m 0, empty quote) and must be grounded in the two facts it joins; a lesson needs a shown prior and either words of it in `did` or a prior that did not complete.
-    /// O(ops * message length).
-    public static func verify(_ ops: [Op], in window: [Message], known: [String: MemoryFact], lessons: Set<String>) throws -> [Verified] {
-        guard ops.count <= maxOps else { throw Rejection.tooMany }
-        return try ops.enumerated().map { offset, op in
-            let number = offset + 1
-            let quote = op.quote.trimmingCharacters(in: .whitespacesAndNewlines)
-            let message: Message
-            if op.kind == .merge && op.message == 0 {
-                guard quote.isEmpty else { throw Rejection.quote(op: number) }
-                message = Message(id: "", text: "", at: .distantPast, surface: "")
-            } else {
-                guard window.indices.contains(op.message - 1), !window[op.message - 1].hasAttachments else { throw Rejection.message(op: number) }
-                message = window[op.message - 1]
-                guard quoteLength.contains(quote.count), fold(message.text).contains(fold(quote)) else { throw Rejection.quote(op: number) }
-                guard !SecretGuard.looksSecret(quote) else { throw Rejection.secret(op: number) }
-            }
-            if let target = op.target, !(op.kind == .lesson ? lessons.contains(target) : known[target] != nil) { throw Rejection.target(op: number) }
-            var did = ""
-            switch op.kind {
-            case .archive:
-                guard op.target != nil, archiveReasons.contains(op.reason) else { throw Rejection.target(op: number) }
-                return Verified(op: op, text: "", quote: quote, message: message, sensitive: false, did: "")
-            case .update:
-                guard op.target != nil else { throw Rejection.target(op: number) }
-            case .merge:
-                guard let target = op.target.flatMap({ known[$0] }), let other = op.other.flatMap({ known[$0] }), target.id != other.id else { throw Rejection.target(op: number) }
-                guard MemorySuggestions.isGrounded(op.text, in: target.text + " " + other.text) else { throw Rejection.invalid(op: number) }
-            case .lesson:
-                guard let prior = message.prior, !message.priorWithheld else { throw Rejection.lesson(op: number) }
-                did = op.did.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !SecretGuard.looksSecret(did) else { throw Rejection.secret(op: number) }
-                guard did.isEmpty ? prior.end != "complete" : quoteLength.contains(did.count) && fold(prior.text).contains(fold(did)) else { throw Rejection.lesson(op: number) }
-            case .add: break
-            }
-            do {
-                let checked = try MemoryStore.checked(fact: op.text, source: quote.isEmpty ? op.text : quote)
-                _ = (try MemoryStore.checked(date: op.on), try MemoryStore.checked(date: op.until))
-                return Verified(op: op, text: checked.fact, quote: quote.isEmpty ? "" : checked.source, message: message,
-                                sensitive: op.kind != .lesson && MemorySuggestions.isSensitive(checked.fact), did: did)
-            } catch MemoryError.secret { throw Rejection.secret(op: number) } catch { throw Rejection.invalid(op: number) }
+    /// The characters a message takes in `input`: its text, its prior's text, end and tools, and the JSON around them.
+    static func size(_ message: Message) -> Int {
+        let prior = message.priorWithheld ? 20 : message.prior.map { $0.text.count + $0.end.count + $0.tools.count + 40 } ?? 0
+        return message.text.count + 60 + prior
+    }
+
+    private static func clipped(_ message: Message, to characters: Int) -> Message {
+        var message = message
+        if var prior = message.prior, !message.priorWithheld {
+            let room = characters - message.text.count - 60 - prior.end.count - prior.tools.count - 40
+            if room > 0 { prior.text = String(prior.text.prefix(room)); message.prior = prior } else { message.prior = nil }
         }
+        let over = size(message) - characters
+        if over > 0 { message.text = String(message.text.prefix(max(message.text.count - over, 0))) }
+        return message
+    }
+
+    /// Each op on its own: one that breaks a rule is left out and logged, and the rest stand. The whole batch is refused when it is over `maxOps`, when anything in it looks like a secret,
+    /// or when every op broke a rule, which says the answer as a whole was wrong. `window` is what the model read, in order; `known` the facts its index listed, by id; `lessons` the ids of the lessons it was shown.
+    /// A merge may cite no message (m 0, empty quote) and must be grounded in the two facts it joins; an archive must share words with the message it cites; a lesson needs a shown prior and either words
+    /// of it in `did` that touch the person's correction, or a prior that did not complete. O(ops * message length).
+    public static func verify(_ ops: [Op], in window: [Message], known: [String: MemoryFact], lessons: Set<String>) throws(Rejection) -> [Verified] {
+        guard ops.count <= maxOps else { throw Rejection.tooMany }
+        var kept: [Verified] = [], first: Rejection?
+        for (offset, op) in ops.enumerated() {
+            do throws(Rejection) { kept.append(try check(op, number: offset + 1, in: window, known: known, lessons: lessons)) } catch {
+                if case .secret = error { throw error }
+                RickLog.info("Memory left out a proposed change that broke a rule: \(String(describing: error)).")
+                first = first ?? error
+            }
+        }
+        if kept.isEmpty, let first { throw first }
+        return kept
+    }
+
+    /// An archive's target must share at least this much of its content words with the message, so a quote from an unrelated message cannot retire it.
+    static let archiveShare = 0.3
+
+    private static func check(_ op: Op, number: Int, in window: [Message], known: [String: MemoryFact], lessons: Set<String>) throws(Rejection) -> Verified {
+        let quote = op.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message: Message
+        if op.kind == .merge && op.message == 0 {
+            guard quote.isEmpty else { throw Rejection.quote(op: number) }
+            message = Message(id: "", text: "", at: .distantPast, surface: "")
+        } else {
+            guard window.indices.contains(op.message - 1), !window[op.message - 1].hasAttachments else { throw Rejection.message(op: number) }
+            message = window[op.message - 1]
+            // Models add a closing period or drop an opening dash the message never had.
+            let probe = fold(quote.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines)))
+            guard quoteLength.contains(quote.count), !probe.isEmpty, fold(message.text).contains(probe) else { throw Rejection.quote(op: number) }
+            guard !SecretGuard.looksSecret(MemorySuggestions.plain(quote)) else { throw Rejection.secret(op: number) }
+        }
+        if let target = op.target, !(op.kind == .lesson ? lessons.contains(target) : known[target] != nil) { throw Rejection.target(op: number) }
+        var did = ""
+        switch op.kind {
+        case .archive:
+            guard let target = op.target.flatMap({ known[$0] }), archiveReasons.contains(op.reason),
+                  MemorySuggestions.isGrounded(target.text, in: message.text, share: archiveShare) else { throw Rejection.target(op: number) }
+            return Verified(op: op, text: "", quote: quote, message: message, sensitive: false, did: "")
+        case .update:
+            guard op.target != nil else { throw Rejection.target(op: number) }
+        case .merge:
+            guard let target = op.target.flatMap({ known[$0] }), let other = op.other.flatMap({ known[$0] }), target.id != other.id else { throw Rejection.target(op: number) }
+            guard MemorySuggestions.isGrounded(op.text, in: target.text + " " + other.text) else { throw Rejection.invalid(op: number) }
+        case .lesson:
+            guard let prior = message.prior, !message.priorWithheld else { throw Rejection.lesson(op: number) }
+            did = op.did.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !SecretGuard.looksSecret(MemorySuggestions.plain(did)) else { throw Rejection.secret(op: number) }
+            guard did.isEmpty ? prior.end != "complete"
+                : quoteLength.contains(did.count) && fold(prior.text).contains(fold(did)) && MemorySuggestions.isGrounded(did, in: message.text, share: .leastNonzeroMagnitude) else { throw Rejection.lesson(op: number) }
+        case .add: break
+        }
+        do {
+            let checked = try MemoryStore.checked(fact: op.text, source: quote.isEmpty ? op.text : quote)
+            _ = (try MemoryStore.checked(date: op.on), try MemoryStore.checked(date: op.until))
+            return Verified(op: op, text: checked.fact, quote: quote.isEmpty ? "" : checked.source, message: message,
+                            sensitive: op.kind != .lesson && MemorySuggestions.isSensitive(checked.fact), did: did)
+        } catch MemoryError.secret { throw Rejection.secret(op: number) } catch { throw Rejection.invalid(op: number) }
     }
 
     /// The facts (or lessons) the model is shown, from one ranked list per message: round robin down the lists so every message gets its best matches in, then cut at `limit` and `characters`.

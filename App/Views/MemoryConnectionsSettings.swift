@@ -18,6 +18,8 @@ final class MemoryPaneModel {
     private(set) var hasProfile = false
     private(set) var undoable: (entry: String, text: String)?
     var error: String?
+    /// True for the first load after the pane appears, which rescans the folders so edits made by hand show; a store's own saves keep its index current.
+    var rescan = true
     let store: MemoryStore?
     let lessons: MemoryStore?
 
@@ -27,8 +29,11 @@ final class MemoryPaneModel {
     var isEmpty: Bool { facts.isEmpty && archived.isEmpty && lessonCount == 0 && !hasProfile }
 
     func load() async {
-        await store?.refresh()
-        await lessons?.refresh()
+        if rescan {
+            rescan = false
+            await store?.refresh()
+            await lessons?.refresh()
+        }
         facts = await store?.facts() ?? []
         archived = await store?.archived() ?? []
         lessonCount = await lessons?.facts().count ?? 0
@@ -53,9 +58,9 @@ final class MemoryPaneModel {
         await load()
     }
 
-    /// The export reads every archived file, not just the ones the list shows.
+    /// The export reads every archived file, not just the ones the list shows, and the profile lines that Forget all also deletes.
     func exportText() async -> String {
-        Self.exported(await store?.facts() ?? [], lessons: await lessons?.facts() ?? [], archived: await store?.archived(limit: .max) ?? [])
+        Self.exported(await store?.facts() ?? [], lessons: await lessons?.facts() ?? [], archived: await store?.archived(limit: .max) ?? [], profile: await store?.profileLines() ?? [])
     }
 
     func restore(_ fact: MemoryFact) async {
@@ -80,18 +85,22 @@ final class MemoryPaneModel {
         await load()
     }
 
-    /// Every fact as a Markdown list, newest first as the store lists them, with the words that led to it, then "## Lessons" and "## Archived" when they hold any. O(total text).
-    static func exported(_ facts: [MemoryFact], lessons: [MemoryFact] = [], archived: [MemoryFact] = []) -> String {
+    /// "## Profile" first when it holds any lines (the facts then go under "## Memories"), then every fact as a Markdown list, newest first as the store lists them, with the words that led to it, then "## Lessons" and "## Archived" when they hold any. O(total text).
+    static func exported(_ facts: [MemoryFact], lessons: [MemoryFact] = [], archived: [MemoryFact] = [], profile: [String] = []) -> String {
         func indented(_ text: String) -> String { text.split(separator: "\n", omittingEmptySubsequences: false).joined(separator: "\n  ") }
         func day(_ date: Date) -> String { date.formatted(.iso8601.year().month().day()) }
         func item(_ fact: MemoryFact) -> String {
-            "- " + indented(fact.text) + "\n  Saved " + day(fact.created) + (fact.source.isEmpty ? "" : ". You said: " + indented(fact.source))
-                + (fact.did.map { "\n  After Rick: " + indented($0) } ?? "") + (fact.archive.map { "\n  Archived " + day($0.date) + ": " + $0.reason.label } ?? "")
+            var line = "- " + indented(fact.text) + "\n  Saved " + day(fact.created)
+            if !fact.source.isEmpty { line += ". You said: " + indented(fact.source) }
+            if let did = fact.did { line += "\n  After Rick: " + indented(did) }
+            if let archive = fact.archive { line += "\n  Archived " + day(archive.date) + ": " + archive.reason.label }
+            return line
         }
         func block(_ title: String?, _ facts: [MemoryFact]) -> String? {
             facts.isEmpty ? nil : (title.map { "## \($0)\n\n" } ?? "") + facts.map(item).joined(separator: "\n") + "\n"
         }
-        let blocks = [block(nil, facts), block("Lessons", lessons), block("Archived", archived)].compactMap { $0 }
+        let about = profile.isEmpty ? nil : "## Profile\n\n" + profile.map { "- " + $0 + "\n" }.joined()
+        let blocks = [about, block(about == nil ? nil : "Memories", facts), block("Lessons", lessons), block("Archived", archived)].compactMap { $0 }
         return "# What Rick remembers\n\n" + (blocks.isEmpty ? "Nothing yet.\n" : blocks.joined(separator: "\n"))
     }
 
@@ -146,9 +155,9 @@ struct MemorySettingsView: View {
             if !model.isEmpty {
                 HStack(spacing: RickSpacing.md) {
                     Button("Export all as Markdown…") { export() }
-                        .help("Saves your memories, lessons and archive as one Markdown file")
+                        .help("Saves your profile, memories, lessons and archive as one Markdown file")
                     Button("Forget all memories…", role: .destructive) { confirmingForgetAll = true }
-                        .help("Deletes every memory, lesson and the archive")
+                        .help("Deletes your profile, every memory and lesson, and the archive")
                 }.font(.rickCaption)
             }
             if model.store == nil {
@@ -182,11 +191,13 @@ struct MemorySettingsView: View {
             }
         }
         .task(id: core.memoryChanges) { await model.load() }
+        .onDisappear { model.rescan = true }
         .onChange(of: model.error) { if let message = model.error { report.fail(message); model.error = nil } }
         .holdsNotchOpen(editing != nil)
         .heldConfirmationDialog("Forget everything Rick remembers?", isPresented: $confirmingForgetAll) {
             Button("Forget all", role: .destructive) {
                 editing = nil
+                core.memoryPass?.clear()
                 Task {
                     await model.forgetAll()
                     core.memoryChanges += 1

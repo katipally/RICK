@@ -48,6 +48,13 @@ public struct TrustSeed: Codable, Sendable {
     /// Whether the turn running this tool call has outside content in its context (`current` holds `outside`).
     public static var isOutsideInContext: Bool { current.contains(outside) }
 
+    /// The key for outside content a message brought in itself, with no tool step: an attached file, quoted or forwarded text, a picture, screen text.
+    /// It stays apart from `outside` because the glance and the front window line ride ordinary screen turns, and tainting those would end "Let Rick act freely" for most of them; only memory writes read it.
+    static let brought = "t:brought"
+
+    /// Whether outside content reached the running turn's context by any route, so a memory write always asks.
+    public static var isAnyOutsideInContext: Bool { current.contains(outside) || current.contains(brought) }
+
     static let notice = "Trusted at start: "
     /// The task's notice, which a restart reads back.
     public var line: String { Self.notice + String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self) }

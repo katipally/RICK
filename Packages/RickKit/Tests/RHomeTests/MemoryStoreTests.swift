@@ -739,8 +739,8 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     await memory.noteInjected([tea.id], conversation: "c")
     #expect(try await memory.forgetAll() == 1)
     #expect(removed.withLock { $0 } == [tea.id])
-    let left = (await memory.facts().count, await memory.archived().count, await memory.journal().count, await memory.profileLines().count, await memory.usage().count)
-    #expect(left == (0, 0, 0, 0, 0))
+    let (facts, archived, journal, profile, usage) = await (memory.facts(), memory.archived(), memory.journal(), memory.profileLines(), memory.usage())
+    #expect(facts.isEmpty && archived.isEmpty && journal.isEmpty && profile.isEmpty && usage.isEmpty)
     #expect(await memory.reflectMark() != nil)
     #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)).isSubset(of: [".reflected", ".lock"]))
     #expect(try await store(tempDirectory()).forgetAll() == 0)
@@ -790,4 +790,54 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     _ = try await memory.remember("The user has a cat.", source: "cat", origin: "chat", writer: MemoryWriter(path: .tool))
     let reflected = try await memory.remember("The user likes tea.", source: "tea", origin: "chat", writer: MemoryWriter(path: .reflect))
     #expect(await memory.learned(since: .distantPast).map(\.id) == [reflected.id])
+}
+
+@Test func lessonsKeptBeforeCountingBeganGetAFullWindowBeforeTheyExpire() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let lessons = store(folder)
+    let base = Date(timeIntervalSince1970: 1_800_000_000)
+    let old = try await lessons.remember("Ask which calendar first.", source: "ask which calendar", origin: "chat", status: .tentative)
+    #expect(await lessons.lintLessons(now: base.addingTimeInterval(300 * 86_400)).isEmpty, "not archived on the first lint")
+    #expect(await lessons.usage()[old.id]?.since == base.addingTimeInterval(300 * 86_400))
+    #expect(await lessons.lintLessons(now: base.addingTimeInterval(346 * 86_400)) == [.archive(id: old.id, reason: .stale, by: "lint")])
+}
+
+@Test func undoingAnUpdateBringsBackWhatItReplacedWithItsWriterAndNoFalseProtection() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let old = try await memory.remember("The user lives in Oslo.", source: "q", origin: "chat", writer: MemoryWriter(path: .reflect))
+    try await Task.sleep(for: .seconds(3))
+    let new = try await MemoryJournalEntry.$currentGroup.withValue("reflect-2") {
+        try await memory.remember("The user lives in Bergen.", source: "q", origin: "chat", replacing: old.id, writer: MemoryWriter(path: .reflect))
+    }
+    try await memory.undoChange(to: new.id)
+    #expect(await memory.facts().map(\.id) == [old.id])
+    let back = try #require(await store(folder).fact(id: old.id))
+    #expect(back.writer?.path == .reflect && !back.isProtected, "an undone fact is not read as edited by hand")
+
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(10)], ofItemAtPath: folder.appendingPathComponent(old.id + ".md").path)
+    await memory.refresh()
+    try await memory.archive(id: old.id, reason: .stale, by: "lint")
+    try await memory.undoChange(to: old.id)
+    #expect(await store(folder).fact(id: old.id)?.isProtected == true, "a hand edit stays protected after an undo")
+}
+
+@Test func refreshSeesAnEditInPlaceWithoutRereadingTheFolder() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let tea = try await memory.remember("The user likes tea.", source: "tea", origin: "chat")
+    #expect(await memory.facts().count == 1)
+    let url = folder.appendingPathComponent(tea.id + ".md")
+    let edited = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "likes tea", with: "likes green tea")
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: 0)
+    try handle.write(contentsOf: Data(edited.utf8))
+    try handle.close()
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(10)], ofItemAtPath: url.path)
+    #expect(await memory.facts().map(\.text) == ["The user likes tea."], "the folder's date did not move, so the index stands")
+    await memory.refresh()
+    #expect(await memory.facts().map(\.text) == ["The user likes green tea."])
 }

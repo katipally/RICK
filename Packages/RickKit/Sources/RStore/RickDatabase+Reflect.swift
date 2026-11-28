@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import RChat
 import RCore
 import RHome
 
@@ -7,11 +8,13 @@ extension RickDatabase {
     static let priorLookback = 200
 
     /// The person's own typed chat messages after `mark` (segments whose source is `notch` or `voice` only), oldest first, at most `limit`, each with its surface
-    /// (`message_via.channel`, else the segment source) and Rick's reply just before it in the same segment (`prior`), or `priorWithheld` when that reply,
-    /// or any earlier assistant message of the segment within the last `priorLookback`, has a tool step that `readsOutsideContent`, or the lookback was cut short.
+    /// (`message_via.channel`, else the segment source) and Rick's reply just before it in the same segment (`prior`), or `priorWithheld` when anything the model that wrote
+    /// that reply still had in context held outside content: the newest fold's summary, a reply since it with a tool step that `readsOutsideContent`, or a user message since it that `carriesOutside`.
+    /// A message from before the newest fold is always withheld, since the summary its reply was written over is gone.
     /// Replies, summaries, replaced rows, a task report and every other source's conversations (tasks, routines, the command line, evals, agents) are left out as the person's words.
     /// A message that carries an image, file, photo or window is returned with `hasAttachments` set, so the caller can step past it.
-    /// O(log M + limit) for the messages on the `(created_at, id)` order of M messages, plus O(S * priorLookback) decodes for the S segments in the window.
+    /// O(log M + limit) for the messages on the `(created_at, id)` order of M messages, plus, per segment in the window, O(log M + K) on the `(segment_id, seq)` key for the K rows
+    /// from the newest fold to the newest message asked, each decoded once: no more than the model itself still reads.
     public func userMessages(after mark: ReflectMark?, limit: Int) async throws -> [MemoryOps.Message] {
         // A mark that went through a file can sit a hair under the millisecond the database stored; half a millisecond more keeps the mark's own message from coming back.
         let from = mark?.createdAt.addingTimeInterval(0.0005) ?? .distantPast
@@ -42,28 +45,56 @@ extension RickDatabase {
             }
             for (segment, asked) in bySegment {
                 let asked = asked.sorted { $0.seq < $1.seq }
-                let replies = try Row.fetchAll(db, sql: """
-                    SELECT seq, status, content_json FROM message
-                    WHERE segment_id = ? AND role = 'assistant' AND kind = 'chat' AND active = 1 AND seq < ?
-                    ORDER BY seq DESC LIMIT ?
-                    """, arguments: [segment, asked[asked.count - 1].seq, Self.priorLookback])
-                let seqs: [Int] = replies.map { $0["seq"] }
-                var tainted = replies.count == Self.priorLookback, prior: MemoryOps.Message.Prior?, next = replies.count - 1
+                let fold = try String.fetchOne(db, sql: "SELECT fold_json FROM segment WHERE id = ?", arguments: [segment])
+                    .flatMap { try? JSONDecoder().decode(SavedFold.self, from: Data($0.utf8)) }
+                let boundary = fold?.boundary ?? -1
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT seq, role, status, content_json, context FROM message
+                    WHERE segment_id = ? AND seq > ? AND seq < ? AND role IN ('user', 'assistant') AND kind = 'chat' AND active = 1
+                    ORDER BY seq
+                    """, arguments: [segment, boundary, asked[asked.count - 1].seq])
+                var tainted = fold.map { $0.fold.outside ?? true } ?? false, prior: MemoryOps.Message.Prior?, next = 0
                 for (index, seq) in asked {
-                    while next >= 0, seqs[next] < seq {
-                        let reply = replies[next], blocks = decodeContent(reply["content_json"])
-                        next -= 1
+                    // Before the newest fold the reply was written over a summary that is no longer kept, so it cannot be shown to be clean.
+                    guard seq > boundary else { messages[index].priorWithheld = true; continue }
+                    while next < rows.count, (rows[next]["seq"] as Int) < seq {
+                        let row = rows[next], blocks = decodeContent(row["content_json"])
+                        next += 1
+                        if (row["role"] as String) == "user" {
+                            tainted = tainted || Self.carriesOutside(blocks, context: row["context"])
+                            continue
+                        }
                         // A task report is for the person and never reaches the model, so it neither taints a later reply nor stands as one.
                         guard !blocks.isTaskReport else { continue }
                         let steps = blocks.compactMap { block -> ToolStep? in if case .tool(let step) = block { return step }; return nil }
                         tainted = tainted || steps.contains(where: \.readsOutsideContent)
-                        prior = Self.prior(blocks, steps: steps, status: reply["status"])
+                        prior = Self.prior(blocks, steps: steps, status: row["status"])
                     }
                     messages[index].prior = prior
                     messages[index].priorWithheld = prior != nil && tainted
                 }
             }
             return messages
+        }
+    }
+
+    /// The part of `segment.fold_json` the taint check reads: where the newest fold ends and whether what it folded held outside content (nil, from before that was kept, counts as yes).
+    private struct SavedFold: Decodable {
+        struct Summary: Decodable { var outside: Bool? }
+        var fold: Summary
+        var boundary: Int
+    }
+
+    /// Whether a user message put outside content into the chat's context: an image, a file, photo or window, an attached file's text, quoted or forwarded text, or Rick's glance at the screen,
+    /// which the turn context it was sent with records.
+    private static func carriesOutside(_ blocks: [ContentBlock], context: String?) -> Bool {
+        context?.contains(RChat.TurnContext.glanceNote) == true || blocks.contains { block in
+            switch block {
+            case .image: true
+            case .mention(let mention): [.file, .photo, .window].contains(mention.kind)
+            case .text(let text): text.hasPrefix(AttachedFile.marker) || text.contains(QuotedText.marker)
+            default: false
+            }
         }
     }
 

@@ -47,3 +47,14 @@ private let someID = "7F1B6C52-9D3E-4A1B-8C77-5E2A1D0F3B49"
     #expect(SecretGuard.looksSecret("トークン token: \(someID) 🔑"))
     #expect(SecretGuard.looksSecret("パスワード password: hunter2 café"))
 }
+
+@Test func keysSplitIntoGroupsHiddenCharactersOrWideFormsStayRecognised() {
+    for secret in ["9f8a 7b6c 5d4e 3f2a 1b0c 9d8e 7f6a", "9f8a7b6c5d4e\n3f2a1b0c9d8e\n7f6a5b", "ghp_abcdefghijklmnop\nqrstuvwxyz0123",
+                   "sk-ant-api03-abc\u{200B}defghijklmnopqrstu", "ｓｋ－ａｎｔ－ａｐｉ０３－ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕ", "card ４１１１ １１１１ １１１１ １１１１"] {
+        #expect(SecretGuard.looksSecret(secret), "\(secret)")
+    }
+    for prose in ["Meet Anna at gate B12 near shop 4 by 9am then call home", "Room 1012 near gate B4C5 at noon with Sara and Theo",
+                  "Created reminder \(someID) for tomorrow", "Flight UA12 lands 14:05, gate C4, seat 12A, bag 2 of 3"] {
+        #expect(!SecretGuard.looksSecret(prose), "\(prose)")
+    }
+}

@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// A durable fact worth offering to remember, with the user's own words that support it, and what saving it would do.
 public struct MemorySuggestion: Sendable, Equatable, Identifiable {
@@ -37,12 +38,44 @@ public enum MemorySuggestions {
     private static let sensitiveShape = NSRegularExpression.constant(#"(?i)\b(?:health|medical|medication|medicine|prescri\w*|diagnos\w*|therap\w*|psychiatr\w*|depress\w*|anxi\w*|allerg\w*|cancer|diabet\w*|pregnan\w*|surgery|disabilit\w*|illness|disease|disorder|hiv|salary|income|debt|loan|mortgage|bank|credit|taxes|savings|net worth|lawsuit|lawyer|attorney|court|divorc\w*|custody|arrest\w*|convict\w*|visa|immigra\w*|religio\w*|politic\w*|sexual\w*|gay|lesbian|address|apartment|zip ?code|postcode|ssn|passport|birthday|born|phone|email)\b|\blives? (?:at|in|near)\b|\bhome is\b|\$\s?\d|\b\d{1,5}\s+\w+\s+(?:street|st|avenue|ave|road|rd|lane|ln|drive|dr|blvd)\b"#)
     private static let fillers: Set<String> = ["the", "user", "users", "said", "that", "this", "with", "from", "have", "they", "their", "which", "also"]
 
-    /// Whether saving this fact needs the person's say, because it touches a category that is not low-stakes. O(length).
-    public static func isSensitive(_ fact: String) -> Bool { sensitiveShape.hasMatch(in: fact) }
+    /// Whether saving this fact needs the person's say, because it touches a category that is not low-stakes. Matched on the `plain` text without accents, so a full-width, accented or zero-width-split word reads as the plain one. O(length).
+    public static func isSensitive(_ fact: String) -> Bool { sensitiveShape.hasMatch(in: plain(fact).folding(options: .diacriticInsensitive, locale: nil)) }
 
-    /// Whether at least `groundedShare` of the fact's content words appear in `words`, so a model's rewrite cannot say what the text did not.
-    public static func isGrounded(_ fact: String, in words: String) -> Bool {
-        share(of: fact, in: words) >= groundedShare
+    /// NFKC, without format characters (zero-width spaces and joiners, bidi controls, soft hyphens), for matching only, never for storing. O(length).
+    /// Letters that only look alike across scripts, such as a Cyrillic а for a Latin a, stay distinct.
+    public static func plain(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: text.precomposedStringWithCompatibilityMapping.unicodeScalars.filter { $0.properties.generalCategory != .format })
+        return String(scalars)
+    }
+
+    /// Whether at least `share` (by default `groundedShare`) of the fact's content words appear in `words`, so a model's rewrite cannot say what the text did not.
+    public static func isGrounded(_ fact: String, in words: String, share needed: Double = groundedShare) -> Bool {
+        share(of: fact, in: words) >= needed
+    }
+
+    /// Whether a rewrite of `old` rests on `words`: `groundedShare` of the content words it adds are in `words`, and so is every number it adds (an ISO date aside, which is resolved from when
+    /// the message was sent). Words it keeps from `old` need no support, so "is 4 years old" can become "is 5 years old" from "Max turned 5". O(length).
+    public static func isGrounded(_ fact: String, in words: String, over old: String) -> Bool {
+        let numbers = { (text: String) in Set(text.replacingOccurrences(of: #"\d{4}-\d{2}-\d{2}"#, with: " ", options: .regularExpression).split { !$0.isNumber }) }
+        guard numbers(fact).subtracting(numbers(old)).isSubset(of: numbers(words)) else { return false }
+        let kept = Set(contentWords(old).map(stem))
+        let added = contentWords(fact).filter { !kept.contains(stem($0)) }
+        return added.isEmpty ? !contentWords(fact).isEmpty : isGrounded(added.joined(separator: " "), in: words)
+    }
+
+    /// For a message in another language, which shares no words with the English fact written from it: every name, number, address or link in the fact (a word past the first with a capital,
+    /// a digit, `@` or `/`; an ISO date aside) appears in `words` or `old`. Other words cannot be checked across languages, so the caller asks before saving what passes only this way. O(length).
+    public static func carriesOver(_ fact: String, from words: String, over old: String = "") -> Bool {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(words)
+        guard let language = recognizer.dominantLanguage, language != .english, language != .undetermined else { return false }
+        let said = MemoryOps.fold(words + " " + old)
+        return fact.split(whereSeparator: \.isWhitespace).dropFirst().allSatisfy { raw in
+            let word = raw.trimmingCharacters(in: .punctuationCharacters.union(.symbols)).replacingOccurrences(of: #"['’]s$"#, with: "", options: .regularExpression)
+            let specific = word.contains { $0.isUppercase || $0.isNumber || $0 == "@" || $0 == "/" }
+            return !specific || word.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil || said.contains(MemoryOps.fold(word))
+        }
     }
 
     /// Whether one of `facts` already says this: at least `knownShare` of its content words appear in that fact. O(F * W).

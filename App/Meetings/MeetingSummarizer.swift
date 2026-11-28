@@ -59,16 +59,18 @@ enum MeetingSummarizer {
         (names, family, work, tools, routines, preferences). Never include passwords, keys, card numbers or other secrets. Leave a list empty when nothing fits.
         """
 
-    static func summarize(_ transcript: String) async throws -> MeetingSummary {
+    /// A billed model's tokens go to `day`, so they count toward Used today. Never the background cap, since the person accepted the recording.
+    static func summarize(_ transcript: String, day: TokenLedger? = nil) async throws -> MeetingSummary {
         guard let backend = await SideModel.backend() else { throw SummaryError.modelUnavailable(String(localized: "No model is selected, or the selected one cannot answer now.")) }
+        let day = backend.metered ? day : nil
         let budget = max(Int(Double(backend.contextSize / 2) * charactersPerToken), floorCharacters)
         var notes: [ChunkNotes] = [], failure: (any Error)?
         for chunk in chunks(of: transcript, within: budget) {
             try Task.checkCancellation()
-            do { notes.append(try await read(chunk, using: backend)) } catch is CancellationError { throw CancellationError() } catch { failure = error }
+            do { notes.append(try await read(chunk, using: backend, day: day)) } catch is CancellationError { throw CancellationError() } catch { failure = error }
         }
         guard !notes.isEmpty else { throw failure ?? SummaryError.empty }
-        let summary = try await merged(notes.map(\.summary).filter { !$0.isEmpty }, within: budget, using: backend)
+        let summary = try await merged(notes.map(\.summary).filter { !$0.isEmpty }, within: budget, using: backend, day: day)
         return MeetingSummary(summary: summary, actionItems: actions(from: notes), facts: facts(from: notes, transcript: transcript))
     }
 
@@ -85,20 +87,22 @@ enum MeetingSummarizer {
         return chunks
     }
 
-    private static func read(_ chunk: String, using backend: LocalBackend) async throws -> ChunkNotes {
+    private static func read(_ chunk: String, using backend: LocalBackend, day: TokenLedger?) async throws -> ChunkNotes {
         try await whenModelIdle()
         let session = LanguageModelSession(model: backend.model, instructions: instructions)
-        return try await session.respond(to: chunk, generating: ChunkNotes.self, options: backend.options(maximumResponseTokens: replyTokens)).content
+        let notes = try await session.respond(to: chunk, generating: ChunkNotes.self, options: backend.options(maximumResponseTokens: replyTokens)).content
+        spent(session, characters: instructions.count + chunk.count, on: day)
+        return notes
     }
 
     /// Folds `parts` into one summary: each pass joins neighbours that fit together, so the text shrinks until a single summary is left.
-    private static func merged(_ parts: [String], within budget: Int, using backend: LocalBackend) async throws -> String {
+    private static func merged(_ parts: [String], within budget: Int, using backend: LocalBackend, day: TokenLedger?) async throws -> String {
         var parts = parts
         while parts.count > 1 {
             var next: [String] = [], group: [String] = [], size = 0
             func flush() async throws {
                 guard !group.isEmpty else { return }
-                if group.count == 1 { next.append(group[0]) } else { next.append(try await merge(group, using: backend)) }
+                if group.count == 1 { next.append(group[0]) } else { next.append(try await merge(group, using: backend, day: day)) }
                 group = []; size = 0
             }
             for part in parts {
@@ -112,11 +116,21 @@ enum MeetingSummarizer {
         return parts.first ?? ""
     }
 
-    private static func merge(_ summaries: [String], using backend: LocalBackend) async throws -> String {
+    private static func merge(_ summaries: [String], using backend: LocalBackend, day: TokenLedger?) async throws -> String {
         try Task.checkCancellation()
         try await whenModelIdle()
         let session = LanguageModelSession(model: backend.model, instructions: "Combine these summaries of consecutive parts of one meeting into a single summary. Keep what was decided.")
-        return try await session.respond(to: summaries.joined(separator: "\n"), generating: MergedSummary.self, options: backend.options(maximumResponseTokens: replyTokens)).content.summary
+        let text = summaries.joined(separator: "\n")
+        let summary = try await session.respond(to: text, generating: MergedSummary.self, options: backend.options(maximumResponseTokens: replyTokens)).content.summary
+        spent(session, characters: text.count + summary.count, on: day)
+        return summary
+    }
+
+    /// What `session` used, as the provider reported it, or estimated from `characters` when it reported nothing.
+    private static func spent(_ session: LanguageModelSession, characters: Int, on day: TokenLedger?) {
+        guard let day else { return }
+        let reported = session.usage.input.totalTokenCount + session.usage.output.totalTokenCount
+        day.add(reported > 0 ? reported : Int(RickLimits.Tokens.tokens(characters: Double(characters))))
     }
 
     /// A chat turn on the same model goes first; a meeting waits a minute at most for it, then tries anyway.

@@ -532,7 +532,7 @@ final class ChatStore {
         phase = .responding
         core.skillReviewer.cancel()
         runID += 1
-        suggester.clear()
+        suggester.chatMoved()
         turnID = nil
         (revealed, frozen, liveReplyID) = ([:], nil, nil)
         beginWorking()
@@ -908,7 +908,7 @@ final class ChatStore {
         lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
         _ = steer.drain(); queued = []
         draft = []; errorText = nil; contextNotice = nil
-        suggester.clear()
+        suggester.chatMoved()
         draftID += 1
         closeBrowser()
     }
