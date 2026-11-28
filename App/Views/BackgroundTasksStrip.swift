@@ -83,7 +83,7 @@ struct BackgroundTasksStrip: View {
         case .needsApproval: String(localized: "Needs approval", comment: "Background task status")
         case .needsInput: String(localized: "Asking you", comment: "Background task status")
         case .paused: String(localized: "Paused", comment: "Background task status")
-        case .completed: String(localized: "Done", comment: "Status of a run that finished")
+        case .completed: String(localized: "run.done", defaultValue: "Done", comment: "Status of a run that finished")
         case .failed: String(localized: "Failed", comment: "Status of a run that failed")
         case .cancelled: String(localized: "Stopped", comment: "Background task status")
         }

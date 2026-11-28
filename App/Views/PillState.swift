@@ -107,7 +107,7 @@ enum PillState: Equatable {
         case .replying: WorkingStatus.replying.title
         case .speaking: detail ?? String(localized: "Speaking", comment: "Pill: Rick is reading a reply aloud")
         case .failure: detail.map { String(localized: "Couldn’t finish: \($0)") } ?? String(localized: "Couldn’t finish")
-        case .done: String(localized: "Done", comment: "Status of a run that finished")
+        case .done: String(localized: "run.done", defaultValue: "Done", comment: "Status of a run that finished")
         case .reply(let text): PillReply.plain(text)
         case .replyReady: String(localized: "Reply ready", comment: "Pill: a longer reply is waiting in the notch")
         case .cardReady: String(localized: "Open chat", comment: "Pill: a card too big for the pill waits in the chat; a tap opens it")

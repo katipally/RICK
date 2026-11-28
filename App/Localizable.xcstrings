@@ -1721,7 +1721,7 @@
 
     },
     "Done" : {
-      "comment" : "Status of a run that finished"
+
     },
     "Done %@" : {
 
@@ -4269,6 +4269,18 @@
     },
     "Run ${routine}" : {
 
+    },
+    "run.done" : {
+      "comment" : "Status of a run that finished",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Done"
+          }
+        }
+      }
     },
     "Run history" : {
 
