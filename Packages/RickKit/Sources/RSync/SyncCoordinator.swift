@@ -22,6 +22,8 @@ public actor SyncCoordinator: Syncing {
     private let container: @Sendable () -> CKContainer
 
     var engine: CKSyncEngine?
+    /// Digest of the account `engine` was made for. Every engine that starts without saved state reports a `.signIn` for the account it was made for, which is no change.
+    var engineAccount: String?
     var ready = false
     var sinks: [any SyncChangeSink] = []
     var current = SyncStatus.unavailable(.disabled)
@@ -120,6 +122,7 @@ public actor SyncCoordinator: Syncing {
     func dropEngine() -> CKSyncEngine? {
         let old = engine
         engine = nil
+        engineAccount = nil
         ready = false
         handedSeq = 0
         debounce?.cancel()
@@ -164,6 +167,7 @@ public actor SyncCoordinator: Syncing {
             let made = try await makeEngine()
             guard started else { return }
             engine = made
+            engineAccount = SyncAccountID.hash(user)
         }
         ready = true
         if outboxWatcher == nil {

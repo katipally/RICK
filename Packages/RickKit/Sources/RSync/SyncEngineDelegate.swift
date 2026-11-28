@@ -286,12 +286,14 @@ extension SyncCoordinator: CKSyncEngineDelegate {
 
     /// Sign-out keeps local data and sleeps. Sign-in and a switch start a fresh engine: `adopt` compares the account with the one this install syncs with and,
     /// when it differs, forgets what the old account knew and queues the local data for the new one.
-    private func accountChanged(_ change: CKSyncEngine.Event.AccountChange.ChangeType) async {
+    func accountChanged(_ change: CKSyncEngine.Event.AccountChange.ChangeType) async {
         switch change {
         case .signOut:
             dropEngine()
             publish(.unavailable(.noAccount))
         case .signIn, .switchAccounts:
+            // A fresh engine announces the account it was made for; rebuilding on that would make an engine per event, without end.
+            if let user = try? await account.userRecordName(), SyncAccountID.hash(user) == engineAccount { return }
             dropEngine()
             quotaBlocked = []
             await evaluate()
