@@ -54,8 +54,8 @@ public final class MacWorkClient: MacWorking {
         await polling.kick()
     }
 
-    public func decide(_ approval: String, allow: Bool, holdMs: Int) async throws {
-        let decision = allow ? ApprovalDecision.allowOnce : .deny, stamp = now()
+    public func decide(_ approval: String, _ decision: ApprovalDecision, holdMs: Int) async throws {
+        let stamp = now()
         let pending = try await database.writer.mappedWrite { db -> Bool in
             try db.execute(sql: "UPDATE approval_prompt SET decision = ?, hold_ms = ?, decided_at = ? WHERE id = ? AND state = 'pending' AND decision IS NULL AND expires_at > ?",
                            arguments: [decision.rawValue, holdMs, stamp, approval, stamp])
@@ -137,7 +137,7 @@ public final class MacWorkClient: MacWorking {
             return ApprovalView(id: row["id"], taskID: (row["task_key"] as String?) ?? row["task_id"], taskTitle: row["task_title"], tool: row["tool"], action: row["action"], summary: row["summary"],
                                 truncated: row["truncated"], risk: Risk(rawValue: row["risk"]) ?? .externalEffect, shownRisk: (row["shown_risk"] as String?).flatMap { Risk(rawValue: $0) },
                                 deviceName: row["device_name"], expiresAt: expires, createdAt: row["created_at"], state: stored == .pending && expires <= now ? .expired : stored,
-                                decidedBy: row["decided_by"], decidedAt: row["decided_at"])
+                                decidedBy: row["decided_by"], decidedAt: row["decided_at"], scopes: ApprovalScopes.decode(row["scopes"]))
         }
         return MacWorkSnapshot(tasks: tasks, approvals: approvals, macs: macs)
     }

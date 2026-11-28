@@ -95,15 +95,16 @@ private struct IdleDelegate: TaskDelegating {
         #expect(rig.stillWaiting())
     }
 
-    @Test func onlyDenyAndAllowOnceAreAccepted() async throws {
+    @Test func anUnknownDecisionIsIgnoredAndAScopeNeedsTheHold() async throws {
         let rig = try Rig()
         try await rig.ask(risk: .reversibleWrite)
-        for forbidden in ["alwaysAllow", "allowTask", "allowRoutine", "allowHour", "bogus"] {
-            try await rig.decide(forbidden)
+        for (decision, held) in [("bogus", WorkLimits.holdToAllowMs), ("allowHour", 0), ("allowHour", WorkLimits.holdToAllowMs - 1), ("alwaysAllow", 0)] {
+            try await rig.decide(decision, holdMs: held)
             try await Task.sleep(for: .milliseconds(20))
-            #expect(rig.stillWaiting(), "\(forbidden)")
+            #expect(rig.stillWaiting(), "\(decision) held \(held)")
         }
-        try await rig.decide("allowOnce")
+        try await Task.sleep(for: .milliseconds(600))
+        try await rig.decide("allowHour", holdMs: WorkLimits.holdToAllowMs)
         #expect(try await rig.settled() == "allowed")
     }
 

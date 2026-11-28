@@ -323,14 +323,11 @@ public final class Approver {
         return .accepted
     }
 
-    /// `alwaysAllow` and the scoped answers mean allow once when the answer was spoken or typed on a phone or the request cannot be remembered, and a scope the request does not have means once too.
+    /// `alwaysAllow` and the scoped answers mean allow once when the answer was spoken, and a scope the request does not offer means once too.
     private static func settled(_ decision: ApprovalDecision, for request: ApprovalRequest, by surface: Surface) -> ApprovalDecision {
         switch decision {
-        case .alwaysAllow: surface.isRemote || request.askEveryTime ? .allowOnce : decision
-        case .allowTask: surface.isRemote || !request.isGrantable || (request.parentTaskID ?? request.taskID) == nil ? .allowOnce : decision
-        case .allowRoutine: surface.isRemote || !request.isGrantable || request.routineID == nil ? .allowOnce : decision
-        case .allowHour: surface.isRemote || !request.isGrantable ? .allowOnce : decision
         case .allowOnce, .deny: decision
+        case .allowTask, .allowRoutine, .allowHour, .alwaysAllow: surface.isSpoken || !request.scopes.contains(decision) ? .allowOnce : decision
         }
     }
 
@@ -548,6 +545,6 @@ public final class Approver {
 }
 
 extension Surface {
-    /// An answer from outside the Mac screen, so it only ever allows once.
-    var isRemote: Bool { self == .voice || self == .phone }
+    /// A spoken answer can be misheard, so it only ever allows once. A phone's answer is held to its scope by `PhoneApprovals`.
+    var isSpoken: Bool { self == .voice }
 }

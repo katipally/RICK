@@ -183,7 +183,7 @@ struct MacStepCodec: RecordCodec {
 
 /// The Mac writes the prompt; the phone's answer sits in the same row (`decision`, `hold_ms`) and travels as an `ApprovalDecision`.
 struct ApprovalPromptCodec: RecordCodec {
-    private static let fields = ["taskId", "tool", "action", "summary", "truncated", "risk", "shownRisk", "device", "deviceName", "expiresAt", "createdAt", "state", "decidedBy", "decidedAt"]
+    private static let fields = ["taskId", "tool", "action", "summary", "truncated", "risk", "shownRisk", "device", "deviceName", "expiresAt", "createdAt", "state", "decidedBy", "decidedAt", "scopes"]
     var type: SyncType { .approvalPrompt }
 
     func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
@@ -206,6 +206,7 @@ struct ApprovalPromptCodec: RecordCodec {
         record.put("state", row["state"] as String)
         record.put("decidedBy", row["decided_by"] as String?)
         record.put("decidedAt", row["decided_at"] as Date?)
+        record.put("scopes", row["scopes"] as String?)
         return .send
     }
 
@@ -215,13 +216,13 @@ struct ApprovalPromptCodec: RecordCodec {
               let deviceName = record.str("deviceName"), let expiresAt = record.time("expiresAt"), let createdAt = record.time("createdAt") else { return .ignored }
         let id = String(record.recordID.recordName.dropFirst("appr-".count))
         try db.execute(sql: """
-            INSERT INTO approval_prompt (id, task_id, tool, action, summary, truncated, risk, shown_risk, device, device_name, expires_at, created_at, state, decided_by, decided_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO approval_prompt (id, task_id, tool, action, summary, truncated, risk, shown_risk, device, device_name, expires_at, created_at, state, decided_by, decided_at, scopes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET task_id = excluded.task_id, tool = excluded.tool, action = excluded.action, summary = excluded.summary, truncated = excluded.truncated,
                 risk = excluded.risk, shown_risk = excluded.shown_risk, device = excluded.device, device_name = excluded.device_name, expires_at = excluded.expires_at,
-                created_at = excluded.created_at, state = excluded.state, decided_by = excluded.decided_by, decided_at = excluded.decided_at
+                created_at = excluded.created_at, state = excluded.state, decided_by = excluded.decided_by, decided_at = excluded.decided_at, scopes = excluded.scopes
             """, arguments: [id, record.str("taskId"), tool, action, summary, record.flag("truncated"), risk, record.str("shownRisk"), device, deviceName, expiresAt, createdAt,
-                             record.str("state") ?? ApprovalState.pending.rawValue, record.str("decidedBy"), record.time("decidedAt")])
+                             record.str("state") ?? ApprovalState.pending.rawValue, record.str("decidedBy"), record.time("decidedAt"), record.str("scopes")])
         return .applied(touched: [id])
     }
 

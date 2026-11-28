@@ -64,10 +64,10 @@ final class WorkModel {
         await client?.steps(of: task, limit: WorkLimits.maxStepsPerTask) ?? []
     }
 
-    func decide(_ approval: String, allow: Bool, holdMs: Int) async {
+    func decide(_ approval: String, _ decision: ApprovalDecision, holdMs: Int) async {
         failure = nil
-        if phone.contains(where: { $0.id == approval }) { queue?.answer(approval, allow: allow, holdMs: holdMs); return }
-        await attempt { try await $0.decide(approval, allow: allow, holdMs: holdMs) }
+        if phone.contains(where: { $0.id == approval }) { queue?.answer(approval, decision, holdMs: holdMs); return }
+        await attempt { try await $0.decide(approval, decision, holdMs: holdMs) }
     }
 
     func cancel(_ task: TaskID) async {

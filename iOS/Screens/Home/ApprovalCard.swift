@@ -1,8 +1,9 @@
+import RCore
 import RDesign
 import RPhone
 import SwiftUI
 
-/// What the Mac asked, in the thread. A pending request offers Deny and Review: the phone only ever allows once, and does it from the sheet, after the hold.
+/// What the Mac asked, in the thread. A pending request offers Deny and Review: allowing, and choosing how long, happens in the sheet, after the hold where one is needed.
 /// Once answered, expired or taken by the Mac, the same row becomes the resolved card and has no buttons.
 struct ApprovalCard: View {
     let approvalID: String
@@ -89,7 +90,7 @@ struct ApprovalCard: View {
             Button {
                 denying = true
                 Task {
-                    await app.work.decide(approval.id, allow: false, holdMs: 0)
+                    await app.work.decide(approval.id, .deny, holdMs: 0)
                     denying = false
                 }
             } label: {

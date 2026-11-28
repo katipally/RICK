@@ -152,7 +152,7 @@ struct WorkRow: View {
         Button {
             denying = true
             Task {
-                await app.work.decide(approval.id, allow: false, holdMs: 0)
+                await app.work.decide(approval.id, .deny, holdMs: 0)
                 denying = false
             }
         } label: {

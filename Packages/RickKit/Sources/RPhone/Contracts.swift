@@ -85,12 +85,23 @@ public struct ApprovalView: Identifiable, Sendable, Equatable {
     public var expiresAt: Date, createdAt: Date
     public var state: ApprovalState
     public var decidedBy: String?, decidedAt: Date?
+    /// The answers beyond allow once that the asking Mac or phone accepts for this request, in the order a card lists them. Empty from a Mac that does not say.
+    public var scopes: [ApprovalDecision]
     public var requiresHold: Bool { (shownRisk ?? risk).isHighStakes }
 
     public init(id: String, taskID: TaskID? = nil, taskTitle: String? = nil, tool: String, action: String, summary: String, truncated: Bool = false, risk: Risk, shownRisk: Risk? = nil,
-                deviceName: String, expiresAt: Date, createdAt: Date, state: ApprovalState, decidedBy: String? = nil, decidedAt: Date? = nil) {
+                deviceName: String, expiresAt: Date, createdAt: Date, state: ApprovalState, decidedBy: String? = nil, decidedAt: Date? = nil, scopes: [ApprovalDecision] = []) {
         self.id = id; self.taskID = taskID; self.taskTitle = taskTitle; self.tool = tool; self.action = action; self.summary = summary; self.truncated = truncated; self.risk = risk; self.shownRisk = shownRisk
-        self.deviceName = deviceName; self.expiresAt = expiresAt; self.createdAt = createdAt; self.state = state; self.decidedBy = decidedBy; self.decidedAt = decidedAt
+        self.deviceName = deviceName; self.expiresAt = expiresAt; self.createdAt = createdAt; self.state = state; self.decidedBy = decidedBy; self.decidedAt = decidedAt; self.scopes = scopes
+    }
+}
+
+/// The wire form of `ApprovalView.scopes`: raw values joined by commas. A value this build does not know is skipped, so a newer Mac cannot make an older phone offer something it cannot send.
+enum ApprovalScopes {
+    static func encode(_ scopes: [ApprovalDecision]) -> String { scopes.map(\.rawValue).joined(separator: ",") }
+
+    static func decode(_ text: String?) -> [ApprovalDecision] {
+        (text ?? "").split(separator: ",").compactMap { ApprovalDecision(rawValue: String($0)) }.filter { $0 != .allowOnce && $0 != .deny }
     }
 }
 
@@ -128,7 +139,7 @@ public struct MacWorkSnapshot: Sendable, Equatable {
 public protocol MacWorking: Sendable {
     func request(goal: String, doneWhen: String?, conversation: String) async throws -> TaskID
     func cancel(_ task: TaskID) async throws
-    func decide(_ approval: String, allow: Bool, holdMs: Int) async throws
+    func decide(_ approval: String, _ decision: ApprovalDecision, holdMs: Int) async throws
     func setPreference(mac: String, stayReachable: Bool?, lidAwake: Bool?) async throws
     func steps(of task: TaskID, limit: Int) async -> [MacStepView]
     /// Newest-wins (`bufferingNewest(1)`); yields on every local change of the work tables.

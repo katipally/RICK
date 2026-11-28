@@ -7,13 +7,14 @@ import RStore
 import RSync
 
 /// Puts the Mac's pending approvals on the phone and answers the Mac's approver from the phone's decision (D5). The Mac stays the authority: the decision is checked against the approval
-/// the approver still holds, never against what the synced record says, and the phone can only allow once or deny.
+/// the approver still holds, never against what the synced record says. The phone may answer with any scope the request offers; an answer broader than once needs the same hold a high risk one does.
 @MainActor
 public final class PhoneApprovals {
     /// What this Mac wrote for one prompt. A decision is honored only for content that still matches it.
     private struct Published {
         let tool: String, action: String, summary: String, risk: String, shownRisk: String?
         let truncated: Bool
+        let scopes: [ApprovalDecision]
         let createdAt: Date, expiresAt: Date
     }
 
@@ -83,7 +84,7 @@ public final class PhoneApprovals {
         guard await eligible(request), running, approver.pending.contains(where: { $0.id == pending.id }) else { return }
         let head = String(request.summary.prefix(WorkLimits.summaryMax * 2))
         let shown = Published(tool: request.tool, action: request.action, summary: MacStepMapper.clip(Redaction.redact(head), WorkLimits.summaryMax), risk: request.risk.rawValue,
-                              shownRisk: request.shownRisk?.rawValue, truncated: request.summary.count > WorkLimits.summaryMax, createdAt: .now, expiresAt: pending.expiresAt)
+                              shownRisk: request.shownRisk?.rawValue, truncated: request.summary.count > WorkLimits.summaryMax, scopes: request.scopes, createdAt: .now, expiresAt: pending.expiresAt)
         published[pending.id] = shown
         let tasks = [request.taskID, request.parentTaskID].compactMap { $0 }
         let id = pending.id, me = device
@@ -91,9 +92,9 @@ public final class PhoneApprovals {
             let key = try? await self.database.writer.mappedWrite { db -> SyncKey in
                 let task = try String.fetchOne(db, sql: "SELECT id FROM mac_task WHERE id IN (?, ?) OR engine_task IN (?, ?) LIMIT 1", arguments: [tasks.first, tasks.last, tasks.first, tasks.last])
                 try db.execute(sql: """
-                    INSERT OR REPLACE INTO approval_prompt (id, task_id, tool, action, summary, truncated, risk, shown_risk, device, device_name, expires_at, created_at, state)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, arguments: [id, task, shown.tool, shown.action, shown.summary, shown.truncated, shown.risk, shown.shownRisk, me.id, me.name, shown.expiresAt, shown.createdAt, ApprovalState.pending.rawValue])
+                    INSERT OR REPLACE INTO approval_prompt (id, task_id, tool, action, summary, truncated, risk, shown_risk, device, device_name, expires_at, created_at, state, scopes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [id, task, shown.tool, shown.action, shown.summary, shown.truncated, shown.risk, shown.shownRisk, me.id, me.name, shown.expiresAt, shown.createdAt, ApprovalState.pending.rawValue, ApprovalScopes.encode(shown.scopes)])
                 return SyncKey(.approvalPrompt, SyncName.approval(id))
             }
             guard let key else { return }
@@ -133,28 +134,24 @@ public final class PhoneApprovals {
         // Everything below runs without a suspension, so a second pass for the same prompt finds it already taken out of `published`.
         guard let answer = found, answer.state == ApprovalState.pending.rawValue, let shown = published[id], let live = approver.pending.first(where: { $0.id == id }) else { return }
         let now = Date.now
-        let allow: Bool
-        switch ApprovalDecision(rawValue: answer.decision) {
-        case .deny:
-            allow = false
-        case .allowOnce:
+        guard let decision = ApprovalDecision(rawValue: answer.decision) else {
+            RickLog.error("Ignored a phone approval with a decision this Mac does not know")
+            return
+        }
+        if decision != .deny {
             let same = answer.tool == shown.tool && answer.action == shown.action && answer.summary == shown.summary && answer.risk == shown.risk && answer.shownRisk == shown.shownRisk && answer.truncated == shown.truncated
             guard same, !shown.truncated, now < shown.expiresAt else {
                 RickLog.error("Ignored a phone approval that did not match the prompt the Mac showed")
                 return
             }
-            guard !live.request.badge.isHighStakes || (answer.holdMs >= WorkLimits.holdToAllowMs && now.timeIntervalSince(shown.createdAt) >= Self.arming) else {
-                RickLog.error("Ignored a phone approval for a high risk action that was not held long enough")
+            guard !(live.request.badge.isHighStakes || decision != .allowOnce) || (answer.holdMs >= WorkLimits.holdToAllowMs && now.timeIntervalSince(shown.createdAt) >= Self.arming) else {
+                RickLog.error("Ignored a phone approval that was not held long enough")
                 return
             }
-            allow = true
-        default:
-            RickLog.error("Ignored a phone approval with a decision this Mac does not accept")
-            return
         }
         answering.insert(id)
-        let result = approver.answer(id, allow ? .allowOnce : .deny, by: .phone)
-        let state: ApprovalState = result == .accepted ? (allow ? .allowed : .denied) : .answeredOnMac
+        let result = approver.answer(id, decision, by: .phone)
+        let state: ApprovalState = result == .accepted ? (decision == .deny ? .denied : .allowed) : .answeredOnMac
         later {
             var name: String?
             if result == .accepted { name = await self.phoneName() }

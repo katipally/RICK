@@ -4,7 +4,7 @@ import RCore
 import RPhone
 import UIKit
 
-/// The phone's own tools ask here. Each request waits for `answer(_:allow:holdMs:)`, for the asking task to be cancelled, or for the approver's timeout to cancel it.
+/// The phone's own tools ask here. Each request waits for `answer(_:_:holdMs:)`, for the asking task to be cancelled, or for the approver's timeout to cancel it.
 @MainActor @Observable
 final class PhoneApprovalQueue: ApprovalPresenter {
     private(set) var pending: [ApprovalView] = []
@@ -21,17 +21,17 @@ final class PhoneApprovalQueue: ApprovalPresenter {
                 waiting[id] = continuation
                 let now = Date.now
                 pending.append(ApprovalView(id: id, taskID: request.taskID, taskTitle: request.taskLabel, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, shownRisk: request.shownRisk,
-                                            deviceName: String(localized: "This \(UIDevice.current.localizedModel)"), expiresAt: now.addingTimeInterval(Self.lifetime), createdAt: now, state: .pending))
+                                            deviceName: String(localized: "This \(UIDevice.current.localizedModel)"), expiresAt: now.addingTimeInterval(Self.lifetime), createdAt: now, state: .pending, scopes: request.scopes))
             }
         } onCancel: {
             Task { @MainActor in self.resolve(id, .deny) }
         }
     }
 
-    /// A phone approval is allowed once or denied. A high-stakes one stays pending until it is allowed after the full hold.
-    func answer(_ id: String, allow: Bool, holdMs: Int) {
-        guard let approval = pending.first(where: { $0.id == id }), !allow || !approval.requiresHold || holdMs >= WorkLimits.holdToAllowMs else { return }
-        resolve(id, allow ? .allowOnce : .deny)
+    /// A high-stakes allow, or one that lasts beyond this action, stays pending until it comes after the full hold. A scope the request did not offer is allowed once.
+    func answer(_ id: String, _ decision: ApprovalDecision, holdMs: Int) {
+        guard let approval = pending.first(where: { $0.id == id }), decision == .deny || !(approval.requiresHold || decision != .allowOnce) || holdMs >= WorkLimits.holdToAllowMs else { return }
+        resolve(id, approval.scopes.contains(decision) || decision == .deny ? decision : .allowOnce)
     }
 
     private func resolve(_ id: String, _ decision: ApprovalDecision) {

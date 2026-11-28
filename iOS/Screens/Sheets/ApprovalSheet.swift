@@ -4,7 +4,7 @@ import RPhone
 import SwiftUI
 import UIKit
 
-/// One request in full: what is asked, where, the Mac's exact words, and the two answers the phone can give, allow this once or deny.
+/// One request in full: what is asked, where, the Mac's exact words, and the answers the phone can give: deny, allow this once, or allow for as long as the request offers (this task, this routine, an hour, always), held to confirm.
 /// Once the request is answered, expired or taken by the Mac, the same sheet is the record, with no actions.
 struct ApprovalSheet: View {
     let approvalID: String
@@ -14,6 +14,7 @@ struct ApprovalSheet: View {
     @State private var seen: ApprovalView?
     /// What this phone answered, until the Mac's own record catches up.
     @State private var answered: ApprovalView?
+    @State private var chosen = ApprovalDecision.allowOnce
     @State private var phase = HoldToConfirm.Phase.idle
     @State private var holdStart: Date?
     @State private var sending = false
@@ -87,18 +88,41 @@ struct ApprovalSheet: View {
         }
     }
 
+    /// What an allow covers: the picked scope when the request offers any, else this one action.
     private func scope(_ approval: ApprovalView) -> some View {
-        Label {
-            if approval.truncated {
-                Text("It is too long to review here, so you can only deny it. You can approve it on your Mac.")
-            } else {
-                Text("Allowing from your \(UIDevice.current.localizedModel) covers this one action only. Rick asks again next time.")
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if !approval.truncated, !approval.scopes.isEmpty {
+                Picker("Allow for", selection: $chosen) {
+                    ForEach([ApprovalDecision.allowOnce] + approval.scopes, id: \.self) { Text($0.scopeTitle).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .disabled(sending)
             }
-        } icon: {
-            Image(systemName: "info.circle")
+            Label {
+                if approval.truncated {
+                    Text("It is too long to review here, so you can only deny it. You can approve it on your Mac.")
+                } else {
+                    Text(coverage(of: scope(in: approval)))
+                }
+            } icon: {
+                Image(systemName: "info.circle")
+            }
+            .font(.rickFootnote)
+            .foregroundStyle(Color.rickTextSecondary)
         }
-        .font(.rickFootnote)
-        .foregroundStyle(Color.rickTextSecondary)
+    }
+
+    /// A pick the request does not offer, such as one made for the previous request, reads as once.
+    private func scope(in approval: ApprovalView) -> ApprovalDecision { approval.scopes.contains(chosen) ? chosen : .allowOnce }
+
+    private func coverage(of scope: ApprovalDecision) -> LocalizedStringKey {
+        switch scope {
+        case .allowTask: "Allowing from your \(UIDevice.current.localizedModel) also covers this action for the rest of this task. Hold to confirm."
+        case .allowRoutine: "Allowing from your \(UIDevice.current.localizedModel) also covers this action whenever this routine runs. Hold to confirm."
+        case .allowHour: "Allowing from your \(UIDevice.current.localizedModel) also covers this action for the next hour. Hold to confirm."
+        case .alwaysAllow: "Allowing from your \(UIDevice.current.localizedModel) covers this action every time, until you remove it in Rick's settings on your Mac. Hold to confirm."
+        case .allowOnce, .deny: "Allowing from your \(UIDevice.current.localizedModel) covers this one action only. Rick asks again next time."
+        }
     }
 
     private func outcome(_ approval: ApprovalView) -> some View {
@@ -126,8 +150,8 @@ struct ApprovalSheet: View {
             SheetFailure(text: failure)
             if approval.truncated {
                 deny
-            } else if approval.requiresHold {
-                hold
+            } else if approval.requiresHold || scope(in: approval) != .allowOnce {
+                hold(scope(in: approval))
                 deny
             } else {
                 ViewThatFits(in: .horizontal) {
@@ -139,11 +163,14 @@ struct ApprovalSheet: View {
     }
 
     /// The control completes only after a full hold, and VoiceOver's activation completes it directly: that deliberate, labelled activation stands in for the hold.
-    private var hold: some View {
-        HoldToConfirm(String(localized: "Hold to allow once"), systemImage: "checkmark", duration: holdSeconds, phase: $phase, committedTitle: String(localized: "Allowed once"), hint: "Touch and hold to allow this once. With VoiceOver, double tap.") {
+    private func hold(_ scope: ApprovalDecision) -> some View {
+        let once = scope == .allowOnce
+        return HoldToConfirm(once ? String(localized: "Hold to allow once") : String(localized: "Hold to allow"), systemImage: "checkmark", duration: holdSeconds, phase: $phase,
+                             committedTitle: once ? String(localized: "Allowed once") : String(localized: "Allowed"),
+                             hint: once ? "Touch and hold to allow this once. With VoiceOver, double tap." : "Touch and hold to allow for the scope chosen above. With VoiceOver, double tap.") {
             let held = holdStart.map { Int(Date.now.timeIntervalSince($0) * 1000) }
             holdStart = nil
-            send(allow: true, holdMs: held ?? WorkLimits.holdToAllowMs)
+            send(scope, holdMs: held ?? WorkLimits.holdToAllowMs)
         }
         .onChange(of: phase) { _, new in
             if new == .holding { holdStart = .now } else if new != .committed { holdStart = nil }
@@ -156,7 +183,7 @@ struct ApprovalSheet: View {
     private var allow: some View {
         Button {
             guard Date.now.timeIntervalSince(openedAt) >= Self.arming else { return }
-            send(allow: true, holdMs: 0)
+            send(.allowOnce, holdMs: 0)
         } label: {
             Text("Allow once").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
         }
@@ -165,27 +192,39 @@ struct ApprovalSheet: View {
     }
 
     private var deny: some View {
-        Button { send(allow: false, holdMs: 0) } label: {
+        Button { send(.deny, holdMs: 0) } label: {
             Text("Deny").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
         }
         .buttonStyle(.rick(.secondary))
         .disabled(sending)
     }
 
-    private func send(allow: Bool, holdMs: Int) {
+    private func send(_ decision: ApprovalDecision, holdMs: Int) {
         guard !sending, let asked = approval else { return }
         sending = true
         Task {
-            await app.work.decide(asked.id, allow: allow, holdMs: holdMs)
+            await app.work.decide(asked.id, decision, holdMs: holdMs)
             failure = app.work.failure
             if failure == nil {
                 var decided = asked
-                decided.state = allow ? .allowed : .denied
+                decided.state = decision == .deny ? .denied : .allowed
                 decided.decidedBy = String(localized: "This \(UIDevice.current.localizedModel)")
                 decided.decidedAt = .now
                 answered = decided
             }
             sending = false
+        }
+    }
+}
+
+private extension ApprovalDecision {
+    var scopeTitle: String {
+        switch self {
+        case .allowTask: String(localized: "This task")
+        case .allowRoutine: String(localized: "This routine")
+        case .allowHour: String(localized: "For 1 hour")
+        case .alwaysAllow: String(localized: "Always")
+        case .allowOnce, .deny: String(localized: "Just this once")
         }
     }
 }

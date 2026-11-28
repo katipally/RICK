@@ -114,6 +114,12 @@ public struct ApprovalGrant: Codable, Sendable, Equatable, Identifiable {
 extension ApprovalRequest {
     /// Only a request that Settings does not insist on asking about can be granted beyond once.
     public var isGrantable: Bool { !askEveryTime }
+
+    /// The answers beyond allow once that this request accepts, in the order a card lists them. A surface offers these and `Approver.answer` holds an answer to them.
+    public var scopes: [ApprovalDecision] {
+        guard isGrantable else { return [] }
+        return ((parentTaskID ?? taskID) == nil ? [] : [.allowTask]) + (routineID == nil ? [] : [.allowRoutine]) + [.allowHour, .alwaysAllow]
+    }
 }
 
 /// What an unattended run asked for and was declined, with the grant that would have let it through.

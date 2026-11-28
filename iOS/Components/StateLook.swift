@@ -30,7 +30,7 @@ extension MacTaskView {
 extension ApprovalState {
     var look: StateLook {
         switch self {
-        case .allowed: StateLook(title: String(localized: "Allowed once"), symbol: "checkmark.circle.fill", tone: .success)
+        case .allowed: StateLook(title: String(localized: "Allowed"), symbol: "checkmark.circle.fill", tone: .success)
         case .denied: StateLook(title: String(localized: "Denied"), symbol: "xmark.circle.fill", tone: .neutral)
         case .expired: StateLook(title: String(localized: "Expired"), symbol: "clock.badge.xmark", tone: .neutral)
         case .answeredOnMac: StateLook(title: String(localized: "Answered on your Mac"), symbol: "macbook", tone: .neutral)

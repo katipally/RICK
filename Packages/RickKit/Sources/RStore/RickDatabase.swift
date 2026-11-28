@@ -321,6 +321,9 @@ public final class RickDatabase: Sendable {
                 """)
             try SyncSchema.installReactionTriggers(in: db)
         }
+        migrator.registerMigration("approval_prompt_scopes") { db in
+            try db.execute(sql: "ALTER TABLE approval_prompt ADD COLUMN scopes TEXT")
+        }
         migrator.registerMigration("message_rating") { db in
             // A cleared rating stays as a row with value 0, so the clear wins a merge against an older rating made on another device.
             try db.execute(sql: """

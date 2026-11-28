@@ -226,6 +226,7 @@ DEFINE SCHEMA
         state STRING,
         decidedBy STRING,
         decidedAt TIMESTAMP,
+        scopes STRING,
         GRANT READ, CREATE, WRITE TO "_creator"
     );
 
