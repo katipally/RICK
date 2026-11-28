@@ -21,7 +21,7 @@ public enum CallOrigin: String, Sendable, CaseIterable {
 /// A new entry point that forgets to declare itself therefore asks; it never rides the pass.
 public enum OutsideCall {
     /// Runs `call`, which carries out the tool `name` with `arguments`, as a call from `origin`: checked against a ledger that holds outside content and nothing the person named.
-    public static func run<T>(_ name: String, _ arguments: GeneratedContent, origin: CallOrigin, isolation: isolated (any Actor)? = #isolation, _ call: () async throws -> T) async throws -> T {
+    nonisolated(nonsending) public static func run<T>(_ name: String, _ arguments: GeneratedContent, origin: CallOrigin, _ call: nonisolated(nonsending) () async throws -> T) async throws -> T {
         let ledger = TrustLedger()
         ledger.taint()
         if let reason = ledger.violation(name, arguments) { throw ChatError.declined(reason) }

@@ -7,7 +7,7 @@ import XCTest
 final class RickScreens: XCTestCase {
     private var app: XCUIApplication!
 
-    override func setUp() {
+    override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-RickSync", "off"]

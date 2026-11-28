@@ -4,7 +4,7 @@ import RSync
 import SwiftUI
 
 extension SyncUnavailable {
-    var explanation: String {
+    @MainActor var explanation: String {
         switch self {
         case .noAccount: String(localized: "Sign in to iCloud in Settings to sync your chats and reach your Mac.")
         case .restricted: String(localized: "iCloud is restricted on this \(UIDevice.current.localizedModel).")

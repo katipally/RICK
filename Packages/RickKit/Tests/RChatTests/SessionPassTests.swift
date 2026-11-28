@@ -39,7 +39,7 @@ private func request(_ tool: String, _ action: String, _ risk: Risk, askEveryTim
 }
 
 /// Runs `body` as a call a turn's trust ledger checked, the only kind the pass may cover.
-@MainActor private func asTurn(_ body: () async throws -> Void) async rethrows { try await ApprovalScope.$turnChecked.withValue(true, operation: body) }
+@MainActor private func asTurn(_ body: nonisolated(nonsending) () async throws -> Void) async rethrows { try await ApprovalScope.$turnChecked.withValue(true, operation: body) }
 
 @MainActor private func passCards(_ presenter: Answering) -> [ApprovalRequest] { presenter.asked.filter { $0.key == "session.pass" } }
 

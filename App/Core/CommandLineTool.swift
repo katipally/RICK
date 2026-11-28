@@ -59,7 +59,7 @@ enum CommandLineTool {
             defer { try? handle.close() }
             try handle.write(contentsOf: Data(text.utf8))
             try handle.synchronize()
-            try manager.replaceItemAt(target, withItemAt: temporary)
+            _ = try manager.replaceItemAt(target, withItemAt: temporary)
         } catch {
             try? manager.removeItem(at: temporary)
             throw error

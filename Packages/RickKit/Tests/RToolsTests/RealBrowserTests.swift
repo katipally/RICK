@@ -343,7 +343,7 @@ struct RealBrowserTests {
         _ = try await browser.answerDialog(accept: false, text: nil)
         #expect(try await said() == "said no")
         _ = try await browser.click(prompt)
-        #expect(try await browser.pendingDialog()?.kind == "prompt")
+        #expect(await browser.pendingDialog()?.kind == "prompt")
         _ = try await browser.answerDialog(accept: true, text: "Rick")
         #expect(try await said() == "got Rick")
 

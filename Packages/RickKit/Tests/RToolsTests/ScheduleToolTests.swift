@@ -157,7 +157,7 @@ struct ScheduleToolTests {
     }
 
     @Test func aTaskStartedFromACardTapIsNotTappedItself() async {
-        let inside = await SubAgentContext.$tapped.withValue(true) { SubAgentContext.tapped }
+        let inside = SubAgentContext.$tapped.withValue(true) { SubAgentContext.tapped }
         let started = await SubAgentContext.$tapped.withValue(true) { await SubAgentContext.detached { Task { SubAgentContext.tapped } }.value }
         let inherited = await SubAgentContext.$tapped.withValue(true) { await Task { SubAgentContext.tapped }.value }
         #expect(inside && inherited && !started, "a child task inherits the tap, so work that outlives the call is started outside it")

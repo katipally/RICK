@@ -245,7 +245,7 @@ private extension CloudProvider {
 }
 
 extension SettingsModel.APIKeyState {
-    var title: LocalizedStringKey {
+    @MainActor var title: LocalizedStringKey {
         switch self {
         case .missing: "Not added"
         case .present(synced: true): "Saved, synced through iCloud Keychain"

@@ -3,7 +3,7 @@ import SwiftUI
 /// The one removable chip: its content and a remove x in a capsule, in the color its caller sets.
 struct RickChip<Content: View>: View {
     let remove: Text
-    let onRemove: () -> Void
+    let onRemove: @MainActor () -> Void
     @ViewBuilder let content: Content
 
     var body: some View {

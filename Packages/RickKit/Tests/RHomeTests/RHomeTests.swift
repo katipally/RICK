@@ -483,7 +483,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 }
 
 @Test func anErrorsKindIsItsTypeDomainAndCodeWithNoContent() {
-    let kind = RickLog.kind(URLError(.notConnectedToInternet, userInfo: [NSURLErrorFailingURLStringErrorKey: "https://bank.test/?pin=1234"]))
+    let kind = RickLog.kind(URLError(.notConnectedToInternet, userInfo: [NSURLErrorFailingURLErrorKey: URL(string: "https://bank.test/?pin=1234")!]))
     #expect(kind == "URLError NSURLErrorDomain -1009" && !kind.contains("bank"))
     let line: RickLog.Message = "failed: \(URLError(.timedOut).localizedDescription) [\(RickLog.kind(URLError(.timedOut)), privacy: .public)]"
     #expect(line.text == "failed: <private> [URLError NSURLErrorDomain -1001]")

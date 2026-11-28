@@ -38,10 +38,10 @@ struct ScaleStoreTests {
             saves.add(try await timed { ids.append(try await store.remember(text, source: "stress \(index)").id) }.seconds)
         }
         Stress.report("memory remember with 10k on disk", saves.summary)
-        let search = try await sample(40) { index in _ = await store.search("person\(index % 331) topic\(index % 97)", limit: 8) }
-        let find = try await sample(40) { index in _ = await store.find("thing\(index % 53)") }
-        let snapshot = try await sample(20) { _ in _ = await store.standingNote(characters: 4000) }
-        let listing = try await sample(20) { _ in _ = await store.list() }
+        let search = await sample(40) { index in _ = await store.search("person\(index % 331) topic\(index % 97)", limit: 8) }
+        let find = await sample(40) { index in _ = await store.find("thing\(index % 53)") }
+        let snapshot = await sample(20) { _ in _ = await store.standingNote(characters: 4000) }
+        let listing = await sample(20) { _ in _ = await store.list() }
         Stress.report("memory read", "search \(search.summary); find \(find.summary); snapshot \(snapshot.summary); list \(listing.summary)")
         var revisions = Latencies(), forgets = Latencies(), undos = Latencies()
         for id in ids.suffix(100) {

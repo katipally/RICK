@@ -126,13 +126,15 @@ public final class PresencePublisher {
     }
 
     private nonisolated static func save(_ presence: Written, at stamp: Date, database: RickDatabase, sync: any Syncing, device: MacDeviceInfo, platform: String) async {
-        let saved = try? await database.writer.mappedWrite { db in
-            try db.execute(sql: """
-                INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, curtain, active_task, heartbeat_at, app_version)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, arguments: [device.id, device.name, platform, presence.state, presence.plugged, presence.holding, presence.lowPower, presence.lidHelper, presence.stayReachable,
-                                 presence.lidAwake, presence.lidWanted, presence.holdRelease?.rawValue, presence.curtain.rawValue, presence.activeTask, stamp, device.appVersion])
-        }
-        if saved != nil { await sync.enqueue([SyncKey(.presence, SyncName.presence(device: device.id))]) }
+        do {
+            try await database.writer.mappedWrite { db in
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, curtain, active_task, heartbeat_at, app_version)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [device.id, device.name, platform, presence.state, presence.plugged, presence.holding, presence.lowPower, presence.lidHelper, presence.stayReachable,
+                                     presence.lidAwake, presence.lidWanted, presence.holdRelease?.rawValue, presence.curtain.rawValue, presence.activeTask, stamp, device.appVersion])
+            }
+            await sync.enqueue([SyncKey(.presence, SyncName.presence(device: device.id))])
+        } catch {}
     }
 }

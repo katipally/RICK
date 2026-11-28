@@ -968,7 +968,7 @@ private struct ReplyNote: View {
 
 struct AttachmentChip: View {
     let attachment: Attachment
-    let onRemove: () -> Void
+    let onRemove: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {

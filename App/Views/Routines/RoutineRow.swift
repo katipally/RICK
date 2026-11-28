@@ -153,7 +153,7 @@ struct RoutineRow: View {
 /// One thing a routine may do on its own, tinted warning when it ends on its own.
 private struct GrantChip: View {
     let grant: ApprovalGrant
-    let onRemove: () -> Void
+    let onRemove: @MainActor () -> Void
 
     private var tone: RickTone { if case .until = grant.lifetime { .warning } else { .neutral } }
 
