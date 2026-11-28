@@ -47,17 +47,25 @@ public actor LiveContacts: ContactSearching {
 
     /// The Apple ID from the legacy iCloud preferences, then the active accounts the Accounts database lists. The Accounts database is protected, so a signed app without Full Disk Access cannot open it and logs that; an unreadable source adds nothing. O(accounts).
     public func accountAddresses() async -> [OwnAddress] {
-        await Task.detached(priority: .utility) { Self.readAccountAddresses() }.value
+        let skipDatabase = accountsDatabaseDenied
+        let (addresses, denied) = await Task.detached(priority: .utility) { Self.readAccountAddresses(skipDatabase: skipDatabase) }.value
+        accountsDatabaseDenied = skipDatabase || denied
+        return addresses
     }
 
-    private static func readAccountAddresses() -> [OwnAddress] {
+    /// Full Disk Access only takes effect on relaunch, so a refusal holds for the life of the process and is not retried or logged again.
+    private var accountsDatabaseDenied = false
+
+    private static func readAccountAddresses(skipDatabase: Bool) -> (addresses: [OwnAddress], denied: Bool) {
         let legacy = (CFPreferencesCopyValue("Accounts" as CFString, "MobileMeAccounts" as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [[String: Any]] ?? [])
             .compactMap { $0["AccountID"] as? String }.map { OwnAddress($0, source: "Apple ID") }
         var found = legacy, db: OpaquePointer?, rows: OpaquePointer?
         let path = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Accounts/Accounts4.sqlite").path
-        let opened = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil)
+        var denied = false
+        let opened = skipDatabase ? SQLITE_AUTH : sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil)
         if opened != SQLITE_OK {
-            RickLog.error("Accounts4.sqlite could not be opened (code \(opened)): \(db.map { String(cString: sqlite3_errmsg($0)) } ?? "no handle"). Full Disk Access may be off.")
+            denied = opened == SQLITE_AUTH || opened == SQLITE_CANTOPEN || opened == SQLITE_PERM
+            if !skipDatabase { RickLog.error("Accounts4.sqlite could not be opened (code \(opened)): \(db.map { String(cString: sqlite3_errmsg($0)) } ?? "no handle"). Full Disk Access may be off.") }
         } else {
             sqlite3_busy_timeout(db, 500)
             let sql = "SELECT t.ZIDENTIFIER, a.ZUSERNAME FROM ZACCOUNT a JOIN ZACCOUNTTYPE t ON a.ZACCOUNTTYPE = t.Z_PK WHERE a.ZACTIVE = 1 AND a.ZUSERNAME LIKE '%@%' ORDER BY a.Z_PK"
@@ -74,7 +82,7 @@ public actor LiveContacts: ContactSearching {
         }
         sqlite3_close(db)
         var seen = Set<String>()
-        return found.filter { $0.address.contains("@") && seen.insert($0.address.lowercased()).inserted }
+        return (found.filter { $0.address.contains("@") && seen.insert($0.address.lowercased()).inserted }, denied)
     }
 
     public func me() async throws -> ContactItem? {
