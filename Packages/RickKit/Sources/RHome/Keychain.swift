@@ -36,8 +36,7 @@ public struct Keychain: Sendable {
     }
 
     /// In order of preference: the shared group, this build's default group, then on the Mac the item saved before sync existed.
-    private var stores: [Store] {
-        guard synchronizable || (followsPhoneSetting && Self.syncsKeys) else { return [.local] }
+    private var synchronizedStores: [Store] {
         var stores: [Store] = [.synchronized(group: accessGroup)]
         if accessGroup != nil { stores.append(.synchronized(group: nil)) }
         #if os(macOS)
@@ -45,6 +44,12 @@ public struct Keychain: Sendable {
         #endif
         return stores
     }
+
+    /// Where a save goes: only the local item unless sync is on.
+    private var stores: [Store] { synchronizable || (followsPhoneSetting && Self.syncsKeys) ? synchronizedStores : [.local] }
+
+    /// Where a read or delete looks. A key that arrived from the iPhone stays visible, and a disconnect still clears it, while the Mac setting is off.
+    private var lookupStores: [Store] { synchronizable || followsPhoneSetting ? synchronizedStores : [.local] }
 
     private func query(_ account: String, in store: Store) -> [CFString: Any] {
         let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
@@ -75,7 +80,7 @@ public struct Keychain: Sendable {
     public func read(_ account: String) throws -> String? {
         if let memory { return memory.lock.withLock { memory.values[account] } }
         var item: CFTypeRef?
-        let status = attempt(skipsEmpty: true) { SecItemCopyMatching(query(account, in: $0).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 } as CFDictionary, &item) }
+        let status = attempt(skipsEmpty: true, in: lookupStores) { SecItemCopyMatching(query(account, in: $0).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 } as CFDictionary, &item) }
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw Failure(status: status) }
         return (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
@@ -104,7 +109,7 @@ public struct Keychain: Sendable {
     /// Removes every copy, so a key that was also kept locally cannot come back. Deleting a synchronizable item removes it from the person's other devices too.
     public func delete(_ account: String) throws {
         if let memory { return memory.lock.withLock { memory.values[account] = nil } }
-        let statuses = stores.map { SecItemDelete(query(account, in: $0) as CFDictionary) }
+        let statuses = lookupStores.map { SecItemDelete(query(account, in: $0) as CFDictionary) }
         if let failed = statuses.first(where: { $0 != errSecSuccess && $0 != errSecItemNotFound && $0 != errSecMissingEntitlement }) { throw Failure(status: failed) }
         guard statuses.contains(where: { $0 != errSecMissingEntitlement }) else { throw Failure(status: errSecMissingEntitlement) }
     }

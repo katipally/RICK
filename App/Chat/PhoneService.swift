@@ -102,7 +102,7 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
             KeychainMigration.run([.init(service: "com.katipally.rick.provider-keys", accounts: CloudProvider.allCases.map(\.rawValue)),
                                    .init(service: "com.katipally.rick.search-keys", accounts: ["tavily"])], phoneEnabled: true)
         }.value
-        RickLog.info("Keys copied to iCloud Keychain: \(migrated.copied, privacy: .public), still held locally: \(migrated.leftLocal.count, privacy: .public)")
+        RickLog.info("Keys copied to iCloud Keychain: \(migrated.copied, privacy: .public), already there: \(migrated.leftLocal.count - migrated.copied, privacy: .public)")
         let device = Self.device, database = core.database, tasks = core.taskStore, away = away
         let codecs = SyncCodecs.all(database: database, home: core.home, settings: core.settingsFile, memory: memory,
                                     onScheduleChanged: { NotificationCenter.default.announceScheduleChange() },
