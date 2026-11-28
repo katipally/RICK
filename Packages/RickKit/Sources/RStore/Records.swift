@@ -114,6 +114,8 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
     public var context: String?
     /// The message this one answers when the person replied to it. Set when the message is made and never changed.
     public var replyToId: String?
+    /// The short replies Rick suggested at the end of this answer, as a JSON array of strings. Nil when it suggested none.
+    public var quickReplies: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -131,7 +133,8 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
         active: Bool = true,
         kind: Kind = .chat,
         context: String? = nil,
-        replyToId: String? = nil
+        replyToId: String? = nil,
+        quickReplies: String? = nil
     ) {
         self.id = id
         self.segmentId = segmentId
@@ -149,5 +152,6 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
         self.kind = kind.rawValue
         self.context = context
         self.replyToId = replyToId
+        self.quickReplies = quickReplies
     }
 }

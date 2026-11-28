@@ -12,6 +12,9 @@ public struct ChatEngine: Sendable {
     /// the consumer cancels, when undelivered events are gone.
     public var latestText: String { received.withLock { $0.text } }
     public var latestThinking: String { received.withLock { $0.thinking } }
+    private let suggested = OSAllocatedUnfairLock<[String]>(initialState: [])
+    /// The replies the model suggested at the end of its newest answer, read from the line `QuickReplies` takes out of the text.
+    public var latestReplies: [String] { suggested.withLock { $0 } }
     /// What the model was sent, one slot per message the turn wrote: a steered message closes a slot and opens the next. A nil slot cannot be replayed.
     private let recording = OSAllocatedUnfairLock<[[Replay.Entry]?]>(initialState: [[]])
     /// The replay of the oldest message not yet taken, which a steer closed, else of the one still open. Nil when it cannot be replayed.
@@ -57,7 +60,9 @@ public struct ChatEngine: Sendable {
                 /// Every surface reads the text with its tags taken out; a cue follows the snapshot that holds its sentence. The model's own text stays in the recorded transcript.
                 func accept(_ snapshot: String, final: Bool) {
                     raw = snapshot
-                    let (text, cues) = tags.accept(snapshot: snapshot, final: final)
+                    let (unsuggested, replies) = QuickReplies.split(snapshot, final: final)
+                    suggested.withLock { $0 = replies }
+                    let (text, cues) = tags.accept(snapshot: unsuggested, final: final)
                     if !final || text != shown {
                         shown = text
                         received.withLock { $0.text = text }

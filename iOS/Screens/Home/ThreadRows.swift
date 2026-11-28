@@ -1,4 +1,5 @@
 import RChat
+import RCore
 import RDesign
 import RStore
 import SwiftChat
@@ -31,7 +32,7 @@ enum ThreadRows {
         var message = Message(row.text, role: .me, timestamp: row.sentAt)
             .messageStatus(delivery(of: row))
             .messageReactions(reactions(of: row))
-            .messageFooter { RowFooter(row: row, note: note(of: row)) }
+            .messageFooter { RowFooter(row: row, note: note(of: row), thread: thread) }
             .contentVersion(row.contentVersion)
         if !row.media.isEmpty { message = message.messageAttachment { RowMedia(media: row.media, alignment: .trailing) } }
         if let quote = row.replyTo { message = message.messageHeader { QuoteHeader(quote: quote) { transcript.reveal(quote.id, in: thread.rows) } } }
@@ -46,7 +47,8 @@ enum ThreadRows {
                 .messageAttachment {
                     VStack(alignment: .leading, spacing: RickSpacing.xs) {
                         if !row.media.isEmpty { RowMedia(media: row.media, alignment: .leading) }
-                        ReplyRichView(reply: reply, streaming: reply.end == nil && thread.newestReplyID == row.id, press: { press($0, thread: thread) })
+                        ReplyRichView(reply: reply, streaming: reply.end == nil && thread.newestReplyID == row.id, press: { press($0, thread: thread) },
+                                      retry: retry(row, reply: reply, thread: thread))
                         if case .unavailable = reply.end { OpenSettingsButton() }
                         else if case .failed = reply.end, thread.newestReplyID == row.id { OpenSettingsButton(untilSetUp: true) }
                         else if case .limited = reply.end, thread.newestReplyID == row.id { ContinueButton(thread: thread) }
@@ -58,8 +60,15 @@ enum ThreadRows {
         }
         return message
             .messageReactions(reactions(of: row))
-            .messageFooter { RowFooter(row: row, note: nil) }
+            .messageFooter { RowFooter(row: row, note: nil, thread: thread) }
             .contentVersion(row.contentVersion)
+    }
+
+    /// Retry beside the error of a failed reply, for any reply that has a message of the person's before it, not only the newest. Only a failed reply asks the thread.
+    @MainActor
+    private static func retry(_ row: ChatRow, reply: Reply, thread: ThreadModel) -> (() -> Void)? {
+        guard case .failed = reply.end, thread.canRetry(reply: row.id) else { return nil }
+        return { Task { await thread.retry(reply: row.id) } }
     }
 
     /// What the bubble wears: Rick's on the person's message, the person's on Rick's, one badge for an emoji both used. Sorted, so the order never changes between draws.
@@ -162,6 +171,7 @@ enum ThreadRows {
     private struct RowFooter: View {
         let row: ChatRow
         let note: String?
+        let thread: ThreadModel
 
         var body: some View {
             VStack(alignment: .leading, spacing: RickSpacing.hair) {
@@ -170,6 +180,19 @@ enum ThreadRows {
                         .font(.rickFootnote)
                         .foregroundStyle(Color.rickTextTertiary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if case .failed = row.delivery, thread.canResend(row.id) {
+                    HStack(spacing: RickSpacing.sm) {
+                        Button("Resend") { Task { await thread.resend(row.id) } }
+                        Button("Edit") { thread.editUnsent(row.id) }
+                    }
+                    .font(.rickCaptionMedium)
+                    .foregroundStyle(Color.rickAccent)
+                    .buttonStyle(.plain)
+                    .frame(minHeight: RickSize.hitTarget)
+                }
+                if row.kind == .rick, !row.quickReplies.isEmpty, thread.newestReplyID == row.id, !thread.status.isRunning {
+                    QuickReplyChips(replies: row.quickReplies) { reply in Task { await thread.send(reply, media: []) } }
                 }
                 if let rating = row.rating {
                     Image(systemName: rating.value == .up ? "hand.thumbsup.fill" : "hand.thumbsdown.fill")

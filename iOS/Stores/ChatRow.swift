@@ -34,6 +34,8 @@ struct ChatRow: Identifiable, Equatable, Sendable {
     var replyTo: ReplyQuote?
     /// The person's thumbs up or down on this reply.
     var rating: MessageRating?
+    /// The short replies Rick suggested at the end of this answer, for chips under it. Empty when it suggested none.
+    var quickReplies: [String] = []
 
     /// This row as the message a reply points at.
     var quote: ReplyQuote { ReplyQuote(id: id, role: kind == .user ? .user : .assistant, content: [.text(text)]) }
@@ -90,6 +92,7 @@ extension ChatRow {
         var row = ChatRow(id: message.id, kind: .rick, text: reply.text, sentAt: message.createdAt)
         if isRich(reply, text: row.text) { row.reply = reply }
         (row.reactions, row.rating) = (message.reactions, message.rating)
+        row.quickReplies = message.quickReplies
         var rows = [row]
         for block in message.content {
             switch block {
@@ -132,6 +135,7 @@ extension ChatRow {
     static func isRich(_ reply: Reply, text: String) -> Bool {
         if case .failed = reply.end { return true }
         if case .unavailable = reply.end { return true }
+        if !reply.thinking.isEmpty { return true }
         return reply.parts.contains { if case .widget = $0 { true } else if case .image = $0 { true } else { false } } || hasBlockMarkdown(text)
     }
 
