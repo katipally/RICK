@@ -1,7 +1,8 @@
 import CoreGraphics
 
 /// The header capsule's avatar and the mark inside it, in points at the default text size. Both scale with Dynamic Type.
+/// The avatar matches the header's glass buttons, so they share one top edge and one center.
 enum StatusCapsuleSize {
-    static let avatar: CGFloat = 48
-    static let mark: CGFloat = 32
+    static let avatar: CGFloat = 44
+    static let mark: CGFloat = 30
 }

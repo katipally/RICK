@@ -42,7 +42,24 @@ struct RickGlassIcon: View {
     var badge: Color?
 
     var body: some View {
-        RickGlassGlyph(systemName: systemName, badge: badge)
+        RickGlassGlyph(badge: badge) {
+            Image(systemName: systemName)
+                .font(.rickInputGlyph)
+                .foregroundStyle(Color.rickTextPrimary)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Rick's mark on its own glass circle, the size of `RickGlassIcon`.
+struct RickGlassMarkIcon: View {
+    let label: LocalizedStringKey
+    var state: RickMarkState = .idle
+    var badge: Color?
+
+    var body: some View {
+        RickGlassGlyph(badge: badge) { RickMarkView(state: state, size: RickSize.fieldMark) }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .accessibilityLabel(label)
     }
@@ -60,16 +77,14 @@ struct RickGlassIconButton: View {
 }
 
 /// Sized here so the cap on text size reaches the metric it scales.
-private struct RickGlassGlyph: View {
-    let systemName: String
+private struct RickGlassGlyph<Content: View>: View {
     let badge: Color?
+    @ViewBuilder let content: Content
     @ScaledMetric(relativeTo: .body) private var side = RickSize.hitTarget
 
     var body: some View {
         let extent = max(side, RickSize.hitTarget)
-        Image(systemName: systemName)
-            .font(.rickInputGlyph)
-            .foregroundStyle(Color.rickTextPrimary)
+        content
             .frame(width: extent, height: extent)
             .overlay(alignment: .topTrailing) {
                 if let badge {

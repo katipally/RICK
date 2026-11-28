@@ -13,8 +13,8 @@ extension ThreadStatus {
     }
 }
 
-/// The sidebar button, Rick's status capsule and the menu button, melted together in the one glass group the header holds.
-/// The capsule says only what Rick is doing; the Mac's reachability lives in the sheet it opens.
+/// The chats button, Rick's status capsule and the Rick panel button, in the one glass group the header holds.
+/// The capsule says the most urgent thing: what waits on the person, what Rick or the Mac is doing, or how the Mac is.
 struct HomeHeader: View {
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -25,10 +25,14 @@ struct HomeHeader: View {
 
     var body: some View {
         let thread = app.thread
+        let line = app.headerStatus
+        // No merge distance: the capsule's avatar and pill rest a few points apart and must stay two shapes.
+        RickGlassGroup(spacing: 0) {
+            HStack(alignment: .top, spacing: RickSpacing.sm) {
                 chatsButton
                 Spacer(minLength: 0)
                 Button { app.sheet = .yourMac } label: {
-                    StatusCapsule(title: "Rick", status: statusLine, state: beat ?? markState, tone: statusTone)
+                    StatusCapsule(title: "Rick", status: line?.text, state: beat ?? thread.markState, tone: line?.tone)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
                 .buttonStyle(.plain)
