@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds librick_computer.a, the computer driver Rick links into itself, into build/rick-computer/<configuration>. Xcode runs it before every build; Debug gets the quick profile.
+# Builds librick_computer.a, the computer driver Rick links into itself, into build/rick-computer/<configuration>. Xcode runs it when a driver source changed (the inputs list is written by xcodegen, see project.yml); Debug gets the quick profile.
 set -euo pipefail
 root=${0:A:h:h}
 configuration=${CONFIGURATION:-Release}

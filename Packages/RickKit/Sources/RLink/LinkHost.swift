@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import os
+import RHome
 
 /// The Mac's end of the phone link. It advertises `_rick._tcp` for phones on the same network and answers the offers phones leave in iCloud for a direct path. Both arrive as one connection;
 /// nothing a phone sends is believed until its first sealed message opens, which only a holder of the Mac's key and the account's link secret can make.
@@ -79,7 +80,8 @@ public final class LinkHost {
         // The key and secret are made now so iCloud Keychain has them out before a phone first asks.
         Task { _ = try? await provisioned() }
         listen()
-        offers = Task { await pollOffers() }
+        // Without the CloudKit entitlement only the local network path works, so no offer is ever read.
+        if CloudKitEntitlement.isGranted { offers = Task { await pollOffers() } }
     }
 
     public func stop() {

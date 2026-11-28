@@ -8,6 +8,7 @@ xcuserdata/
 
 dist/
 Config/Signing.local.xcconfig
+Config/Rick-Debug.entitlements
 Config/Release.local.xcconfig
 __pycache__/
 .build-dev/

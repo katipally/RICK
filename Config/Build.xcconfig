@@ -2,6 +2,9 @@
 RICK_SIGNING_IDENTITY = Apple Development
 // The Apple Developer team that owns the app IDs and the iCloud container. Not a secret.
 RICK_TEAM_ID = A9P2388PHM
+// Debug runs of the Mac app from Xcode. configure-signing.sh points these at the provisioned entitlements and the installed development profile; without a profile they stay this way.
+RICK_DEBUG_ENTITLEMENTS = App/Rick.entitlements
+RICK_DEBUG_PROFILE =
 #include? "Signing.local.xcconfig"
 // Only the Mac targets pin the certificate; the iOS targets sign Automatically and must not inherit an identity.
 CODE_SIGN_IDENTITY[sdk=macosx*] = $(RICK_SIGNING_IDENTITY)

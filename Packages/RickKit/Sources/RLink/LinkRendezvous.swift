@@ -1,5 +1,6 @@
 import CloudKit
 import Foundation
+import RHome
 
 /// How the phone and the Mac tell each other where they can be reached before they send each other packets: a `LinkOffer` from the phone, a `LinkAnswer` back, each one record per phone in
 /// the `rick-link` zone of the private database. Plain `CKDatabase` calls and not the sync engine, as `BlobTransfer` does: these records live a minute, must not touch the local database,
@@ -20,8 +21,12 @@ actor LinkRendezvous {
     private var zoneReady = false
     private var token: CKServerChangeToken?
 
-    /// No `CKContainer` exists until a call is made, so a build with no CloudKit entitlement is safe as long as nothing calls.
+    /// No `CKContainer` exists until a call is made, and every call checks the entitlement first.
     init(containerID: String) { container = { CKContainer(identifier: containerID) } }
+
+    private func requireCloudKit() throws {
+        guard CloudKitEntitlement.isGranted else { throw LinkError.iCloud("this build has no CloudKit entitlement") }
+    }
 
     private lazy var database = container().privateCloudDatabase
 
@@ -30,6 +35,7 @@ actor LinkRendezvous {
     /// Leaves the Mac `offer` and waits up to `timeout` for its answer, nil when none comes. Reads every `pollEvery`, since a push may be late or never arrive. Both records are deleted
     /// whichever way this ends. Throws when the offer cannot be saved.
     func meet(_ offer: PunchInfo, device: String, mac: String, timeout: Duration, pollEvery: Duration = .seconds(2)) async throws -> PunchInfo? {
+        try requireCloudKit()
         let names = [Self.offerPrefix + device, Self.answerPrefix + device]
         defer { Task { await remove(names) } }
         try await save(record(named: names[0], mac: mac, device: device, info: offer))
@@ -48,6 +54,7 @@ actor LinkRendezvous {
     /// The first call also deletes records long past their time that a phone that crashed left behind. A page that fails after earlier ones read ends the read there: those offers are returned and the token
     /// stays at the last page read, so the next call carries on from it. O(records changed).
     func offers(for mac: String) async throws -> [Offer] {
+        try requireCloudKit()
         do { return try await read(for: mac) } catch let error as CKError where error.code == .changeTokenExpired {
             token = nil
             return try await read(for: mac)
@@ -79,6 +86,7 @@ actor LinkRendezvous {
     }
 
     func answer(_ info: PunchInfo, to device: String, from mac: String) async throws {
+        try requireCloudKit()
         try await save(record(named: Self.answerPrefix + device, mac: mac, device: device, info: info))
     }
 

@@ -25,8 +25,8 @@ rm -f $app/Contents/embedded.provisionprofile
 row=$(security find-identity -v -p codesigning | grep -F -- "$identity" | head -1 || true)
 [[ $row =~ '([A-Fa-f0-9]{40}) "([^"]+)"' ]] && sha1=$match[1] name=$match[2] || name=
 case $name in
-  'Developer ID Application:'*) kind=developer-id aps=production cloudkit=Production ;;
-  'Apple Development:'*|'Mac Developer:'*) kind=development aps=development cloudkit=Development ;;
+  'Developer ID Application:'*) kind=developer-id ;;
+  'Apple Development:'*|'Mac Developer:'*) kind=development ;;
   *) kind= ;;
 esac
 if [[ -z $kind ]]; then
@@ -42,8 +42,7 @@ else
   else
     entitlements=$(mktemp -t rick-entitlements)
     trap 'rm -f $entitlements' EXIT
-    cp App/Rick.entitlements $entitlements
-    /usr/libexec/PlistBuddy -c "Merge App/Rick-Provisioned.entitlements" -c "Add :com.apple.developer.aps-environment string $aps" -c "Add :com.apple.developer.icloud-container-environment string $cloudkit" $entitlements
+    ./scripts/app-profile.py entitlements $kind $entitlements
     ./scripts/app-profile.py check $profile $entitlements
     cp $profile $app/Contents/embedded.provisionprofile
   fi

@@ -7,6 +7,10 @@ options:
   developmentLanguage: en
   deploymentTarget:
     macOS: "27.0"
+  # Lists every file the driver build reads, so Xcode runs that phase only when one of them changed.
+  postGenCommand: |
+    mkdir -p build/rick-computer
+    { find Driver -path Driver/target -prune -o -type f -print; echo scripts/build-driver.sh; echo Packages/RickKit/Sources/CRickComputer/include/rick_computer.h; } | sed 's|^|$(SRCROOT)/|' > build/rick-computer/inputs.xcfilelist
 packages:
   RickKit:
     path: Packages/RickKit
@@ -86,7 +90,8 @@ targets:
     preBuildScripts:
       - name: Build computer driver
         script: '"$SRCROOT/scripts/build-driver.sh"'
-        basedOnDependencyAnalysis: false
+        inputFileLists: [$(SRCROOT)/build/rick-computer/inputs.xcfilelist]
+        outputFiles: [$(SRCROOT)/build/rick-computer/$(CONFIGURATION)/librick_computer.a]
     info:
       path: App/Info.plist
       properties:
@@ -123,7 +128,13 @@ targets:
         com.apple.security.automation.apple-events: true
         com.apple.security.device.audio-input: true
     settings:
+      configs:
+        Debug:
+          PROVISIONING_PROFILE_SPECIFIER: $(RICK_DEBUG_PROFILE)
+          DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
       base:
+        # XcodeGen writes the base entitlements into every configuration, so Debug overrides them with a condition.
+        CODE_SIGN_ENTITLEMENTS[config=Debug]: $(RICK_DEBUG_ENTITLEMENTS)
         PRODUCT_NAME: Rick
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
