@@ -51,6 +51,8 @@
 	<string>Rick reads and edits your reminders when you ask it to.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Rick turns what you dictate into text.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>RickKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)com.katipally.rick.shared</string>
 	<key>UIBackgroundModes</key>

@@ -241,6 +241,8 @@ targets:
       - path: App/Views/SandboxedHTML.swift
       - path: App/Views/RickToggleStyle.swift
       - path: iOSShared/ShareInbox.swift
+      - path: iOSShared/RickTaskAttributes.swift
+      - path: iOSShared/StopMacTaskIntent.swift
     dependencies:
       - package: RickKit
         products: [RCore, RChat, RDesign, RHome, RLink, RModels, RPhone, RStore, RSync, RToolsCore, RTurn]
@@ -249,6 +251,7 @@ targets:
       - package: MarkdownUI
         products: [MarkdownUI]
       - target: RickShare
+      - target: RickWidgets
     info:
       path: iOS/Info.plist
       properties:
@@ -258,6 +261,7 @@ targets:
           - CFBundleURLName: com.katipally.rick.ios
             CFBundleURLSchemes: [rick]
         UIBackgroundModes: [remote-notification]
+        NSSupportsLiveActivities: true
         UILaunchScreen:
           UIColorName: LaunchBackground
         # Without it iPhones cap every animation (the mark, bubbles landing, the send flight) at 60 Hz, even on ProMotion.
@@ -335,6 +339,40 @@ targets:
         PRODUCT_NAME: RickShare
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.share
         SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+  # The Live Activity for Mac tasks. StopMacTaskIntent is compiled here only so the Stop button can name it; the system runs it in the app (iOSShared/StopMacTaskIntent.swift).
+  RickWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: iOSWidgets
+        excludes: [Info.plist]
+      - path: iOSShared/RickTaskAttributes.swift
+      - path: iOSShared/StopMacTaskIntent.swift
+    info:
+      path: iOSWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Rick
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: RickWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.widgets
+        SWIFT_VERSION: "6.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) RICK_WIDGET"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: $(RICK_TEAM_ID)

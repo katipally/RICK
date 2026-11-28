@@ -1,3 +1,4 @@
+import RPhone
 import RStore
 import RSync
 import SwiftChat
@@ -32,8 +33,10 @@ struct RickIOSApp: App {
                     delegate.app = app
                     await app.bootstrap()
                     shareIngest.follow(app)
+                    TaskActivityCenter.follow(app.work)
                     await shareIngest.run(into: app)
                 }
+                .onOpenURL(perform: open)
                 .task {
                     guard let graph = try? await AppEnvironment.shared.resolve() else { return }
                     attachments = graph.attachments
@@ -45,6 +48,17 @@ struct RickIOSApp: App {
                     let shown = app.thread.shownFiles
                     Task { await AppEnvironment.shared.scenePhaseChanged(phase, keeping: shown) }
                 }
+        }
+    }
+
+    /// The Live Activity's links: `rick://task/<id>` and `rick://approval/<task id>`.
+    private func open(_ url: URL) {
+        guard url.scheme == "rick" else { return }
+        let id = url.lastPathComponent
+        switch url.host() {
+        case "task": app.open(.task(id))
+        case "approval": app.open(.newestApproval(task: id))
+        default: break
         }
     }
 

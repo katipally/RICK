@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             group.addTask {
                 await graph.sync.start()
                 await graph.sync.fetchNow(.push)
+                await TaskActivityCenter.refresh(graph.services.work)
                 return .newData
             }
             group.addTask {
