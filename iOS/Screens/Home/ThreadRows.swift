@@ -1,5 +1,6 @@
 import RChat
 import RDesign
+import RStore
 import SwiftChat
 import SwiftUI
 
@@ -8,42 +9,12 @@ enum ThreadRows {
     static let rick = ChatRole.user(id: "rick", displayName: "Rick")
 
     @MainActor @ChatContentBuilder
-    static func message(_ row: ChatRow, thread: ThreadModel) -> some ChatContent {
+    static func message(_ row: ChatRow, thread: ThreadModel, transcript: TranscriptHandle) -> some ChatContent {
         switch row.kind {
         case .user:
-            if row.media.isEmpty {
-                Message(row.text, role: .me, timestamp: row.sentAt)
-                    .messageStatus(delivery(of: row))
-                    .messageFooter { RowFooter(note: note(of: row)) }
-                    .contentVersion(row.contentVersion)
-            } else {
-                Message(row.text, role: .me, timestamp: row.sentAt)
-                    .messageStatus(delivery(of: row))
-                    .messageAttachment { RowMedia(media: row.media, alignment: .trailing) }
-                    .messageFooter { RowFooter(note: note(of: row)) }
-                    .contentVersion(row.contentVersion)
-            }
+            userMessage(row, thread: thread, transcript: transcript)
         case .rick:
-            if let reply = row.reply {
-                Message("", role: rick, timestamp: row.sentAt)
-                    .messageAttachment {
-                        VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                            if !row.media.isEmpty { RowMedia(media: row.media, alignment: .leading) }
-                            ReplyRichView(reply: reply, press: { press($0, thread: thread) })
-                            if case .unavailable = reply.end { OpenSettingsButton() }
-                            else if case .failed = reply.end, thread.newestReplyID == row.id { OpenSettingsButton(untilSetUp: true) }
-                            else if case .limited = reply.end, thread.newestReplyID == row.id { ContinueButton(thread: thread) }
-                        }
-                    }
-                    .contentVersion(row.contentVersion)
-            } else if !row.media.isEmpty {
-                Message(row.text, role: rick, timestamp: row.sentAt)
-                    .messageAttachment { RowMedia(media: row.media, alignment: .leading) }
-                    .contentVersion(row.contentVersion)
-            } else {
-                Message(row.text, role: rick, timestamp: row.sentAt)
-                    .contentVersion(row.contentVersion)
-            }
+            rickMessage(row, thread: thread)
         case .system:
             Message(row.text, role: .system, timestamp: row.sentAt)
                 .contentVersion(row.contentVersion)
@@ -52,6 +23,57 @@ enum ThreadRows {
                 .messageAttachment { card(row) }
                 .contentVersion(row.contentVersion)
         }
+    }
+
+    /// A reply to an earlier message carries a quote above its bubble.
+    @MainActor
+    private static func userMessage(_ row: ChatRow, thread: ThreadModel, transcript: TranscriptHandle) -> Message {
+        var message = Message(row.text, role: .me, timestamp: row.sentAt)
+            .messageStatus(delivery(of: row))
+            .messageReactions(reactions(of: row))
+            .messageFooter { RowFooter(row: row, note: note(of: row)) }
+            .contentVersion(row.contentVersion)
+        if !row.media.isEmpty { message = message.messageAttachment { RowMedia(media: row.media, alignment: .trailing) } }
+        if let quote = row.replyTo { message = message.messageHeader { QuoteHeader(quote: quote) { transcript.reveal(quote.id, in: thread.rows) } } }
+        return message
+    }
+
+    @MainActor
+    private static func rickMessage(_ row: ChatRow, thread: ThreadModel) -> Message {
+        var message: Message
+        if let reply = row.reply {
+            message = Message("", role: rick, timestamp: row.sentAt)
+                .messageAttachment {
+                    VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                        if !row.media.isEmpty { RowMedia(media: row.media, alignment: .leading) }
+                        ReplyRichView(reply: reply, streaming: reply.end == nil && thread.newestReplyID == row.id, press: { press($0, thread: thread) })
+                        if case .unavailable = reply.end { OpenSettingsButton() }
+                        else if case .failed = reply.end, thread.newestReplyID == row.id { OpenSettingsButton(untilSetUp: true) }
+                        else if case .limited = reply.end, thread.newestReplyID == row.id { ContinueButton(thread: thread) }
+                    }
+                }
+        } else {
+            message = Message(row.text, role: rick, timestamp: row.sentAt)
+            if !row.media.isEmpty { message = message.messageAttachment { RowMedia(media: row.media, alignment: .leading) } }
+        }
+        return message
+            .messageReactions(reactions(of: row))
+            .messageFooter { RowFooter(row: row, note: nil) }
+            .contentVersion(row.contentVersion)
+    }
+
+    /// What the bubble wears: Rick's on the person's message, the person's on Rick's, one badge for an emoji both used. Sorted, so the order never changes between draws.
+    static func reactions(of row: ChatRow) -> [ChatReaction] {
+        var shown: [ChatReaction] = []
+        for (actor, emoji) in row.reactions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            let person = ChatReaction.Person(id: actor.rawValue, name: actor == .rick ? "Rick" : String(localized: "You"))
+            if let i = shown.firstIndex(where: { $0.emoji == emoji }) {
+                shown[i] = ChatReaction(emoji: emoji, people: shown[i].people + [person], isMine: shown[i].isMine || actor == .user)
+            } else {
+                shown.append(ChatReaction(emoji: emoji, people: [person], isMine: actor == .user))
+            }
+        }
+        return shown
     }
 
     /// The work card, the approval card and its resolved form, and the task report. Each reads its own record by id, so none of them rebuilds the transcript.
@@ -136,16 +158,26 @@ enum ThreadRows {
         }
     }
 
-    /// A line under a bubble. Sits in the transcript, so it scrolls and wraps with the text and never hides behind the input bar.
+    /// A line under a bubble, and the row's mark. Sits in the transcript, so it scrolls and wraps with the text and never hides behind the input bar.
     private struct RowFooter: View {
+        let row: ChatRow
         let note: String?
 
         var body: some View {
-            if let note {
-                Text(note)
-                    .font(.rickFootnote)
-                    .foregroundStyle(Color.rickTextTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: RickSpacing.hair) {
+                if let note {
+                    Text(note)
+                        .font(.rickFootnote)
+                        .foregroundStyle(Color.rickTextTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let rating = row.rating {
+                    Image(systemName: rating.value == .up ? "hand.thumbsup.fill" : "hand.thumbsdown.fill")
+                        .font(.rickFootnote)
+                        .foregroundStyle(Color.rickTextTertiary)
+                        .accessibilityLabel(rating.value == .up ? Text("Rated helpful") : Text("Rated not helpful"))
+                }
+                RowMark(id: row.id, replyable: row.kind == .rick && !row.text.isEmpty)
             }
         }
     }

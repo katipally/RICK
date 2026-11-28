@@ -1,0 +1,72 @@
+import RDesign
+import SwiftUI
+
+extension View {
+    /// The words of a reply that is still streaming come into focus as they arrive, with the same reveal the Mac draws. Settled text is drawn as plain text.
+    func streamFade(streaming: Bool, text: String) -> some View {
+        modifier(StreamFade(streaming: streaming, text: text))
+    }
+}
+
+/// Needs the reveal's box, which is kept past the end of the stream until the last words have faded in.
+private struct StreamFade: ViewModifier {
+    let streaming: Bool
+    let text: String
+    @State private var box: RevealBox?
+    @State private var fadeEnd = Date.distantPast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let rate = 1 / RickMotion.Mark.motionFrameInterval
+    private static var fadeSpan: TimeInterval { GlyphReveal.span + RickMotion.Mark.motionFrameInterval }
+
+    init(streaming: Bool, text: String) {
+        self.streaming = streaming
+        self.text = text
+        // Text this long is already on screen, so a view made for it shows it whole instead of sweeping it in.
+        _box = State(initialValue: streaming ? RevealBox(instant: text.count > GlyphReveal.maxAnimated) : nil)
+        _fadeEnd = State(initialValue: streaming ? Date(timeIntervalSinceNow: Self.fadeSpan) : .distantPast)
+    }
+
+    func body(content: Content) -> some View {
+        TimelineView(FadeSchedule(rate: Self.rate, until: fadeEnd)) { context in
+            if let box {
+                content.textRenderer(WordFadeRenderer(box: box, frame: Int(context.date.timeIntervalSinceReferenceDate * Self.rate), blur: reduceMotion ? 0 : RickMotion.wordFadeBlur))
+            } else {
+                content
+            }
+        }
+        .onPreferenceChange(Text.LayoutKey.self) { layouts in MainActor.assumeIsolated { measure(layouts) } }
+        .onChange(of: text) { if box != nil { fadeEnd = Date(timeIntervalSinceNow: Self.fadeSpan) } }
+        .onChange(of: streaming) { _, now in
+            guard now, box == nil else { return }
+            box = RevealBox()
+            fadeEnd = Date(timeIntervalSinceNow: Self.fadeSpan)
+        }
+        .task(id: streaming) {
+            guard !streaming, box != nil else { return }
+            try? await Task.sleep(for: .seconds(Self.fadeSpan))
+            if !Task.isCancelled { box = nil }
+        }
+    }
+
+    /// Counts the glyphs laid out so far and where each text starts among them. O(texts) per layout pass.
+    private func measure(_ layouts: [Text.LayoutKey.AnchoredLayout]) {
+        guard let box, !layouts.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let texts = layouts.map { (key: TextKey($0.layout), lines: $0.layout.count) }
+        let lines = texts.reduce(0) { $0 + $1.lines }
+        box.state.withLock { state in
+            state.reveal.grow(to: texts.reduce(0) { $0 + $1.key.count }, at: state.instant ? -.infinity : now) { _ in 0...max(0, lines - 1) }
+            if state.reveal.total > 0 { state.instant = false }
+            state.anchors = [:]
+            state.lines = lines
+            var base = RevealBox.Base()
+            for text in texts {
+                if state.anchors[text.key] == nil || base.glyph + text.key.count > state.reveal.settled { state.anchors[text.key] = base }
+                state.tail = (text.key, base)
+                base.glyph += text.key.count
+                base.line += text.lines
+            }
+        }
+    }
+}

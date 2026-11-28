@@ -3,6 +3,7 @@ import RChat
 import RCore
 import RPhone
 import RStore
+import RToolsCore
 import SwiftChat
 
 /// The thread on screen: a window of at most 300 rows (or 4 MB) over the stored messages, the turn running in it and the person's unsent draft.
@@ -229,6 +230,21 @@ final class ThreadModel {
             }
         }
     }
+
+    /// Rates a reply, or clears the rating when `value` is nil. A reason is kept only with `.down`. The row shows it at once; a failed save puts the stored rating back.
+    func rate(messageID: String, value: MessageRating.Value?, reason: String? = nil) {
+        guard let sessions = backing?.sessions else { return }
+        let rating = value.map { MessageRating($0, reason: reason) }
+        update(messageID) { $0.rating = rating }
+        Task { [self] in
+            do { try await sessions.setRating(rating, on: messageID) }
+            catch {
+                let stored = await sessions.ratings(ofMessages: [messageID])[messageID]
+                update(messageID) { $0.rating = stored }
+            }
+        }
+    }
+
     /// Asks again for the last reply: it is removed here and by the runner, and the new one streams in its place.
     func retry() async {
         guard let backing = await ready(), let segment = segmentID else { return }
@@ -293,7 +309,11 @@ final class ThreadModel {
             if index(of: id) == nil { append(ChatRow(id: id, kind: .rick, sentAt: .now)) }
             if let row = index(of: id) { rows[row].apply(reply) }
         case .status(let next):
-            if next != status { status = next }
+            // A reaction is a mark on the person's message, so it never reads as a step of work.
+            let shown = next == .step(ReactTool.toolName) ? ThreadStatus.thinking : next
+            if shown != status { status = shown }
+        case .reacted:
+            await reloadTail(force: true, annotations: true)
         case .finished(let result):
             streamingID = nil
             turnSegment = nil
@@ -316,7 +336,7 @@ final class ThreadModel {
         guard paused else { return }
         paused = false
         streamingID = nil
-        Task { [self] in await reloadTail(force: true) }
+        Task { [self] in await reloadTail(force: true, annotations: true) }
     }
 
     /// A message of this thread changed on this phone or in iCloud. One reload for a burst, and none while a turn runs: its own updates are newer than the database.
@@ -325,12 +345,13 @@ final class ThreadModel {
         tailReload?.cancel()
         tailReload = Task { [self] in
             guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
-            await reloadTail()
+            await reloadTail(annotations: true)
         }
     }
 
     /// Reads the newest six messages and merges them by id: O(log N + 6) in the database, O(6 x rows) here.
-    private func reloadTail(force: Bool = false) async {
+    /// With `annotations` the reactions and ratings of every loaded message are read again too, since one on an older message changes without it being among the newest six.
+    private func reloadTail(force: Bool = false, annotations: Bool = false) async {
         guard let backing, let segment = segmentID, force || turnSegment == nil else { return }
         let page = await Self.page(backing.sessions, segment: segment, before: .max, limit: Self.tailPage)
         guard segment == segmentID else { return }
@@ -356,6 +377,23 @@ final class ThreadModel {
         if addedUser { rows.removeAll { $0.id.hasPrefix(Self.pendingPrefix) && $0.delivery == .sending } }
         trim()
         refreshOverlay()
+        if annotations { await refreshAnnotations(backing.sessions, segment: segment) }
+    }
+
+    /// Two indexed reads for every loaded stored message, then only the rows that differ are replaced. O(rows) here, O(rows log N) in the database.
+    private func refreshAnnotations(_ sessions: SessionManager, segment: String) async {
+        let ids = rows.compactMap { seqs[$0.id] != nil && ($0.kind == .user || $0.kind == .rick) ? $0.id : nil }
+        async let reactions = sessions.reactions(ofMessages: ids)
+        async let ratings = sessions.ratings(ofMessages: ids)
+        let (reacted, rated) = await (reactions, ratings)
+        guard segment == segmentID else { return }
+        for i in rows.indices where seqs[rows[i].id] != nil {
+            let (reactions, rating) = (reacted[rows[i].id] ?? [:], rated[rows[i].id])
+            guard rows[i].reactions != reactions || (rows[i].kind == .rick && rows[i].rating != rating) else { continue }
+            rows[i].reactions = reactions
+            if rows[i].kind == .rick { rows[i].rating = rating }
+            rows[i].contentVersion += 1
+        }
     }
 
     // MARK: rows
@@ -363,6 +401,9 @@ final class ThreadModel {
     private var showsTurn: Bool { turnSegment != nil && turnSegment == segmentID }
 
     private func index(of id: String) -> Int? { rows.lastIndex { $0.id == id } }
+
+    /// The reply being written now, which is not stored yet and so cannot be reacted to or rated.
+    func isStreaming(_ id: String) -> Bool { streamingID == id }
 
     private func append(_ row: ChatRow) {
         rows.insert(row, at: rows.count - overlayCount)

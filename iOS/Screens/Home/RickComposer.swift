@@ -1,4 +1,6 @@
 import PhotosUI
+import RChat
+import RCore
 import RDesign
 import RPhone
 import SwiftUI
@@ -10,6 +12,9 @@ import UniformTypeIdentifiers
 struct RickComposer: View {
     let thread: ThreadModel
     let focused: FocusState<Bool>.Binding
+    /// The message being answered, shown above the field and sent with the next message.
+    let reply: ReplyQuote?
+    let clearReply: () -> Void
     let onSend: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -30,9 +35,11 @@ struct RickComposer: View {
 
     private static let maxAttachments = 10
 
-    init(thread: ThreadModel, focused: FocusState<Bool>.Binding, onSend: @escaping () -> Void) {
+    init(thread: ThreadModel, focused: FocusState<Bool>.Binding, reply: ReplyQuote?, clearReply: @escaping () -> Void, onSend: @escaping () -> Void) {
         self.thread = thread
         self.focused = focused
+        self.reply = reply
+        self.clearReply = clearReply
         self.onSend = onSend
         _text = State(initialValue: thread.draft)
     }
@@ -52,6 +59,10 @@ struct RickComposer: View {
             if let message = notice ?? dictation.failure {
                 Text(message).font(.rickFootnote).foregroundStyle(Color.rickError).frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let reply {
+                ReplyChip(quote: reply, cancel: clearReply)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomLeading)))
+            }
             if showsChips {
                 AttachmentChips(attachments: attachments, importing: importing, remove: remove)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomLeading)))
@@ -64,6 +75,7 @@ struct RickComposer: View {
             }
         }
         .rickAnimation(.morph, value: showsChips)
+        .rickAnimation(.morph, value: reply?.id)
         .frame(maxWidth: ChatTheme.readableWidth)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, RickSpacing.lg)
@@ -146,12 +158,14 @@ struct RickComposer: View {
         onSend()
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let sent = attachments
+        let answering = reply?.id
+        clearReply()
         if !words.isEmpty, !reduceMotion { flight = SendFlight(text: words) }
         text = ""
         attachments = []
         notice = nil
         Task {
-            await thread.send(words, media: sent.map(\.media))
+            await thread.send(words, media: sent.map(\.media), replyTo: answering)
             sent.forEach(ComposerStaging.discard)
         }
     }

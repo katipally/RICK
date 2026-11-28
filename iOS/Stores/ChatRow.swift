@@ -32,6 +32,8 @@ struct ChatRow: Identifiable, Equatable, Sendable {
     var reactions: MessageReactions = [:]
     /// The message a user message replied to, while that message still exists.
     var replyTo: ReplyQuote?
+    /// The person's thumbs up or down on this reply.
+    var rating: MessageRating?
 
     /// This row as the message a reply points at.
     var quote: ReplyQuote { ReplyQuote(id: id, role: kind == .user ? .user : .assistant, content: [.text(text)]) }
@@ -87,7 +89,7 @@ extension ChatRow {
         let reply = strippingReplay(message)
         var row = ChatRow(id: message.id, kind: .rick, text: reply.text, sentAt: message.createdAt)
         if isRich(reply, text: row.text) { row.reply = reply }
-        row.reactions = message.reactions
+        (row.reactions, row.rating) = (message.reactions, message.rating)
         var rows = [row]
         for block in message.content {
             switch block {

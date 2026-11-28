@@ -7,15 +7,18 @@ import UIKit
 /// Rick's reply in order: Markdown text, cards the model drew, images. Rendered as it streams, so a token re-parses only the block it lands in.
 struct ReplyRichView: View {
     let reply: Reply
+    /// The reply is still being written, so its newest text fades in word by word.
+    var streaming = false
     /// Sends a card's press as a message and says whether it went.
     let press: (String) -> Bool
 
     var body: some View {
+        let newestText = reply.parts.lastIndex { if case .text = $0 { true } else { false } }
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
             // Parts only ever append, so position is a stable identity.
-            ForEach(Array(reply.parts.enumerated()), id: \.offset) { _, part in
+            ForEach(Array(reply.parts.enumerated()), id: \.offset) { index, part in
                 switch part {
-                case .text(let text): ReplyMarkdown(text: text)
+                case .text(let text): ReplyMarkdown(text: text).streamFade(streaming: streaming && index == newestText, text: text)
                 case .widget(let card): WidgetView(card: card, send: press)
                 case .image(let source):
                     if let file = source.file {
@@ -51,7 +54,9 @@ private struct ReplyMarkdown: View {
 
     var body: some View {
         let blocks = Self.blocks(of: text)
-        ForEach(blocks.indices, id: \.self) { Block(source: blocks[$0], bodySize: bodySize) }
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            ForEach(blocks.indices, id: \.self) { Block(source: blocks[$0], bodySize: bodySize) }
+        }
     }
 
     /// O(n) in the text, with one pass over its lines.
