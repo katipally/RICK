@@ -83,7 +83,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         let computer = RickComputerNative()
         self.computer = computer
         DriverHost.install(backend: computer)
-        Task { await computer.attachOverlay() }
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = .rickMark(side: NSStatusBar.system.thickness * Self.menuBarMarkShare)
         status.button?.setAccessibilityLabel("Rick")
@@ -114,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 // Reading the team verifies the signature chain, which must not run on the main actor; it overlaps the steps below and is awaited where the engine is built.
                 async let peers = PeerPolicy.sameTeam(identifiers: AppEngine.clientIdentifiers)
                 async let keeperPeers = PeerPolicy.sameTeam(identifiers: AppEngine.keeperIdentifiers)
+                // The first read of Apple's model loads its framework, which would otherwise stall the main actor when the core is built.
+                async let appleModel: Void = Self.readAppleModel()
                 try await Perf.measure(.launchHomePrepare) { try await Self.prepared(home) }
                 RickLog.use(file: home.logFile)
                 Diagnostics.start(home: home)
@@ -122,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 var meetingStore: MeetingStore?
                 do { meetingStore = MeetingStore(database: try await meetingsDatabase, directory: home.meetings) }
                 catch { RickLog.error("Meetings could not open its store: \(error.localizedDescription)") }
+                await appleModel
                 let core = RickCore(database: database, home: home, meetings: meetingStore)
                 // A struct copied into SessionManager, so the removal hook is set before it is built; it finds the phone service when a file goes.
                 let attachments: AttachmentStore = {
@@ -483,6 +485,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private static let stopStepDeadline: Duration = .seconds(3)
     /// Longest a quit waits for shutdown before the app goes anyway.
     private static let quitDeadline: Duration = .seconds(5)
+
+    @concurrent private static func readAppleModel() async {
+        guard AppleSystemModel.status.isAvailable else { return }
+        _ = AppleSystemModel.contextSize
+        _ = AppleSystemModel.supportsImages
+    }
 
     /// Creates the home folders off the main actor, which `Perf.measure` would otherwise run them on.
     /// An older folder is cleared once before the database opens, so no chat or setting from before one selected model is read.

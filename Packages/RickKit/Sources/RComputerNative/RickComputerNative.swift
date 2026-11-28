@@ -9,12 +9,24 @@ import RHome
 import SwiftUI
 
 /// The computer driver (librick_computer.a) running inside Rick's own process, so macOS judges its Accessibility and Screen Recording access as Rick's.
-/// Starts when created. Every call waits for the start, so one made at launch never meets a driver that is not up yet.
+/// Starts on the first call, so a Rick that never uses the computer never pays for the driver's runtime, threads and cursor windows. Every call waits for the start.
 public final class RickComputerNative: DriverBackend {
-    private let ready: Task<Void, any Error>
+    private let started = OSAllocatedUnfairLock<Task<Void, any Error>?>(initialState: nil)
     private let active = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: Pending]())
 
-    public init() { ready = Task.detached(priority: .userInitiated) { try Self.start() } }
+    public init() {}
+
+    private var ready: Task<Void, any Error> {
+        started.withLock { task in
+            if let task { return task }
+            let made = Task.detached(priority: .userInitiated) {
+                try Self.start()
+                await Self.attachOverlay()
+            }
+            task = made
+            return made
+        }
+    }
 
     public func call(name: String, arguments: JSONValue) async throws -> JSONValue {
         try await ready.value
@@ -30,19 +42,19 @@ public final class RickComputerNative: DriverBackend {
     }
 
     public func stop() async {
-        guard (try? await ready.value) != nil else { return }
+        guard let task = started.withLock({ $0 }), (try? await task.value) != nil else { return }
         _ = try? await run { rick_computer_stop($0, $1, $2) }
     }
 
     /// The agent cursor, drawn in Rick's own windows once the driver is up. A failure leaves Rick without a cursor and nothing else.
-    @MainActor public func attachOverlay() async {
-        guard (try? await ready.value) != nil else { return }
+    @MainActor private static func attachOverlay() {
         let status = rick_computer_attach_overlay()
         if status != Int32(RICK_STATUS_OK.rawValue) { RickLog.error("The agent cursor could not attach (driver status \(status)). The driver log says why.") }
     }
 
     /// Takes the cursor windows down before the driver stops. Waits at most a second.
     @MainActor public func detachOverlay() {
+        guard started.withLock({ $0 }) != nil else { return }
         let status = rick_computer_detach_overlay()
         if status != Int32(RICK_STATUS_OK.rawValue) { RickLog.error("The agent cursor could not detach (driver status \(status)).") }
     }
