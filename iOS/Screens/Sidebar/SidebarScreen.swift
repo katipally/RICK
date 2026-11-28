@@ -56,6 +56,7 @@ struct SidebarScreen: View {
         }
         .padding(.horizontal, RickSpacing.lg)
         .padding(.vertical, RickSpacing.sm)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var searchField: some View {
@@ -118,6 +119,7 @@ struct SidebarScreen: View {
                 Spacer(minLength: RickSpacing.sm)
                 SidebarIconButton(systemName: "square.and.pencil", label: "New side chat") { startSideChat() }
             }
+            .padding(.leading, RickSpacing.md)
             .textCase(nil)
         }
         if !chats.archived.isEmpty {
@@ -145,6 +147,7 @@ struct SidebarScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.leading, RickSpacing.md)
         .textCase(nil)
         .accessibilityValue(value)
         .accessibilityAddTraits(.isHeader)
@@ -154,6 +157,7 @@ struct SidebarScreen: View {
         Text(text)
             .font(.rickCaption)
             .foregroundStyle(Color.rickTextTertiary)
+            .padding(.horizontal, RickSpacing.md)
             .listRowInsets(Self.rowInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
@@ -293,6 +297,7 @@ private struct ChatListRow: View {
             RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous)
                 .fill(selected ? Color.rickSurfaceActive : Color.clear)
                 .overlay(alignment: .leading) { if selected { Capsule().fill(Color.rickAccent).frame(width: RickSize.rule).padding(.vertical, RickSpacing.sm) } }
+                .padding(.horizontal, RickSpacing.sm)
         )
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

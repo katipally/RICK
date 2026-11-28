@@ -126,17 +126,22 @@ struct MacWorkSheet: View {
 
     private struct StepRow: View {
         let step: MacStepView
+        @Environment(\.dynamicTypeSize) private var typeSize
 
         var body: some View {
             let look = step.look
+            let elapsed = step.elapsed?.font(.rickFootnote).monospacedDigit().foregroundStyle(Color.rickTextTertiary).fixedSize()
             return HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
-                Image(systemName: look.symbol).foregroundStyle(look.tint).frame(minWidth: RickSize.rowIcon)
+                Image(systemName: look.symbol).foregroundStyle(look.tint).frame(minWidth: RickSize.rowIcon).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     Text(verbatim: step.title).font(.rickCaption).foregroundStyle(step.kind == .plan ? Color.rickTextSecondary : Color.rickTextPrimary)
                     if let detail = step.detail, !detail.isEmpty { Text(verbatim: detail).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+                    if typeSize.isAccessibilitySize { elapsed }
                 }
-                Spacer(minLength: RickSpacing.sm)
-                step.elapsed?.font(.rickFootnote).monospacedDigit().foregroundStyle(Color.rickTextTertiary).fixedSize()
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: RickSpacing.sm)
+                    elapsed
+                }
             }
             .accessibilityElement(children: .combine)
             .accessibilityValue(look.word)

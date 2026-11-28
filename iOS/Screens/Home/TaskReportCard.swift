@@ -12,9 +12,9 @@ struct TaskReportCard: View {
         Button { app.sheet = .macWork(taskID) } label: {
             Text(verbatim: text)
                 .font(.rickFootnote)
-                .foregroundStyle(Color.rickTextTertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                .foregroundStyle(Color.rickTextSecondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget, alignment: .leading)
         }
         .buttonStyle(.plain)
         .accessibilityHint(Text("Opens the task"))

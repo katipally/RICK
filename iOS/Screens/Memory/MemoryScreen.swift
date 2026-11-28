@@ -1,6 +1,7 @@
 import RDesign
 import RHome
 import SwiftUI
+import UIKit
 
 /// What Rick knows about the person: the profile, every remembered fact with a filter by kind, and what Rick learned from past work.
 /// Memory is not loaded at launch, so the page reads it when it opens.
@@ -16,7 +17,7 @@ struct MemoryScreen: View {
         let active = kind.flatMap { kinds.contains($0) ? $0 : nil }
         let shown = active.map { wanted in memory.facts.filter { $0.kind == wanted } } ?? memory.facts
         List {
-            Section { profile(memory.profile) } header: { RickSectionHeader(title: "About you").textCase(nil) }
+            Section { profile(memory.profile) } header: { RickSectionHeader(title: "About you").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
                 .listRowBackground(Color.rickSurface)
             Section {
                 if kinds.count > 1 { chips(kinds, active: active).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
@@ -25,7 +26,7 @@ struct MemoryScreen: View {
                 } else {
                     ForEach(shown) { FactRow(fact: $0) }
                 }
-            } header: { RickSectionHeader(title: "Remembered").textCase(nil) }
+            } header: { RickSectionHeader(title: "Remembered").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
                 .listRowBackground(Color.rickSurface)
             Section {
                 NavigationLink { LessonsScreen() } label: {
@@ -41,6 +42,7 @@ struct MemoryScreen: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .readableColumn()
         .background(Color.rickSolid)
         .navigationTitle("Memory")
         .navigationBarTitleDisplayMode(.large)
@@ -84,6 +86,7 @@ struct MemoryScreen: View {
                 ForEach(kinds, id: \.self) { value in chip(value.title, selected: active == value) { kind = value } }
             }
             .padding(.horizontal, RickSpacing.lg)
+            .padding(.vertical, RickSpacing.xs)
         }
     }
 
@@ -129,11 +132,12 @@ private struct LessonsScreen: View {
             if lessons.isEmpty {
                 RickEmptyState(inline: "No lessons yet. Rick writes one when you correct it.").listRowBackground(Color.rickSurface)
             } else {
-                ForEach(lessons) { FactRow(fact: $0) }.listRowBackground(Color.rickSurface)
+                ForEach(lessons) { FactRow(fact: $0, showsKind: false) }.listRowBackground(Color.rickSurface)
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .readableColumn()
         .background(Color.rickSolid)
         .navigationTitle("Lessons")
         .navigationBarTitleDisplayMode(.inline)
@@ -144,6 +148,7 @@ private struct LessonsScreen: View {
 /// One remembered fact: its words, where it came from, and the actions to edit or forget it. Forgetting asks first, because it reaches every device.
 private struct FactRow: View {
     let fact: MemoryFact
+    var showsKind = true
     @Environment(AppModel.self) private var app
     @State private var editing = false
     @State private var confirmingForget = false
@@ -154,7 +159,7 @@ private struct FactRow: View {
             VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                 Text(verbatim: fact.text).font(.rickBody).foregroundStyle(Color.rickTextPrimary).multilineTextAlignment(.leading)
                 if let did = fact.did, !did.isEmpty { Text("After Rick: \(did)").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(3) }
-                HStack(spacing: 0) { fact.kind.title; Text(verbatim: " · "); Text(verbatim: provenance) }
+                Text(verbatim: showsKind ? "\(fact.kind.name) · \(provenance)" : provenance)
                     .font(.rickFootnote)
                     .foregroundStyle(Color.rickTextTertiary)
             }
@@ -193,7 +198,7 @@ private struct FactRow: View {
         let how: String = if fact.handEdited || fact.writer?.path == .settings { String(localized: "Edited by you") }
         else if let writer = fact.writer {
             switch writer.path {
-            case .tool: phone ? String(localized: "You asked on this iPhone") : String(localized: "You asked in chat")
+            case .tool: phone ? String(localized: "You asked on this \(UIDevice.current.localizedModel)") : String(localized: "You asked in chat")
             case .reflect: String(localized: "Learned from chat")
             case .retrospective: String(localized: "Learned after a task")
             case .style: String(localized: "Learned from how you write")
@@ -205,13 +210,15 @@ private struct FactRow: View {
 }
 
 private extension MemoryKind {
-    var title: Text {
+    var title: Text { Text(verbatim: name) }
+
+    var name: String {
         switch self {
-        case .fact: Text("Facts")
-        case .preference: Text("Preferences")
-        case .plan: Text("Plans")
-        case .event: Text("Events")
-        case .possession: Text("Belongings")
+        case .fact: String(localized: "Facts")
+        case .preference: String(localized: "Preferences")
+        case .plan: String(localized: "Plans")
+        case .event: String(localized: "Events")
+        case .possession: String(localized: "Belongings")
         }
     }
 }

@@ -23,6 +23,7 @@ struct KeyBar: View {
         }
         .padding(.horizontal, RickSpacing.md)
         .padding(.bottom, RickSpacing.sm)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     // MARK: keys

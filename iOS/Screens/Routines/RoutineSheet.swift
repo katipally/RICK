@@ -24,7 +24,7 @@ struct RoutineSheet: View {
             .background(Color.rickSolid)
             .navigationTitle(routine?.name ?? "")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Close", role: .close) { dismiss() } } }
         }
         .task(id: app.routines.groups) { await reload() }
     }
@@ -47,6 +47,7 @@ struct RoutineSheet: View {
             Section {
                 LabeledContent("Schedule") { Text(verbatim: routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent))) }
                 Toggle("On", isOn: Binding(get: { routine.enabled }, set: { on in Task { await app.routines.setEnabled(routine.id, on); await reload() } }))
+                    .tint(Color.rickAccent)
                 LabeledContent("Runs on") { Text("Your Mac") }
                 LabeledContent("Next run") { next(routine) }
             }
@@ -59,7 +60,7 @@ struct RoutineSheet: View {
                 }
                 .listRowBackground(Color.rickWarning.opacity(RickOpacity.wash))
             }
-            Section { recent } header: { RickSectionHeader(title: "Recent runs").textCase(nil) }
+            Section { recent } header: { RickSectionHeader(title: "Recent runs").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
                 .listRowBackground(Color.rickSurface)
             Section { actions(routine) }
                 .listRowBackground(Color.clear)

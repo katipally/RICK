@@ -2,6 +2,7 @@ import Foundation
 import RChat
 import RCore
 import RPhone
+import UIKit
 
 /// The phone's own tools ask here. Each request waits for `answer(_:allow:holdMs:)`, for the asking task to be cancelled, or for the approver's timeout to cancel it.
 @MainActor @Observable
@@ -20,7 +21,7 @@ final class PhoneApprovalQueue: ApprovalPresenter {
                 waiting[id] = continuation
                 let now = Date.now
                 pending.append(ApprovalView(id: id, taskID: request.taskID, taskTitle: request.taskLabel, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, shownRisk: request.shownRisk,
-                                            deviceName: String(localized: "This iPhone"), expiresAt: now.addingTimeInterval(Self.lifetime), createdAt: now, state: .pending))
+                                            deviceName: String(localized: "This \(UIDevice.current.localizedModel)"), expiresAt: now.addingTimeInterval(Self.lifetime), createdAt: now, state: .pending))
             }
         } onCancel: {
             Task { @MainActor in self.resolve(id, .deny) }

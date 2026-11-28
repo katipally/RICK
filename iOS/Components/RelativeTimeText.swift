@@ -18,7 +18,6 @@ struct RelativeTimeText: View {
             let format: Date.FormatStyle = age < Self.weekdaySpan ? .dateTime.weekday(.abbreviated) : .dateTime.month(.abbreviated).day()
             Text(date, format: format)
                 .font(style.font)
-                .fontWeight(.semibold)
                 .monospacedDigit()
                 .lineLimit(1)
                 .foregroundStyle(style.label)

@@ -23,6 +23,7 @@ struct MacWorkCard: View {
         let lastSeen: Date?
         @Environment(AppModel.self) private var app
         @Environment(\.displayScale) private var displayScale
+        @Environment(\.dynamicTypeSize) private var typeSize
         @State private var steps = Steps()
         @State private var width: CGFloat = 0
 
@@ -104,7 +105,7 @@ struct MacWorkCard: View {
                 HStack(spacing: RickSpacing.sm) {
                     Text(verbatim: task.title).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).multilineTextAlignment(.leading)
                     Spacer(minLength: RickSpacing.sm)
-                    Image(systemName: "chevron.forward").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary).flipsForRightToLeftLayoutDirection(true)
+                    Image(systemName: "chevron.forward").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary).flipsForRightToLeftLayoutDirection(true).accessibilityHidden(true)
                 }
                 .frame(minHeight: RickSize.hitTarget)
                 .contentShape(Rectangle())
@@ -137,15 +138,24 @@ struct MacWorkCard: View {
                 ForEach(steps.shown) { step in
                     let look = step.look
                     HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
-                        Image(systemName: look.symbol).foregroundStyle(look.tint).frame(minWidth: RickSize.rowIcon)
-                        Text(verbatim: step.title).foregroundStyle(step.kind == .plan ? Color.rickTextSecondary : Color.rickTextPrimary)
-                        Spacer(minLength: RickSpacing.sm)
-                        step.elapsed?.font(.rickFootnote).monospacedDigit().foregroundStyle(Color.rickTextTertiary)
+                        Image(systemName: look.symbol).foregroundStyle(look.tint).frame(minWidth: RickSize.rowIcon).accessibilityHidden(true)
+                        let elapsed = step.elapsed?.font(.rickFootnote).monospacedDigit().foregroundStyle(Color.rickTextTertiary)
+                        if typeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: RickSpacing.hair) { title(of: step); elapsed }
+                        } else {
+                            title(of: step)
+                            Spacer(minLength: RickSpacing.sm)
+                            elapsed
+                        }
                     }
                     .font(.rickCaption)
                     .accessibilityElement(children: .combine)
                 }
             }
+        }
+
+        private func title(of step: MacStepView) -> some View {
+            Text(verbatim: step.title).foregroundStyle(step.kind == .plan ? Color.rickTextSecondary : Color.rickTextPrimary)
         }
 
         private var action: some View {

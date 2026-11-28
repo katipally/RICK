@@ -43,13 +43,14 @@ struct ViewerScreen: View {
             canvas
             if viewer.pixelSize == nil { panel }
         }
-        .overlay(alignment: .top) { topBar }
-        .overlay(alignment: .bottom) { bottomBar }
+        .safeAreaInset(edge: .top, spacing: 0) { topBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
         .background { KeyboardCapture(active: driving && !pad.composing, softKeyboard: pad.keyboard) { pad.key($0) }.frame(width: 0, height: 0) }
         .onAppear { pad.viewer = viewer }
         .onChange(of: driving) { pad.reset() }
         .preferredColorScheme(.dark)
         .onChange(of: viewer.linkUp) { viewer.linkChanged() }
+        .sensoryFeedback(.impact(weight: .medium), trigger: viewer.control)
         .liveWhilePresented(running != nil, work: app.work)
     }
 
@@ -191,6 +192,7 @@ struct ViewerScreen: View {
             }
         }
         .padding(RickSpacing.md)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var close: some View {
@@ -218,6 +220,7 @@ struct ViewerScreen: View {
         Label(look.title, systemImage: look.symbol)
             .font(.rickCaptionMedium)
             .foregroundStyle(look.tone.color)
+            .fixedSize()
             .padding(.horizontal, RickSpacing.md)
             .padding(.vertical, RickSpacing.sm)
             .rickBarGlass(Capsule())
@@ -247,7 +250,7 @@ struct ViewerScreen: View {
         let condition = viewer.condition
         let look = condition.look
         let message = condition == .unreachable ? viewer.unreachable : condition.message
-        return VStack(spacing: RickSpacing.md) {
+        let content = VStack(spacing: RickSpacing.md) {
             if condition == .connecting || condition == .reconnecting {
                 ProgressView().tint(Color.rickTextSecondary)
             } else {
@@ -260,6 +263,10 @@ struct ViewerScreen: View {
         .multilineTextAlignment(.center)
         .padding(RickSpacing.xl)
         .frame(maxWidth: RickSize.sheetMax)
+        return ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+        }
         .accessibilityElement(children: .combine)
     }
 }

@@ -35,12 +35,14 @@ struct RickGlassGroup<Content: View>: View {
 
 /// An icon on its own glass circle, at least a touch target across and growing with text size up to a cap, since a glyph this size is not text.
 /// The label is what VoiceOver says. Use it as the label of a `Button` or a `Menu`; `RickGlassIconButton` is the plain button.
+/// `badge` draws a dot in that color at the top trailing corner, inside the glass, since glass paints over anything laid on top of it.
 struct RickGlassIcon: View {
     let systemName: String
     let label: LocalizedStringKey
+    var badge: Color?
 
     var body: some View {
-        RickGlassGlyph(systemName: systemName)
+        RickGlassGlyph(systemName: systemName, badge: badge)
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .accessibilityLabel(label)
     }
@@ -60,6 +62,7 @@ struct RickGlassIconButton: View {
 /// Sized here so the cap on text size reaches the metric it scales.
 private struct RickGlassGlyph: View {
     let systemName: String
+    let badge: Color?
     @ScaledMetric(relativeTo: .body) private var side = RickSize.hitTarget
 
     var body: some View {
@@ -68,6 +71,13 @@ private struct RickGlassGlyph: View {
             .font(.rickInputGlyph)
             .foregroundStyle(Color.rickTextPrimary)
             .frame(width: extent, height: extent)
+            .overlay(alignment: .topTrailing) {
+                if let badge {
+                    Circle().fill(badge).frame(width: RickSize.dot, height: RickSize.dot)
+                        .padding(extent * 0.18)
+                        .accessibilityHidden(true)
+                }
+            }
             .rickBarGlass(Circle(), interactive: true)
     }
 }

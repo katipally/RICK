@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>
@@ -31,14 +33,14 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Rick reads and edits your calendar when you ask it to.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Rick uses the camera when you take a photo to send in a message.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_rick._tcp</string>
 	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Rick reads and edits your calendar when you ask it to.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Rick uses the camera when you take a photo to send in a message.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Rick finds your Mac on your Wi-Fi network to stay connected to it, so your tasks and approvals reach it faster.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -55,5 +57,10 @@
 	<array>
 		<string>remote-notification</string>
 	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 </dict>
 </plist>

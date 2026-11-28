@@ -37,7 +37,7 @@ struct FirstRunScreen: View {
             VStack(spacing: RickSpacing.xl) {
                 VStack(spacing: RickSpacing.md) {
                     RickMarkView(state: .idle, size: RickSize.voiceMark).accessibilityHidden(true)
-                    Text("Rick is ready on this iPhone").font(.rickDisplay).multilineTextAlignment(.center).foregroundStyle(Color.rickTextPrimary).accessibilityAddTraits(.isHeader)
+                    Text("Rick is ready on this \(UIDevice.current.localizedModel)").font(.rickDisplay).multilineTextAlignment(.center).foregroundStyle(Color.rickTextPrimary).accessibilityAddTraits(.isHeader)
                     Text("Same Rick as on your Mac. Everything stays in your iCloud.").font(.rickBody).multilineTextAlignment(.center).foregroundStyle(Color.rickTextSecondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -71,7 +71,7 @@ struct FirstRunScreen: View {
     private var iCloudRow: some View {
         let (check, message): (Check, LocalizedStringKey) = switch app.sync.status {
         case .unavailable(.noAccount): (.attention, "Not signed in. Sign in to iCloud in Settings to sync chats, memory and routines. Rick still works here.")
-        case .unavailable(.restricted): (.attention, "iCloud is restricted on this iPhone. Rick still works here.")
+        case .unavailable(.restricted): (.attention, "iCloud is restricted on this \(UIDevice.current.localizedModel). Rick still works here.")
         case nil: (.pending, "Checking iCloud…")
         case .idle, .syncing: (.ready, "Signed in. Chats, memory and routines sync.")
         default: (.pending, "Waiting to reach iCloud. Rick still works here.")
@@ -85,7 +85,7 @@ struct FirstRunScreen: View {
     private var keyRow: some View {
         switch (app.settings.apiKeyState, app.settings.selectedProvider) {
         case (.present(synced: true), _): row("Model key", .ready, "Found in iCloud Keychain. Nothing to paste.") {}
-        case (.present(synced: false), _): row("Model key", .ready, "Saved on this iPhone.") {}
+        case (.present(synced: false), _): row("Model key", .ready, "Saved on this \(UIDevice.current.localizedModel).") {}
         case (.missing, let provider?):
             row("Model key", .attention, "No key for \(provider.company) yet. Add one to chat from here.") { APIKeyEntry(provider: provider) }
         case (.missing, nil):

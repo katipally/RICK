@@ -2,6 +2,7 @@ import RCore
 import RDesign
 import RPhone
 import SwiftUI
+import UIKit
 
 /// One request in full: what is asked, where, the Mac's exact words, and the two answers the phone can give, allow this once or deny.
 /// Once the request is answered, expired or taken by the Mac, the same sheet is the record, with no actions.
@@ -91,7 +92,7 @@ struct ApprovalSheet: View {
             if approval.truncated {
                 Text("It is too long to review here, so you can only deny it. You can approve it on your Mac.")
             } else {
-                Text("Allowing from your iPhone covers this one action only. Rick asks again next time.")
+                Text("Allowing from your \(UIDevice.current.localizedModel) covers this one action only. Rick asks again next time.")
             }
         } icon: {
             Image(systemName: "info.circle")
@@ -180,7 +181,7 @@ struct ApprovalSheet: View {
             if failure == nil {
                 var decided = asked
                 decided.state = allow ? .allowed : .denied
-                decided.decidedBy = String(localized: "This iPhone")
+                decided.decidedBy = String(localized: "This \(UIDevice.current.localizedModel)")
                 decided.decidedAt = .now
                 answered = decided
             }

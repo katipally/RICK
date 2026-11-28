@@ -12,13 +12,13 @@ struct ResolvedApprovalCard: View {
     var body: some View {
         Button { app.sheet = .approval(approval.id) } label: {
             HStack(spacing: RickSpacing.md) {
-                Image(systemName: look.symbol).font(.rickTabGlyph).foregroundStyle(look.tone.color)
+                Image(systemName: look.symbol).font(.rickTabGlyph).foregroundStyle(look.tone.color).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     Text(verbatim: look.title).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary)
                     Text(verbatim: detail).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 }
                 Spacer(minLength: RickSpacing.sm)
-                Image(systemName: "chevron.forward").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary).flipsForRightToLeftLayoutDirection(true)
+                Image(systemName: "chevron.forward").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary).flipsForRightToLeftLayoutDirection(true).accessibilityHidden(true)
             }
             .frame(minHeight: RickSize.hitTarget)
             .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)

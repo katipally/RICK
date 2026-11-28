@@ -12,15 +12,14 @@ struct RoutinesScreen: View {
     var body: some View {
         let groups = app.routines.groups
         let failure = app.routines.failure ?? app.work.failure
-        Group {
+        ZStack {
+            Color.rickSolid.ignoresSafeArea()
             if groups.isEmpty {
                 if loaded { RickEmptyState(symbol: "checklist", title: "Nothing here yet", message: "Work you hand to Rick and the routines you set show up here.") }
             } else {
                 list(groups, failure: failure)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.rickSolid)
         .navigationTitle("Routines")
         .navigationBarTitleDisplayMode(.large)
         .task {
@@ -49,6 +48,7 @@ struct RoutinesScreen: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .readableColumn()
     }
 
     @ViewBuilder
@@ -58,7 +58,7 @@ struct RoutinesScreen: View {
         }
     }
 
-    private func header(_ title: LocalizedStringKey) -> some View { RickSectionHeader(title: title).textCase(nil) }
+    private func header(_ title: LocalizedStringKey) -> some View { RickSectionHeader(title: title).textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
 }
 
 private extension RoutinesModel.Groups {

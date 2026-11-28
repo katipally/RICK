@@ -3,6 +3,7 @@ import RDesign
 import RPhone
 import RStore
 import SwiftUI
+import UIKit
 
 /// One scheduled routine: its name, when it runs in plain words, where, and when next. A tap opens its sheet.
 struct RoutineRow: View {
@@ -77,18 +78,18 @@ struct WorkRow: View {
     private var summary: some View {
         HStack(alignment: .top, spacing: RickSpacing.sm) {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: RickSpacing.sm) { stateLabel; Spacer(minLength: RickSpacing.sm); placeLabel }
-                    VStack(alignment: .leading, spacing: RickSpacing.xxs) { stateLabel; placeLabel }
-                }
+                stateLabel
                 Text(verbatim: item.title).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).multilineTextAlignment(.leading)
                 if !item.detail.isEmpty { Text(verbatim: item.detail).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(3).multilineTextAlignment(.leading) }
-                if let task = item.task, !task.state.isTerminal {
-                    HStack(spacing: RickSpacing.xxs) { Text("Started"); RelativeTimeText(date: task.createdAt) }
-                        .font(.rickFootnote)
-                        .foregroundStyle(Color.rickTextTertiary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: RickSpacing.md) { placeLabel; started }
+                    VStack(alignment: .leading, spacing: RickSpacing.xxs) { placeLabel; started }
                 }
+                .fixedSize(horizontal: false, vertical: true)
+                .font(.rickFootnote)
+                .foregroundStyle(Color.rickTextTertiary)
             }
+            Spacer(minLength: 0)
             RickChevron(open: false).frame(minHeight: RickSize.hitTarget)
         }
         .contentShape(Rectangle())
@@ -109,13 +110,17 @@ struct WorkRow: View {
     }
 
     private var stateLabel: some View {
-        Label { Text(verbatim: look.title).fixedSize(horizontal: true, vertical: false) } icon: { Image(systemName: look.symbol) }.font(.rickCaptionMedium).foregroundStyle(look.tone.color)
+        Label { Text(verbatim: look.title) } icon: { Image(systemName: look.symbol) }.font(.rickCaptionMedium).foregroundStyle(look.tone.color)
     }
 
     @ViewBuilder
     private var placeLabel: some View {
-        let label = item.onMac ? Label { Text("On your Mac").fixedSize(horizontal: true, vertical: false) } icon: { Image(systemName: "macbook") } : Label { Text("On this iPhone").fixedSize(horizontal: true, vertical: false) } icon: { Image(systemName: "iphone") }
-        label.font(.rickCaptionMedium).textCase(.uppercase).foregroundStyle(Color.rickTextTertiary)
+        if item.onMac { Label("On your Mac", systemImage: "macbook") } else { Label("On this \(UIDevice.current.localizedModel)", systemImage: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone") }
+    }
+
+    @ViewBuilder
+    private var started: some View {
+        if let task = item.task, !task.state.isTerminal { HStack(spacing: RickSpacing.xxs) { Text("Started"); RelativeTimeText(date: task.createdAt) } }
     }
 
     @ViewBuilder

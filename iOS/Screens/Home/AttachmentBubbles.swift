@@ -122,7 +122,7 @@ struct FileBubble: View {
 
     @Environment(\.attachmentStore) private var store
     @Environment(\.attachmentFetcher) private var fetcher
-    @ScaledMetric(relativeTo: .body) private var box = RickSize.hitTarget
+    @ScaledMetric(relativeTo: .body) private var scaledBox = RickSize.hitTarget
     @State private var state = TransferState.checking
     @State private var download: Task<Void, Never>?
     @State private var preview: URL?
@@ -131,6 +131,7 @@ struct FileBubble: View {
         case checking, remote, downloading(Double), failed, local
     }
 
+    private static let boxCap = 1.5
     private static let size = ByteCountFormatStyle(style: .file)
     private static let percent = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0))
 
@@ -139,7 +140,7 @@ struct FileBubble: View {
             HStack(spacing: RickSpacing.sm) {
                 glyph
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
-                    Text(verbatim: name).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).lineLimit(2)
+                    Text(verbatim: name).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).lineLimit(2).truncationMode(.middle)
                     Text(verbatim: detail).font(.rickFootnote).foregroundStyle(state == .failed ? Color.rickError : Color.rickTextSecondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,6 +156,7 @@ struct FileBubble: View {
         .accessibilityHint(hint)
     }
 
+    private var box: CGFloat { min(scaledBox, RickSize.hitTarget * Self.boxCap) }
     private var local: Bool { state == .local }
 
     private var glyph: some View {
