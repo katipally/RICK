@@ -27,16 +27,40 @@ struct OpenAIQuirks: Hashable, Sendable {
     /// Source: developers.openai.com structured-outputs, 2026-11-22.
     var enforcesSchema = false
 
+    /// The server takes no `tools` parameter, so tools travel as text in the prompt (`PromptTools`). Set from the catalog or the provider's list, or learned from a refusal and kept across launches.
+    var promptTools = false
+
     static let openAI = OpenAIQuirks(usesMaxCompletionTokens: true, enforcesSchema: true)
 }
 
-/// What servers refused, per address and model, so the extra 400 is paid once instead of every round.
+/// What servers refused, per address and model, so the extra 400 is paid once instead of every round. Only the prompt-tools verdict outlives the process (`defaults`),
+/// since the others are cheap to learn again and a refusal of `tools` would otherwise cost a failed round on every launch.
 final class LearnedQuirks: Hashable, Sendable {
-    static let shared = LearnedQuirks()
+    static let shared = LearnedQuirks(defaults: .standard)
+    static let promptToolsKey = "rick.promptToolModels"
     private let found = OSAllocatedUnfairLock(initialState: [String: OpenAIQuirks]())
+    private let defaults: UserDefaults?
+    init(defaults: UserDefaults? = nil) { self.defaults = defaults }
     private static func slot(_ base: URL, _ model: String) -> String { "\(base.absoluteString) \(model)" }
-    func quirks(_ base: URL, _ model: String, default quirks: OpenAIQuirks) -> OpenAIQuirks { found.withLock { $0[Self.slot(base, model)] } ?? quirks }
-    func remember(_ quirks: OpenAIQuirks, _ base: URL, _ model: String) { found.withLock { $0[Self.slot(base, model)] = quirks } }
+    func quirks(_ base: URL, _ model: String, default quirks: OpenAIQuirks) -> OpenAIQuirks {
+        let slot = Self.slot(base, model)
+        var known = found.withLock { $0[slot] } ?? quirks
+        if defaults?.stringArray(forKey: Self.promptToolsKey)?.contains(slot) == true { known.promptTools = true }
+        return known
+    }
+    func remember(_ quirks: OpenAIQuirks, _ base: URL, _ model: String) {
+        let slot = Self.slot(base, model)
+        found.withLock { $0[slot] = quirks }
+        guard quirks.promptTools, let defaults else { return }
+        let slots = defaults.stringArray(forKey: Self.promptToolsKey) ?? []
+        if !slots.contains(slot) { defaults.set(slots + [slot], forKey: Self.promptToolsKey) }
+    }
+    /// Forgets the verdict, for a server that has since gained tool support.
+    func forgetPromptTools(_ base: URL, _ model: String) {
+        let slot = Self.slot(base, model)
+        found.withLock { $0[slot]?.promptTools = false }
+        defaults?.set((defaults?.stringArray(forKey: Self.promptToolsKey) ?? []).filter { $0 != slot }, forKey: Self.promptToolsKey)
+    }
     static func == (a: LearnedQuirks, b: LearnedQuirks) -> Bool { a === b }
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
@@ -54,6 +78,7 @@ struct OpenAIChatModel: LanguageModel {
     var ttl = CacheTTL.fiveMinutes
     /// False for a model known to read text only, so a turn with images is routed elsewhere instead of failing here.
     var vision = true
+    /// Tool calling holds on either transport: native `tools`, or text in the prompt when `quirks.promptTools` says the server has none.
     var capabilities: LanguageModelCapabilities {
         var set: [LanguageModelCapabilities.Capability] = [.toolCalling, .reasoning]
         if vision { set.append(.vision) }
@@ -68,20 +93,21 @@ struct OpenAIChatModel: LanguageModel {
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
 
-        /// A 400 that names `stream_options`, `reasoning_content`, `tool_choice`, `cache_control` or the thinking level is answered once by changing exactly that and asking again. Each fix only
-        /// ever grows what is remembered, so there are at most five more rounds, and a 400 arrives before any of the reply.
+        /// A 400 that names `stream_options`, `reasoning_content`, `tool_choice`, `cache_control`, the `tools` parameter or the thinking level is answered once by changing exactly that and asking again. Each fix only
+        /// ever grows what is remembered, so there are at most six more rounds, and a 400 arrives before any of the reply.
         func respond(to request: LanguageModelExecutorGenerationRequest, model: OpenAIChatModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let vision = model.vision
             let learned = configuration.learned, base = configuration.baseURL, id = configuration.modelID
             var quirks = learned.quirks(base, id, default: configuration.quirks)
             while true {
                 do { return try await send(request, quirks: quirks, vision: vision, streamingInto: channel) }
-                catch let failure as HTTPFailure where failure.status == 400 {
+                catch let failure as HTTPFailure where failure.status == 400 || failure.isRefusedTools {
                     if quirks.sendsStreamUsage && failure.message.localizedCaseInsensitiveContains("stream_options") { quirks.sendsStreamUsage = false }
                     else if !quirks.echoesReasoning && failure.message.localizedCaseInsensitiveContains("reasoning_content") { quirks.echoesReasoning = true }
                     else if quirks.sendsToolChoice && failure.message.localizedCaseInsensitiveContains("tool_choice") { quirks.sendsToolChoice = false }
                     else if quirks.cachesAnthropic && failure.message.localizedCaseInsensitiveContains("cache_control") { quirks.cachesAnthropic = false }
                     else if configuration.effort != .default && !quirks.refusedEfforts.contains(configuration.effort) && refusesEffort(failure.message) { quirks.refusedEfforts.insert(configuration.effort) }
+                    else if !quirks.promptTools && !request.enabledToolDefinitions.isEmpty && failure.isRefusedTools { quirks.promptTools = true }
                     else { throw failure }
                     learned.remember(quirks, base, id)
                 }
@@ -106,8 +132,18 @@ struct OpenAIChatModel: LanguageModel {
 
             struct Call { var id: String; var name: String; var sent = 0 }
             var calls: [Call] = [], slots: [Int: Int] = [:], wrote = false, completed = false, spent: TurnUsage?
+            var prompted = PromptTools.Parser(known: Set(request.enabledToolDefinitions.map(\.name)))
             defer { if let spent { configuration.clock.clock?.record(spent) } }
             let textID = UUID().uuidString, reasoningID = UUID().uuidString, callsID = UUID().uuidString
+            func show(_ pieces: [PromptTools.Piece]) async {
+                for piece in pieces {
+                    switch piece {
+                    case .text(let text): wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1)))
+                    case .call(let call):
+                        await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: UUID().uuidString, name: call.name, action: .appendArguments(call.arguments, tokenCount: 0))))
+                    }
+                }
+            }
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let error = event["error"] { throw Self.failure(inStream: error, key: key) }
                 if event["done"] as? Bool == true { completed = true; return }
@@ -126,8 +162,11 @@ struct OpenAIChatModel: LanguageModel {
                     await channel.send(.reasoning(entryID: reasoningID, action: .appendText(thought, tokenCount: 1)))
                 }
                 if let text = delta["content"] as? String, !text.isEmpty {
-                    wrote = true
-                    await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1)))
+                    if quirks.promptTools { await show(prompted.push(text)) }
+                    else {
+                        wrote = true
+                        await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1)))
+                    }
                 }
                 for entry in delta["tool_calls"] as? [[String: Any]] ?? [] {
                     let function = entry["function"] as? [String: Any] ?? [:]
@@ -151,7 +190,8 @@ struct OpenAIChatModel: LanguageModel {
                 completed = true
                 if reason == "content_filter" { throw ChatError.modelDeclined(String(localized: "The provider's content filter stopped this reply. Rephrase the request, or switch models.", bundle: .module, comment: "Chat error banner")) }
                 if reason == "length" {
-                    if !calls.isEmpty { throw Wire.cutOffInToolCall }
+                    if !calls.isEmpty || prompted.isOpen { throw Wire.cutOffInToolCall }
+                    await show(prompted.finish())
                     await Wire.noteCutOff(channel, after: textID, hadText: wrote)
                 }
                 for call in calls.indices where calls[call].sent == 0 {
@@ -160,6 +200,7 @@ struct OpenAIChatModel: LanguageModel {
                 }
             }
             // A stream that ends before the model said it was done is a cut connection, not a short answer.
+            await show(prompted.finish())
             guard completed else { throw URLError(.networkConnectionLost) }
         }
 
@@ -179,6 +220,7 @@ struct OpenAIChatModel: LanguageModel {
         /// latest tool-using turn. A `tool` message holds text only, so a picture in a tool result follows the round's results as a user message, and is left out without `vision`.
         static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default, vision: Bool = true, ttl: CacheTTL = .fiveMinutes) throws -> [String: Any] {
             var system: [String] = [], messages: [[String: Any]] = [], pictures: [[String: Any]] = []
+            var resultsOpen = false
             var assistant = (text: "", reasoning: "", calls: [[String: Any]]())
             func flush() {
                 defer { assistant = ("", "", []) }
@@ -207,7 +249,7 @@ struct OpenAIChatModel: LanguageModel {
             }
             let lastPrompt = transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
             for (position, entry) in transcript.enumerated() {
-                if case .toolOutput = entry {} else { addPictures() }
+                if case .toolOutput = entry {} else { addPictures(); resultsOpen = false }
                 switch entry {
                 case .response, .reasoning, .toolCalls, .data: break
                 default: flush()
@@ -217,8 +259,17 @@ struct OpenAIChatModel: LanguageModel {
                 case .prompt(let item): if let parts = content(item.segments) { messages.append(["role": "user", "content": parts]) }
                 case .response(let item): assistant.text += (assistant.text.isEmpty ? "" : "\n") + Wire.text(item.segments)
                 case .reasoning(let item): if quirks.echoesReasoning && position > lastPrompt { assistant.reasoning += Wire.text(item.segments) }
+                case .toolCalls(let calls) where quirks.promptTools:
+                    assistant.text += (assistant.text.isEmpty ? "" : "\n") + calls.map { PromptTools.callText(name: $0.toolName, arguments: Wire.arguments($0.arguments)) }.joined(separator: "\n")
                 case .toolCalls(let calls):
                     assistant.calls += calls.map { ["id": id($0.id), "type": "function", "function": ["name": $0.toolName, "arguments": Wire.arguments($0.arguments)]] }
+                case .toolOutput(let item) where quirks.promptTools:
+                    let text = Wire.text(item.segments)
+                    let result = PromptTools.resultText(name: item.toolName, text.isEmpty ? "(no output)" : text)
+                    // Results of one round share a user message, so roles keep alternating for servers whose chat template demands it.
+                    if resultsOpen, let last = messages.indices.last, let before = messages[last]["content"] as? String { messages[last]["content"] = before + "\n" + result }
+                    else { messages.append(["role": "user", "content": result]); resultsOpen = true }
+                    if vision, let blocks = content(item.segments.filter { if case .attachment = $0 { true } else { false } }) as? [[String: Any]] { pictures += blocks }
                 case .toolOutput(let item):
                     let segments = item.segments
                     let text = Wire.text(segments)
@@ -239,6 +290,9 @@ struct OpenAIChatModel: LanguageModel {
                     if left == 0 { break }
                 }
             }
+            if quirks.promptTools, !request.enabledToolDefinitions.isEmpty, request.generationOptions.toolCallingMode != .disallowed {
+                system.append(try PromptTools.instructions(request.enabledToolDefinitions))
+            }
             if !system.isEmpty {
                 var message: [String: Any] = ["role": "system", "content": system.joined(separator: "\n\n")]
                 if caches { _ = mark(&message, ttl) }
@@ -256,7 +310,7 @@ struct OpenAIChatModel: LanguageModel {
             if quirks.enforcesSchema, let schema = request.schema {
                 body["response_format"] = ["type": "json_schema", "json_schema": ["name": "reply", "strict": true, "schema": try strictReply(schema)]]
             }
-            if !request.enabledToolDefinitions.isEmpty {
+            if !request.enabledToolDefinitions.isEmpty, !quirks.promptTools {
                 if quirks.usesMaxCompletionTokens, let forced = ModelCatalog.traits(.openai, model).toolsEffort { body["reasoning_effort"] = forced }
                 body["tools"] = try request.enabledToolDefinitions.map { ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": try Wire.schema($0)]] }
                 if quirks.sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = "none" }

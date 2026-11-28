@@ -58,7 +58,8 @@ struct AnthropicModel: LanguageModel {
     var baseURL = URL(string: "https://api.anthropic.com")!
     var dialect = AnthropicDialect.anthropic
     var capabilities: LanguageModelCapabilities {
-        var set: [LanguageModelCapabilities.Capability] = [.toolCalling, .reasoning]
+        var set: [LanguageModelCapabilities.Capability] = [.reasoning]
+        if ModelCatalog.traits(dialect.provider, modelID).tools != false { set.append(.toolCalling) }
         if dialect == .anthropic { set.append(.guidedGeneration) }
         if ModelCatalog.traits(dialect.provider, modelID).images == true { set.append(.vision) }
         return LanguageModelCapabilities(set)

@@ -8,7 +8,9 @@ public struct ListedModel: Hashable, Sendable, Identifiable {
     public var contextTokens: Int?
     /// Whether the provider says the model reads images, or nil when its list does not say. OpenRouter lists `architecture.input_modalities`.
     public var acceptsImages: Bool?
-    public init(id: String, contextTokens: Int? = nil, acceptsImages: Bool? = nil) { self.id = id; self.contextTokens = contextTokens; self.acceptsImages = acceptsImages }
+    /// Whether the provider says the model takes the `tools` parameter, or nil when its list does not say. OpenRouter lists `supported_parameters`.
+    public var acceptsTools: Bool?
+    public init(id: String, contextTokens: Int? = nil, acceptsImages: Bool? = nil, acceptsTools: Bool? = nil) { self.id = id; self.contextTokens = contextTokens; self.acceptsImages = acceptsImages; self.acceptsTools = acceptsTools }
 }
 
 /// A provider's model list, and whether the provider itself gave it. `read` is false for the built-in names that stand in when the provider could not be asked or did not answer.
@@ -85,7 +87,7 @@ public final class CloudModelList: Sendable {
             let (data, response) = try await session.data(for: http)
             guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
                   let page = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw HTTPFailure(status: (response as? HTTPURLResponse)?.statusCode ?? 502, message: "") }
-            for model in Self.entries(provider, page) { found[model.id] = ListedModel(id: model.id, contextTokens: found[model.id]?.contextTokens ?? model.contextTokens, acceptsImages: found[model.id]?.acceptsImages ?? model.acceptsImages) }
+            for model in Self.entries(provider, page) { found[model.id] = ListedModel(id: model.id, contextTokens: found[model.id]?.contextTokens ?? model.contextTokens, acceptsImages: found[model.id]?.acceptsImages ?? model.acceptsImages, acceptsTools: found[model.id]?.acceptsTools ?? model.acceptsTools) }
             cursor = Self.next(provider, page)
             if cursor == nil { break }
         }
@@ -138,7 +140,8 @@ public final class CloudModelList: Sendable {
             return (page["data"] as? [[String: Any]] ?? []).compactMap { entry in
                 guard let id = entry["id"] as? String, !id.isEmpty, provider != .openai || isOpenAIChat(id) else { return nil }
                 let modalities = (entry["architecture"] as? [String: Any])?["input_modalities"] as? [String]
-                return ListedModel(id: id, contextTokens: contextFields.lazy.compactMap { entry[$0] as? Int }.first, acceptsImages: modalities?.contains("image"))
+                let supported = entry["supported_parameters"] as? [String]
+                return ListedModel(id: id, contextTokens: contextFields.lazy.compactMap { entry[$0] as? Int }.first, acceptsImages: modalities?.contains("image"), acceptsTools: supported?.contains("tools"))
             }
         }
     }

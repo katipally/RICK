@@ -182,7 +182,7 @@ public struct ModelRouter: Sendable {
         case .pcc?: return ModelCapabilities(window: Self.pccEntitled ? (try? await Self.pcc.contextSize) ?? window : window, vision: Self.pccEntitled && Self.pcc.capabilities.contains(.vision))
         case .cloud(let provider, let id)?:
             let window = await contextWindow(provider)
-            return ModelCapabilities(window: window.tokens, vision: seesImages(provider), tools: ModelCatalog.traits(provider, id).tools ?? true, windowKnown: window.listed)
+            return ModelCapabilities(window: window.tokens, vision: seesImages(provider), tools: provider.wire == .openAIChat || ModelCatalog.traits(provider, id).tools ?? true, windowKnown: window.listed)
         }
     }
 
@@ -190,6 +190,12 @@ public struct ModelRouter: Sendable {
     public func seesImages(_ provider: CloudProvider) -> Bool {
         ModelCatalog.traits(provider, modelID(provider)).images
             ?? (baseURL(provider).flatMap { catalog.remembered(provider, $0) }?.first { $0.id == modelID(provider) }?.acceptsImages == true)
+    }
+
+    /// Whether the selected model of `provider` takes the `tools` parameter. A server that does not say is asked, and a refusal moves it to tools in the prompt.
+    func hasNativeTools(_ provider: CloudProvider) -> Bool {
+        ModelCatalog.traits(provider, modelID(provider)).tools
+            ?? baseURL(provider).flatMap { catalog.remembered(provider, $0) }?.first { $0.id == modelID(provider) }?.acceptsTools ?? true
     }
 
     /// The level a request to a provider asks for: the one Settings holds if the chosen model has it, else the quickest the model takes.
@@ -218,6 +224,7 @@ public struct ModelRouter: Sendable {
             let profile = provider.profile
             var quirks = profile.quirks
             if provider == .custom && base.host()?.localizedCaseInsensitiveContains("deepseek") == true { quirks.echoesReasoning = true }
+            quirks.promptTools = !hasNativeTools(provider)
             let wire = profile.wire == .openAIChat && ModelCatalog.traits(provider, id).responsesOnlyWithTools ? CloudWire.openAIResponses : profile.wire
             let ttl: CacheTTL = profile.longCache && contextSize >= SystemPrompt.largeFrom && !machinePaced ? .hour : .fiveMinutes
             let model: any LanguageModel = switch wire {
@@ -282,7 +289,10 @@ public struct ModelRouter: Sendable {
     /// Reads the model list of the selected provider, so the first turn does not wait on it. Skipped without consent or a key.
     /// `retryingFailures` also asks again for a list that could not be read, which the router otherwise leaves alone for a few minutes.
     public func prefetchModels(retryingFailures: Bool = false) async {
-        if retryingFailures { catalog.forgetFailures() }
+        if retryingFailures {
+            catalog.forgetFailures()
+            if case .cloud(let provider, let id)? = selection, let base = baseURL(provider) { learned.forgetPromptTools(base, id) }
+        }
         guard let provider = selection?.provider, consent.granted(provider), !provider.keyRequired || hasKey(provider) else { return }
         _ = await listedModels(provider)
     }
