@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// How Rick treats an approval. `askOnce` asks the first time and remembers an "Always allow"; `auto` allows everything except what `Hardline` blocks.
 public enum ApprovalMode: String, Codable, Sendable, CaseIterable { case askOnce, auto }
@@ -246,13 +247,14 @@ public struct RickSettings: Codable, Sendable, Equatable {
 }
 
 /// Collects the keys a tolerant decode reset to defaults. Task-local so the nested settings structs report without a signature change.
-final class IgnoredKeys: @unchecked Sendable {
+final class IgnoredKeys: Sendable {
     @TaskLocal static var current: IgnoredKeys?
-    private(set) var paths: [String] = []
+    private let found = OSAllocatedUnfairLock<[String]>(initialState: [])
+    var paths: [String] { found.withLock { $0 } }
 
     func note(_ path: [any CodingKey], _ key: any CodingKey) {
         let name = (path + [key]).map { Self.snakeCased($0.stringValue) }.joined(separator: ".")
-        if !paths.contains(name) { paths.append(name) }
+        found.withLock { if !$0.contains(name) { $0.append(name) } }
     }
 
     /// The spelling a person types in the JSON file.

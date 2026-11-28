@@ -83,7 +83,7 @@ struct FlashcardsPart: View {
 }
 
 /// Turns about the vertical axis and swaps faces at the edge-on moment, which only an animatable angle can find.
-private struct Flip<Front: View, Back: View>: View, @preconcurrency Animatable {
+private struct Flip<Front: View, Back: View>: View, @MainActor Animatable {
     var angle: Double
     let front: Front, back: Back
 

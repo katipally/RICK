@@ -513,7 +513,7 @@ private struct GreetingView: View {
     }
 }
 
-struct MessageRow: View, @preconcurrency Equatable {
+struct MessageRow: View, @MainActor Equatable {
     let message: DisplayMessage
     /// "Try again": re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
