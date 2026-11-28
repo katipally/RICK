@@ -298,6 +298,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.ios.uitests
         SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
         TARGETED_DEVICE_FAMILY: "1,2"
   RickAppTests:
     type: bundle.unit-test
