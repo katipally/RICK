@@ -6,6 +6,7 @@ import RApps
 import RComputer
 import RHome
 import RMCP
+import RStore
 import Testing
 @testable import RChat
 @testable import RModels
@@ -231,6 +232,8 @@ private final class SandboxProcess: ProcessRunning {
         var system = ToolSystem.live(rickHome: rick)
         system.process = process; system.workspace = workspace; system.home = home; system.scratch = root
         system.calendar = Self.calendar; system.now = { Self.now }
+        system.webKit = ToolSystem.webKitBrowser(rickHome: rick)
+        system.goals = GoalStore(database: try RickDatabase.inMemory())
         self.system = system
     }
 
@@ -283,7 +286,8 @@ private final class SandboxProcess: ProcessRunning {
             + RickTools.cards(approver: approver, trace: trace, results: results, userWords: words)
             + RickTools.automation(withBrief, approver: approver, trace: trace, results: results, readOnly: readOnly)
             + RickTools.selfControl(withBrief, approver: approver, trace: trace, results: results, readOnly: readOnly)
-            + [RickTools.plan(approver: approver, trace: trace),
+            + [ReactTool(approver: approver, trace: trace, taskID: nil, caller: "chat") { _ in },
+               RickTools.plan(approver: approver, trace: trace),
                AppTool(gate: ToolGate(approver: approver, trace: trace, results: results), store: AppMapStore(directory: sandbox.root.appendingPathComponent("apps")), readOnly: readOnly) { _, _, _, _, _, _, _ in }]).map { probed($0, log) }
         if withSchedule { sized.append(probed(ScheduleTool(service: IdleSchedule(), approver: approver, trace: trace, calendar: Sandbox.calendar, now: { Sandbox.now }, userWords: words, taskID: nil, caller: "chat"), log)) }
         sized.append(probed(SkillReadTool(library: SkillLibrary(directory: sandbox.root.appendingPathComponent("skills"), builtins: Self.skills), enabled: Set(Self.skills.map(\.name)), choosesName: true), log))
@@ -316,11 +320,11 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat, a 200K one where the computer and board rules live in the prompt.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find a15642c888b8"),
-    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1f4602df9dfa"),
-    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 0014bece75bb"),
-    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find a15642c888b8"),
-    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find c2e9d4598c36")
+    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
+    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 452bc6e9e8a6"),
+    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 038aaacaa09a"),
+    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
+    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 35e05df165d6")
 ]
 
 // MARK: Models

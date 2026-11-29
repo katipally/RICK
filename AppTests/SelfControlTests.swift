@@ -89,7 +89,7 @@ final class SelfControlTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let control = RickSelfControl(core: core)
         let before = await control.connections().filter { $0.kind == .source }
-        XCTAssertEqual(Set(before.map(\.name)), Set(PersonalSource.allCases.map(\.rawValue)))
+        XCTAssertEqual(Set(before.map(\.name)), Set(PersonalSource.offered.map(\.rawValue)))
         XCTAssertTrue(before.allSatisfy { !$0.enabled })
         try await control.setConnection(.source, "mail", enabled: true)
         XCTAssertTrue(core.settingsFile.value.sources.isOn(.mail))

@@ -126,7 +126,7 @@ final class TurnKitTests: XCTestCase {
         }
         for words in ["hi", "what is on my calendar tomorrow", "click the save button"] {
             let notch = await kit(.notch, words), voice = await kit(.voice, words), cli = await kit(.cli, words)
-            XCTAssertEqual(cli.tools.map(\.name), notch.tools.map(\.name), words)
+            XCTAssertEqual(cli.tools.map(\.name), notch.tools.map(\.name).filter { $0 != "react" }, "\(words): a terminal shows no reactions, so only the chat surfaces list react")
             XCTAssertEqual(voice.tools.map(\.name), notch.tools.map(\.name), words)
             XCTAssertEqual(cli.request.system, notch.request.system, words)
             XCTAssertEqual(context(cli), context(notch), words)
@@ -259,8 +259,8 @@ final class TurnKitTests: XCTestCase {
             Set(await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: "t_1").tools.map(\.name))
         }
         let notch = await names(.notch), task = await names(.task), routine = await names(.routine)
-        XCTAssertEqual(task, notch.subtracting(["task", "agents"]).subtracting(TurnIntent.selfControlTools).union(["ask_user"]), "a background task asks the person but cannot start more tasks, manage agents or change Rick itself")
-        XCTAssertEqual(routine, notch.subtracting(["task", "agents", "ask_user", "board", "walkthrough"]).subtracting(TurnIntent.selfControlTools), "a routine has no one to ask, no one to report to, no screen to mark and no say over Rick's own settings")
+        XCTAssertEqual(task, notch.subtracting(["task", "agents", "react"]).subtracting(TurnIntent.selfControlTools).union(["ask_user"]), "a background task asks the person but cannot start more tasks, manage agents or change Rick itself")
+        XCTAssertEqual(routine, notch.subtracting(["task", "agents", "ask_user", "board", "walkthrough", "react"]).subtracting(TurnIntent.selfControlTools), "a routine has no one to ask, no one to report to, no screen to mark and no say over Rick's own settings")
     }
 
     func testARoutinesStoredPromptPicksItsIntentEvenThoughItIsNotTheUsersWords() async throws {
@@ -335,11 +335,11 @@ final class TurnKitTests: XCTestCase {
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find a15642c888b8"),
-        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1f4602df9dfa"),
-        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 0014bece75bb"),
-        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find a15642c888b8"),
-        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find c2e9d4598c36")
+        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
+        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 452bc6e9e8a6"),
+        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 038aaacaa09a"),
+        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
+        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 35e05df165d6")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.

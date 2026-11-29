@@ -51,7 +51,7 @@ public enum TurnSource: String, Sendable, CaseIterable {
     public static let hiddenFromExternal = DriverToolNames.all.union([
         "desktop_worker",
         "task", "ask_user", "wait_until", "schedule", "update_plan",
-        "card", "board", "walkthrough", "chat_search", "personal", "find"
+        "card", "board", "walkthrough", "chat_search", "personal", "find", "react", "goals"
     ]).union(TurnIntent.selfControlTools)
 }
 
