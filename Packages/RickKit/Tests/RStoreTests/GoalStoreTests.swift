@@ -74,3 +74,60 @@ private let noon = try! Date("2026-11-02T12:00:00Z", strategy: .iso8601)
     let queued = try await database.reader.read { try String.fetchAll($0, sql: "SELECT record_name FROM sync_outbox WHERE record_type = 'Goal'") }
     #expect(queued == ["goal-" + goal.id])
 }
+
+private func plan() async throws -> (GoalStore, Goal) {
+    let store = GoalStore(database: try .inMemory())
+    return (store, try await store.create(GoalDraft(title: "Ship v1", milestones: ["Design the API", "Build it", "Write docs"]), now: noon))
+}
+
+@Test func aStepIsMarkedByItsNumberOrByWordsOfItsTitle() async throws {
+    let (store, goal) = try await plan()
+    let byNumber = try await store.markStep(goal.id, "2", as: .done, note: nil, now: noon)
+    #expect(byNumber.milestones.map(\.done) == [false, true, false])
+    let byWords = try await store.markStep(goal.id, "DOCS", as: .blocked, note: nil, now: noon)
+    #expect(byWords.milestones.map(\.blocked) == [false, false, true] && byWords.milestones[2].title == "Write docs")
+}
+
+@Test func aNumberOutsideThePlanFallsBackToTitleWordsAndThenToAnError() async throws {
+    let (store, goal) = try await plan()
+    await #expect(throws: GoalError.self) { try await store.markStep(goal.id, "4", as: .done, note: nil, now: noon) }
+    await #expect(throws: GoalError.self) { try await store.markStep(goal.id, "0", as: .done, note: nil, now: noon) }
+    await #expect(throws: GoalError.self) { try await store.markStep(goal.id, "", as: .done, note: nil, now: noon) }
+    await #expect(throws: GoalError.self) { try await store.markStep(goal.id, "deploy", as: .done, note: nil, now: noon) }
+    #expect(try await store.goal(goal.id)?.milestones.allSatisfy { !$0.done && !$0.blocked } == true)
+}
+
+@Test func aFinishedStepIsNeverBlockedAndABlockedOneCanBeOpenedAgain() async throws {
+    let (store, goal) = try await plan()
+    _ = try await store.markStep(goal.id, "1", as: .blocked, note: "waiting on legal", now: noon)
+    let done = try await store.markStep(goal.id, "1", as: .done, note: nil, now: noon)
+    #expect(done.milestones[0].done && !done.milestones[0].blocked)
+    let blocked = try await store.markStep(goal.id, "1", as: .blocked, note: nil, now: noon)
+    #expect(!blocked.milestones[0].done && blocked.milestones[0].blocked)
+    let open = try await store.markStep(goal.id, "1", as: .open, note: nil, now: noon)
+    #expect(!open.milestones[0].done && !open.milestones[0].blocked)
+}
+
+@Test func aStepNoteIsTrimmedCappedAndClearedByAnEmptyOne() async throws {
+    let (store, goal) = try await plan()
+    let long = String(repeating: "x", count: GoalStore.maxNote + 50)
+    #expect(try await store.markStep(goal.id, "1", as: .done, note: "  shipped  ", now: noon).milestones[0].note == "shipped")
+    #expect(try await store.markStep(goal.id, "1", as: .done, note: long, now: noon).milestones[0].note?.count == GoalStore.maxNote)
+    #expect(try await store.markStep(goal.id, "1", as: .done, note: " \n ", now: noon).milestones[0].note == nil)
+    #expect(try await store.markStep(goal.id, "1", as: .done, note: nil, now: noon).milestones[0].note == nil)
+}
+
+@Test func markingAStepStampsTheCheckAndMovesTheNextWorkableStep() async throws {
+    let (store, goal) = try await plan()
+    let later = noon.addingTimeInterval(3_600)
+    let marked = try await store.markStep(goal.id, "1", as: .blocked, note: nil, now: later)
+    #expect(marked.checkedAt == later)
+    #expect(marked.nextMilestone?.title == "Design the API" && marked.nextWorkable?.title == "Build it")
+}
+
+@Test func onlyAnActiveGoalTakesStepMarks() async throws {
+    let (store, goal) = try await plan()
+    _ = try await store.setStatus(goal.id, .paused, now: noon)
+    await #expect(throws: GoalError.self) { try await store.markStep(goal.id, "1", as: .done, note: nil, now: noon) }
+    await #expect(throws: GoalError.self) { try await store.markStep("no-such-goal", "1", as: .done, note: nil, now: noon) }
+}
