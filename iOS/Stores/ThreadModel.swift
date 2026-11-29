@@ -319,7 +319,7 @@ final class ThreadModel {
         return (mentions, staged)
     }
 
-    private static func textName(_ name: String) -> String { ContentExtractor.kind(of: name) == nil ? name : name + ".txt" }
+    private nonisolated static func textName(_ name: String) -> String { ContentExtractor.kind(of: name) == nil ? name : name + ".txt" }
 
     /// Answers the person's message `id` again, after taking back everything that followed it.
     func replay(from id: String) async {

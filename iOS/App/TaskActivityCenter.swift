@@ -148,3 +148,6 @@ enum TaskActivityCenter {
         }
     }
 }
+
+// Xcode 27's ActivityKit runs update and end off the caller's actor but does not mark Activity Sendable. The system serializes access to an activity.
+extension Activity: @unchecked @retroactive Sendable {}

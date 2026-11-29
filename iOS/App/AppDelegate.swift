@@ -57,13 +57,27 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     // MARK: notifications
 
     /// In the open thread the card is already there, so an alert for it stays silent. Anywhere else it is a quiet banner.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let info = notification.request.content.userInfo
-        let routed = NoticeTarget(userInfo: info) != nil || info[ReplyNotifier.userInfoKey] != nil
-        return await showsInThread(routed) ? [] : [.banner, .list]
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        nonisolated(unsafe) let notification = notification, done = completionHandler
+        Task { @MainActor in done(presentation(of: notification)) }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    /// UIKit asserts when this completion handler runs off the main thread, which the async form of the delegate method allows, so these two use the handler form and finish on the main actor.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        nonisolated(unsafe) let response = response, done = completionHandler
+        Task { @MainActor in
+            await respond(to: response)
+            done()
+        }
+    }
+
+    private func presentation(of notification: UNNotification) -> UNNotificationPresentationOptions {
+        let info = notification.request.content.userInfo
+        let routed = NoticeTarget(userInfo: info) != nil || info[ReplyNotifier.userInfoKey] != nil
+        return showsInThread(routed) ? [] : [.banner, .list]
+    }
+
+    private func respond(to response: UNNotificationResponse) async {
         let action = response.actionIdentifier
         let content = response.notification.request.content
         let text = (response as? UNTextInputNotificationResponse)?.userText
@@ -117,12 +131,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
         guard let graph = try? await AppEnvironment.shared.resolve() else { return .failed }
         let limit = Self.fetchLimit
+        let target = NoticeTarget(userInfo: userInfo), suggestion = NoticeTarget.suggestion(userInfo: userInfo)
         return await withTaskGroup(of: UIBackgroundFetchResult.self) { group in
             group.addTask {
                 await graph.sync.start()
                 await graph.sync.fetchNow(.push)
                 await TaskActivityCenter.refresh(graph.services.work)
-                if case .task(let task)? = NoticeTarget(userInfo: userInfo), let suggestion = NoticeTarget.suggestion(userInfo: userInfo), let thread = await RemoteActions.thread(ofTask: task) {
+                if case .task(let task)? = target, let suggestion, let thread = await RemoteActions.thread(ofTask: task) {
                     await TaskActivityCenter.suggest(thread: thread, title: suggestion.title, preview: suggestion.title, replies: suggestion.replies)
                 }
                 return .newData

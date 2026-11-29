@@ -1,6 +1,7 @@
 import AppIntents
 import RChat
 import RCore
+import RDesign
 import RHome
 import RPhone
 import RStore
@@ -38,7 +39,7 @@ struct AskRickIntent: LongRunningIntent, CancellableIntent {
         let turns = services.turns
         let thread = try await requestThread(services.sessions)
         let limit = Self.answerWait
-        let answered = try await performBackgroundTask {
+        let answered = try await performBackgroundTask { @concurrent in
             do { try await turns.send(text: request, attachments: [], in: thread) } catch PhoneTurnError.busy { throw RickIntentError.failed(String(localized: "Rick is answering another message.")) }
             try await Self.wait(turns: turns, approvals: services.approvals, limit: limit, progress: progress)
             return await services.sessions.recentMessages(inSegment: thread, limit: 2).last { $0.role == .assistant }
@@ -100,11 +101,11 @@ private struct AnswerSnippetView: View {
     let replies: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(answer).font(.body).lineLimit(12).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            Text(answer).font(.rickBody).lineLimit(12).fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { buttons }
-                VStack(spacing: 6) { buttons }
+                HStack(spacing: RickSpacing.sm) { buttons }
+                VStack(spacing: RickSpacing.xs) { buttons }
             }
         }
         .padding()

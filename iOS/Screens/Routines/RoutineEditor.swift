@@ -13,7 +13,7 @@ struct RoutineEditor: View {
 
     init(routine: Routine? = nil) {
         self.routine = routine
-        _form = State(initialValue: routine.map(RoutineEditorForm.init) ?? RoutineEditorForm())
+        _form = State(initialValue: routine.map { RoutineEditorForm($0) } ?? RoutineEditorForm())
     }
 
     var body: some View {

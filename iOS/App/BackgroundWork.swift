@@ -38,9 +38,10 @@ enum BackgroundWork {
     private static func run(_ task: BGTask, routines budget: Duration) {
         schedule()
         let expired = Expiry()
+        nonisolated(unsafe) let finishing = task
         let work = Task {
             let finished = await perform(budget: budget, expired: expired)
-            task.setTaskCompleted(success: finished)
+            finishing.setTaskCompleted(success: finished)
         }
         task.expirationHandler = {
             expired.set()

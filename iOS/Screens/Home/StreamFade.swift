@@ -60,9 +60,10 @@ private struct StreamFade: ViewModifier {
             if state.reveal.total > 0 { state.instant = false }
             state.anchors = [:]
             state.lines = lines
+            let settled = state.reveal.settled
             var base = RevealBox.Base()
             for text in texts {
-                if state.anchors[text.key] == nil || base.glyph + text.key.count > state.reveal.settled { state.anchors[text.key] = base }
+                if state.anchors[text.key] == nil || base.glyph + text.key.count > settled { state.anchors[text.key] = base }
                 state.tail = (text.key, base)
                 base.glyph += text.key.count
                 base.line += text.lines

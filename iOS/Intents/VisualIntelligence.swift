@@ -3,7 +3,9 @@ import CoreImage
 import CoreVideo
 import Foundation
 import RPhone
+#if canImport(VisualIntelligence)
 import VisualIntelligence
+#endif
 
 /// Rick as a result in iPhone's visual search ("Ask Rick about this"). Off until the person turns Visual Intelligence on in What Rick can see. The capture waits in the caches folder
 /// until the person picks the result, and nothing reaches a chat or a model before that.
@@ -25,7 +27,7 @@ enum VisualCapture {
 
     /// The picture as a JPEG no longer than `longest` points a side, so a full camera frame is not carried around. O(pixels).
     static func save(_ pixels: CVReadOnlyPixelBuffer, labels: String) throws -> String {
-        var image = CIImage(cvPixelBuffer: pixels)
+        var image = pixels.withUnsafeBuffer { CIImage(cvPixelBuffer: $0) }
         let scale = longest / max(image.extent.width, image.extent.height)
         if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
         guard let jpeg = try CIContext().jpegRepresentation(of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? image.colorSpace ?? CGColorSpaceCreateDeviceRGB()) else { throw CocoaError(.fileWriteUnknown) }
@@ -69,6 +71,8 @@ struct SeenThingQuery: EntityQuery {
     }
 }
 
+// The simulator SDK ships no VisualIntelligence module, so visual search exists only in device builds.
+#if canImport(VisualIntelligence)
 /// The one query iOS asks for visual search. It answers with a single "Ask Rick" result when the switch is on, and nothing otherwise.
 struct RickVisualQuery: IntentValueQuery {
     static let labelCount = 3
@@ -79,6 +83,7 @@ struct RickVisualQuery: IntentValueQuery {
         return [SeenThingEntity(id: try VisualCapture.save(pixels, labels: summary), summary: summary)]
     }
 }
+#endif
 
 /// Picking the result hands the picture to the same inbox the share sheet uses, so the app sends it to the main chat when it comes to the front.
 struct AskRickAboutThisIntent: OpenIntent {

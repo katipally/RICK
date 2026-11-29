@@ -144,7 +144,7 @@ private final class ReplyArrow: UIView {
         let side = UIFontMetrics(forTextStyle: .body).scaledValue(for: RickSize.iconAction + RickSpacing.sm)
         super.init(frame: CGRect(x: 0, y: 0, width: side, height: side))
         layer.cornerRadius = side / 2
-        icon.image = UIImage(systemName: leftToRight ? "arrow.turn.up.left" : "arrow.turn.up.right", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, weight: .semibold))
+        icon.image = UIImage(systemName: leftToRight ? "arrow.turn.up.left" : "arrow.turn.up.right", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote).applying(UIImage.SymbolConfiguration(weight: .semibold)))
         icon.contentMode = .center
         icon.frame = bounds
         addSubview(icon)

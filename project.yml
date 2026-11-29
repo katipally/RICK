@@ -428,6 +428,10 @@ targets:
       - path: iOSNotify
         excludes: [Info.plist, RickNotify.entitlements]
       - path: iOSShared/ThreadPeek.swift
+    # The content extension's principal class is found through UserNotificationsUI, which the linker drops when only a protocol is adopted.
+    dependencies:
+      - sdk: UserNotificationsUI.framework
+      - sdk: UserNotifications.framework
     info:
       path: iOSNotify/Info.plist
       properties:
