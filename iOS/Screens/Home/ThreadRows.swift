@@ -210,7 +210,6 @@ enum ThreadRows {
                 RowMark(id: row.id, replyable: row.kind == .rick && !row.text.isEmpty)
             }
             .padding(.top, shown ? RickSpacing.xxs : 0)
-            .padding(.bottom, shown ? RickSpacing.sm : 0)
         }
     }
 }

@@ -89,7 +89,7 @@ struct HomeScreen: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: RickSpacing.xs) {
                 ConnectionStrip()
                 RickComposer(thread: thread, focused: $composing, reply: replying, clearReply: { replying = nil }) { sends += 1 }

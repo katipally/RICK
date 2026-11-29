@@ -18,7 +18,7 @@ extension View {
             .chatIncomingBubbleStyle(Color.rickSurfaceActive)
             .chatIncomingBubbleTextColor(Color.rickTextPrimary)
             .chatBubbleShape(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
-            .scrollEdgeEffectHidden(true, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .chatInputHidden(true)
     }
 }

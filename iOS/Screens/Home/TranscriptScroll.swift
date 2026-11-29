@@ -35,7 +35,7 @@ struct TranscriptScroll: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             bridge.attach(to: self)
-            bridge.hideTopEdge()
+            bridge.softenEdges()
         }
     }
 
@@ -90,7 +90,7 @@ struct TranscriptScroll: UIViewRepresentable {
             guard let found = best?.view else { return }
             scroll = found
             swipe.install(on: found)
-            found.topEdgeEffect.isHidden = true
+            softenEdges()
             base = found.contentInset.bottom
             observers = [
                 found.observe(\.contentInset, options: [.old, .new]) { [weak self] _, change in
@@ -104,7 +104,13 @@ struct TranscriptScroll: UIViewRepresentable {
         }
 
         /// Run after every layout pass, since swift-chat lays out and styles its own collection view.
-        func hideTopEdge() { scroll?.topEdgeEffect.isHidden = true }
+        func softenEdges() {
+            guard let scroll else { return }
+            for edge in [scroll.topEdgeEffect, scroll.bottomEdgeEffect] {
+                edge.isHidden = false
+                edge.style = .soft
+            }
+        }
 
         func followIfSent(_ count: Int) {
             guard count != sends else { return }
@@ -144,7 +150,7 @@ struct TranscriptScroll: UIViewRepresentable {
             let frame = scroll.convert(scroll.bounds, to: window)
             let keyboardTop = keyboard.isNull ? frame.maxY : window.screen.coordinateSpace.convert(keyboard, to: window).minY
             let covered = max(frame.maxY - min(keyboardTop, frame.maxY), safe)
-            let want = max(base, covered + clearance - safe)
+            let want = clearance > 0 ? covered + clearance - safe + RickSpacing.sm : base
             guard abs(scroll.contentInset.bottom - want) > 0.5 else { return }
             let pinned = scroll.contentOffset.y >= bottomOffset(inset: previousBottom ?? scroll.contentInset.bottom) - 2
             editing = true
