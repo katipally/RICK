@@ -65,7 +65,7 @@ struct HomeHeader: View {
     }
 
     private var panelButton: some View {
-        Button { app.showPanel(compact: compact) } label: { RickGlassMarkIcon(label: "Rick menu", badge: needsYou ? Color.rickWarning : nil) }
+        Button { app.showPanel(compact: compact) } label: { RickGlassIcon(systemName: "repeat", label: "Rick menu", badge: needsYou ? Color.rickWarning : nil) }
             .buttonStyle(.plain)
             .accessibilityValue(needsYou ? Text("Needs you") : Text(""))
             .contextMenu {

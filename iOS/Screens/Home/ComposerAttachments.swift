@@ -85,17 +85,6 @@ struct PickedPhoto: Transferable {
     }
 }
 
-/// What the system Paste button hands over: a picture as its bytes, or text. Nothing is read from the clipboard until the person taps the button.
-struct PastedClip: Transferable {
-    enum Content: Sendable { case image(Data), text(String) }
-    let content: Content
-
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(importedContentType: .image) { PastedClip(content: .image($0)) }
-        DataRepresentation(importedContentType: .plainText) { PastedClip(content: .text(String(decoding: $0, as: UTF8.self))) }
-    }
-}
-
 // MARK: chips
 
 /// The attachments above the text, side by side and scrolling sideways. A photo is a square thumbnail and a file a name with its size; each has a remove badge on its corner.
