@@ -355,6 +355,7 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("review_fix_ask_every_time") { db in
             try db.execute(sql: "ALTER TABLE approval_prompt ADD COLUMN ask_every_time INTEGER NOT NULL DEFAULT 0")
         }
+        migrator.registerMigration("sync_outbox_delete_then_insert") { try SyncSchema.installDeleteThenInsertEnqueue(in: $0) }
         return migrator
     }
 }

@@ -101,8 +101,27 @@ public enum SyncSchema {
     private static let quiet = "(SELECT applying FROM sync_flag) = 0"
     private static let nowMs = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 
-    private static func enqueue(_ type: String, _ name: String, op: String = "save") -> String {
-        "INSERT OR REPLACE INTO sync_outbox (record_type, record_name, op, queued_at) VALUES ('\(type)', \(name), '\(op)', CURRENT_TIMESTAMP);"
+    /// Delete then insert, never `INSERT OR REPLACE`: an upsert on the watched table overrides a trigger's conflict policy and the replace fails on the unique key. The new row also gets a newer `seq`, which `SyncOutbox.remove` relies on.
+    static func enqueue(_ type: String, _ name: String, op: String = "save") -> String {
+        """
+        DELETE FROM sync_outbox WHERE record_type = '\(type)' AND record_name = \(name); \
+        INSERT INTO sync_outbox (record_type, record_name, op, queued_at) VALUES ('\(type)', \(name), '\(op)', CURRENT_TIMESTAMP);
+        """
+    }
+
+    /// Rebuilds every trigger that still queues with `INSERT OR REPLACE`, whatever its name or table. Idempotent: a trigger already in the new form is left alone. O(T) for T triggers.
+    static func installDeleteThenInsertEnqueue(in db: Database) throws {
+        let legacy = try NSRegularExpression(pattern: #"INSERT OR REPLACE INTO sync_outbox \(record_type, record_name, op, queued_at\) VALUES \('([^']*)', (.+?), '(save|delete)', CURRENT_TIMESTAMP\);"#)
+        for row in try Row.fetchAll(db, sql: "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%INSERT OR REPLACE INTO sync_outbox%'") {
+            let name: String = row["name"], sql: String = row["sql"]
+            var rebuilt = sql
+            for match in legacy.matches(in: sql, range: NSRange(sql.startIndex..., in: sql)).reversed() {
+                let part = { (i: Int) in String(sql[Range(match.range(at: i), in: sql)!]) }
+                rebuilt.replaceSubrange(Range(match.range, in: sql)!, with: enqueue(part(1), part(2), op: part(3)))
+            }
+            try db.execute(sql: "DROP TRIGGER \(name)")
+            try db.execute(sql: rebuilt)
+        }
     }
 
     private static func trigger(_ name: String, _ event: String, on table: String, also condition: String? = nil, _ body: String) -> String {

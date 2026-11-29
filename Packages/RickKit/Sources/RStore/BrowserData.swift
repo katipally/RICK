@@ -66,7 +66,7 @@ public struct BrowserDataStore: Sendable {
     private static func trigger(_ name: String, _ event: String, _ table: String, _ type: String, _ record: String, also: String? = nil, op: String = "save") -> String {
         """
         CREATE TRIGGER \(name) AFTER \(event) ON \(table) WHEN (SELECT applying FROM sync_flag) = 0\(also.map { " AND " + $0 } ?? "") BEGIN
-        INSERT OR REPLACE INTO sync_outbox (record_type, record_name, op, queued_at) VALUES ('\(type)', \(record), '\(op)', CURRENT_TIMESTAMP); END
+        \(SyncSchema.enqueue(type, record, op: op)) END
         """
     }
 
