@@ -27,4 +27,34 @@ struct QuickRepliesTests {
         let (_, replies) = QuickReplies.split("Ok?\n[replies: Yes | yes | \(long) |  | One | Two | Three]", final: true)
         #expect(replies == ["Yes", "One", "Two"])
     }
+
+    @Test func aClosedInlineTagIsStrippedAndRead() {
+        let (text, replies) = QuickReplies.split("Do you prefer rain or sun? [replies: Rain | Sun]", final: true)
+        #expect(text == "Do you prefer rain or sun?")
+        #expect(replies == ["Rain", "Sun"])
+    }
+
+    @Test func aPartialInlineTagWhileStreamingIsHeldBack() {
+        #expect(QuickReplies.split("Do you prefer rain or sun? [repl", final: false) == ("Do you prefer rain or sun?", []))
+        #expect(QuickReplies.split("Do you prefer rain or sun? [replies: Rain | Su", final: false) == ("Do you prefer rain or sun?", []))
+    }
+
+    @Test func aBracketMidSentenceStaysTextWhileStreaming() {
+        let text = "See [replies: not a line] here."
+        #expect(QuickReplies.split(text, final: false) == (text, []))
+    }
+
+    @Test func anUnclosedInlineTagIsDroppedOnceFinal() {
+        #expect(QuickReplies.split("Done. [replies: Yes | No", final: true) == ("Done.", []))
+        #expect(QuickReplies.split("Keep[replies: this", final: true) == ("Keep[replies: this", []))
+    }
+
+    @Test func anOwnLineTagIsReadWhileStreaming() {
+        #expect(QuickReplies.split("Shall I book it?\n[replies: Yes | No]", final: false) == ("Shall I book it?", ["Yes", "No"]))
+    }
+
+    @Test func chatInstructionLeavesOutTheStatusClause() {
+        #expect(!QuickReplies.chatInstruction.contains("STATUS"))
+        #expect(QuickReplies.instruction.contains("STATUS"))
+    }
 }
