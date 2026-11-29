@@ -248,6 +248,7 @@ targets:
       - path: iOSShared/StopMacTaskIntent.swift
       - path: iOSShared/IslandIntents.swift
       - path: iOSShared/VoiceIntents.swift
+      - path: iOSShared/OpenRickIntent.swift
       - path: iOSShared/ThreadPeek.swift
       - path: iOSShared/ReplyCategories.swift
       # Shared with the Mac: the system-search index and the chat, memory and routine entities. The iPhone supplies its own RickRuntime, SpotlightSync and DeepLink for them.
@@ -388,7 +389,7 @@ targets:
         SKIP_INSTALL: YES
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "2"
-  # The Live Activity for Mac tasks. StopMacTaskIntent is compiled here only so the Stop button can name it; the system runs it in the app (iOSShared/StopMacTaskIntent.swift).
+  # The Live Activity for Mac tasks, the Ask Rick widget and the controls. StopMacTaskIntent is compiled here only so the Stop button can name it; the system runs it in the app (iOSShared/StopMacTaskIntent.swift).
   RickWidgets:
     type: app-extension
     platform: iOS
@@ -400,6 +401,7 @@ targets:
       - path: iOSShared/StopMacTaskIntent.swift
       - path: iOSShared/IslandIntents.swift
       - path: iOSShared/VoiceIntents.swift
+      - path: iOSShared/OpenRickIntent.swift
     info:
       path: iOSWidgets/Info.plist
       properties:

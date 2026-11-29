@@ -7,6 +7,7 @@ import Foundation
 ///     rick://new               a new side chat, ready to type in
 ///     rick://voice             the voice screen, which waits for the person to speak
 ///     rick://camera            the main chat with the camera open
+///     rick://photos            the main chat with the photo picker open
 ///     rick://chat/ID           that chat; the main chat when it no longer exists
 ///     rick://task/ID           that Mac task
 ///     rick://approval[/ID]     the request of that task, or the newest waiting one
@@ -16,7 +17,7 @@ import Foundation
 ///     rick://goals             Goals
 ///     rick://settings[/model|appearance|devices]
 enum DeepLink: Equatable {
-    case open, newChat, voice, camera, chat(String), task(String), approval(task: String?), memory(fact: String?), routines, routine(String), goals, settings(Section?)
+    case open, newChat, voice, camera, photos, chat(String), task(String), approval(task: String?), memory(fact: String?), routines, routine(String), goals, settings(Section?)
 
     enum Section: String { case model, appearance, devices }
 
@@ -31,6 +32,7 @@ enum DeepLink: Equatable {
         case "new": self = .newChat
         case "voice": self = .voice
         case "camera": self = .camera
+        case "photos": self = .photos
         case "chat": self = id.map(DeepLink.chat) ?? .open
         case "task": self = id.map(DeepLink.task) ?? .open
         case "approval": self = .approval(task: id)
@@ -56,6 +58,7 @@ enum DeepLink: Equatable {
         case .newChat: Self.url("new")
         case .voice: Self.url("voice")
         case .camera: Self.url("camera")
+        case .photos: Self.url("photos")
         case .chat(let id): Self.url("chat", id)
         case .task(let id): Self.url("task", id)
         case .approval(let task): Self.url("approval", task)

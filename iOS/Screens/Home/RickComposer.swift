@@ -161,6 +161,8 @@ struct RickComposer: View {
         .onChange(of: focused.wrappedValue) { _, editing in if editing { dictation.cancel() } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { dictation.cancel() } }
         .onChange(of: app.cameraRequests) { if CameraCapture.isAvailable { showsCamera = true } }
+        .onChange(of: app.photoRequests) { showsPhotos = true }
+        .onChange(of: app.composerRequests) { focused.wrappedValue = true }
         .onDisappear { dictation.cancel() }
         .photosPicker(isPresented: $showsPhotos, selection: $photos, maxSelectionCount: max(Self.maxAttachments - attachments.count, 1), matching: .images)
         .onChange(of: photos) { _, items in

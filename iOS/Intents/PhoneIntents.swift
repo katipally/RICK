@@ -290,7 +290,9 @@ struct RickShortcuts: AppShortcutsProvider {
         AppShortcut(intent: HandToMacIntent(), phrases: [
             "Give \(.applicationName) a task", "Tell \(.applicationName) to do something", "Hand a task to my Mac with \(.applicationName)",
         ], shortTitle: "Give Rick a Task", systemImageName: "macbook.and.iphone")
-        AppShortcut(intent: TalkToRickIntent(), phrases: ["Talk to \(.applicationName)", "Start a voice chat with \(.applicationName)"], shortTitle: "Talk to Rick", systemImageName: "waveform")
+        AppShortcut(intent: StartVoiceIntent(), phrases: [
+            "Talk to \(.applicationName)", "Start \(.applicationName) voice", "Start a voice chat with \(.applicationName)", "Listen, \(.applicationName)",
+        ], shortTitle: "Talk to Rick", systemImageName: "waveform")
         AppShortcut(intent: StopEverythingIntent(), phrases: [
             "Stop everything in \(.applicationName)", "Stop \(.applicationName)",
         ], shortTitle: "Stop Everything", systemImageName: "stop.circle")

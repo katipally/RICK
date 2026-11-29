@@ -5,5 +5,8 @@ import WidgetKit
 struct RickWidgetsBundle: WidgetBundle {
     var body: some Widget {
         MacTaskActivity()
+        AskRickWidget()
+        TalkControl()
+        NewChatControl()
     }
 }

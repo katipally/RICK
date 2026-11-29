@@ -75,6 +75,10 @@ final class AppModel {
     var settingsSection: SettingsSection?
     /// Counts requests to open the camera, which the composer answers. A counter and not a flag, so a second request while the first is still open is noticed.
     private(set) var cameraRequests = 0
+    /// Counts requests to open the photo picker, answered like `cameraRequests`.
+    private(set) var photoRequests = 0
+    /// Counts requests to put the cursor in the composer, answered like `cameraRequests`.
+    private(set) var composerRequests = 0
     /// Counts menu choices, so one selection haptic covers every context menu.
     private(set) var picks = 0
     /// Set by a request to search chats; the chat list takes the focus and clears it.
@@ -206,11 +210,18 @@ final class AppModel {
         case .open: sheet = nil; panelPath = []
         case .newChat:
             sheet = nil
-            Task { if let id = await chats.newSideChat() { await thread.show(segment: id) } }
+            Task {
+                guard let id = await chats.newSideChat() else { return }
+                await thread.show(segment: id)
+                composerRequests += 1
+            }
         case .voice: present(.voice)
         case .camera:
             sheet = nil
             cameraRequests += 1
+        case .photos:
+            sheet = nil
+            photoRequests += 1
         case .chat(let id):
             sheet = nil
             Task { [self] in
