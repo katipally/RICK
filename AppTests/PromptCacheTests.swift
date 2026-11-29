@@ -89,6 +89,7 @@ final class PromptCacheTests: XCTestCase {
         try core.connect(.anthropic, key: "sk-ant-test-\(UUID().uuidString)")
         try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
         try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
+        try core.setFrontContext(true)
         for source in [TurnSource.voice, .notch] {
             for (words, reads) in [("hi", false), ("what is in this window", true)] {
                 var job = TurnJob(taskID: nil, source: source, prompt: words, userWords: words)
@@ -117,6 +118,7 @@ final class PromptCacheTests: XCTestCase {
         try core.connect(.anthropic, key: "sk-ant-test-\(UUID().uuidString)")
         try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
         try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
+        try core.setFrontContext(true)
         for (words, explain, reads) in [("what's that error", false, true), ("what's 15% of 80", false, false), ("hi", true, true)] {
             var job = TurnJob(taskID: nil, source: .voice, prompt: words, userWords: words)
             job.explain = explain
@@ -140,6 +142,7 @@ final class PromptCacheTests: XCTestCase {
         try core.connect(.anthropic, key: "sk-ant-test-\(UUID().uuidString)")
         try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
         try XCTSkipUnless(core.canChat, "A turn is not prepared without a usable model.")
+        try core.setFrontContext(true)
         core.runner.attach(SessionManager(database: core.database))
         for fact in ["The user drinks green tea.", "The user cat is named Pixel.", "The user lives in Lisbon."] { _ = try await core.toolSystem.memory?.remember(fact, source: "remember " + fact) }
 
