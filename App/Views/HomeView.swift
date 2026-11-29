@@ -107,6 +107,8 @@ private final class SteadyLength: Sendable {
 
     var latest: CGFloat { seen.withLock { $0.latest } }
 
+    func reset() { seen.withLock { $0 = (.zero, .zero, $0.latest) } }
+
     func callAsFunction(_ length: CGFloat, within tolerance: CGFloat = .infinity) -> CGFloat {
         seen.withLock { seen in
             seen.latest = length
@@ -360,7 +362,8 @@ struct HomeView: View {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled, readings.pinned else { return }
             readings.pinned = false
-            position.scrollTo(id: "current-turn", anchor: .top)
+            // A reply still arriving is followed, so a turn taller than the view must not be sent back to its top.
+            if chat.messages.last?.isStreaming == true { position.scrollTo(edge: .bottom) } else { position.scrollTo(id: "current-turn", anchor: .top) }
         }
     }
 
@@ -1276,7 +1279,7 @@ private extension View {
     /// Reports how far this view sits below the top of the transcript content, in 16-point steps. Scrolling does not change it.
     /// Out of sight it reports nothing: a send moves every row into the lazy stack, whose estimates then settle over many passes.
     func measuringAbove(hidden: Bool, steady: SteadyLength, report: @escaping (CGFloat) -> Void) -> some View {
-        onGeometryChange(for: CGFloat.self, of: { hidden ? 0 : steady(($0.frame(in: .named(turnsSpace)).minY / 16).rounded(.up) * 16) }) { if !hidden { report($0) } }
+        onGeometryChange(for: CGFloat.self, of: { if hidden { steady.reset() }; return hidden ? 0 : steady(($0.frame(in: .named(turnsSpace)).minY / 16).rounded(.up) * 16) }) { if !hidden { report($0) } }
     }
 }
 
