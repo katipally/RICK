@@ -1,6 +1,18 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ · %@" : {
+      "comment" : "Live Activity subtitle: what the task is doing, then the Mac's name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        }
+      }
+    },
     "%lld of %lld steps" : {
       "comment" : "Live Activity progress: steps done, then steps planned",
       "extractionState" : "manual",
@@ -133,6 +145,18 @@
         }
       }
     },
+    "End" : {
+      "comment" : "Button that ends the voice conversation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "End"
+          }
+        }
+      }
+    },
     "Failed" : {
       "comment" : "Live Activity state: the task did not finish",
       "extractionState" : "manual",
@@ -145,6 +169,42 @@
         }
       }
     },
+    "Listening" : {
+      "comment" : "Live Activity: Rick is listening",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listening"
+          }
+        }
+      }
+    },
+    "Mute" : {
+      "comment" : "Button that closes the microphone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mute"
+          }
+        }
+      }
+    },
+    "Muted" : {
+      "comment" : "Live Activity: the microphone is closed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muted"
+          }
+        }
+      }
+    },
     "Needs your OK" : {
       "comment" : "Live Activity state: the Mac asks for approval",
       "extractionState" : "manual",
@@ -153,6 +213,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Needs your OK"
+          }
+        }
+      }
+    },
+    "Open" : {
+      "comment" : "Button that opens Rick",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open"
           }
         }
       }
@@ -181,6 +253,18 @@
         }
       }
     },
+    "Paused" : {
+      "comment" : "Live Activity: the voice conversation is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused"
+          }
+        }
+      }
+    },
     "Queued" : {
       "comment" : "Live Activity state: the task waits to start",
       "extractionState" : "manual",
@@ -189,6 +273,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Queued"
+          }
+        }
+      }
+    },
+    "Replied" : {
+      "comment" : "Live Activity: Rick's reply is done",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replied"
           }
         }
       }
@@ -213,6 +309,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reply: %@"
+          }
+        }
+      }
+    },
+    "Replying" : {
+      "comment" : "Live Activity: Rick's reply is streaming",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replying"
           }
         }
       }
@@ -249,6 +357,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Send a suggested reply"
+          }
+        }
+      }
+    },
+    "Speaking" : {
+      "comment" : "Live Activity: Rick is speaking",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speaking"
           }
         }
       }
@@ -301,6 +421,18 @@
         }
       }
     },
+    "Stopping…" : {
+      "comment" : "Live Activity: Stop was pressed and the Mac has not stopped yet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping…"
+          }
+        }
+      }
+    },
     "Stops the work on your Mac" : {
       "comment" : "Accessibility hint of the Stop button",
       "extractionState" : "manual",
@@ -313,6 +445,30 @@
         }
       }
     },
+    "Suggested replies" : {
+      "comment" : "Live Activity: Rick offers answers to tap",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suggested replies"
+          }
+        }
+      }
+    },
+    "Talking with Rick" : {
+      "comment" : "Live Activity title of a voice conversation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Talking with Rick"
+          }
+        }
+      }
+    },
     "Task" : {
       "comment" : "Parameter name: the task a button acts on",
       "extractionState" : "manual",
@@ -321,6 +477,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Task"
+          }
+        }
+      }
+    },
+    "Thinking" : {
+      "comment" : "Live Activity: Rick is thinking",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thinking"
+          }
+        }
+      }
+    },
+    "Unmute" : {
+      "comment" : "Button that opens the microphone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unmute"
           }
         }
       }

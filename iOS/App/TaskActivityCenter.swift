@@ -317,13 +317,16 @@ enum TaskActivityCenter {
         state.pending = pending
         if isOutcome(state) {
             guard let current else { return false }
-            await end(current, ActivityContent(state: state, staleDate: nil), .after(want.since.addingTimeInterval(lingerAfter)))
+            let final = ActivityContent(state: state, staleDate: nil)
+            // An end cannot alert, so the island opens on an update that lands just before it.
+            if let alert = alert(from: current.content.state, to: state) { await current.update(final, alertConfiguration: alert) }
+            await end(current, final, .after(want.since.addingTimeInterval(lingerAfter)))
             return true
         }
         let content = ActivityContent(state: state, staleDate: staleDate(of: want), relevanceScore: relevance(state))
         if let current {
             guard current.content.state != state else { return false }
-            await current.update(content)
+            await current.update(content, alertConfiguration: alert(from: current.content.state, to: state))
             return true
         }
         guard canStart(state), !dismissed.contains(key(state)) else { return false }
@@ -334,6 +337,19 @@ enum TaskActivityCenter {
         } catch {
             RickLog.error("Could not start Rick's Live Activity: \(error.localizedDescription)")
             return false
+        }
+    }
+
+    /// Opens the island for a moment, like a banner, for the two changes that need the person: a request newly waiting on them, and a task newly done or failed. Nothing else alerts.
+    private static func alert(from old: State, to new: State) -> AlertConfiguration? {
+        if let approval = new.approvalID, approval != old.approvalID, !new.phase.isFinished {
+            return AlertConfiguration(title: "Rick needs your OK", body: LocalizedStringResource(stringLiteral: new.title), sound: .default)
+        }
+        guard new.kind == .task || new.kind == .routine, old.phase != new.phase || old.ref != new.ref else { return nil }
+        switch new.phase {
+        case .done: return AlertConfiguration(title: "Rick finished", body: LocalizedStringResource(stringLiteral: new.title), sound: .default)
+        case .failed: return AlertConfiguration(title: "Rick could not finish", body: LocalizedStringResource(stringLiteral: new.title), sound: .default)
+        default: return nil
         }
     }
 

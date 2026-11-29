@@ -1,6 +1,42 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Rick could not finish" : {
+      "comment" : "Live Activity alert title: a Mac task failed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick could not finish"
+          }
+        }
+      }
+    },
+    "Rick finished" : {
+      "comment" : "Live Activity alert title: a Mac task is done",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick finished"
+          }
+        }
+      }
+    },
+    "Rick needs your OK" : {
+      "comment" : "Live Activity alert title: a Mac request waits on the person",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick needs your OK"
+          }
+        }
+      }
+    },
     "%@ asleep" : {
       "comment" : "Your Mac sheet status line: the Mac's name, then that it is asleep",
       "extractionState" : "manual",
