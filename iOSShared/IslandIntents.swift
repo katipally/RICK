@@ -18,7 +18,8 @@ struct DecideApprovalIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         #if !RICK_WIDGET
-        await RemoteActions.decide(approvalID, allow: allow)
+        let (approval, allow) = (approvalID, allow)
+        await TaskActivityCenter.pressing(allow ? .approve : .deny) { _ = await RemoteActions.decide(approval, allow: allow) }
         #endif
         return .result()
     }
@@ -42,7 +43,8 @@ struct QuickReplyIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         #if !RICK_WIDGET
-        await RemoteActions.reply(text, in: thread)
+        let (thread, text) = (thread, text)
+        await TaskActivityCenter.pressing(.reply) { if await RemoteActions.reply(text, in: thread) { await TaskActivityCenter.answered(thread: thread) } }
         #endif
         return .result()
     }

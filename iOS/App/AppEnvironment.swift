@@ -74,8 +74,10 @@ actor AppEnvironment {
         case .active:
             BackgroundWork.cancel()
             await TaskActivityCenter.endSuggestions()
-        case .background: BackgroundWork.schedule()
-        default: break
+        case .background:
+            BackgroundWork.schedule()
+            await TaskActivityCenter.sceneChanged()
+        default: await TaskActivityCenter.sceneChanged()
         }
         guard let graph else { return }
         switch phase {

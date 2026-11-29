@@ -94,9 +94,19 @@ final class AppModel {
     private static let deferral = Duration.seconds(1)
     private static let awaitLimit = Duration.seconds(20)
 
+    @ObservationIgnored private var booting: Task<Void, Never>?
+
     init(services: @escaping @Sendable () async throws -> AppServices) { makeServices = services }
 
+    /// Builds the services once, however many callers ask while it runs.
     func bootstrap() async {
+        let run = booting ?? Task { await build() }
+        booting = run
+        await run.value
+        if services == nil { booting = nil }
+    }
+
+    private func build() async {
         guard services == nil else { return }
         let built: AppServices
         do {
@@ -320,4 +330,11 @@ final class AppModel {
         default: break
         }
     }
+}
+
+extension AppModel {
+    /// The one model, which the scene shows and an intent the system starts without a scene uses.
+    static let shared = made()
+
+    private static func made() -> AppModel { AppModel { try await AppEnvironment.shared.services() } }
 }

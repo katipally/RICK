@@ -8,9 +8,9 @@ import WidgetKit
 struct MacTaskActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RickTaskAttributes.self) { context in
-            LockScreenView(attributes: context.attributes, state: context.state, isStale: context.isStale)
+            LockScreenView(state: context.state, isStale: context.isStale)
                 .padding()
-                .widgetURL(context.attributes.link(for: context.state))
+                .widgetURL(context.state.link)
         } dynamicIsland: { context in
             let state = context.state
             return DynamicIsland {
@@ -21,14 +21,14 @@ struct MacTaskActivity: Widget {
                     if let steps = state.stepsText { steps.font(.caption).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(verbatim: context.attributes.title).font(.headline).lineLimit(2)
+                    Text(verbatim: state.title).font(.headline).lineLimit(2)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(state.phase.title(stopping: state.stopping)).font(.subheadline).foregroundStyle(state.phase.tint)
                         if !state.detail.isEmpty { Text(verbatim: state.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                         ProgressBar(state: state)
-                        ActionRow(attributes: context.attributes, state: state)
+                        ActionRow(state: state)
                     }
                 }
             } compactLeading: {
@@ -38,7 +38,7 @@ struct MacTaskActivity: Widget {
             } minimal: {
                 PhaseIcon(phase: state.phase, stopping: state.stopping)
             }
-            .widgetURL(context.attributes.link(for: state))
+            .widgetURL(state.link)
             .keylineTint(state.phase.tint)
         }
     }
@@ -74,7 +74,6 @@ private struct CompactTrailing: View {
 }
 
 private struct LockScreenView: View {
-    let attributes: RickTaskAttributes
     let state: RickTaskAttributes.ContentState
     let isStale: Bool
 
@@ -85,13 +84,14 @@ private struct LockScreenView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(state.phase.tint)
                 Spacer(minLength: 8)
-                if let mac = attributes.macName { Text(verbatim: mac).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if let mac = state.macName { Text(verbatim: mac).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }
-            Text(verbatim: attributes.title).font(.headline).lineLimit(2)
-            if !state.detail.isEmpty { Text(verbatim: state.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(state.replies?.isEmpty == false ? 4 : 2) }
+            Text(verbatim: state.title).font(.headline).lineLimit(2)
+            if !state.detail.isEmpty { Text(verbatim: state.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+            if let tail = state.tail { Text(verbatim: tail).font(.subheadline).foregroundStyle(.secondary).lineLimit(4) }
             ProgressBar(state: state)
-            if isStale && !state.phase.isFinished && attributes.kind != .reply { Text("Open Rick to refresh").font(.caption).foregroundStyle(.secondary) }
-            ActionRow(attributes: attributes, state: state)
+            if isStale && !state.phase.isFinished && state.kind != .reply && state.kind != .voice { Text("Open Rick to refresh").font(.caption).foregroundStyle(.secondary) }
+            ActionRow(state: state)
         }
         .accessibilityElement(children: .contain)
     }
@@ -115,16 +115,17 @@ private struct ProgressBar: View {
 
 /// One row of buttons, by what the activity is waiting for: the request first, then the suggested replies, then Stop.
 private struct ActionRow: View {
-    let attributes: RickTaskAttributes
     let state: RickTaskAttributes.ContentState
 
     var body: some View {
-        if let approval = state.approvalID, !state.phase.isFinished {
-            ApprovalButtons(approval: approval, inPlace: state.approvalInPlace == true, task: attributes.taskID)
+        if state.kind == .voice {
+            VoiceButtons(state: state)
+        } else if let approval = state.approvalID, !state.phase.isFinished {
+            ApprovalButtons(approval: approval, inPlace: state.approvalInPlace == true, task: state.ref)
         } else if let replies = state.replies, !replies.isEmpty {
-            ReplyButtons(thread: attributes.taskID, replies: replies)
-        } else if attributes.kind != .reply {
-            StopButton(taskID: attributes.taskID, state: state)
+            ReplyButtons(thread: state.ref, replies: replies)
+        } else if state.kind != .reply {
+            StopButton(taskID: state.ref, state: state)
         }
     }
 }
@@ -173,6 +174,19 @@ private struct ReplyButtons: View {
     }
 }
 
+private struct VoiceButtons: View {
+    let state: RickTaskAttributes.ContentState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Toggle(isOn: state.muted == true, intent: MuteVoiceIntent(muted: state.muted != true)) { Image(systemName: "mic.slash.fill") }
+                .accessibilityLabel(Text("Mute"))
+            Button(intent: EndVoiceIntent()) { Text("End").frame(maxWidth: .infinity) }
+                .buttonStyle(.bordered).tint(.red)
+        }
+    }
+}
+
 private struct StopButton: View {
     let taskID: String
     let state: RickTaskAttributes.ContentState
@@ -194,16 +208,6 @@ private extension RickTaskAttributes.ContentState {
     var stepsText: Text? {
         if stepsTotal > 0 { return Text("\(min(stepsDone, stepsTotal)) of \(stepsTotal) steps") }
         return stepsDone > 0 ? Text("\(stepsDone) steps") : nil
-    }
-}
-
-private extension RickTaskAttributes {
-    /// A task waiting on an approval opens the request, a reply opens its chat, and anything else opens the task.
-    func link(for state: ContentState) -> URL? {
-        switch kind {
-        case .reply?: URL(string: "rick://chat/\(taskID)")
-        default: URL(string: "rick://\(state.phase == .needsApproval ? "approval" : "task")/\(taskID)")
-        }
     }
 }
 

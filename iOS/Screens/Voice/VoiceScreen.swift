@@ -3,11 +3,10 @@ import SwiftUI
 import UIKit
 
 /// The voice conversation: Rick's mark in an orb that swells with the voice (the person's while listening, Rick's while speaking), what was said and Rick's reply as text, and the controls.
-/// It closes itself when the app leaves the screen, since the microphone is not kept in the background.
+/// Closing it ends the conversation; leaving the app does not, since the session keeps going in the background and the Live Activity carries its buttons.
 struct VoiceScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var session: VoiceSession?
@@ -22,11 +21,10 @@ struct VoiceScreen: View {
         .presentationBackground(Color.rickSolid)
         .task {
             guard session == nil else { return }
-            let made = VoiceSession(thread: app.thread, dictionary: { [settings = app.settings] in settings.voiceDictionary })
+            let made = VoiceSession.current(app: app)
             session = made
             made.start()
         }
-        .onChange(of: scenePhase) { if scenePhase == .background { finish() } }
         .onDisappear { session?.end() }
     }
 

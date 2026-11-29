@@ -247,6 +247,7 @@ targets:
       - path: iOSShared/RickTaskAttributes.swift
       - path: iOSShared/StopMacTaskIntent.swift
       - path: iOSShared/IslandIntents.swift
+      - path: iOSShared/VoiceIntents.swift
       - path: iOSShared/ThreadPeek.swift
       - path: iOSShared/ReplyCategories.swift
       # Shared with the Mac: the system-search index and the chat, memory and routine entities. The iPhone supplies its own RickRuntime, SpotlightSync and DeepLink for them.
@@ -271,8 +272,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.katipally.rick.ios
             CFBundleURLSchemes: [rick]
-        # fetch and processing are for the background refresh and the short routines the phone runs when no Mac does (iOS/App/BackgroundWork.swift).
-        UIBackgroundModes: [remote-notification, fetch, processing]
+        # fetch and processing are for the background refresh and the short routines the phone runs when no Mac does (iOS/App/BackgroundWork.swift). audio keeps a voice conversation going with the screen off (iOS/Screens/Voice/VoiceSession.swift).
+        UIBackgroundModes: [remote-notification, fetch, processing, audio]
         BGTaskSchedulerPermittedIdentifiers: [com.katipally.rick.ios.refresh, com.katipally.rick.ios.processing]
         NSSupportsLiveActivities: true
         # Lets the app update an activity as often as a task changes, instead of the system's default budget.
@@ -398,6 +399,7 @@ targets:
       - path: iOSShared/RickTaskAttributes.swift
       - path: iOSShared/StopMacTaskIntent.swift
       - path: iOSShared/IslandIntents.swift
+      - path: iOSShared/VoiceIntents.swift
     info:
       path: iOSWidgets/Info.plist
       properties:

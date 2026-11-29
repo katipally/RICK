@@ -19,7 +19,7 @@ struct RickIOSApp: App {
     init() {
         LaunchSignpost.begin()
         ChatLayoutConstants.readableWidth = ChatTheme.readableWidth
-        _app = State(initialValue: AppModel { try await AppEnvironment.shared.services() })
+        _app = State(initialValue: AppModel.shared)
     }
 
     var body: some Scene {
@@ -34,7 +34,7 @@ struct RickIOSApp: App {
                     delegate.app = app
                     await app.bootstrap()
                     shareIngest.follow(app)
-                    TaskActivityCenter.follow(app.work)
+                    TaskActivityCenter.follow(app)
                     await shareIngest.run(into: app)
                 }
                 .onOpenURL(perform: open)

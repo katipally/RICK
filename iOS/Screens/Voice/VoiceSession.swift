@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import RCore
@@ -7,6 +8,7 @@ import RPhone
 /// A spoken conversation with Rick: the person talks, a pause ends the request, it goes through the open thread like a typed message, and the reply is spoken sentence by sentence as it streams.
 /// The microphone stays open while Rick speaks so the person can cut in: new words stop the voice (and the reply, if it is still being written) and start the next request.
 /// Everything runs on this iPhone's speech recognition and voice; the words leave it only the way a typed message does.
+/// It outlives the voice screen: with the `audio` background mode it keeps going with the screen off, shown by Rick's Live Activity, until it is ended from there, goes quiet, or the system takes the audio.
 @MainActor @Observable
 final class VoiceSession {
     enum Phase: Equatable {
@@ -18,14 +20,19 @@ final class VoiceSession {
         case stopped(String, needsSettings: Bool)
     }
 
-    private(set) var phase = Phase.preparing(nil) { didSet { lastActivity = .now } }
+    private(set) var phase = Phase.preparing(nil) {
+        didSet {
+            lastActivity = .now
+            publish()
+        }
+    }
     /// What the person said, live while they talk and as sent afterwards.
     private(set) var transcript = ""
     /// Rick's reply as written so far.
-    private(set) var reply = ""
+    private(set) var reply = "" { didSet { if reply != oldValue { publish() } } }
     /// Why the last request got no spoken answer.
     private(set) var problem: String?
-    private(set) var isMuted = false
+    private(set) var isMuted = false { didSet { publish() } }
     /// Counted when listening starts and when a request is sent, for the haptics.
     private(set) var listenCues = 0
     private(set) var sendCues = 0
@@ -59,6 +66,9 @@ final class VoiceSession {
         }
     }
 
+    /// The one conversation, which the voice screen shows and the Live Activity's buttons act on.
+    private(set) static var live: VoiceSession?
+
     @ObservationIgnored private let thread: ThreadModel
     @ObservationIgnored private let dictionary: () -> [String]
     @ObservationIgnored private var listener: SpeechListener?
@@ -72,6 +82,8 @@ final class VoiceSession {
     @ObservationIgnored private var turnActive = false
     @ObservationIgnored private var turnBegun = false
     @ObservationIgnored private var lastActivity = ContinuousClock.now
+    @ObservationIgnored private var startedAt = Date.now
+    @ObservationIgnored private var closing: Task<Void, Never>?
 
     /// How long a conversation may stay quiet with the microphone open before it ends. Not measured.
     private static let idleLimit = Duration.seconds(120)
@@ -88,11 +100,33 @@ final class VoiceSession {
 
     // MARK: lifecycle
 
+    /// The running conversation, or a new one on the person's own spellings.
+    static func current(app: AppModel) -> VoiceSession {
+        if let live { return live }
+        let made = VoiceSession(thread: app.thread, dictionary: { [settings = app.settings] in settings.voiceDictionary })
+        live = made
+        return made
+    }
+
+    static var canListen: Bool { AVAudioApplication.shared.recordPermission == .granted }
+
+    /// What the Start intent does, in the app process the system starts for a button or Siri. The activity is started here too, since only inside the intent may it start with the app in the background.
+    static func startFromIntent(showing: Bool) async {
+        let app = AppModel.shared
+        await app.bootstrap()
+        current(app: app).start()
+        await TaskActivityCenter.settle()
+        if showing { app.open(.voice) }
+    }
+
     func start() {
         guard !began else { return }
         ReadAloud.shared.stop()
+        phase = .preparing(nil)
+        problem = nil
         do { try VoiceAudio.beginConversation() } catch { return halt(.stopped(error.localizedDescription, needsSettings: false)) }
         began = true
+        startedAt = .now
         audioEvents = Task { [weak self] in
             for await event in VoiceAudio.events() {
                 guard let self else { return }
@@ -101,10 +135,29 @@ final class VoiceSession {
         }
         watchIdle()
         listen()
+        publish()
     }
 
-    /// Lets go of the microphone and the audio session. A reply still being written carries on into the thread.
+    /// Lets go of the microphone and the audio session, and takes the conversation off the lock screen. A reply still being written carries on into the thread.
     func end() {
+        teardown()
+        if Self.live === self { Self.live = nil }
+        TaskActivityCenter.voice(nil)
+    }
+
+    /// `end`, returning once the microphone is closed and the audio session released, for an intent that must not return before.
+    func endAndWait() async {
+        end()
+        await closing?.value
+        await TaskActivityCenter.flush()
+    }
+
+    /// Mute or unmute to `muted`, whatever it is now, so a button pressed twice in a row does not undo itself.
+    func setMuted(_ muted: Bool) {
+        if isMuted != muted { toggleMute() }
+    }
+
+    private func teardown() {
         guard began else { return }
         began = false
         for task in [events, audioEvents, watcher, turn, idle] { task?.cancel() }
@@ -112,10 +165,25 @@ final class VoiceSession {
         speech.stop()
         let old = listener
         listener = nil
-        Task {
+        closing = Task {
             await old?.stop()
             VoiceAudio.endConversation()
         }
+    }
+
+    private var presence: RickTaskAttributes.VoicePhase? {
+        switch phase {
+        case .preparing, .listening: isMuted ? .muted : .listening
+        case .thinking: .thinking
+        case .speaking: .speaking
+        case .paused: .paused
+        case .stopped: nil
+        }
+    }
+
+    private func publish() {
+        guard began, let presence else { return TaskActivityCenter.voice(nil) }
+        TaskActivityCenter.voice(.init(phase: presence, muted: isMuted, startedAt: startedAt, tail: reply))
     }
 
     /// Starts again after a pause or a failure.
@@ -332,12 +400,12 @@ final class VoiceSession {
         }
     }
 
-    /// Stops listening and speaking and shows `next`. A turn already running in the thread carries on.
+    /// Stops listening and speaking and shows `next`. A turn already running in the thread carries on. A stop also lets go of the audio session, so a conversation nobody is looking at never keeps the microphone.
     private func halt(_ next: Phase) {
         for task in [events, watcher, turn] { task?.cancel() }
         (events, watcher, turn) = (nil, nil, nil)
         speech.stop()
-        closeListener()
+        if case .stopped = next { teardown() } else { closeListener() }
         endpoint.reset()
         phase = next
     }
@@ -350,7 +418,7 @@ final class VoiceSession {
                 try? await Task.sleep(until: lastActivity + Self.idleLimit)
                 guard !Task.isCancelled else { return }
                 guard ContinuousClock.now >= lastActivity + Self.idleLimit else { continue }
-                if phase == .listening, !isMuted { return halt(.stopped(String(localized: "Ended after a quiet while."), needsSettings: false)) }
+                if (phase == .listening && !isMuted) || phase == .paused { return halt(.stopped(String(localized: "Ended after a quiet while."), needsSettings: false)) }
                 lastActivity = .now
             }
         }

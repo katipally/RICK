@@ -13,7 +13,8 @@ struct StopMacTaskIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         #if !RICK_WIDGET
-        await TaskActivityCenter.stop(taskID)
+        let task = taskID
+        await TaskActivityCenter.pressing(.stop) { await TaskActivityCenter.stop(task) }
         #endif
         return .result()
     }

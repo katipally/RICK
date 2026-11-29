@@ -42,16 +42,20 @@ enum RemoteActions {
     private static let flushLimit = Duration.seconds(5)
 
     /// Sends `text` as the person's message in `thread`, which starts a phone turn. A turn already running keeps its place: the words come back as a notice, not lost.
-    static func reply(_ text: String, in thread: String) async {
+    /// True when the turn started.
+    @discardableResult
+    static func reply(_ text: String, in thread: String) async -> Bool {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, let graph = try? await AppEnvironment.shared.resolve() else { return }
+        guard !words.isEmpty, let graph = try? await AppEnvironment.shared.resolve() else { return false }
         let turns = graph.services.turns
         do {
             try await turns.send(text: words, attachments: [], in: thread)
             await keepRunning(turns)
+            return true
         } catch {
             RickLog.error("Could not send a reply from a button: \(error.localizedDescription)")
             await ReplyNotifier.shared.note(title: String(localized: "Your reply was not sent"), body: words, thread: thread)
+            return false
         }
     }
 
