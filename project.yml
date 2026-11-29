@@ -176,6 +176,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: rick
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
         PRODUCT_MODULE_NAME: RickCLI
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.cli
         SWIFT_VERSION: "6.0"
@@ -198,6 +199,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: rick-keeper
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
         PRODUCT_MODULE_NAME: RickKeeper
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.keeper
         SWIFT_VERSION: "6.0"
@@ -220,6 +222,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: rick-lidhelper
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
         PRODUCT_MODULE_NAME: RickLidHelper
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.lidhelper
         SWIFT_VERSION: "6.0"
@@ -533,6 +536,7 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.katipally.rick.tests
+        DEVELOPMENT_TEAM: $(RICK_TEAM_ID)
         LM_SKIP_METADATA_EXTRACTION: YES
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Rick.app/Contents/MacOS/Rick
         BUNDLE_LOADER: $(TEST_HOST)
