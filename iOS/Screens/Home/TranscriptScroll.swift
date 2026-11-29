@@ -89,6 +89,8 @@ struct TranscriptScroll: UIViewRepresentable {
             guard let found = best?.view else { return }
             scroll = found
             swipe.install(on: found)
+            // The soft edge lets a bubble glow through the status bar, which the header's scrim cannot cover.
+            found.topEdgeEffect.style = .hard
             base = found.contentInset.bottom
             observers = [
                 found.observe(\.contentInset, options: [.old, .new]) { [weak self] _, change in

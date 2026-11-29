@@ -14,6 +14,8 @@ struct TaskReportCard: View {
                 .font(.rickFootnote)
                 .foregroundStyle(Color.rickTextSecondary)
                 .multilineTextAlignment(.leading)
+                .padding(.horizontal, RickSpacing.lg)
+                .padding(.vertical, RickSpacing.md)
                 .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget, alignment: .leading)
         }
         .buttonStyle(.plain)
