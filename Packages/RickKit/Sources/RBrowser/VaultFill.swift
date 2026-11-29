@@ -93,6 +93,10 @@ extension WebKitBrowser: CredentialFilling {
         presence.webView?.url.flatMap { BrowserVault.origin(of: $0.absoluteString) }
     }
 
+    @MainActor private static func runFill(on web: WKWebView, _ values: [String: String]) async throws -> String? {
+        try await web.callAsyncJavaScript(fillScript, arguments: values, in: nil, contentWorld: vaultWorld) as? String
+    }
+
     public func fillLogin(origin: String, username: String, password: String) async throws -> [String] {
         if let reason = presence.pausedBy { throw WebKitError.paused(reason) }
         guard let web = presence.webView, let page = web.url.flatMap({ BrowserVault.origin(of: $0.absoluteString) }), page == origin else {
@@ -100,7 +104,7 @@ extension WebKitBrowser: CredentialFilling {
         }
         let values = ["expected": origin, "username": username, "password": password]
         let raw: String? = try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask { @MainActor in try await web.callAsyncJavaScript(Self.fillScript, arguments: values, in: nil, contentWorld: Self.vaultWorld) as? String }
+            group.addTask { try await Self.runFill(on: web, values) }
             group.addTask { try await Task.sleep(for: .seconds(10)); throw WebKitError.timedOut(seconds: 10) }
             defer { group.cancelAll() }
             return try await group.next() ?? nil

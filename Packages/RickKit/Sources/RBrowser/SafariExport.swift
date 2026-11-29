@@ -122,7 +122,7 @@ enum SafariExport {
 
     // MARK: Bookmarks.html
 
-    private static let token = /(?si)<h3[^>]*>(.*?)<\/h3>|<a\s[^>]*?href="([^"]*)"[^>]*>(.*?)<\/a>|<dl\b[^>]*>|<\/dl>/
+    nonisolated(unsafe) private static let token = /(?si)<h3[^>]*>(.*?)<\/h3>|<a\s[^>]*?href="([^"]*)"[^>]*>(.*?)<\/a>|<dl\b[^>]*>|<\/dl>/
 
     /// The Netscape bookmark format: a folder is an `H3` followed by a `DL` of its items. O(length of the file).
     static func bookmarks(html: String, source: String = "Safari") -> [BookmarkItem] {

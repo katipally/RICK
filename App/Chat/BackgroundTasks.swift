@@ -181,7 +181,8 @@ final class BackgroundTasks {
             told[id] = status
             let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String(RoutineOptions.verdict(in: item.report.isEmpty ? item.progress : item.report).text.prefix(300))
             let ok = status == .completed && !summary.hasPrefix(BlockedRun.lead)
-            if status == .cancelled || status == .needsInput || (try? await routines?.shouldNotify(task: id)) != false { notify(id, .finished(ok: ok, summary: summary)) }
+            let wanted = if status == .cancelled || status == .needsInput { true } else { (try? await routines?.shouldNotify(task: id)) != false }
+            if wanted { notify(id, .finished(ok: ok, summary: summary)) }
             if status != .cancelled { writeBack(id, name: ok ? String(localized: "Task done") : String(localized: "Task failed"), status: ok ? .done : .failed, text: summary) }
             guard status != .cancelled, status != .needsInput else { return }
             unseenFinished += 1

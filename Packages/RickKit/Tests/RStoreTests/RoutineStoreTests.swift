@@ -354,7 +354,8 @@ private func running(_ name: String = "Run", every seconds: Int = 3600, prompt: 
 @Test func theRetryDelayDoublesEachTimeAndStopsAtItsCeilingAndOptionsRefuseWhatIsOutOfRange() throws {
     let options = RoutineOptions(retryBackoff: 30)
     #expect([0, 1, 2, 3].map(options.backoff(attempt:)) == [30, 30, 60, 120])
-    #expect(options.backoff(attempt: 100) == TimeInterval(RoutineOptions.maxBackoff))
+    #expect(options.backoff(attempt: 100) == TimeInterval(30 << 10), "the doubling stops after ten steps, so it cannot overflow")
+    #expect(RoutineOptions(retryBackoff: 3_600).backoff(attempt: 100) == TimeInterval(RoutineOptions.maxBackoff))
     try RoutineOptions(tokens: 1_000, minutes: 1, retries: 5, retryBackoff: 30, parkMinutes: 1).validate()
     for bad in [RoutineOptions(tokens: 10), RoutineOptions(tokens: RoutineOptions.maxTokens + 1), RoutineOptions(minutes: 0), RoutineOptions(minutes: RoutineOptions.maxMinutes + 1), RoutineOptions(retries: 6),
                 RoutineOptions(retryBackoff: 5), RoutineOptions(parkMinutes: 0), RoutineOptions(parkMinutes: RoutineOptions.maxPark + 1), RoutineOptions(model: "not a model")] {

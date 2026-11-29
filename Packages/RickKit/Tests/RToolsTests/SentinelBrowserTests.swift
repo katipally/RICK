@@ -1,7 +1,7 @@
 import Foundation
 import Network
 import Testing
-import RBrowser
+@testable import RBrowser
 @testable import RChat
 import RHome
 @testable import RTools

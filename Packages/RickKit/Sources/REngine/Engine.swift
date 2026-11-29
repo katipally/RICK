@@ -700,7 +700,7 @@ public actor Engine: EngineBackend {
             segment = try? await runner.open(continuation ? .continuing(thread) : .existing(thread), content: [.text(threadPrompt)], source: .task).segmentID
             if segment == nil { lateThread = thread }
         }
-        if segment == nil, lateThread == nil, record.origin == Routine.origin, let sessions = runner.sessions, let routineID = routine ?? (try? await host.routines?.routineID(of: id)), let found = try? await host.routines?.routine(routineID) {
+        if segment == nil, lateThread == nil, record.origin == Routine.origin, let sessions = runner.sessions, let routineID = if let routine { routine } else { try? await host.routines?.routineID(of: id) }, let found = try? await host.routines?.routine(routineID) {
             let thread: String?
             if let agent = AgentProfiles.current.first(where: { $0.routineID == routineID }) { thread = try? await sessions.agentThread(id: agent.id) } else { thread = try? await sessions.routineThread(id: routineID, name: found.name) }
             if let thread {
@@ -719,7 +719,7 @@ public actor Engine: EngineBackend {
         var budget = budget, lengthens = false, spentBefore = 0
         var pinned: String?, pinnedNotes: String?
         var ownRoutine: Routine?
-        if record.origin == Routine.origin, let bound = routine ?? (try? await host.routines?.routineID(of: id)) { ownRoutine = try? await host.routines?.routine(bound) }
+        if record.origin == Routine.origin, let bound = if let routine { routine } else { try? await host.routines?.routineID(of: id) } { ownRoutine = try? await host.routines?.routine(bound) }
         // A turn after the first, or one resumed after a wait, has no budget passed in, so a routine's own limits are read again from the routine.
         if budget == nil { budget = ownRoutine.flatMap { Self.routineBudget($0.options) } }
         if record.origin == TaskRecord.backgroundOrigin || record.origin == Routine.origin, let home = host.home {
@@ -1082,7 +1082,7 @@ public actor Engine: EngineBackend {
         var blocked: String?
         if job.source.unattended { blocked = BlockedRun.note(await host.approver.refusals(of: recorder.taskID)) }
         if blocked != nil { await offerBlockedGrants(recorder.taskID) }
-        if job.source == .routine { await recordRoutineResult(job.taskID, recorder: recorder, failed: failed, blocked: blocked != nil) }
+        if job.source == .routine, let taskID = job.taskID { await recordRoutineResult(taskID, recorder: recorder, failed: failed, blocked: blocked != nil) }
         let lead = [limit.flatMap { $0.isTokens ? Self.tokenStop($0) : nil }, blocked].compactMap { $0 }
         if !lead.isEmpty { await recorder.lead(with: lead.joined(separator: "\n\n")) }
         return true

@@ -15,9 +15,9 @@ public enum ContextSource: String, CaseIterable, Sendable, Identifiable {
 }
 
 /// The per-source switches, kept on this device in the App Group so the app and its extensions agree. Never synced: consenting to read this iPhone's location says nothing about another device.
-public final class ContextConsent: Sendable {
+public final class ContextConsent: @unchecked Sendable {
     public static let shared = ContextConsent()
-    static let suite = "group.com.katipally.rick"
+    public static let suite = "group.com.katipally.rick"
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = UserDefaults(suiteName: ContextConsent.suite) ?? .standard) { self.defaults = defaults }
@@ -74,7 +74,7 @@ public protocol LocationReading: Sendable {
 }
 
 /// Spots the person named, such as "home", kept on this device. A condition like "when I get home" compares the phone's coarse place to one of them.
-public final class NamedPlaces: Sendable {
+public final class NamedPlaces: @unchecked Sendable {
     public struct Spot: Codable, Sendable, Equatable { public var name: String; public var place: CoarsePlace }
 
     public static let shared = NamedPlaces()

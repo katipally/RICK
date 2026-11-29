@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import RChat
 import RHome
 
 public enum GoalStatus: String, Codable, Sendable, CaseIterable { case active, paused, done, dropped }

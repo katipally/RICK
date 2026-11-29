@@ -53,7 +53,7 @@ enum PromptTools {
         let function = object["function"] as? [String: Any] ?? object
         guard let name = (function["name"] ?? function["tool"] ?? function["tool_name"]) as? String, known.contains(name) else { return nil }
         var arguments = function["arguments"] ?? function["parameters"] ?? function["args"] ?? function["input"] ?? [String: Any]()
-        if let string = arguments as? String { arguments = object(string) ?? string }
+        if let string = arguments as? String { arguments = Self.object(string) ?? string }
         guard JSONSerialization.isValidJSONObject(["a": arguments]), let data = try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys, .fragmentsAllowed]) else { return nil }
         return Call(name: name, arguments: String(decoding: data, as: UTF8.self))
     }

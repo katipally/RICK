@@ -35,7 +35,8 @@ struct OpenAIQuirks: Hashable, Sendable {
 
 /// What servers refused, per address and model, so the extra 400 is paid once instead of every round. Only the prompt-tools verdict outlives the process (`defaults`),
 /// since the others are cheap to learn again and a refusal of `tools` would otherwise cost a failed round on every launch.
-final class LearnedQuirks: Hashable, Sendable {
+// UserDefaults is documented thread-safe but not marked Sendable in this SDK.
+final class LearnedQuirks: Hashable, @unchecked Sendable {
     static let shared = LearnedQuirks(defaults: .standard)
     static let promptToolsKey = "rick.promptToolModels"
     private let found = OSAllocatedUnfairLock(initialState: [String: OpenAIQuirks]())

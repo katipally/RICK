@@ -737,6 +737,15 @@ struct MessageRow: View, @MainActor Equatable {
         .offset(y: -RickSpacing.sm)
     }
 
+    private var turnMenu: some View {
+        let live = engages
+        let pickReaction: ((String) -> Void)? = live && onReact != nil ? { react($0) } : nil
+        let reply: (() -> Void)? = live ? onReply : nil
+        let giveRating: ((MessageRating.Value) -> Void)? = live && onRate != nil ? { rate($0) } : nil
+        return TurnMenu(message: message, onCopy: copyText, onPaste: onPaste, onRetry: onRetry, onDelete: onDelete, showDetails: $showDetails,
+                        onReact: pickReaction, onReply: reply, onRate: giveRating)
+    }
+
     var body: some View {
         switch message.role {
         case .user:
@@ -843,8 +852,7 @@ struct MessageRow: View, @MainActor Equatable {
             .rickAnimation(.easeOut(duration: Self.actionFade), value: hovering && engages)
             .rickAnimation(.easeOut(duration: Self.actionFade), value: reacting)
             .contextMenu {
-                TurnMenu(message: message, onCopy: copyText, onPaste: onPaste, onRetry: onRetry, onDelete: onDelete, showDetails: $showDetails,
-                         onReact: engages && onReact != nil ? react : nil, onReply: engages ? onReply : nil, onRate: engages && onRate != nil ? rate : nil)
+                turnMenu
             }
             .accessibilityActions {
                 if engages {

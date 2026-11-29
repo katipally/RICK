@@ -679,7 +679,7 @@ final class ChatStore {
             defer { self.releaseLease() }
             if let refusal = await self.claimLease(for: activeSegmentID) {
                 errorText = refusal
-                (draft, unsentRun, editing) = (restore, runID, taken ? nil : replacing)
+                (draft, unsentRun, editing) = (restore, runID, replacing)
                 return
             }
             do {

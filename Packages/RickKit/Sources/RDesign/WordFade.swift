@@ -95,7 +95,7 @@ public struct GlyphReveal: Equatable, Sendable {
 
 /// Identifies one text without seeing its string. The glyph count and the widths of the first glyphs stay put when the
 /// window resizes, and the head stays put while the text grows.
-public struct TextKey: Hashable {
+public struct TextKey: Hashable, Sendable {
     static let headLength = 16
 
     public let count: Int
@@ -125,12 +125,12 @@ extension Text.Layout {
 /// Reveal state shared by the measuring pass and the renderer, which run at different moments of one frame.
 public final class RevealBox: Sendable {
     /// Where a text starts among the reply's glyphs and lines.
-    public struct Base {
+    public struct Base: Sendable {
         public var glyph = 0, line = 0
         public init() {}
     }
 
-    public struct State {
+    public struct State: Sendable {
         public var reveal = GlyphReveal()
         /// Every measured text with what comes before it.
         public var anchors: [TextKey: Base] = [:]

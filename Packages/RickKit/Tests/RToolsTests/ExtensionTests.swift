@@ -5,7 +5,7 @@ import os
 import RChat
 import Testing
 @testable import RTools
-import RBrowser
+@testable import RBrowser
 
 /// What the extension's host does on the far end of the bridge socket: pairs, says hello, then answers each request line with `reply`.
 private final class FakePeer: @unchecked Sendable {

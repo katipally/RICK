@@ -136,7 +136,7 @@ struct ReplyQuoteHeader: View {
 /// Above the composer while a draft answers one of Rick's messages.
 struct ReplyChip: View {
     let message: DisplayMessage
-    let onCancel: () -> Void
+    let onCancel: @MainActor () -> Void
 
     var body: some View {
         HStack(spacing: RickSpacing.xs) {

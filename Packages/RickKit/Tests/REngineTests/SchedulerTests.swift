@@ -151,7 +151,7 @@ final class JobNotes: Sendable {
 
 /// The card a parked routine run is waiting on, once it shows.
 @MainActor private func parkedCard(_ rig: Rig) async -> PendingApproval? {
-    _ = await waitUntil { !rig.approver.pending.isEmpty }
+    for _ in 0..<1_000 where rig.approver.pending.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
     return rig.approver.pending.first
 }
 
@@ -828,7 +828,8 @@ private final class FakeIndex: PersonalSearching, @unchecked Sendable {
     await rig.engine.tick()
     #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .failed })
     let current = try #require(try await rig.host.routines?.routine(routine.id))
-    #expect(current.retryAttempt == 0 && current.nextAt == (try Date("2026-11-03T08:00:00Z", strategy: .iso8601)))
+    let nextDay = try Date("2026-11-03T08:00:00Z", strategy: .iso8601)
+    #expect(current.retryAttempt == 0 && current.nextAt == nextDay)
     await rig.stop()
 }
 

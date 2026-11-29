@@ -209,7 +209,7 @@ actor Scheduler {
             if lead, seen == RoutineProbe.leadNone { _ = try await claim(.quiet, RoutineRun.nothingChanged, checkState: seen); return false }
             if before == nil, !lead { _ = try await claim(.quiet, "Watching from now.", checkState: seen); return false }
             changed = seen
-            let said = detail ?? (await fresh(check, since: before))
+            let said = if let detail { detail } else { await fresh(check, since: before) }
             context = said.map { RunContext(source: check.kind, text: String($0.prefix(RoutineProbe.maxContext))) }
             // Only a check that hands its finding to the run needs the idempotency key; a file or calendar state can come round again and must run again.
             if context != nil { key = "\(check.kind):\(seen)" }

@@ -610,10 +610,9 @@ public actor SessionManager {
     /// The one side chat of a routine, made on first use: every run posts its prompt and result here, and a reply continues it. Its source carries the routine id, so it follows a rename, which this call applies to the title. O(log S) on `segment_side`.
     public func routineThread(id routine: String, name: String, now: Date = .now) async throws -> String {
         let source = Self.routineSource + routine
-        let found = try await database.reader.read { db in try Row.fetchOne(db, sql: "SELECT id, title FROM segment WHERE side = 1 AND source = ? LIMIT 1", arguments: [source]) }
-        guard let found else { return try await createSideChat(title: name, source: source, now: now) }
-        let id: String = found["id"]
-        if (found["title"] as String?) != name {
+        let found = try await database.reader.read { db in try Row.fetchOne(db, sql: "SELECT id, title FROM segment WHERE side = 1 AND source = ? LIMIT 1", arguments: [source]).map { ($0["id"] as String, $0["title"] as String?) } }
+        guard let (id, title) = found else { return try await createSideChat(title: name, source: source, now: now) }
+        if title != name {
             try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE segment SET title = ? WHERE id = ?", arguments: [name, id]) }
             await changed(id)
         }

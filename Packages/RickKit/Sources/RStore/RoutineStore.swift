@@ -498,7 +498,7 @@ public actor RoutineStore {
 
     // MARK: results
 
-    static let summaryLimit = 2_000
+    public static let summaryLimit = 2_000
     /// A grant given to a routine lapses after this, so a routine nobody has looked at for three months asks again.
     static let grantLifetime: TimeInterval = 90 * 86_400
 

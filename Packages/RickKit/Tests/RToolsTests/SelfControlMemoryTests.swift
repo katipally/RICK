@@ -79,7 +79,7 @@ struct SelfControlMemoryTests {
     }
 
     @Test func undoRevertsARevisionByTheIdItGaveOrByTheMemoryJournalId() async throws {
-        let (h, store, tool) = rig(said: "undo that"); defer { h.cleanUp() }
+        let (h, store, tool) = rig(said: "Actually my cat is called Mochi, please fix that, and then undo that"); defer { h.cleanUp() }
         let cat = try await store.remember("The user's cat is named Pixel.", source: "q")
         let said = try await tool.call(arguments: .init(action: .revise, id: cat.id, text: "The user's cat is named Mochi."))
         let id = try #require(said.components(separatedBy: "[Undo with id ").last.map { String($0.prefix { $0 != "]" }) })
