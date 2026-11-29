@@ -316,6 +316,8 @@ targets:
         # Read-only Health access for the metrics the person turns on (RPhone/PhoneContext.swift). No clinical records.
         com.apple.developer.healthkit: true
         com.apple.developer.healthkit.access: []
+        # INFocusStatusCenter reports isFocused as false without it (iOS/App/ContextAccess.swift, FocusGate).
+        com.apple.developer.usernotifications.communication: true
     settings:
       base:
         PRODUCT_NAME: Rick
