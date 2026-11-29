@@ -93,11 +93,11 @@ private struct AskPill: View {
         Link(destination: Launch.newChat) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkle").widgetAccentable()
-                Text("Ask Rick").lineLimit(1)
+                Text("Ask Rick").lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
             }
             .font(.headline)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .launcherFill(Capsule(), showsBackground: showsBackground)
         }
