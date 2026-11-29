@@ -118,31 +118,31 @@ extension Scheduling {
 @Generable public enum ScheduleRepeat: String, Sendable { case once, daily, weekdays, weekly, interval }
 
 @Generable public struct ScheduleArguments: Sendable {
-    @Guide(description: "add for any new notice, follow-up or routine, even in 10 minutes. The others need an id from list") public var action: ScheduleAction
-    @Guide(description: "add: remind is the default; run does the note as a task each time; follow_up continues this chat once") public var does: ScheduleDoes?
-    @Guide(description: "add: a reminder's text, or a run's name. edit: the new name") public var title: String?
-    @Guide(description: "add: in 10 minutes, tomorrow 9am or 2026-11-07T15:00. edit: the new first time") public var when: String?
-    @Guide(description: "Omit for once. Every Monday at 9: weekly, days mon, when Monday 9am. interval uses every. edit: once or a repeat, at when or the same time") public var repeats: ScheduleRepeat?
-    @Guide(description: "weekly: day names like mon,wed,fri; sat,sun for weekends. Omit for the day of when") public var days: String?
-    @Guide(description: "interval: 30m, 2h or 1d") public var every: String?
-    @Guide(description: "remind: why. follow_up: your note. run and edit: what to do") public var note: String?
-    @Guide(description: "From list. edit: the item, with only what changes") public var id: String?
-    @Guide(description: "run: tool.action names it may do while the user is away, comma separated, such as files.write. Only what it needs.") public var allow: String?
-    @Guide(description: "run: only when this changed since the last time, at no cost otherwise. mail and messages need those sources on in Settings") public var watch: ScheduleWatch?
-    @Guide(description: "watch file: the absolute path. mail, messages: words to match, omit for any. calendar with lead: words in the event's title or location") public var query: String?
-    @Guide(description: "watch calendar: run this many minutes before a matching event starts, instead of when the calendar changes") public var lead: Int?
-    @Guide(description: "run: mac waits for the Mac, even waking it. anywhere runs on the Mac when it is awake and otherwise on the iPhone. Default mac") public var location: ScheduleWhere?
-    @Guide(description: "run: always tells the user the result, worth_it only when it matters, silent never. Default always") public var notify: ScheduleNotify?
-    @Guide(description: "run: most minutes one run may take. Above 10 it works as a long job") public var minutes: Int?
-    @Guide(description: "run: most output tokens one run may use") public var tokens: Int?
-    @Guide(description: "run: how many times to try again after a failed run, up to 5") public var retries: Int?
+    @Guide(description: "add for any new item, even in 10 minutes") public var action: ScheduleAction
+    @Guide(description: "default remind; run does note each time; follow_up continues chat") public var does: ScheduleDoes?
+    @Guide(description: "reminder text or run name") public var title: String?
+    @Guide(description: "in 10 minutes, tomorrow 9am or 2026-11-07T15:00") public var when: String?
+    @Guide(description: "Omit for once. Mondays 9am: weekly, days mon, when Monday 9am. interval uses every") public var repeats: ScheduleRepeat?
+    @Guide(description: "weekly: mon,wed,fri. Omit for when's day") public var days: String?
+    @Guide(description: "30m, 2h or 1d") public var every: String?
+    @Guide(description: "remind: why. follow_up: your note. run, edit: what to do") public var note: String?
+    @Guide(description: "From list. edit: only what changes") public var id: String?
+    @Guide(description: "allowed while away, as files.write,web.search. Only needed ones") public var allow: String?
+    @Guide(description: "only when this changed, free otherwise. mail, messages need Settings sources on") public var watch: ScheduleWatch?
+    @Guide(description: "file: absolute path. mail, messages: match words, omit for any. calendar with lead: words in title or location") public var query: String?
+    @Guide(description: "calendar: minutes before the event, not on change") public var lead: Int?
+    @Guide(description: "mac waits for the Mac, waking it. anywhere: Mac if awake, else iPhone. Default mac") public var location: ScheduleWhere?
+    @Guide(description: "worth_it only when it matters. Default always") public var notify: ScheduleNotify?
+    @Guide(description: "max minutes; over 10 is long") public var minutes: Int?
+    @Guide(description: "max output tokens") public var tokens: Int?
+    @Guide(description: "retries after failure, up to 5") public var retries: Int?
 }
 
 /// Rick's own reminders, follow-ups and routines, which are all one thing: something at a time. A reminder or follow-up is reversible and Rick's own, so it runs without a card when the user asked in their last message
 /// and can be undone; one that runs a prompt does so by itself later, so it shows its whole card every time.
 public struct ScheduleTool: Tool, ReadOnlyCall {
     public let name = "schedule"
-    public let description = "Rick's notices, follow-ups and jobs at a time; 'remind me to X' is reminders, a timer is system. add makes one; others need an id."
+    public let description = "Notices, follow-ups and jobs at a time; 'remind me to X' is reminders, a timer is system. add makes one; others need an id."
     /// What a person says when they ask for a reminder, matched as whole words: a message about their "reminders" or their "schedule" is not a request to set one.
     private static let asked = ["remind", "check back", "ping me", "nudge", "notify me", "alert me", "tell me when", "let me know when"].map(words)
 

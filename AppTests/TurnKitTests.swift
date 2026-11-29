@@ -335,11 +335,11 @@ final class TurnKitTests: XCTestCase {
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 5a6b6850bd83"),
-        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 525f94014cbe"),
-        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find fd9fc723e199"),
-        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 5a6b6850bd83"),
-        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find e5d8a53385c2")
+        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find a15642c888b8"),
+        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 1f4602df9dfa"),
+        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find 0014bece75bb"),
+        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find a15642c888b8"),
+        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,update_plan,read_skill,find c2e9d4598c36")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.
