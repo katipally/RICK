@@ -35,6 +35,7 @@ struct TranscriptScroll: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             bridge.attach(to: self)
+            bridge.hideTopEdge()
         }
     }
 
@@ -89,8 +90,7 @@ struct TranscriptScroll: UIViewRepresentable {
             guard let found = best?.view else { return }
             scroll = found
             swipe.install(on: found)
-            // The soft edge lets a bubble glow through the status bar, which the header's scrim cannot cover.
-            found.topEdgeEffect.style = .hard
+            found.topEdgeEffect.isHidden = true
             base = found.contentInset.bottom
             observers = [
                 found.observe(\.contentInset, options: [.old, .new]) { [weak self] _, change in
@@ -102,6 +102,9 @@ struct TranscriptScroll: UIViewRepresentable {
             ]
             apply()
         }
+
+        /// Run after every layout pass, since swift-chat lays out and styles its own collection view.
+        func hideTopEdge() { scroll?.topEdgeEffect.isHidden = true }
 
         func followIfSent(_ count: Int) {
             guard count != sends else { return }

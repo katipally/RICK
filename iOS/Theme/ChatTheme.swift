@@ -10,7 +10,7 @@ enum ChatTheme {
 
 extension View {
     /// Dresses a swift-chat `Chat` in Rick's look and takes away its input bar, which the screen replaces with `RickComposer`.
-    /// A custom bubble shape has no tail, so a card, which swift-chat wraps in a bubble, never grows one. The radius is the card's own, so a card fills its bubble.
+    /// A custom bubble shape has no tail, so a card, which swift-chat wraps in a bubble, never grows one. The radius is the card's own, so a card fills its bubble and no corner of the bubble peeks out around it.
     func rickChat() -> some View {
         chatStyle(.messages)
             .chatBubbleStyle(Color.rickAccent)
@@ -18,6 +18,7 @@ extension View {
             .chatIncomingBubbleStyle(Color.rickSurfaceActive)
             .chatIncomingBubbleTextColor(Color.rickTextPrimary)
             .chatBubbleShape(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
+            .scrollEdgeEffectHidden(true, for: .top)
             .chatInputHidden(true)
     }
 }

@@ -47,11 +47,15 @@ enum ThreadRows {
                 .messageAttachment {
                     VStack(alignment: .leading, spacing: RickSpacing.xs) {
                         if !row.media.isEmpty { RowMedia(media: row.media, alignment: .leading) }
-                        ReplyRichView(reply: reply, streaming: reply.end == nil && thread.newestReplyID == row.id, press: { press($0, thread: thread) },
-                                      retry: retry(row, reply: reply, thread: thread))
-                        if case .unavailable = reply.end { OpenSettingsButton() }
-                        else if case .failed = reply.end, thread.newestReplyID == row.id { OpenSettingsButton(untilSetUp: true) }
-                        else if case .limited = reply.end, thread.newestReplyID == row.id { ContinueButton(thread: thread) }
+                        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                            ReplyRichView(reply: reply, streaming: reply.end == nil && thread.newestReplyID == row.id, press: { press($0, thread: thread) },
+                                          retry: retry(row, reply: reply, thread: thread))
+                            if case .unavailable = reply.end { OpenSettingsButton() }
+                            else if case .failed = reply.end, thread.newestReplyID == row.id { OpenSettingsButton(untilSetUp: true) }
+                            else if case .limited = reply.end, thread.newestReplyID == row.id { ContinueButton(thread: thread) }
+                        }
+                        .padding(.horizontal, RickSpacing.lg)
+                        .padding(.vertical, RickSpacing.md)
                     }
                 }
         } else {
@@ -174,6 +178,9 @@ enum ThreadRows {
         let thread: ThreadModel
 
         var body: some View {
+            let resend: Bool = if case .failed = row.delivery { thread.canResend(row.id) } else { false }
+            let chips = row.kind == .rick && !row.quickReplies.isEmpty && thread.newestReplyID == row.id && !thread.status.isRunning
+            let shown = note != nil || resend || chips || row.rating != nil
             VStack(alignment: .leading, spacing: RickSpacing.hair) {
                 if let note {
                     Text(note)
@@ -181,7 +188,7 @@ enum ThreadRows {
                         .foregroundStyle(Color.rickTextTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if case .failed = row.delivery, thread.canResend(row.id) {
+                if resend {
                     HStack(spacing: RickSpacing.sm) {
                         Button("Resend") { Task { await thread.resend(row.id) } }
                         Button("Edit") { thread.editUnsent(row.id) }
@@ -191,7 +198,7 @@ enum ThreadRows {
                     .buttonStyle(.plain)
                     .frame(minHeight: RickSize.hitTarget)
                 }
-                if row.kind == .rick, !row.quickReplies.isEmpty, thread.newestReplyID == row.id, !thread.status.isRunning {
+                if chips {
                     QuickReplyChips(replies: row.quickReplies) { reply in Task { await thread.send(reply, media: []) } }
                 }
                 if let rating = row.rating {
@@ -202,6 +209,8 @@ enum ThreadRows {
                 }
                 RowMark(id: row.id, replyable: row.kind == .rick && !row.text.isEmpty)
             }
+            .padding(.top, shown ? RickSpacing.xxs : 0)
+            .padding(.bottom, shown ? RickSpacing.sm : 0)
         }
     }
 }

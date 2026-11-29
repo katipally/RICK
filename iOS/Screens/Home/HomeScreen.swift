@@ -28,10 +28,7 @@ struct HomeScreen: View {
         }
         .id(thread.segmentID)
         .rickChat()
-        .chatHeader {
-            HomeHeader()
-                .background(alignment: .top) { HeaderScrim() }
-        }
+        .chatHeader { HomeHeader() }
         .chatScrollToBottomButtonHidden(true)
         .chatReactionBloom(!reduceMotion)
         .chatEmptyView {
