@@ -1,4 +1,5 @@
 import RComputer
+import RHome
 import RSync
 import ServiceManagement
 import SwiftUI
@@ -11,6 +12,9 @@ struct PhonePane: View {
     @State private var confirmingErase = false
     @State private var confirmingReset = false
     @State private var lid = LidHelperControl()
+    @State private var reconnecting = false
+    @State private var check: PhoneService.Check?
+    @State private var unanswered = false
 
     var body: some View {
         if let phone = core.phone {
@@ -35,6 +39,62 @@ struct PhonePane: View {
         if enabled {
             status(phone)
             if !phone.linkSharesTrust { StatusLabel(text: "iPhone can't reach this Mac: iCloud Keychain sharing unavailable in this build", tone: .warning) }
+        }
+        SettingsRow("Reconnect iPhone", footnote: "Turns iPhone access on, sends this Mac's status to iCloud now and checks whether your iPhone has shown up.") {
+            HStack(spacing: RickSpacing.xs) {
+                if reconnecting { ProgressView().controlSize(.small) }
+                Button("Reconnect") { reconnect(phone, enabled: enabled) }.disabled(reconnecting)
+            }
+        }
+        if unanswered { StatusLabel(text: "iCloud did not answer. Check your connection and try again.", tone: .warning) }
+        if let check { diagnosis(check) }
+    }
+
+    private func reconnect(_ phone: PhoneService, enabled: Bool) {
+        guard !reconnecting else { return }
+        reconnecting = true
+        report.perform {
+            defer { reconnecting = false }
+            if !enabled { try core.settingsFile.update { $0.phoneEnabled = true }; await keeper(true) }
+            let found = await withTimeout(.seconds(25)) { await phone.reconnect() }
+            unanswered = found == nil
+            check = found
+            phones = await phone.phones()
+        }
+    }
+
+    @ViewBuilder private func diagnosis(_ check: PhoneService.Check) -> some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            switch check.account {
+            case nil: StatusLabel(text: "iCloud account: signed in", tone: .success)
+            case .noAccount?: StatusLabel(text: "iCloud account: not signed in. Sign in to iCloud in System Settings.", tone: .warning)
+            case .restricted?: StatusLabel(text: "iCloud account: restricted on this Mac.", tone: .warning)
+            case .couldNotDetermine?, .temporarilyUnavailable?: StatusLabel(text: "iCloud account: not answering. Try again in a moment.", tone: .warning)
+            case .disabled?: StatusLabel(text: "iCloud account: sync is off in this build.", tone: .warning)
+            }
+            switch check.environment {
+            case .production?: StatusLabel(text: "iCloud environment: Production")
+            case .development?: StatusLabel(text: "iCloud environment: Development. An iPhone from TestFlight or the App Store uses Production and cannot see this Mac.", tone: .warning)
+            case nil: StatusLabel(text: "iCloud environment: unknown")
+            }
+            if let error = check.syncError { StatusLabel(text: "Last sync error: \(error)", tone: .error) }
+            switch check.sent {
+            case .saved?: StatusLabel(text: "Presence sent just now", tone: .success)
+            case .conflict?: StatusLabel(text: "Presence sent. A newer copy on iCloud won and will sync back.")
+            case .failed(let reason)?: StatusLabel(text: "Presence not sent: \(reason)", tone: .warning)
+            case nil: StatusLabel(text: "Presence not sent. The link is not running.", tone: .warning)
+            }
+            if check.sent != .saved {
+                if check.presenceQueued { StatusLabel(text: "Presence is waiting in the send queue.", tone: .warning) }
+                if let written = check.presenceWrittenAt { StatusLabel(text: "Last presence written \(written.formatted(.relative(presentation: .named)))") }
+            }
+            if check.phones > 0 {
+                StatusLabel(text: "iPhone presence found on this Mac", tone: .success)
+            } else {
+                StatusLabel(text: check.account == nil
+                            ? "No iPhone presence yet. Open Rick on your iPhone with this iCloud account, then reconnect again."
+                            : "No iPhone presence yet.", tone: .warning)
+            }
         }
     }
 

@@ -112,8 +112,18 @@ public actor NoticeAlertSubscriber {
         let saved = try? await database.reader.read { try Data.fetchOne($0, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [Self.stateKey]) }
         guard saved != marker else { return }
         do {
-            let outcome = try await container().privateCloudDatabase.modifySubscriptions(saving: NoticeAlerts.subscriptions(), deleting: NoticeAlerts.mutedSubscriptionIDs()).saveResults
-            for case .failure(let error) in outcome.values { throw error }
+            let cloud = container().privateCloudDatabase
+            // Apart from the saves: a delete of a subscription CloudKit never had fails, and in one atomic batch it would take the saves down with it.
+            let muted = NoticeAlerts.mutedSubscriptionIDs()
+            if !muted.isEmpty { _ = try? await cloud.modifySubscriptions(saving: [], deleting: muted) }
+            let wanted = NoticeAlerts.subscriptions()
+            if !wanted.isEmpty {
+                let refused = try await cloud.modifySubscriptions(saving: wanted, deleting: []).saveResults.values.compactMap { result -> CKError? in
+                    if case .failure(let error) = result { error as? CKError } else { nil }
+                }
+                // One refused subscription fails the rest of the atomic batch with `batchRequestFailed`; the error worth logging is the one that is not.
+                if let cause = refused.first(where: { $0.code != .batchRequestFailed }) ?? refused.first { throw cause }
+            }
             try await database.writer.write { try $0.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: [Self.stateKey, marker]) }
         } catch {
             RickLog.error("The notice alerts could not be saved: \(RickLog.kind(error), privacy: .public)")

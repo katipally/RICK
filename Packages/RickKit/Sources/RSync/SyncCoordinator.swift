@@ -94,7 +94,8 @@ public actor SyncCoordinator: Syncing {
         guard let error = error as? CKError else { return false }
         if error.code == .serverRecordChanged { return true }
         guard error.code == .partialFailure, let items = error.partialErrorsByItemID, !items.isEmpty else { return false }
-        return items.values.allSatisfy { ($0 as? CKError)?.code == .serverRecordChanged }
+        // The atomic batch rejects the records that sat beside the conflicting one with `batchRequestFailed`.
+        return items.values.allSatisfy { ($0 as? CKError).map { [.serverRecordChanged, .batchRequestFailed].contains($0.code) } == true }
     }
 
     /// A failure becomes a status, and a `retryAfter` from CloudKit holds back manual fetches and flushes until it passes.
@@ -105,6 +106,9 @@ public actor SyncCoordinator: Syncing {
         RickLog.error("iCloud sync failed: \(RickLog.kind(error), privacy: .public)")
         publish(SyncStatus(failure: error))
     }
+
+    /// Until when iCloud asked this device to hold off, if it did.
+    public var holdUntil: Date? { notBefore }
 
     func zone(of id: CKRecordZone.ID) -> SyncZone? { SyncZone.allCases.first { $0.id == id } }
 
@@ -283,7 +287,20 @@ public actor SyncCoordinator: Syncing {
         let urgent = keys.filter(\.type.isPriority).map(\.recordID)
         guard !urgent.isEmpty, ready, let engine else { return }
         await pushPending()
-        Task { try? await Self.offDelegate { try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(urgent))) } }
+        let queued = held(urgent, by: engine)
+        guard !queued.isEmpty else { return }
+        Task { try? await Self.offDelegate { try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(queued))) } }
+    }
+
+    /// The ids the engine holds as pending. A send scoped to none of them makes CloudKit lock an empty set of zones, so it is not made. O(P + n).
+    private func held(_ ids: [CKRecord.ID], by engine: CKSyncEngine) -> [CKRecord.ID] {
+        let pending = Set(engine.state.pendingRecordZoneChanges.compactMap { change -> CKRecord.ID? in
+            switch change {
+            case .saveRecord(let id), .deleteRecord(let id): id
+            @unknown default: nil
+            }
+        })
+        return ids.filter(pending.contains)
     }
 
     /// Sends exactly these records now. A save that loses to a newer server copy reports `.conflict` and is not retried (a lease or a claim must lose when someone else won);
@@ -301,7 +318,8 @@ public actor SyncCoordinator: Syncing {
         do {
             try await database.writer.write { try SyncOutbox.enqueue(keys, in: $0) }
             await pushPending()
-            try await Self.offDelegate { try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(ids))) }
+            let queued = held(ids, by: engine)
+            if !queued.isEmpty { try await Self.offDelegate { try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(queued))) } }
         } catch {
             note(error)
             return Dictionary(keys.map { ($0, flushResults[$0.recordID] ?? .failed(RickLog.kind(error))) }, uniquingKeysWith: { first, _ in first })

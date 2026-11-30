@@ -37,9 +37,13 @@ public final class LinkHost {
     private static let handshakeSeconds: TimeInterval = 10
     private static let silenceSeconds: TimeInterval = 45
     private static let idleOfferPoll: TimeInterval = 30, offerPollCeiling: TimeInterval = 300
+    /// A phone waits 45 s for an answer, so a Mac that is not pushed reads often enough to give one in time.
+    private static let unpushedOfferPoll: TimeInterval = 8
 
     /// The phones with a finished handshake, over either path.
-    public private(set) var peers: [Peer] = []
+    public private(set) var peers: [Peer] = [] {
+        didSet { if oldValue.isEmpty != peers.isEmpty { onReachable?(!peers.isEmpty) } }
+    }
 
     /// False when this build cannot put the link secret in iCloud Keychain, so no phone could ever trust this Mac.
     public private(set) var sharesTrust = true
@@ -338,7 +342,7 @@ public final class LinkHost {
             }
             if nudged { nudged = false; continue }
             guard !Task.isCancelled else { return }
-            let wait = min(Self.idleOfferPoll * Double(1 << min(quiet, 4)), Self.offerPollCeiling)
+            let wait = pushUnreliable ? Self.unpushedOfferPoll : min(Self.idleOfferPoll * Double(1 << min(quiet, 4)), Self.offerPollCeiling)
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: .seconds(wait)) }
             self.sleeper = sleeper
             await sleeper.value

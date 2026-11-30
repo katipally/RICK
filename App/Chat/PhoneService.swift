@@ -33,10 +33,12 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         let control: PhoneControl
         let triggers: [(center: NotificationCenter, token: any NSObjectProtocol)]
         let status: Task<Void, Never>
+        let safetyFetch: Task<Void, Never>
     }
 
     /// How iCloud sync stands, or nil while the iPhone link is off.
     private(set) var link: SyncStatus?
+    private var syncUnavailable: Bool { if case .unavailable? = link { true } else { false } }
 
     /// An iPhone holds control of this Mac, for the pill.
     private(set) var driving = false
@@ -52,6 +54,8 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var handling = Set<String>()
     @ObservationIgnored private var draining: Task<Void, Never>?
+    /// macOS handed this app a push token. Until it has, iCloud cannot tell this Mac about changes, so it reads on a short timer instead.
+    @ObservationIgnored private var pushConfirmed = false
 
     init(core: RickCore, chat: ChatStore, hub: KeeperHub, away: @escaping @MainActor () -> Bool) {
         self.core = core; self.chat = chat; self.hub = hub; self.away = away
@@ -128,7 +132,17 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
                           blobs: BlobTransfer(database: database, directory: core.home.attachments),
                           link: link, viewer: viewer, control: control,
                           triggers: fetchTriggers(sync: sync, bridges: bridges),
-                          status: Task { [weak self] in for await status in sync.status { self?.link = status; if case .idle = status { self?.drainBlobs() } } })
+                          status: Task { [weak self] in for await status in sync.status { self?.link = status; if case .idle = status { self?.drainBlobs() } } },
+                          safetyFetch: Task { [weak self] in
+                              while !Task.isCancelled {
+                                  var wait: TimeInterval = 300
+                                  if let self, self.pushConfirmed == false, !self.syncUnavailable { wait = 20 }
+                                  if let hold = await sync.holdUntil { wait = max(wait, hold.timeIntervalSinceNow) }
+                                  try? await Task.sleep(for: .seconds(wait * .random(in: 1...1.25)), tolerance: .seconds(2))
+                                  guard !Task.isCancelled else { return }
+                                  await sync.fetchNow(.poll)
+                              }
+                          })
         guard let running = self.running else { return }
         chat.leases = running.leases
         await sync.start()
@@ -138,12 +152,18 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         viewer.onEnd = { [weak control] in control?.viewingEnded($0) }
         running.link.onControl = { peer, message in control.handle(message, from: peer.device); viewer.handle(message, from: peer.device, over: peer.kind) }
         running.link.onMediaDrop = { viewer.mediaDropped(for: $0) }
+        running.link.onSync = { data in Task { await sync.receiveLinked(data) } }
+        running.link.onReachable = { up in
+            let send: (@Sendable (Data) async -> Bool)?
+            if up { send = { await link.broadcast(LinkControl(kind: LinkControl.syncKind, body: $0)) } } else { send = nil }
+            Task { await sync.setLink(send: send) }
+        }
+        running.link.pushUnreliable = !pushConfirmed
         running.link.start()
         publisher.start()
         NSApplication.shared.registerForRemoteNotifications()
         tracking = true
         generation += 1
-        await refreshPhoneWork()
         track()
         watchChat()
         drainBlobs()
@@ -181,6 +201,11 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
 
     /// A deleted chat's attachments leave iCloud too. Nothing happens while the link is off.
     func removeFromICloud(_ files: [String]) async { await running?.blobs.removeRemote(files) }
+
+    func pushRegistration(succeeded: Bool) {
+        pushConfirmed = succeeded
+        running?.link.pushUnreliable = !succeeded
+    }
 
     /// iCloud has news, from a push the app delegate received.
     func pushed() async {

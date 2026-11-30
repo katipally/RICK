@@ -80,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         afterLaunch.run { Updater.shared.start() }
         ScreenContextMonitor.shared.start()
         NSApp.setActivationPolicy(.accessory)
+        // CloudKit gives up waiting for this registration if it comes after its first request, and then no push ever reaches this Mac.
+        if CloudKitEntitlement.isGranted { NSApp.registerForRemoteNotifications() }
         let computer = RickComputerNative()
         self.computer = computer
         DriverHost.install(backend: computer)
@@ -401,6 +403,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             guard other != me, !other.isTerminated else { return false }
             return (other.launchDate ?? .distantFuture, other.processIdentifier) < (me.launchDate ?? .distantFuture, me.processIdentifier)
         }
+    }
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        core?.phone?.pushRegistration(succeeded: true)
+    }
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
+        RickLog.error("This Mac could not register for iCloud pushes, so it reads iCloud on a timer: \(error.localizedDescription)")
+        core?.phone?.pushRegistration(succeeded: false)
     }
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         Task { await core?.phone?.pushed() }

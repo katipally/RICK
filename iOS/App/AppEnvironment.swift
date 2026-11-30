@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import os
+import Security
 import RChat
 import RCore
 import RHome
@@ -53,6 +54,28 @@ actor AppEnvironment {
         }
         graph = built
         return built
+    }
+
+    /// The Keychain outlives the app, so a reinstall keeps the identity its Mac already lists.
+    private static func keptDeviceID(in database: RickDatabase) async throws -> String {
+        let keychain = Keychain(service: "com.katipally.rick.device"), account = "sync-device"
+        let kept: String?
+        do { kept = try keychain.read(account) } catch {
+            // An unreadable item may still hold the id, so this launch uses the database's and saves nothing; a later launch can adopt the kept one.
+            RickLog.error("The kept device id could not be read: \(RickLog.kind(error), privacy: .public)")
+            return try await database.syncDeviceID()
+        }
+        if let kept, UUID(uuidString: kept) != nil { return try await database.adoptSyncDeviceID(kept) }
+        let own = try await database.syncDeviceID()
+        // This device only, so a backup restored onto another phone does not clone the id.
+        try? keychain.save(own, for: account, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        return own
+    }
+
+    /// Writes this iPhone's presence and sends it now, so a Mac that is looking sees it.
+    func republishPresence() async {
+        guard let presence = graph?.presence else { return }
+        _ = await presence.republish()
     }
 
     /// Runs once, after sync has started and the first rows are on screen.
@@ -119,7 +142,7 @@ actor AppEnvironment {
         let attachments = AttachmentStore(directory: home.attachments)
         let sessions = SessionManager(database: database, attachments: attachments)
 
-        let deviceID = try await database.syncDeviceID()
+        let deviceID = try await Self.keptDeviceID(in: database)
         let (deviceName, deviceModel) = await MainActor.run { (UIDevice.current.name, UIDevice.current.model) }
         let device = MacDeviceInfo(id: deviceID, name: deviceName, model: deviceModel, appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
 

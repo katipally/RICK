@@ -1,10 +1,14 @@
 import Foundation
+import RHome
 import RLink
 import RPhone
 import RSync
 
 @MainActor @Observable
 final class SyncModel {
+    /// What `checkMac` found: iCloud gave no answer in time, the account is fine, or it has a problem this phone cannot fix from here.
+    enum MacCheck: Equatable { case unanswered, usable, blocked(SyncUnavailable) }
+
     /// `nil` until the first status arrives, so no screen claims anything about iCloud before it is known.
     private(set) var status: SyncStatus?
     private(set) var lastSynced: Date?
@@ -65,6 +69,22 @@ final class SyncModel {
         case .idle, .error: true
         case nil, .unavailable, .syncing, .offline: false
         }
+    }
+
+    /// Whether iCloud refuses sync outright, which no retry on this phone changes.
+    var isUnavailable: Bool {
+        if case .unavailable = status { true } else { false }
+    }
+
+    /// Asks iCloud for the Mac's presence now, then reads the account, so a Mac that is not there can be told apart from a phone that cannot reach iCloud.
+    func checkMac() async -> MacCheck {
+        let found = await withTimeout(.seconds(25)) { [self] () async -> SyncUnavailable? in
+            await AppEnvironment.shared.republishPresence()
+            await fetchNow()
+            return await status == .unavailable(.disabled) ? .disabled : LiveSyncAccount().status()
+        }
+        guard let found else { return .unanswered }
+        return found.map(MacCheck.blocked) ?? .usable
     }
 
     func fetchNow() async {

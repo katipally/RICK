@@ -31,7 +31,7 @@ public final class PresencePublisher {
     private var last: (written: Written, at: Date)?
     private var lastPrune = Date.distantPast
     private var started = false
-    private var tail: Task<Void, Never>?
+    private var tail: Task<SyncSendResult?, Never>?
     #if os(macOS)
     private var scheduler: NSBackgroundActivityScheduler?
     private var observers: [any NSObjectProtocol] = []
@@ -47,8 +47,8 @@ public final class PresencePublisher {
         #if os(macOS)
         let center = NSWorkspace.shared.notificationCenter
         observers = [
-            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.write("sleeping") } },
-            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.write("active") } },
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { _ = self?.write("sleeping") } },
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { _ = self?.write("active") } },
         ]
         #endif
         write("active")
@@ -98,24 +98,34 @@ public final class PresencePublisher {
     }
     #endif
 
-    private func write(_ newState: String?) {
+    /// Writes presence now, past the quiet period, and sends it at once. Nil while stopped.
+    public func republish() async -> SyncSendResult? {
+        guard started else { return nil }
+        return await write(nil, flushing: true)?.value
+    }
+
+    @discardableResult
+    private func write(_ newState: String?, flushing: Bool = false) -> Task<SyncSendResult?, Never>? {
         if let newState { state = newState }
         let inputs = power()
         #if os(macOS)
         if started { follow(hold: inputs.holding && state != "quit") }
         #endif
         let snapshot = Written(state: state, plugged: inputs.plugged, holding: inputs.holding, lowPower: inputs.lowPower, lidHelper: inputs.lidHelperReady, stayReachable: inputs.stayReachable,
-                               lidAwake: inputs.lidAwake, lidWanted: inputs.lidWanted, holdRelease: inputs.holdRelease, activeTask: inputs.activeTask.map { MacStepMapper.clip(Redaction.redact($0), WorkLimits.titleMax) },
-                               curtain: inputs.curtain)
+                               lidAwake: inputs.lidAwake, lidWanted: inputs.lidWanted, holdRelease: inputs.holdRelease, activeTask: inputs.activeTask.map { MacStepMapper.clip(Redaction.redact($0), WorkLimits.titleMax) })
         let stamp = Date.now
         let age = last.map { stamp.timeIntervalSince($0.at) } ?? .infinity
-        if platform == "mac" { if last?.written == snapshot, age < Self.macQuiet { return } } else if age < Self.phoneInterval { return }
+        if !flushing {
+            if platform == "mac" { if last?.written == snapshot, age < Self.macQuiet { return nil } } else if age < Self.phoneInterval { return nil }
+        }
         last = (snapshot, stamp)
         let (database, sync, device, platform, previous) = (database, sync, device, platform, tail)
-        tail = Task {
-            await previous?.value
-            await Self.save(snapshot, at: stamp, database: database, sync: sync, device: device, platform: platform)
+        let task = Task {
+            _ = await previous?.value
+            return await Self.save(snapshot, at: stamp, database: database, sync: sync, device: device, platform: platform, flushing: flushing)
         }
+        tail = task
+        return task
     }
 
     private func pruneIfDue() {
@@ -126,18 +136,23 @@ public final class PresencePublisher {
         Task(priority: .utility) { await WorkPruning.run(database: database, sync: sync) }
     }
 
-    private nonisolated static func save(_ presence: Written, at stamp: Date, database: RickDatabase, sync: any Syncing, device: MacDeviceInfo, platform: String) async {
+    private nonisolated static func save(_ presence: Written, at stamp: Date, database: RickDatabase, sync: any Syncing, device: MacDeviceInfo, platform: String, flushing: Bool) async -> SyncSendResult? {
         do {
             try await database.writer.mappedWrite { db in
                 try db.execute(sql: """
-                    INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, curtain, active_task, heartbeat_at, app_version)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, active_task, heartbeat_at, app_version)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: [device.id, device.name, platform, presence.state, presence.plugged, presence.holding, presence.lowPower, presence.lidHelper, presence.stayReachable,
-                                     presence.lidAwake, presence.lidWanted, presence.holdRelease?.rawValue, presence.curtain.rawValue, presence.activeTask, stamp, device.appVersion])
+                                     presence.lidAwake, presence.lidWanted, presence.holdRelease?.rawValue, presence.activeTask, stamp, device.appVersion])
             }
-            await sync.enqueue([SyncKey(.presence, SyncName.presence(device: device.id))])
+            let key = SyncKey(.presence, SyncName.presence(device: device.id))
+            // A flush queues the record itself, and a second send from `enqueue` could win the race and leave the flush with nothing to report.
+            if flushing { return await sync.flush([key])[key] }
+            await sync.enqueue([key])
+            return nil
         } catch {
             RickLog.error("This device's presence could not be saved: \(RickLog.kind(error), privacy: .public)")
+            return .failed(RickLog.kind(error))
         }
     }
 }

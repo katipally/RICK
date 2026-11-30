@@ -7,6 +7,22 @@ public enum WorkSchema {
         for sql in statements { try db.execute(sql: sql) }
     }
 
+    /// A rowid table on purpose: SQLite's update hook, which every GRDB observation rides on, is silent for WITHOUT ROWID tables, so the phone's Mac list never saw a Mac's presence arrive.
+    static let presence = """
+        CREATE TABLE presence (
+            device TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, state TEXT NOT NULL, plugged INTEGER, holding INTEGER,
+            low_power INTEGER, lid_helper INTEGER, stay_reachable INTEGER, lid_awake INTEGER, lid_wanted INTEGER, hold_release TEXT, curtain TEXT, active_task TEXT, heartbeat_at DATETIME NOT NULL, app_version TEXT)
+        """
+
+    /// Moves a presence table made WITHOUT ROWID onto a rowid table, rows kept.
+    static func rebuildPresence(in db: Database) throws {
+        guard let sql = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'presence'"), sql.uppercased().contains("WITHOUT ROWID") else { return }
+        try db.execute(sql: "ALTER TABLE presence RENAME TO presence_old")
+        try db.execute(sql: presence)
+        try db.execute(sql: "INSERT INTO presence SELECT * FROM presence_old")
+        try db.execute(sql: "DROP TABLE presence_old")
+    }
+
     private static let statements = [
         """
         CREATE TABLE mac_task (
@@ -29,11 +45,7 @@ public enum WorkSchema {
             state TEXT NOT NULL, decided_by TEXT, decided_at DATETIME, decision TEXT, hold_ms INTEGER)
         """,
         "CREATE INDEX approval_open ON approval_prompt (expires_at) WHERE state = 'pending'",
-        """
-        CREATE TABLE presence (
-            device TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, state TEXT NOT NULL, plugged INTEGER, holding INTEGER,
-            low_power INTEGER, lid_helper INTEGER, stay_reachable INTEGER, lid_awake INTEGER, lid_wanted INTEGER, hold_release TEXT, curtain TEXT, active_task TEXT, heartbeat_at DATETIME NOT NULL, app_version TEXT) WITHOUT ROWID
-        """,
+        presence,
         "CREATE TABLE lease (segment TEXT PRIMARY KEY, holder TEXT NOT NULL, token TEXT NOT NULL, expires_at DATETIME NOT NULL) WITHOUT ROWID",
     ]
 }

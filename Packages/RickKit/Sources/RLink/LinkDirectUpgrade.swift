@@ -128,8 +128,10 @@ public final class LinkDirectUpgrade {
         do { answer = try await rendezvous(offer, mac, Self.answerWait) } catch {
             keepAlive.cancel()
             await keepAlive.value
+            // The wait for the answer is a sleep, so a cancelled attempt (a network change, a link that opened) lands here too; it is not an iCloud failure.
+            if error is CancellationError || Task.isCancelled { return .failed(.noAnswer) }
             Self.log.error("offer not saved: \(error.localizedDescription, privacy: .public)")
-            return .failed(Task.isCancelled ? .noAnswer : .iCloud)
+            return .failed(.iCloud)
         }
         keepAlive.cancel()
         await keepAlive.value

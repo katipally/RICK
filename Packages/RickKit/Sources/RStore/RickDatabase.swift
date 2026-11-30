@@ -356,6 +356,7 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "ALTER TABLE approval_prompt ADD COLUMN ask_every_time INTEGER NOT NULL DEFAULT 0")
         }
         migrator.registerMigration("sync_outbox_delete_then_insert") { try SyncSchema.installDeleteThenInsertEnqueue(in: $0) }
+        migrator.registerMigration("presence_is_a_rowid_table") { try WorkSchema.rebuildPresence(in: $0) }
         return migrator
     }
 }

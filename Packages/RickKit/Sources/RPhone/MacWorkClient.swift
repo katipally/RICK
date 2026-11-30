@@ -113,9 +113,11 @@ public final class MacWorkClient: MacWorking {
 
     /// At most 60 tasks and 50 approvals, newest first, so the read is bounded however much history the tables hold.
     private static func snapshot(_ db: Database, now: Date) throws -> MacWorkSnapshot {
-        let macs = try Row.fetchAll(db, sql: "SELECT * FROM presence WHERE platform = 'mac' ORDER BY name").map { presence($0, now: now) }
-        let names = Dictionary(macs.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let away = Set(macs.filter(\.isAway).map(\.id))
+        let every = try Row.fetchAll(db, sql: "SELECT * FROM presence WHERE platform = 'mac' ORDER BY name").map { presence($0, now: now) }
+        // A reinstalled Mac leaves its old rows behind in iCloud, so only the newest row of a name is listed; a task an old row holds still finds its name and its away state.
+        let macs = Dictionary(grouping: every, by: \.name).values.compactMap { $0.max { $0.lastSeen < $1.lastSeen } }.sorted { $0.name < $1.name }
+        let names = Dictionary(every.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let away = Set(every.filter(\.isAway).map(\.id))
         let anyAwake = macs.contains { !$0.isAway }
         let tasks = try Row.fetchAll(db, sql: "SELECT * FROM mac_task ORDER BY updated_at DESC LIMIT 60").map { row -> MacTaskView in
             let raw = MacTaskState(rawValue: row["state"]) ?? .requested

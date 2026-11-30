@@ -189,6 +189,10 @@ extension SyncCoordinator: CKSyncEngineDelegate {
                     publish(.error("record too large"))
                     try? await database.writer.write { if let seq = seqs[id] { try SyncOutbox.remove(key, seq: seq, in: $0) } }
                 }
+            case .batchRequestFailed:
+                // Another record of the atomic batch was refused and this one went down with it. The culprit's own error is logged above and bounds the loop.
+                if retry(id, limit: 10) { again.append(.saveRecord(id)) }
+                else { RickLog.error("A \(key.type.rawValue, privacy: .public) record kept failing with its batch and was left queued") }
             case .networkUnavailable, .networkFailure:
                 publish(.offline)
             case .requestRateLimited, .zoneBusy, .serviceUnavailable:
@@ -212,12 +216,12 @@ extension SyncCoordinator: CKSyncEngineDelegate {
     }
 
     /// A record the engine dropped is queued again, at most three times in a row, so one that CloudKit always refuses cannot make a send loop.
-    private func retry(_ id: CKRecord.ID) -> Bool {
+    private func retry(_ id: CKRecord.ID, limit: Int = 3) -> Bool {
         attempts[id, default: 0] += 1
-        return attempts[id, default: 0] <= 3
+        return attempts[id, default: 0] <= limit
     }
 
-    /// `serverRecordChanged`. A flushed record (a lease or a claim) must lose to the server copy, so it is reported and not retried. Any other record is merged by its
+    /// `serverRecordChanged`. A flushed lease or claim must lose to the server copy, so it is reported and not retried. Any other record, flushed or not, is merged by its
     /// codec onto the server copy, the merge is applied to the local row (so fields the server won are not sent back), and the key is queued to go again.
     private func resolve(_ local: CKRecord, server: CKRecord?, key: SyncKey, seq: Int64?) async -> Bool {
         guard let server, let codec = codecs[key.type] else { return false }
@@ -225,16 +229,20 @@ extension SyncCoordinator: CKSyncEngineDelegate {
         if isFlush {
             flushResults[local.recordID] = .conflict
             RickLog.notice("A \(key.type.rawValue, privacy: .public) save lost to a newer copy in iCloud")
-        } else if !retry(local.recordID) {
+        }
+        let serverWins = isFlush && [.lease, .routineRun, .macTask].contains(key.type)
+        if !serverWins, !retry(local.recordID) {
             RickLog.error("A \(key.type.rawValue, privacy: .public) record kept conflicting and was left queued")
             return false
         }
-        let merged = isFlush ? server : codec.merge(local: local, server: server)
+        let merged = serverWins ? server : codec.merge(local: local, server: server)
         do {
             try await database.writer.write { db in
-                if isFlush {
+                if serverWins {
                     try SyncStore.saveSystemFields(of: server, in: db)
                     if let seq { try SyncOutbox.remove(key, seq: seq, in: db) }
+                    // The row the caller reads next must be the winner's, even when this device's fetch token is already past it.
+                    try SyncApply.quiet(db) { _ = try codec.apply(server, in: db) }
                     return
                 }
                 try SyncApply.quiet(db) {
@@ -246,7 +254,7 @@ extension SyncCoordinator: CKSyncEngineDelegate {
             RickLog.error("Could not merge a conflicting record: \(RickLog.kind(error), privacy: .public)")
             return false
         }
-        return !isFlush
+        return !serverWins
     }
 
     func zonesSent(_ sent: CKSyncEngine.Event.SentDatabaseChanges) async {

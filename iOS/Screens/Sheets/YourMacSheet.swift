@@ -1,5 +1,6 @@
 import RCore
 import RDesign
+import RHome
 import RPhone
 import RSync
 import SwiftUI
@@ -14,6 +15,8 @@ struct YourMacSheet: View {
     @State private var lid: Bool?
     @State private var sending = false
     @State private var failure: String?
+    @State private var checking = false
+    @State private var check: SyncModel.MacCheck?
     @ScaledMetric(relativeTo: .footnote) private var dot = RickSize.dot
 
     var body: some View {
@@ -67,12 +70,70 @@ struct YourMacSheet: View {
     // MARK: no Mac
 
     private var unknown: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+        let label: LocalizedStringKey = checking ? "Checking" : check != nil ? "Check again" : "Connect to Mac"
+        return VStack(alignment: .leading, spacing: RickSpacing.sm) {
             Image(systemName: "macbook").font(.rickIcon).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true)
             Text("No Mac yet").font(.rickTitle).foregroundStyle(Color.rickTextPrimary)
             Text("On your Mac, open Rick, go to Settings, Connections, iPhone, and turn on Take work from my iPhone. Use the same iCloud account on both.")
                 .font(.rickBody)
                 .foregroundStyle(Color.rickTextSecondary)
+            Button { connect() } label: {
+                HStack(spacing: RickSpacing.xs) {
+                    if checking { ProgressView().tint(Color.rickOnAccent) }
+                    Text(label)
+                }
+                .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            }
+            .buttonStyle(.rick(.primary))
+            .disabled(checking || app.sync.isUnavailable)
+            switch check {
+            case .unanswered: SheetFailure(text: String(localized: "iCloud did not answer. Check your connection and try again.")).transition(.opacity)
+            case .usable: diagnosis(account: nil).transition(.opacity)
+            case .blocked(let account): diagnosis(account: account).transition(.opacity)
+            case nil: EmptyView()
+            }
+        }
+        .rickAnimation(.morph, value: check)
+    }
+
+    private func connect() {
+        guard !checking else { return }
+        checking = true
+        check = nil
+        Task {
+            check = await app.sync.checkMac()
+            checking = false
+        }
+    }
+
+    private func diagnosis(account: SyncUnavailable?) -> some View {
+        let environment: LocalizedStringKey = switch CloudKitEntitlement.environment {
+        case .production?: "iCloud environment: Production"
+        case .development?: "iCloud environment: Development"
+        case nil: "iCloud environment: unknown"
+        }
+        var failed: String?
+        if case .error(let message)? = app.sync.status { failed = message }
+        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            if let account { Text(verbatim: account.explanation) } else { Text("iCloud account: signed in") }
+            Text(environment)
+            SheetFailure(text: failed.map { String(localized: "Last sync error: \($0)") })
+            Text(nextStep(account: account)).foregroundStyle(Color.rickTextPrimary)
+        }
+        .font(.rickFootnote)
+        .foregroundStyle(Color.rickTextSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
+    }
+
+    /// The one thing to do next, most likely cause first. The Mac's own environment is not visible from here, so a Debug Mac is named as the suspect.
+    private func nextStep(account: SyncUnavailable?) -> LocalizedStringKey {
+        if account != nil { return "Fix iCloud on this iPhone, then check again." }
+        if app.sync.status == .offline { return "You're offline. Reconnect to the internet, then check again." }
+        if case .error? = app.sync.status { return "iCloud had a problem. Wait a moment, then check again." }
+        return switch CloudKitEntitlement.environment {
+        case .development?: "Open Rick on your Mac and turn on Take work from my iPhone. This iPhone uses the Development environment, so your Mac must be a Debug build too."
+        default: "Open Rick on your Mac and turn on Take work from my iPhone. If it is on, your Mac may be using a different iCloud environment than this iPhone, such as a Debug build."
         }
     }
 
@@ -162,7 +223,7 @@ struct YourMacSheet: View {
     // MARK: settings on the Mac
 
     private func settings(_ mac: MacPresenceView) -> some View {
-        let reachable = Self.canReach(app.sync.status)
+        let reachable = !app.sync.isUnavailable
         let lidOn = lid ?? mac.lidWanted
         return VStack(alignment: .leading, spacing: RickSpacing.md) {
             Toggle("Stay reachable on power and battery", isOn: Binding { stay ?? mac.stayReachable } set: { change(stay: $0) })

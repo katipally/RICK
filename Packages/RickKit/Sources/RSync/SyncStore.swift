@@ -6,6 +6,16 @@ import RStore
 public extension RickDatabase {
     /// This install's sync identity. It is made with the database, never leaves it, and tells two devices' records apart.
     func syncDeviceID() async throws -> String { try await reader.read { try SyncStore.deviceID(in: $0) } }
+
+    /// A database that has never synced takes the identity this device already had, so a reinstall is the same device to its peers and not one more row in their lists.
+    /// One that has synced keeps its own, because its clocks and records already carry it.
+    func adoptSyncDeviceID(_ id: String) async throws -> String {
+        try await writer.write { db in
+            guard try SyncStore.text(SyncStateKey.account, in: db) == nil else { return try SyncStore.deviceID(in: db) }
+            try SyncStore.set(SyncStateKey.device, text: id, in: db)
+            return id
+        }
+    }
 }
 
 /// Keys of `sync_state`.
