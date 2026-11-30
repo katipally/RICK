@@ -18,5 +18,6 @@ struct BrowserSheet: View {
         .background(Color.rickSolid)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(app.browser?.browser.presence.pausedBy == .user)
     }
 }

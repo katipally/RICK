@@ -30,7 +30,8 @@ struct ConnectionStrip: View {
         }
         .rickAnimation(.morph, value: line == nil)
         .onChange(of: status) { _, new in
-            if new == .offline { wasOffline = true } else if new != .syncing { wasOffline = false }
+            let reconnecting = new == .offline || (new == .syncing && wasOffline)
+            if reconnecting != wasOffline { wasOffline = reconnecting }
         }
     }
 }

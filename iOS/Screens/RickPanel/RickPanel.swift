@@ -8,12 +8,16 @@ import SwiftUI
 /// Rows that open a page push it inside the panel, with its own back button; the ones that need the whole screen raise a sheet or the viewer.
 struct RickPanel: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var app = app
+        let inSheet = app.sheet == .rickPanel
         NavigationStack(path: $app.panelPath) {
             root
-                .toolbar(.hidden, for: .navigationBar)
+                .toolbar(inSheet ? .visible : .hidden, for: .navigationBar)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { if inSheet { ToolbarItem(placement: .topBarTrailing) { Button("Close", role: .close) { dismiss() } } } }
                 .navigationDestination(for: AppModel.PanelPage.self) { page in
                     switch page {
                     case .routines: RoutinesScreen()

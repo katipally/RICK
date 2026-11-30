@@ -12,6 +12,8 @@ final class Dictation {
     private(set) var isListening = false
     private(set) var level: Float = 0
     private(set) var failure: String?
+    /// Whether `failure` is a permission only Settings can grant.
+    private(set) var needsSettings = false
     private var session: SpeechSession?
     private var onText: (@MainActor (String) -> Void)?
     private var heard = false
@@ -21,7 +23,7 @@ final class Dictation {
             if !isListening { failure = String(localized: "Dictation isn't available right now.") }
             return
         }
-        failure = nil
+        dismissFailure()
         isListening = true
         heard = false
         self.onText = onText
@@ -30,34 +32,44 @@ final class Dictation {
             guard await Self.authorized() else {
                 isListening = false
                 failure = String(localized: "Allow Microphone and Speech Recognition for Rick in Settings to dictate.")
+                needsSettings = true
                 return
             }
             guard isListening, session == nil else { return }
-            do {
-                let started = try SpeechSession(recognizer: recognizer) { [weak self] event in
-                    Task { @MainActor in
-                        guard let self, self.session === event.session else { return }
-                        switch event.kind {
-                        case .text(let spoken):
-                            self.heard = true
-                            self.onText?(spoken)
-                        case .level(let value):
-                            self.level = value
-                        case .end(let error):
-                            self.session = nil
-                            self.onText = nil
-                            self.isListening = false
-                            self.level = 0
-                            if let error, !self.heard, !event.session.wasAsked, !Self.heardNothing(error) { self.failure = String(localized: "Dictation isn't available right now.") }
-                        }
+            let started = SpeechSession(recognizer: recognizer) { [weak self] event in
+                Task { @MainActor in
+                    guard let self, self.session === event.session else { return }
+                    switch event.kind {
+                    case .text(let spoken):
+                        self.heard = true
+                        self.onText?(spoken)
+                    case .level(let value):
+                        self.level = value
+                    case .end(let error):
+                        self.session = nil
+                        self.onText = nil
+                        self.isListening = false
+                        self.level = 0
+                        if let error, !self.heard, !event.session.wasAsked, !Self.heardNothing(error) { self.failure = String(localized: "Dictation isn't available right now.") }
                     }
                 }
-                session = started
+            }
+            session = started
+            do {
+                try await started.begin()
             } catch {
+                guard session === started else { return }
+                session = nil
+                self.onText = nil
                 isListening = false
                 failure = String(localized: "Dictation isn't available right now.")
             }
         }
+    }
+
+    func dismissFailure() {
+        failure = nil
+        needsSettings = false
     }
 
     /// Stops listening and lets what was already said settle into its final wording.
@@ -107,10 +119,13 @@ private struct SpeechEvent: Sendable {
     let kind: Kind
 }
 
-/// One microphone and one recognition request, from start until the last result. Its events come from audio and speech threads.
+/// One microphone and one recognition request, from `begin` until the last result. Its events come from audio and speech threads.
+/// Everything that outlives a call holds the session weakly, because the dictation drops it on `cancel` while the recognizer still has a final callback on its way.
 private final class SpeechSession: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let request = SFSpeechAudioBufferRecognitionRequest()
+    private let recognizer: SFSpeechRecognizer
+    private let report: @Sendable (SpeechEvent) -> Void
     private let lock = NSLock()
     private var task: SFSpeechRecognitionTask?
     private var observers: [any NSObjectProtocol] = []
@@ -120,40 +135,56 @@ private final class SpeechSession: @unchecked Sendable {
     /// Whether `stop` or `cancel` ended it, as opposed to the recognizer failing.
     var wasAsked: Bool { lock.withLock { asked } }
 
-    init(recognizer: SFSpeechRecognizer, report: @escaping @Sendable (SpeechEvent) -> Void) throws {
+    init(recognizer: SFSpeechRecognizer, report: @escaping @Sendable (SpeechEvent) -> Void) {
+        self.recognizer = recognizer
+        self.report = report
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         request.addsPunctuation = true
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-        let audio = AVAudioSession.sharedInstance()
+    }
+
+    /// Activates the audio session off the calling thread, then opens the microphone and the recognizer. A `stop` or `cancel` that lands first wins.
+    func begin() async throws {
+        guard !wasEnded else { return finish(nil) }
         do {
+            let audio = AVAudioSession.sharedInstance()
             try audio.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try audio.setActive(true)
+            _ = try await audio.activate(options: [])
+            guard !wasEnded else { return finish(nil) }
             let input = engine.inputNode
-            try input.installAudioTap(onBus: 0, bufferSize: 2048, format: input.outputFormat(forBus: 0)) { [unowned self] buffer, _ in
+            try input.installAudioTap(onBus: 0, bufferSize: 2048, format: input.outputFormat(forBus: 0)) { [weak self] buffer, _ in
+                guard let self else { return }
                 request.append(AVAudioPCMBuffer(copying: buffer))
                 report(SpeechEvent(session: self, kind: .level(Self.level(of: buffer))))
             }
             engine.prepare()
             try engine.start()
+            guard !wasEnded else {
+                input.removeTap(onBus: 0)
+                engine.stop()
+                return finish(nil)
+            }
         } catch {
             teardown()
             throw error
         }
         let center = NotificationCenter.default
-        let interrupted: @Sendable (Notification) -> Void = { [unowned self] _ in
+        let interrupted: @Sendable (Notification) -> Void = { [weak self] _ in
+            guard let self else { return }
             stop()
-            report(SpeechEvent(session: self, kind: .end(nil)))
+            finish(nil)
         }
         observers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil, using: interrupted),
             center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil, using: interrupted),
         ]
-        task = recognizer.recognitionTask(with: request) { [unowned self] result, error in
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            guard let self else { return }
             if let result { report(SpeechEvent(session: self, kind: .text(result.bestTranscription.formattedString))) }
             if error != nil || result?.isFinal == true {
                 teardown()
-                report(SpeechEvent(session: self, kind: .end(error)))
+                finish(error)
             }
         }
     }
@@ -171,6 +202,12 @@ private final class SpeechSession: @unchecked Sendable {
         task?.cancel()
     }
 
+    private var wasEnded: Bool { lock.withLock { stopped } }
+
+    private func finish(_ error: Error?) {
+        report(SpeechEvent(session: self, kind: .end(error)))
+    }
+
     private func teardown() {
         let wasLive = lock.withLock { defer { stopped = true }; return !stopped }
         guard wasLive else { return }
@@ -178,7 +215,7 @@ private final class SpeechSession: @unchecked Sendable {
         observers = []
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Task { _ = try? await AVAudioSession.sharedInstance().deactivate(options: .notifyOthersOnDeactivation) }
     }
 
     /// Loudness from 0 to 1 on a scale of 50 dB below full.

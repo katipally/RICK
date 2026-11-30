@@ -22,16 +22,18 @@ struct MemoryScreen: View {
         let byKind = active.map { wanted in memory.facts.filter { $0.kind == wanted } } ?? memory.facts
         let shown = words.isEmpty ? byKind : byKind.filter { $0.text.localizedStandardContains(words) }
         List {
-            Section { profile(memory.profile) } header: { RickSectionHeader(title: "About you").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+            Section { profile(memory.profile) } header: { RickSectionHeader(title: "About you").textCase(nil) }
                 .listRowBackground(Color.rickSurface)
             Section {
                 if kinds.count > 1 { chips(kinds, active: active).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
                 if shown.isEmpty {
-                    if loaded { RickEmptyState(inline: words.isEmpty ? "Nothing remembered yet. Rick saves what matters as you chat." : "Nothing remembered matches that.") }
+                    if loaded { RickEmptyState(inline: words.isEmpty ? "Nothing remembered yet. Rick saves what matters as you chat." : "Nothing remembered matches that.") } else { ProgressView().frame(maxWidth: .infinity) }
                 } else {
                     ForEach(shown) { FactRow(fact: $0) }
                 }
-            } header: { RickSectionHeader(title: "Remembered").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+            } header: { RickSectionHeader(title: "Remembered").textCase(nil) } footer: {
+                CapNote(shown: memory.facts.count, total: memory.factsTotal)
+            }
                 .listRowBackground(Color.rickSurface)
             Section {
                 NavigationLink { LessonsScreen() } label: {
@@ -143,15 +145,21 @@ private struct ProfileLine: Identifiable {
 
 struct LessonsScreen: View {
     @Environment(AppModel.self) private var app
+    @State private var loaded = false
 
     var body: some View {
         let lessons = app.memory.lessons
         List {
-            if lessons.isEmpty {
-                RickEmptyState(inline: "No lessons yet. Rick writes one when you correct it.").listRowBackground(Color.rickSurface)
-            } else {
-                ForEach(lessons) { FactRow(fact: $0, showsKind: false) }.listRowBackground(Color.rickSurface)
+            Section {
+                if lessons.isEmpty {
+                    if loaded { RickEmptyState(inline: "No lessons yet. Rick writes one when you correct it.") } else { ProgressView().frame(maxWidth: .infinity) }
+                } else {
+                    ForEach(lessons) { FactRow(fact: $0, showsKind: false) }
+                }
+            } footer: {
+                CapNote(shown: lessons.count, total: app.memory.lessonsTotal)
             }
+            .listRowBackground(Color.rickSurface)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -159,7 +167,20 @@ struct LessonsScreen: View {
         .background(Color.rickSolid)
         .navigationTitle("Lessons")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await app.memory.refresh() }
+        .task {
+            await app.memory.refresh()
+            loaded = true
+        }
+    }
+}
+
+/// Says so when a list holds only the newest of what the store keeps, since nothing else shows the rest exists.
+private struct CapNote: View {
+    let shown: Int
+    let total: Int
+
+    var body: some View {
+        if total > shown { Text("Showing the newest \(shown) of \(total)") }
     }
 }
 
@@ -250,6 +271,7 @@ private struct TextEditSheet: View {
     @State private var text: String
     @State private var problem: String?
     @State private var saving = false
+    @FocusState private var focused: Bool
     private let original: String
 
     init(title: LocalizedStringKey, label: LocalizedStringKey, text: String, save: @escaping (String) async throws -> Void) {
@@ -264,13 +286,14 @@ private struct TextEditSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(label, text: $text, axis: .vertical).lineLimit(1...12)
+                    TextField(label, text: $text, axis: .vertical).lineLimit(1...12).focused($focused).submitLabel(.done)
                 } footer: {
                     if let problem { Label { Text(verbatim: problem) } icon: { Image(systemName: RickTone.error.symbol) }.foregroundStyle(Color.rickError) }
                 }
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { focused = true }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

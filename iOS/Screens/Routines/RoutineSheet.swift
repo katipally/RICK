@@ -65,7 +65,7 @@ struct RoutineSheet: View {
                 }
                 .listRowBackground(Color.rickWarning.opacity(RickOpacity.wash))
             }
-            Section { recent } header: { RickSectionHeader(title: "Recent runs").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+            Section { recent } header: { RickSectionHeader(title: "Recent runs").textCase(nil) }
                 .listRowBackground(Color.rickSurface)
             Section { actions(routine) }
                 .listRowBackground(Color.clear)

@@ -10,8 +10,12 @@ struct GoalsScreen: View {
         let goals = app.goals
         ZStack {
             Color.rickSolid.ignoresSafeArea()
-            if goals.loaded, goals.open.isEmpty, goals.finished.isEmpty {
-                RickEmptyState(symbol: "target", title: "No goals yet", message: "Tell Rick “make this a goal”. Rick can then check in on it.")
+            if goals.open.isEmpty, goals.finished.isEmpty {
+                if goals.loaded {
+                    RickEmptyState(symbol: "target", title: "No goals yet", message: "Tell Rick “make this a goal”. Rick can then check in on it.").ignoresSafeArea(edges: .top)
+                } else {
+                    ProgressView()
+                }
             } else {
                 List {
                     if let failure = goals.failure {
@@ -36,7 +40,7 @@ struct GoalsScreen: View {
     @ViewBuilder
     private func section(_ title: LocalizedStringKey, _ goals: [Goal]) -> some View {
         if !goals.isEmpty {
-            Section { ForEach(goals) { GoalRow(goal: $0) } } header: { RickSectionHeader(title: title).textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+            Section { ForEach(goals) { GoalRow(goal: $0) } } header: { RickSectionHeader(title: title).textCase(nil) }
                 .listRowBackground(Color.rickSurface)
         }
     }
@@ -45,6 +49,7 @@ struct GoalsScreen: View {
 private struct GoalRow: View {
     let goal: Goal
     @Environment(AppModel.self) private var app
+    @State private var confirmingDelete = false
 
     var body: some View {
         NavigationLink(value: AppModel.PanelPage.goal(goal.id)) {
@@ -69,7 +74,8 @@ private struct GoalRow: View {
                 .tint(Color.rickWarning)
             }
         }
-        .contextMenu { GoalActions(goal: goal) }
+        .contextMenu { GoalActions(goal: goal, confirmingDelete: $confirmingDelete) }
+        .confirmingDelete(of: goal, isPresented: $confirmingDelete)
     }
 }
 
@@ -91,6 +97,7 @@ private struct GoalTags: View {
 /// What a context menu offers for a goal: finish or reopen it, pause or resume it, or delete it.
 private struct GoalActions: View {
     let goal: Goal
+    @Binding var confirmingDelete: Bool
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -102,7 +109,29 @@ private struct GoalActions: View {
                 app.choose { Task { await app.goals.setStatus(goal, goal.status == .paused ? .active : .paused) } }
             }
         }
-        Button("Delete", systemImage: "trash", role: .destructive) { app.choose { Task { await app.goals.remove(goal) } } }
+        Button("Delete", systemImage: "trash", role: .destructive) { app.choose { confirmingDelete = true } }
+    }
+}
+
+private extension View {
+    /// Deleting a goal reaches every device, so it asks first.
+    func confirmingDelete(of goal: Goal, isPresented: Binding<Bool>) -> some View {
+        modifier(DeleteGoalDialog(goal: goal, isPresented: isPresented))
+    }
+}
+
+private struct DeleteGoalDialog: ViewModifier {
+    let goal: Goal
+    @Binding var isPresented: Bool
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Delete this goal?", isPresented: $isPresented, titleVisibility: .visible) {
+            Button("Delete goal", role: .destructive) { Task { await app.goals.remove(goal) } }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("It is removed on every device and cannot be undone.")
+        }
     }
 }
 
@@ -111,19 +140,23 @@ struct GoalDetail: View {
     let id: String
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDelete = false
 
     var body: some View {
+        let goal = app.goals.goals.first { $0.id == id }
         ZStack {
             Color.rickSolid.ignoresSafeArea()
-            if let goal = app.goals.goals.first(where: { $0.id == id }) {
-                content(goal)
+            if let goal {
+                content(goal).confirmingDelete(of: goal, isPresented: $confirmingDelete)
             } else if app.goals.loaded {
-                RickEmptyState(symbol: "target", title: "This goal is gone")
+                RickEmptyState(symbol: "target", title: "This goal is gone").ignoresSafeArea(edges: .top)
+            } else {
+                ProgressView()
             }
         }
-        .navigationTitle(app.goals.goals.first { $0.id == id }?.title ?? "")
+        .navigationTitle(goal?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: app.goals.goals.contains { $0.id == id }) { _, exists in
+        .onChange(of: goal != nil) { _, exists in
             if !exists, app.goals.loaded { dismiss() }
         }
     }
@@ -157,7 +190,7 @@ struct GoalDetail: View {
                             if let note = step.note { Text(verbatim: note).font(.rickCaption).foregroundStyle(Color.rickTextTertiary) }
                         }
                     }
-                } header: { RickSectionHeader(title: "Steps").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                } header: { RickSectionHeader(title: "Steps").textCase(nil) }
                     .listRowBackground(Color.rickSurface)
             }
             if goal.cadence != .none || goal.checkNote != nil {
@@ -166,11 +199,11 @@ struct GoalDetail: View {
                     if let note = goal.checkNote, let at = goal.checkedAt {
                         Text("Last check-in \(at.formatted(date: .abbreviated, time: .omitted)): \(note)").font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
                     }
-                } header: { RickSectionHeader(title: "Check-ins").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                } header: { RickSectionHeader(title: "Check-ins").textCase(nil) }
                     .listRowBackground(Color.rickSurface)
             }
             Section {
-                GoalActions(goal: goal)
+                GoalActions(goal: goal, confirmingDelete: $confirmingDelete)
                     .labelStyle(.titleAndIcon)
             }
             .listRowBackground(Color.rickSurface)
@@ -186,7 +219,7 @@ struct GoalDetail: View {
             ForEach(proposal.changes, id: \.self) { Text(verbatim: $0).font(.rickRow).foregroundStyle(Color.rickTextPrimary) }
             Button("Accept", systemImage: "checkmark") { app.choose { Task { await app.goals.resolve(goal, accepting: true) } } }
             Button("Reject", systemImage: "xmark", role: .destructive) { app.choose { Task { await app.goals.resolve(goal, accepting: false) } } }
-        } header: { RickSectionHeader(title: "Rick suggests a change").textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+        } header: { RickSectionHeader(title: "Rick suggests a change").textCase(nil) }
             .listRowBackground(Color.rickSurface)
     }
 }

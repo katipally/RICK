@@ -24,7 +24,9 @@ struct SidebarScreen: View {
     private static let debounce = Duration.milliseconds(250)
     /// Lets the card finish sliding before the keyboard rises over the list.
     private static let focusDelay = Duration.milliseconds(350)
-    private static let rowInsets = EdgeInsets(top: RickSpacing.hair, leading: RickSpacing.sm, bottom: RickSpacing.hair, trailing: RickSpacing.sm)
+    /// The side inset the header, search field and chat rows share, so a row's highlight lines up with the field above it.
+    fileprivate static let edge = RickSpacing.lg
+    private static let rowInsets = EdgeInsets(top: RickSpacing.hair, leading: edge, bottom: RickSpacing.hair, trailing: edge)
 
     private var searching: Bool { !query.allSatisfy(\.isWhitespace) }
 
@@ -65,9 +67,8 @@ struct SidebarScreen: View {
             .foregroundStyle(Color.rickTextPrimary)
             .accessibilityAddTraits(.isHeader)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, RickSpacing.lg)
+            .padding(.horizontal, Self.edge)
             .padding(.vertical, RickSpacing.sm)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var searchField: some View {
@@ -83,7 +84,7 @@ struct SidebarScreen: View {
         .padding(.leading, RickSpacing.md)
         .frame(minHeight: RickSize.hitTarget)
         .background(Color.rickSurface, in: RoundedRectangle(cornerRadius: RickRadius.pill, style: .continuous))
-        .padding(.horizontal, RickSpacing.lg)
+        .padding(.horizontal, Self.edge)
         .padding(.bottom, RickSpacing.sm)
     }
 
@@ -134,6 +135,7 @@ struct SidebarScreen: View {
         Section {
             ForEach(chats.sideChats) { row($0) }
             if chats.sideChats.isEmpty, chats.pinned.isEmpty { note("No side chats yet.") }
+            if chats.truncated { note("Showing the newest \(ChatsModel.sideChatLimit). Search to find older chats.") }
         } header: {
             HStack(spacing: RickSpacing.sm) {
                 Text("Side chats").textCase(.uppercase).tracking(0.5).font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary).accessibilityAddTraits(.isHeader)
@@ -313,7 +315,7 @@ private struct ChatListRow: View {
         .listRowBackground(
             RoundedRectangle(cornerRadius: RickRadius.attach, style: .continuous)
                 .fill(selected ? Color.rickSurfaceActive : Color.clear)
-                .padding(.horizontal, RickSpacing.sm)
+                .padding(.horizontal, SidebarScreen.edge)
         )
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

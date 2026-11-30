@@ -174,7 +174,13 @@ struct SettingsScreen: View {
             .buttonStyle(.plain)
             .accessibilityHint(Text("Opens your Mac"))
         } else {
-            LabeledContent("Your Mac") { Text("None seen yet") }
+            Button { app.sheet = .yourMac } label: {
+                LabeledContent("Your Mac") { HStack(spacing: RickSpacing.sm) { Text("None seen yet"); RickChevron(open: false) } }
+                    .frame(minHeight: RickSize.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(Text("Opens your Mac"))
         }
     }
 
@@ -254,12 +260,12 @@ struct APIKeyEntry: View {
     }
 }
 
-private extension SettingsModel {
+extension SettingsModel {
     /// `provider:model` of the picked model, the form `selectModel` takes.
     var selectedSetting: String? { selectedProvider.map { $0.setting(for: modelName) } }
 }
 
-private extension CloudProvider {
+extension CloudProvider {
     func setting(for model: String) -> String { "\(rawValue):\(model)" }
 }
 

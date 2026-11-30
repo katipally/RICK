@@ -17,7 +17,11 @@ struct RoutinesScreen: View {
             ZStack {
                 Color.rickSolid.ignoresSafeArea()
                 if groups.isEmpty {
-                    if loaded { RickEmptyState(symbol: "checklist", title: "Nothing here yet", message: "Work you hand to Rick and the routines you set show up here.") }
+                    if loaded {
+                        RickEmptyState(symbol: "checklist", title: "Nothing here yet", message: "Work you hand to Rick and the routines you set show up here.").ignoresSafeArea(edges: .top)
+                    } else {
+                        ProgressView()
+                    }
                 } else {
                     list(groups, failure: failure)
                 }
@@ -69,7 +73,7 @@ struct RoutinesScreen: View {
         }
     }
 
-    private func header(_ title: LocalizedStringKey) -> some View { RickSectionHeader(title: title).textCase(nil).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+    private func header(_ title: LocalizedStringKey) -> some View { RickSectionHeader(title: title).textCase(nil) }
 }
 
 private extension RoutinesModel.Groups {

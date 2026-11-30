@@ -66,16 +66,19 @@ struct ThumbnailView: View {
     @Environment(\.displayScale) private var scale
     @State private var points: CGFloat = 0
     @State private var image: UIImage?
+    @State private var failed = false
+    @State private var attempts = 0
 
     private struct Request: Equatable {
         let file: String
         let pixels: Int
+        let attempts: Int
     }
 
     private static let placeholderRatio = 4.0 / 3.0
 
     var body: some View {
-        let request = Request(file: file, pixels: Thumbnails.pixels(points: points, scale: scale))
+        let request = Request(file: file, pixels: Thumbnails.pixels(points: points, scale: scale), attempts: attempts)
         Group {
             if fill {
                 Color.rickSurfaceActive.overlay { picture(fitting: false) }.clipped()
@@ -88,7 +91,8 @@ struct ThumbnailView: View {
         .onGeometryChange(for: CGFloat.self) { max($0.size.width, $0.size.height) } action: { points = $0 }
         .task(id: request) {
             guard request.pixels > 0 else { return }
-            if let loaded = await Thumbnails.shared.image(file: file, pixels: request.pixels, directory: store?.directory, fetcher: fetcher) { image = loaded }
+            failed = false
+            if let loaded = await Thumbnails.shared.image(file: file, pixels: request.pixels, directory: store?.directory, fetcher: fetcher) { image = loaded } else if image == nil { failed = true }
         }
     }
 
@@ -96,6 +100,13 @@ struct ThumbnailView: View {
     private func picture(fitting: Bool) -> some View {
         if let image {
             if fitting { Image(uiImage: image).resizable().scaledToFit() } else { Image(uiImage: image).resizable().scaledToFill() }
+        } else if failed {
+            Button { attempts += 1 } label: {
+                Image(systemName: "arrow.clockwise").font(.rickIcon).foregroundStyle(Color.rickTextTertiary).frame(minWidth: RickSize.hitTarget, minHeight: RickSize.hitTarget)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Picture didn't load"))
+            .accessibilityHint(Text("Tries again"))
         } else {
             Image(systemName: "photo").font(.rickIcon).foregroundStyle(Color.rickTextTertiary)
         }

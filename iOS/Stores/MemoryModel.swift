@@ -7,6 +7,9 @@ final class MemoryModel {
     private(set) var profile: [String] = []
     private(set) var facts: [MemoryFact] = []
     private(set) var lessons: [MemoryFact] = []
+    /// How many the store holds, which is more than the lists when they hit `shownLimit`.
+    private(set) var factsTotal = 0
+    private(set) var lessonsTotal = 0
 
     @ObservationIgnored private var store: MemoryStore?
     @ObservationIgnored private var lessonStore: MemoryStore?
@@ -28,6 +31,7 @@ final class MemoryModel {
         profile = lines
         facts = Array(all.prefix(Self.shownLimit))
         lessons = Array(taught.prefix(Self.shownLimit))
+        (factsTotal, lessonsTotal) = (all.count, taught.count)
     }
 
     func edit(_ id: String, text: String) async throws {
@@ -63,5 +67,6 @@ final class MemoryModel {
 
     func trim() {
         (profile, facts, lessons) = ([], [], [])
+        (factsTotal, lessonsTotal) = (0, 0)
     }
 }

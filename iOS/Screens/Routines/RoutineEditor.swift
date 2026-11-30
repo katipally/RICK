@@ -10,6 +10,8 @@ struct RoutineEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var form: RoutineEditorForm
     @State private var saving = false
+    private enum Field { case name, prompt }
+    @FocusState private var focus: Field?
 
     init(routine: Routine? = nil) {
         self.routine = routine
@@ -28,7 +30,12 @@ struct RoutineEditor: View {
                 }
                 Section {
                     TextField("Name", text: $form.name)
+                        .focused($focus, equals: .name)
+                        .submitLabel(.next)
+                        .onSubmit { focus = .prompt }
                     TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...10)
+                        .focused($focus, equals: .prompt)
+                        .submitLabel(.done)
                 }
                 .listRowBackground(Color.rickSurface)
                 schedule
@@ -43,6 +50,7 @@ struct RoutineEditor: View {
             .background(Color.rickSolid)
             .navigationTitle(routine == nil ? Text("New routine") : Text("Edit routine"))
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { if routine == nil { focus = .name } }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel", role: .cancel) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(problem != nil || saving) }
@@ -111,8 +119,8 @@ struct RoutineEditor: View {
             case .calendar: Stepper(value: $form.lookAheadHours, in: 1...RoutineCheck.maxLookAhead) { Text("Looks \(form.lookAheadHours) hours ahead") }
             case .calendarLead:
                 Stepper(value: $form.leadMinutes, in: 1...RoutineCheck.maxLead, step: 5) { Text("\(form.leadMinutes) minutes before") }
-                TextField("Only events about (optional)", text: $form.query)
-            case .mail, .messages: TextField("Only about (optional)", text: $form.query)
+                TextField("Only events about (optional)", text: $form.query).submitLabel(.done)
+            case .mail, .messages: TextField("Only about (optional)", text: $form.query).submitLabel(.done)
             case .tasks: EmptyView()
             }
         } header: { RickSectionHeader(title: "Only when").textCase(nil) } footer: {
@@ -142,7 +150,7 @@ struct RoutineEditor: View {
             if form.options.minutes != nil { Stepper(value: minutes, in: 1...RoutineOptions.maxMinutes, step: 5) { Text("\(minutes.wrappedValue) minutes") } }
             Toggle("Limit the tokens a run uses", isOn: Binding(get: { form.options.tokens != nil }, set: { form.options.tokens = $0 ? 100_000 : nil })).tint(Color.rickAccent)
             if form.options.tokens != nil { Stepper(value: tokens, in: RoutineOptions.minTokens...RoutineOptions.maxTokens, step: 10_000) { Text("\(tokens.wrappedValue.formatted()) tokens") } }
-            TextField("Model for this routine (optional)", text: model).textInputAutocapitalization(.never).autocorrectionDisabled()
+            TextField("Model for this routine (optional)", text: model).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.done)
             Stepper(value: $form.options.retries, in: 0...RoutineOptions.maxRetries) { form.options.retries == 0 ? Text("No retries") : Text("Retries after a failure: \(form.options.retries)") }
             if form.options.retries > 0 { Stepper(value: retryMinutes, in: 1...RoutineOptions.maxBackoff / 60, step: 5) { Text("First retry after \(retryMinutes.wrappedValue) minutes") } }
             Stepper(value: parkHours, in: 1...RoutineOptions.maxPark / 60) { Text("Waits \(parkHours.wrappedValue) hours for your approval") }

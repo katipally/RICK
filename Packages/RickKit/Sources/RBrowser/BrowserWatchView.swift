@@ -9,6 +9,7 @@ public struct BrowserWatchView: View {
     private let browser: WebKitBrowser
     private let onClose: @MainActor () -> Void
     @State private var facts = PageFacts()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// `onClose` runs after the browsing session has ended, so the host can dismiss itself.
     public init(browser: WebKitBrowser, onClose: @escaping @MainActor () -> Void) {
@@ -22,16 +23,26 @@ public struct BrowserWatchView: View {
             bar(presence)
             if let kind = presence.handoff { banner(kind) }
             page(presence)
+            toolbar(presence)
         }
         .background(Color.rickSolid)
         .task(id: presence.webView.map { ObjectIdentifier($0) }) { facts.follow(presence.webView) }
     }
 
     private func bar(_ presence: WebKitPresence) -> some View {
-        HStack(spacing: RickSpacing.md) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: RickSpacing.sm)) : AnyLayout(HStackLayout(spacing: RickSpacing.md))
+        return layout {
             VStack(alignment: .leading, spacing: RickSpacing.hair) {
                 Text(facts.title.isEmpty ? "Rick's browser" : facts.title).font(.rickCaptionMedium).lineLimit(1)
-                if !facts.url.isEmpty { Text(facts.url).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(1).truncationMode(.middle) }
+                if !facts.url.isEmpty {
+                    HStack(spacing: RickSpacing.xxs) {
+                        if facts.secure { Image(systemName: "lock.fill").accessibilityLabel(Text("Secure connection")) }
+                        Text(facts.url).lineLimit(1).truncationMode(.middle)
+                    }
+                    .font(.rickFootnote)
+                    .foregroundStyle(Color.rickTextSecondary)
+                    .accessibilityElement(children: .combine)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if presence.tabCount > 1 {
@@ -40,9 +51,11 @@ public struct BrowserWatchView: View {
             }
             Button(presence.isPaused ? "Give back" : "Take over") { if presence.isPaused { browser.resume() } else { browser.pause() } }
                 .buttonStyle(.rick(presence.isPaused ? .primary : .secondary, size: .compact))
-            RickCloseButton(Text("Close")) {
+            Button("End browsing") {
                 Task { await browser.close(); onClose() }
             }
+            .buttonStyle(.rick(.ghost, size: .compact))
+            .accessibilityHint(Text("Closes every page Rick has open"))
         }
         .padding(RickSpacing.md)
     }
@@ -80,12 +93,62 @@ public struct BrowserWatchView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+                if let failure = facts.failure { failed(failure, web: web, canRetry: presence.isPaused) }
             } else {
                 RickEmptyState(symbol: "globe", title: "Nothing open", message: "Rick has not opened a page yet.")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+    }
+
+    private func failed(_ failure: NSError, web: WKWebView, canRetry: Bool) -> some View {
+        let offline = [NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed].contains(failure.code) && failure.domain == NSURLErrorDomain
+        return RickEmptyState(symbol: offline ? "wifi.slash" : "exclamationmark.triangle",
+                              title: offline ? "You're offline" : "This page didn't load",
+                              message: offline ? "Reconnect to the internet, then try again." : LocalizedStringKey(failure.localizedDescription),
+                              actionTitle: canRetry ? "Retry" : nil) {
+            facts.clearFailure(web)
+            if let url = failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL { web.load(URLRequest(url: url)) } else { web.reload() }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.rickSolid)
+    }
+
+    /// The person's own controls, live while they hold the page: the agent drives the page through its own calls, and a tap here would fight it.
+    private func toolbar(_ presence: WebKitPresence) -> some View {
+        let web = presence.webView
+        let held = presence.isPaused && web != nil
+        return VStack(spacing: 0) {
+            ProgressView(value: facts.progress)
+                .tint(Color.rickAccent)
+                .opacity(facts.isLoading ? 1 : 0)
+                .accessibilityHidden(!facts.isLoading)
+            HStack(spacing: 0) {
+                step("chevron.backward", "Back", enabled: held && facts.canGoBack) { $0.goBack() }
+                step("chevron.forward", "Forward", enabled: held && facts.canGoForward) { $0.goForward() }
+                if facts.isLoading {
+                    step("xmark", "Stop loading", enabled: held) { $0.stopLoading() }
+                } else {
+                    step("arrow.clockwise", "Reload", enabled: held) { $0.reload() }
+                }
+            }
+        }
+        .background(Color.rickSolid)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func step(_ symbol: String, _ label: LocalizedStringKey, enabled: Bool, _ go: @escaping (WKWebView) -> Void) -> some View {
+        Button {
+            guard let web = browser.presence.webView else { return }
+            facts.clearFailure(web)
+            go(web)
+        } label: {
+            Image(systemName: symbol).font(.rickRowEmphasis).frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+        }
+        .buttonStyle(.rick(.ghost, size: .bare))
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 }
 
@@ -109,27 +172,62 @@ public struct BrowserKeepAlive: View {
     }
 }
 
-/// The current page's title and address, followed from the web view because WebKit reports them only through key-value observing.
+/// What the toolbar and the bar show about the current page, followed from the web view because WebKit reports it only through key-value observing.
 @MainActor @Observable
 private final class PageFacts {
     var title = ""
     var url = ""
+    var secure = false
+    var canGoBack = false
+    var canGoForward = false
+    var isLoading = false
+    var progress = 0.0
+    /// The newest load failure of the tab, until another load starts. WebKit has no property for it, so it is read from the tab that is the web view's delegate.
+    private(set) var failure: NSError?
     @ObservationIgnored private var observers: [NSKeyValueObservation] = []
+    /// The tab's failure when the current load began or was dismissed: a failure only counts when it is not this one.
+    @ObservationIgnored private var seen: NSError?
 
     func follow(_ web: WKWebView?) {
         observers = []
+        seen = nil
         read(web)
         guard let web else { return }
         observers = [
-            web.observe(\.title) { [weak self] web, _ in MainActor.assumeIsolated { self?.read(web) } },
-            web.observe(\.url) { [weak self] web, _ in MainActor.assumeIsolated { self?.read(web) } }
+            watch(\.title, on: web), watch(\.url, on: web), watch(\.canGoBack, on: web), watch(\.canGoForward, on: web), watch(\.estimatedProgress, on: web),
+            // The tab learns of a failure just after loading stops, so read again on the next turn of the main actor.
+            web.observe(\.isLoading) { [weak self] web, _ in
+                MainActor.assumeIsolated {
+                    self?.read(web)
+                    Task { @MainActor in self?.read(web) }
+                }
+            }
         ]
+    }
+
+    func clearFailure(_ web: WKWebView?) {
+        seen = Self.tab(of: web)?.failure
+        failure = nil
+    }
+
+    private func watch<Value>(_ key: KeyPath<WKWebView, Value>, on web: WKWebView) -> NSKeyValueObservation {
+        web.observe(key) { [weak self] web, _ in MainActor.assumeIsolated { self?.read(web) } }
     }
 
     private func read(_ web: WKWebView?) {
         title = web?.title ?? ""
         url = web?.url.map { BrowserURL.display($0.absoluteString) } ?? ""
+        secure = web?.url?.scheme == "https"
+        canGoBack = web?.canGoBack ?? false
+        canGoForward = web?.canGoForward ?? false
+        progress = web?.estimatedProgress ?? 0
+        isLoading = web?.isLoading ?? false
+        let latest = Self.tab(of: web)?.failure
+        if isLoading { seen = latest }
+        failure = isLoading || latest === seen ? nil : latest
     }
+
+    private static func tab(of web: WKWebView?) -> WebKitTab? { web?.navigationDelegate as? WebKitTab }
 }
 
 #if canImport(UIKit)
