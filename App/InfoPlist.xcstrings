@@ -70,6 +70,42 @@
         }
       }
     },
+    "NSDesktopFolderUsageDescription" : {
+      "comment" : "Privacy - Desktop Folder Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rick finds, reads and changes files on your Desktop when you ask it to."
+          }
+        }
+      }
+    },
+    "NSDocumentsFolderUsageDescription" : {
+      "comment" : "Privacy - Documents Folder Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rick finds, reads and changes files in your Documents folder when you ask it to."
+          }
+        }
+      }
+    },
+    "NSDownloadsFolderUsageDescription" : {
+      "comment" : "Privacy - Downloads Folder Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rick finds, reads and changes files in your Downloads folder when you ask it to."
+          }
+        }
+      }
+    },
     "NSFocusStatusUsageDescription" : {
       "comment" : "Privacy - Focus Status Usage Description",
       "extractionState" : "extracted_with_value",
@@ -78,6 +114,18 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is."
+          }
+        }
+      }
+    },
+    "NSLocalNetworkUsageDescription" : {
+      "comment" : "Privacy - Local Network Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rick uses your local network so your iPhone can reach this Mac directly."
           }
         }
       }
@@ -117,6 +165,18 @@
         }
       }
     },
+    "NSNetworkVolumesUsageDescription" : {
+      "comment" : "Privacy - Network Volumes Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rick finds, reads and changes files on network drives when you ask it to."
+          }
+        }
+      }
+    },
     "NSPhotoLibraryUsageDescription" : {
       "comment" : "Privacy - Photo Library Usage Description",
       "localizations" : {
@@ -135,6 +195,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick reads and edits your reminders when you ask it to."
+          }
+        }
+      }
+    },
+    "NSRemovableVolumesUsageDescription" : {
+      "comment" : "Privacy - Removable Volumes Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rick finds, reads and changes files on external drives when you ask it to."
           }
         }
       }

@@ -58,13 +58,13 @@
         }
       }
     },
-    "Rick is answering on %@" : {
+    "Rick is updating this chat on %@. Try again in a moment." : {
       "comment" : "Shown when another device holds the thread; the argument is its name",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rick is answering on %@"
+            "value" : "Rick is updating this chat on %@. Try again in a moment."
           }
         }
       }

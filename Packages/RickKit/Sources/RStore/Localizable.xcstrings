@@ -16,6 +16,23 @@
     "%@s" : {
       "comment" : "Routine schedule label before the time: the plural of one weekday name, such as Mondays"
     },
+    "%lld minutes before an event" : {
+      "comment" : "Quiet check summary after: runs only"
+    },
+    "%lld minutes before an event about %@" : {
+      "comment" : "Quiet check summary after: runs only; the arguments are minutes and a search word",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld minutes before an event about %2$@"
+          }
+        }
+      }
+    },
+    "A calendar lead time takes 1 to %lld minutes." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
     "A calendar look-ahead takes 1 to %lld hours." : {
       "comment" : "Routine editor error shown in Settings"
     },
@@ -39,6 +56,15 @@
     },
     "An interval takes 1 minute to 366 days." : {
       "comment" : "Routine schedule error shown in Settings"
+    },
+    "Check in daily" : {
+      "comment" : "Goal check-in choice"
+    },
+    "Check in weekly" : {
+      "comment" : "Goal check-in choice"
+    },
+    "Due %@" : {
+      "comment" : "Goal deadline chip; the argument is a date\nGoal deadline chip; the argument is a relative time such as in 2 days"
     },
     "Every %lld days" : {
       "comment" : "Routine schedule summary",
@@ -141,14 +167,35 @@
     "Every minute" : {
       "comment" : "Routine schedule summary"
     },
+    "Goal check-in: %@" : {
+      "comment" : "Title of the reminder that asks how a goal is going; the argument is the goal"
+    },
+    "How is “%@” going? Tell Rick what moved and it will update the goal." : {
+      "comment" : "Body of a goal check-in reminder; the argument is the goal"
+    },
+    "No check-ins" : {
+      "comment" : "Goal check-in choice"
+    },
     "Once, %@" : {
       "comment" : "Routine schedule summary; the argument is a date and time"
+    },
+    "Overdue" : {
+      "comment" : "Goal deadline chip"
+    },
+    "Steps: %@" : {
+      "comment" : "A suggested goal change; the argument is the new list of steps"
+    },
+    "Target: %@" : {
+      "comment" : "A suggested goal change; the argument is the new date"
     },
     "That time has already passed." : {
       "comment" : "Routine editor error shown in Settings"
     },
     "That time has passed. Remove the routine and add a new one." : {
       "comment" : "Routine editor error shown in Settings"
+    },
+    "Title: %@" : {
+      "comment" : "A suggested goal change; the argument is the new title"
     },
     "Weekdays" : {
       "comment" : "Routine schedule label before the time"
@@ -196,6 +243,12 @@
           }
         }
       }
+    },
+    "Why: %@" : {
+      "comment" : "A suggested goal change; the argument is the new reason"
+    },
+    "Work on: %@" : {
+      "comment" : "Name of the routine that advances a goal; the argument is the goal"
     }
   },
   "version" : "1.0"
