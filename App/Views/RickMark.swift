@@ -30,17 +30,20 @@ struct RickMark: View {
     var body: some View {
         let paused = hidden || activity.dormant
         if let live {
-            RickMarkDrawing(live: live, color: color, aspect: aspect, paused: paused)
+            RickMarkDrawing(live: live, color: color, aspect: aspect, paused: paused, frameInterval: slowest(RickMotion.Mark.voiceFrameInterval))
         } else if let state {
-            RickMarkDrawing(state: state, color: color, paused: paused, frameInterval: Self.frameInterval(for: state.kind))
+            RickMarkDrawing(state: state, color: color, paused: paused, frameInterval: frameInterval(for: state.kind))
         }
     }
 
-    private static func frameInterval(for kind: RickMarkState.Kind) -> TimeInterval {
+    /// A state never draws faster than the screen's pace, so Low Power Mode slows a voice that would otherwise run at 60.
+    private func slowest(_ interval: TimeInterval) -> TimeInterval { max(interval, activity.frameInterval) }
+
+    private func frameInterval(for kind: RickMarkState.Kind) -> TimeInterval {
         switch kind {
-        case .idle: RickMotion.Mark.idleFrameInterval
-        case .listening, .speaking, .working, .needsYou: RickMotion.Mark.voiceFrameInterval
-        case .complete, .error: RickMotion.Mark.calmFrameInterval
+        case .idle: slowest(RickMotion.Mark.idleFrameInterval)
+        case .listening, .speaking, .working, .needsYou: slowest(RickMotion.Mark.voiceFrameInterval)
+        case .complete, .error: slowest(RickMotion.Mark.calmFrameInterval)
         }
     }
 }

@@ -939,7 +939,8 @@ private struct PillReplyText: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let activity = RickActivity.shared
 
-    private var shown: String { PillReply.plain(flow?.pieces.map(\.text).joined() ?? "") }
+    /// Stored, not derived from the flow, so a frame of the line never rebuilds the plain text.
+    @State private var shown = ""
 
     var body: some View {
         if sizing {
@@ -949,7 +950,7 @@ private struct PillReplyText: View {
                 Text(shown)
                     .font(.rickStatus)
                     .foregroundStyle(Color.rickTextPrimary)
-                    .textRenderer(PillWordFade(reveal: reveal, frame: Int(context.date.timeIntervalSinceReferenceDate * 60), settled: settled, blur: reduceMotion ? 0 : RickMotion.wordFadeBlur))
+                    .textRenderer(PillWordFade(reveal: reveal, frame: Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval), settled: settled, blur: reduceMotion ? 0 : RickMotion.wordFadeBlur))
                     .fixedSize()
             }
             ViewThatFits(in: .horizontal) {
@@ -963,6 +964,7 @@ private struct PillReplyText: View {
                     })
             }
             .onAppear(perform: start)
+            .onChange(of: flow?.pieces, initial: true) { _, pieces in shown = PillReply.plain(pieces?.map(\.text).joined() ?? "") }
             .onChange(of: shown) { _, new in
                 reveal.grow(to: new.count, at: ProcessInfo.processInfo.systemUptime)
                 settled = false

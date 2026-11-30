@@ -1,4 +1,5 @@
 import RCore
+import Synchronization
 import SwiftUI
 
 public enum RickMarkState: Equatable, Sendable {
@@ -89,10 +90,43 @@ public struct RickMarkDrawing: View {
 
     /// The part of the design square the canvas shows: the ring and every shape, with room for the glow.
     fileprivate nonisolated static let span = 80.0
-    private static let glowStrength = 1.5
+    fileprivate static let glowStrength = 1.5
     /// Blur radius in design units and the opacity each halo adds at full glow: a broad faint one under a small bright one.
-    private static let halos: [(blur: CGFloat, opacity: Double)] = [(6, 0.15), (2.3, 0.35)]
-    private static let outlines = MarkGeometry.dots.map { Path(MarkGeometry.outline(variant: $0.variant)) }
+    fileprivate static let halos: [(blur: CGFloat, opacity: Double)] = [(6, 0.15), (2.3, 0.35)]
+    private nonisolated static let outlines = MarkGeometry.dots.map { Path(MarkGeometry.outline(variant: $0.variant)) }
+    /// The halos redraw every this many frames: a blurred layer is the mark's costliest pass, and a glow that trails the dots by a frame is not seen.
+    private static let haloEvery = 2.0
+    /// Capsule outlines by dot and reach in steps of 1/`reachSteps` of a radius, so a moving bar looks its paths up instead of building them every frame. Bounded by the reach a bar can have.
+    private nonisolated static let reachSteps = 20.0
+    private nonisolated static let capsules = Mutex<[CapsuleKey: Path]>([:])
+    private struct CapsuleKey: Hashable { let variant: Int; let step: Int }
+
+    /// Each dot's outline, in the design square. O(dots).
+    fileprivate nonisolated static func placed(_ dots: [MarkDot]) -> [Path] {
+        dots.indices.map { index in
+            let reach = dots[index].reach
+            let outline: Path
+            if reach == 0 {
+                outline = outlines[index]
+            } else {
+                let key = CapsuleKey(variant: index, step: Int((reach * reachSteps).rounded()))
+                outline = capsules.withLock { cache in
+                    if let path = cache[key] { return path }
+                    let path = Path(MarkGeometry.outline(variant: index, reach: Double(key.step) / reachSteps))
+                    cache[key] = path
+                    return path
+                }
+            }
+            return outline.applying(dots[index].placement)
+        }
+    }
+
+    fileprivate nonisolated static func fit(_ canvas: inout GraphicsContext, _ size: CGSize) {
+        let unit = min(size.width, size.height) / span
+        canvas.translateBy(x: size.width / 2, y: size.height / 2)
+        canvas.scaleBy(x: unit, y: unit)
+        canvas.translateBy(x: -MarkGeometry.side / 2, y: -MarkGeometry.side / 2)
+    }
 
     /// A state that changes now and then. `frameInterval` is the clock's pace while it moves; a still mark uses `RickMotion.Mark.calmFrameInterval`.
     public init(state: RickMarkState = .idle, color: Color = .rickTextPrimary, paused: Bool = false, still: Bool = false, frameInterval: TimeInterval, idleBreathing: TimeInterval = 0, rendersAsynchronously: Bool = false) {
@@ -103,11 +137,10 @@ public struct RickMarkDrawing: View {
     }
 
     /// A state that changes every frame, like the voice's bands: `state` is read from the mark's own timeline, so the views around it never redraw for it.
-    public init(live state: @escaping () -> RickMarkState, color: Color = .rickTextPrimary, aspect: CGFloat = 1, paused: Bool = false, still: Bool = false, rendersAsynchronously: Bool = false) {
+    public init(live state: @escaping () -> RickMarkState, color: Color = .rickTextPrimary, aspect: CGFloat = 1, paused: Bool = false, still: Bool = false, frameInterval: TimeInterval = RickMotion.Mark.voiceFrameInterval, rendersAsynchronously: Bool = false) {
         self.state = state
         kind = nil
-        (self.color, self.aspect, self.paused, self.still, self.rendersAsynchronously) = (color, aspect, paused, still, rendersAsynchronously)
-        frameInterval = RickMotion.Mark.voiceFrameInterval
+        (self.color, self.aspect, self.paused, self.still, self.rendersAsynchronously, self.frameInterval) = (color, aspect, paused, still, rendersAsynchronously, frameInterval)
         idleBreathing = 0
     }
 
@@ -122,27 +155,17 @@ public struct RickMarkDrawing: View {
 
     public var body: some View {
         let base = color
-        TimelineView(.animation(minimumInterval: motionless ? RickMotion.Mark.calmFrameInterval : frameInterval, paused: paused || rests && (settled || motionless))) { context in
+        let interval = motionless ? RickMotion.Mark.calmFrameInterval : frameInterval
+        TimelineView(.animation(minimumInterval: interval, paused: paused || rests && (settled || motionless))) { context in
             let current = state()
             let dots = pose.advance(to: context.date.timeIntervalSinceReferenceDate, state: current, still: motionless, aspect: Double(aspect), idleBreathing: idleBreathing)
             let tint = current.glow ?? base
-            Canvas(rendersAsynchronously: rendersAsynchronously) { canvas, size in
-                let unit = min(size.width, size.height) / Self.span
-                canvas.translateBy(x: size.width / 2, y: size.height / 2)
-                canvas.scaleBy(x: unit, y: unit)
-                canvas.translateBy(x: -MarkGeometry.side / 2, y: -MarkGeometry.side / 2)
-                let paths = dots.indices.map { index in
-                    (dots[index].reach == 0 ? Self.outlines[index] : Path(MarkGeometry.outline(variant: index, reach: dots[index].reach))).applying(dots[index].placement)
+            ZStack {
+                MarkHalo(dots: dots, tint: tint, generation: Int(context.date.timeIntervalSinceReferenceDate / (interval * Self.haloEvery)), rendersAsynchronously: rendersAsynchronously).equatable()
+                Canvas(rendersAsynchronously: rendersAsynchronously) { canvas, size in
+                    Self.fit(&canvas, size)
+                    for (path, dot) in zip(Self.placed(dots), dots) { canvas.fill(path, with: .color(base.opacity(dot.opacity))) }
                 }
-                for halo in Self.halos {
-                    canvas.drawLayer { layer in
-                        layer.addFilter(.blur(radius: halo.blur))
-                        for (path, dot) in zip(paths, dots) {
-                            layer.fill(path, with: .color(tint.opacity(min(1, Self.glowStrength * halo.opacity * dot.glow) * dot.opacity)))
-                        }
-                    }
-                }
-                for (path, dot) in zip(paths, dots) { canvas.fill(path, with: .color(base.opacity(dot.opacity))) }
             }
         }
         .aspectRatio(aspect, contentMode: .fit)
@@ -155,9 +178,34 @@ public struct RickMarkDrawing: View {
     }
 }
 
+/// The glow under the dots. Equatable on its generation, so SwiftUI keeps the last drawn halo for the frames in between instead of blurring it again.
+private struct MarkHalo: View, Equatable {
+    let dots: [MarkDot]
+    let tint: Color
+    let generation: Int
+    let rendersAsynchronously: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.generation == rhs.generation && lhs.tint == rhs.tint }
+
+    var body: some View {
+        Canvas(rendersAsynchronously: rendersAsynchronously) { canvas, size in
+            RickMarkDrawing.fit(&canvas, size)
+            let paths = RickMarkDrawing.placed(dots)
+            for halo in RickMarkDrawing.halos {
+                canvas.drawLayer { layer in
+                    layer.addFilter(.blur(radius: halo.blur))
+                    for (path, dot) in zip(paths, dots) {
+                        layer.fill(path, with: .color(tint.opacity(min(1, RickMarkDrawing.glowStrength * halo.opacity * dot.glow) * dot.opacity)))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One dot of a shape, in the design square. `sx`, `sy` and `sxy` are the symmetric matrix that stretches its outline, in any direction, and `reach` pulls it into a capsule, in radii.
 /// A matrix rather than an angle, so a blend between shapes never spins a dot.
-private struct MarkDot {
+fileprivate struct MarkDot {
     var x: Double, y: Double, radius: Double
     var sx = 1.0, sy = 1.0, sxy = 0.0, reach = 0.0, opacity = 1.0
     /// How strongly its halos light, 1 for the common glow.

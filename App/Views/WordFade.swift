@@ -65,6 +65,8 @@ final class StreamFlow {
     @ObservationIgnored private var lastTick = 0.0
     @ObservationIgnored private var fadeEndUptime = 0.0
     @ObservationIgnored private var merged = false
+    /// The text of each settled piece, so a release decodes only the live tail. Cuts only append, and a piece whose length stops matching is decoded again.
+    @ObservationIgnored private var settledPieces: [Piece] = []
     @ObservationIgnored private var pace: @MainActor () -> Pace = { .own }
     @ObservationIgnored private var reveal: @MainActor (_ shown: String) -> Void = { _ in }
     /// The voice's limit when it last changed, and when.
@@ -163,10 +165,23 @@ final class StreamFlow {
         let ends = settled.cuts.map { min($0.offset, bytes.count) } + [bytes.count]
         let next = ends.indices.map { piece in
             let start = piece == 0 ? 0 : ends[piece - 1]
-            return Piece(text: String(decoding: bytes.dropFirst(start).prefix(ends[piece] - start), as: UTF8.self),
-                         gap: piece == 0 ? 0 : settled.cuts[piece - 1].gap)
+            let gap = piece == 0 ? 0 : settled.cuts[piece - 1].gap
+            if piece < settledPieces.count, piece < ends.count - 1, settledPieces[piece].gap == gap, settledPieces[piece].text.utf8.count == ends[piece] - start { return settledPieces[piece] }
+            return Piece(text: String(decoding: bytes.dropFirst(start).prefix(ends[piece] - start), as: UTF8.self), gap: gap)
         }
+        settledPieces = Array(next.dropLast())
         if next != pieces { pieces = next }
+    }
+}
+
+/// The texts each piece last laid out, so measuring a release reads one piece and the settled ones are looked up. A class: writing it never redraws the reply.
+@MainActor
+private final class MeasuredPieces {
+    private(set) var texts: [[(key: TextKey, layout: Text.Layout)]] = []
+
+    func set(_ piece: Int, of count: Int, _ measured: [(key: TextKey, layout: Text.Layout)]) {
+        if texts.count != count { texts = Array(texts.prefix(count)) + Array(repeating: [], count: max(0, count - texts.count)) }
+        if piece < count { texts[piece] = measured }
     }
 }
 
@@ -183,12 +198,14 @@ struct FadingMarkdown: View {
     var message: String?
     var part = 0
 
-    /// Hashes of reply texts already shown whole, so reopening the panel never sweeps a reply in twice.
-    @MainActor private static var seen: Set<Int> = []
+    /// Hashes of reply texts already shown whole, so reopening the panel never sweeps a reply in twice. Bounded: the oldest are forgotten first.
+    @MainActor private static var seen = FIFOSet()
+    private static let seenLimit = 512
 
     @State private var box: RevealBox?
     @State private var flow: StreamFlow?
     @State private var sweepEnd = Date.distantPast
+    @State private var measured = MeasuredPieces()
     /// When the reply last came back into view, so frames run again and redraw it from the box as it stands.
     @State private var seenAt = Date.distantPast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -207,9 +224,11 @@ struct FadingMarkdown: View {
             ForEach(pieces.indices, id: \.self) { piece in
                 let live = box != nil && piece == pieces.count - 1
                 // Out of sight nothing is drawn, so the frames stop; `measure` below keeps the reveal's bookkeeping going.
-                TimelineView(FadeSchedule(rate: 1 / activity.frameInterval, until: live && !hidden ? max(fadeEnd, seenAt) : .distantPast)) { context in
-                    ReplyMarkdown(text: pieces[piece].text).equatable()
-                        .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval) : 0, blur: blur))
+                measuring(piece: piece, of: pieces.count) {
+                    TimelineView(FadeSchedule(rate: 1 / activity.frameInterval, until: live && !hidden ? max(fadeEnd, seenAt) : .distantPast)) { context in
+                        ReplyMarkdown(text: pieces[piece].text).equatable()
+                            .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval) : 0, blur: blur))
+                    }
                 }
                 .padding(.top, pieces[piece].gap)
             }
@@ -217,7 +236,6 @@ struct FadingMarkdown: View {
         Group {
             if let box {
                 stack
-                    .onPreferenceChange(Text.LayoutKey.self) { layouts in MainActor.assumeIsolated { measure(layouts) } }
                     .onGeometryChange(for: ClosedRange<Double>.self, of: { [hidden] in hidden ? 0...1 : Self.visibleShare($0) }) { share in
                         let returned = box.state.withLock { state in
                             defer { state.visible = share }
@@ -244,7 +262,9 @@ struct FadingMarkdown: View {
     }
 
     private func sync(appearing: Bool) {
-        let firstSight = !streaming && Self.seen.insert(text.hashValue).inserted
+        let key = String(text.hashValue)
+        let firstSight = !streaming && !Self.seen.contains(key)
+        if !streaming { Self.seen.insert(key, limit: Self.seenLimit) }
         let (source, message, part) = (paceSource, message, part)
         let flow: StreamFlow
         if let existing = self.flow {
@@ -266,10 +286,22 @@ struct FadingMarkdown: View {
                     reveal: { shown in if let message { source?.reveal(shown, part: part, of: message) } })
     }
 
-    private func measure(_ layouts: [Text.LayoutKey.AnchoredLayout]) {
-        guard let box, !layouts.isEmpty else { return }
+    /// Each piece reports its own layouts, so a release re-reads only the piece that changed. One preference over the whole stack made every release compare and key every piece, O(pieces) per release and O(pieces^2) per reply.
+    @ViewBuilder
+    private func measuring(piece: Int, of count: Int, @ViewBuilder _ content: () -> some View) -> some View {
+        if box != nil {
+            content().onPreferenceChange(Text.LayoutKey.self) { layouts in MainActor.assumeIsolated { measure(piece: piece, of: count, layouts) } }
+        } else {
+            content()
+        }
+    }
+
+    private func measure(piece: Int, of count: Int, _ layouts: [Text.LayoutKey.AnchoredLayout]) {
+        guard let box else { return }
+        measured.set(piece, of: count, layouts.map { (key: TextKey($0.layout), layout: $0.layout) })
+        let texts = measured.texts.flatMap { $0 }
+        guard !texts.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let texts = layouts.map { (key: TextKey($0.layout), layout: $0.layout) }
         let lines = texts.reduce(0) { $0 + $1.layout.count }
         let still = reduceMotion
         box.state.withLock { state in

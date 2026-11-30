@@ -57,27 +57,28 @@ private struct RickGlass<S: Shape>: ViewModifier {
         } else {
             content
                 .background(shape.hitSurface())
-                .background { shape.fill(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(RickGlassLook.scrim)) }
+                .background {
+                    shape.fill(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(RickGlassLook.scrim))
+                        .shadow(color: hidden || !shadow ? .clear : .rickShadow, radius: RickGlassLook.shadowRadius, y: RickGlassLook.shadowOffsetY)
+                }
                 .overlay { rim }
                 .overlay { if contrast == .increased { shape.stroke(Color.rickStroke) } }
                 .opacity(hidden ? 0 : 1)
                 .rickAnimation(hidden ? RickMotion.Pill.fadeOutAnimation : RickMotion.Pill.fadeInAnimation, value: hidden)
                 .scaleEffect(scale)
                 .glassEffect(hidden ? .identity : interactive ? .regular.interactive() : .regular, in: shape.scale(scale))
-                .shadow(color: hidden || !shadow ? .clear : .rickShadow, radius: RickGlassLook.shadowRadius, y: RickGlassLook.shadowOffsetY)
         }
     }
 }
 
 private extension RickGlass {
-    /// The edge lit from above: a faint highlight over the top, and a thin inner stroke along the top edge that is gone by mid-height.
+    /// The edge lit from above, drawn source-over because a blend mode would force an offscreen group around the whole glass on every use: a faint highlight over the top, and a thin inner stroke along the top edge that is gone by mid-height.
     var rim: some View {
         ZStack {
             shape.fill(LinearGradient(colors: [RickGlassLook.rimSheen, .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.5)))
             shape.stroke(LinearGradient(stops: RickGlassLook.rimStops, startPoint: .top, endPoint: .bottom), lineWidth: RickGlassLook.rimWidth)
         }
         .clipShape(shape)
-        .blendMode(.plusLighter)
         .allowsHitTesting(false)
     }
 }

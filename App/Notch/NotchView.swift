@@ -157,7 +157,6 @@ struct NotchView: View {
                     .opacity(handleShown ? 0 : 1)
                     .frame(width: size.width, height: size.height)
                     .background(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom).hitSurface())
-                    .clipShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                     .overlay {
                         if handleShown { compactHandle(needsAttention: now.needsAttention).transition(.opacity) }
                     }
@@ -210,10 +209,8 @@ struct NotchView: View {
                 .opacity(vm.state == .open ? 1 : 0)
                 .environment(\.rickContentHidden, vm.state != .open)
                 .rickAnimation(RickMotion.content, value: vm.state)
-                .mask {
-                    revealShape
-                        .rickAnimation(sizeMotion, value: size)
-                }
+                .clipShape(revealShape)
+                .rickAnimation(sizeMotion, value: size)
                 .allowsHitTesting(vm.state == .open)
                 .accessibilityHidden(true, isEnabled: vm.state != .open)
             }
@@ -373,6 +370,7 @@ struct NotchView: View {
         }
         .buttonStyle(.rick(.ghost, size: .bare))
         .offset(y: size.height + RickSpacing.xs)
+        .help(attentionLabel)
         .accessibilityLabel(attentionLabel)
         .accessibilityHint("Opens Rick")
     }
@@ -384,7 +382,7 @@ struct NotchView: View {
                 .frame(width: RickSize.handle.width, height: RickSize.handle.height)
                 .frame(width: size.width, height: size.height)
                 .background(Capsule().hitSurface())
-                .glassEffect(.regular, in: .capsule)
+                .glassEffect(.regular.interactive(), in: .capsule)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

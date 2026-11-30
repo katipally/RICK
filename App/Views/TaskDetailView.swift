@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import RChat
 import RComputer
 import SwiftUI
@@ -121,10 +122,13 @@ struct TaskLiveView: View {
     let inbox: DelegateInbox
     let id: TaskID
     @State private var image: NSImage?
-    @State private var latest: Data?
+    /// Identifies the PNG on screen, so a frame that has not changed is never decoded again.
+    @State private var latest: Int?
+    @State private var width: CGFloat = 0
     @State private var app: String?
     @State private var problem: String?
     @Environment(\.rickContentHidden) private var hidden
+    @Environment(\.displayScale) private var displayScale
 
     private static let interval = Duration.seconds(2)
 
@@ -138,6 +142,7 @@ struct TaskLiveView: View {
             Text(problem ?? (image == nil ? String(localized: "Waiting for the first look.") : (app.map { String(localized: "\($0), updated every couple of seconds while this is open.") } ?? "")))
                 .settingsFootnote(problem == nil ? .rickTextTertiary : .rickWarning)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .task(id: hidden) {
             while !hidden, !Task.isCancelled {
                 await look()
@@ -150,13 +155,30 @@ struct TaskLiveView: View {
         do {
             guard let target = TaskControl.shared.target(for: id) else { problem = String(localized: "This task has not opened an app window yet."); return }
             guard let shot = try await LiveWindow.shot(of: target), !Task.isCancelled else { return }
-            if shot.png != latest { latest = shot.png; image = NSImage(data: shot.png) }
+            let (png, last, pixels) = (shot.png, latest, max(width, NotchMetrics.readingWidth) * displayScale)
+            if let frame = await Task.detached(priority: .utility, operation: { Self.decode(png, unless: last, maxPixels: pixels) }).value {
+                latest = frame.stamp
+                image = NSImage(cgImage: frame.image, size: NSSize(width: CGFloat(frame.image.width) / displayScale, height: CGFloat(frame.image.height) / displayScale))
+            }
             app = shot.appName
             problem = nil
         } catch is CancellationError {
         } catch {
             problem = error.localizedDescription
         }
+    }
+}
+
+extension TaskLiveView {
+    /// The frame downsampled to what the view can show, or nil when it is the one `last` stands for. The stamp is the byte count and a hash, so a still window costs one pass over the bytes and no decode. O(bytes).
+    fileprivate nonisolated static func decode(_ png: Data, unless last: Int?, maxPixels: CGFloat) -> (stamp: Int, image: CGImage)? {
+        var hasher = Hasher()
+        hasher.combine(png.count)
+        hasher.combine(png)
+        let stamp = hasher.finalize()
+        guard stamp != last, let source = CGImageSourceCreateWithData(png as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: maxPixels]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { (stamp, $0) }
     }
 }
 

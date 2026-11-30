@@ -56,11 +56,11 @@ private struct Breathing: ViewModifier {
 
     func body(content: Content) -> some View {
         let running = running && !activity.dormant && !activity.lowPower
+        let glowing = content.shadow(color: .white.opacity(RickMotion.StatusLabel.glowOpacity), radius: RickMotion.StatusLabel.glowRadius)
         TimelineView(.animation(minimumInterval: RickMotion.StatusLabel.breathFrameInterval, paused: !running)) { context in
             let swell = 0.5 - 0.5 * cos(2 * Double.pi * context.date.timeIntervalSinceReferenceDate / RickMotion.StatusLabel.breathPeriod)
             let low = RickMotion.StatusLabel.breathLow, high = RickMotion.StatusLabel.breathHigh
-            content
-                .shadow(color: .white.opacity(RickMotion.StatusLabel.glowOpacity), radius: RickMotion.StatusLabel.glowRadius)
+            glowing
                 .opacity(running ? low + (high - low) * swell : RickMotion.StatusLabel.rest)
         }
     }

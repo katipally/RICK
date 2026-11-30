@@ -407,7 +407,6 @@ struct NotchComposer: View {
                 .rickAnimation(.snap, value: symbol)
                 .foregroundStyle(Color.rickTextPrimary.opacity(enabled ? 1 : RickOpacity.disabled))
                 .opacity(rest ? 1 : 0)
-                .blur(radius: rest || reduceMotion ? 0 : RickMotion.Pill.blur)
                 .frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)
                 .rickGlass(Circle(), tint: tint?.opacity(rest ? 1 : 0), interactive: true)
                 .contentShape(Circle())
@@ -662,8 +661,8 @@ nonisolated struct DropGoo: View, Animatable {
     var radius = NotchMetrics.composerRadius
 
     private static let blur = RickMotion.Dictation.gooBlur
-    /// The canvas reaches this far past the shapes so the blur is never clipped.
-    private static let margin = 3 * blur
+    /// The canvas reaches this far past the shapes, where a blurred shape has faded below the threshold's half.
+    private static let margin = 2 * blur
 
     var animatableData: Double {
         get { progress }
@@ -699,10 +698,13 @@ nonisolated struct DropGoo: View, Animatable {
                 let (topCorner, bottomCorner) = NotchMetrics.cornerClosed
 
                 // Filters on the context cut the layer as a whole; added inside it they would cut each shape alone.
+                // At either end of the drop nothing is fusing, so the shapes draw as they are and no layer is blurred.
                 var liquid = context
-                liquid.addFilter(.alphaThreshold(min: 0.5, color: .rickNotch))
-                liquid.addFilter(.blur(radius: Self.blur))
-                liquid.drawLayer { goo in
+                if progress > 0, progress < 1 {
+                    liquid.addFilter(.alphaThreshold(min: 0.5, color: .rickNotch))
+                    liquid.addFilter(.blur(radius: Self.blur))
+                }
+                let fuse = { (goo: inout GraphicsContext) in
                     goo.fill(NotchShape(topCornerRadius: topCorner, bottomCornerRadius: bottomCorner)
                         .path(in: CGRect(x: -notch.width / 2, y: edge - notch.height, width: notch.width, height: notch.height)), with: .color(.rickNotch))
                     let held = pose.strand(rest: pill, notch: notch.width)
@@ -714,6 +716,7 @@ nonisolated struct DropGoo: View, Animatable {
                         goo.fill(outline(pinch + (size.width - pinch) * held, size.height * held), with: .color(.rickNotch))
                     }
                 }
+                if progress > 0, progress < 1 { liquid.drawLayer(content: fuse) } else { fuse(&liquid) }
                 // The fused mass under the pill would show through the glass as the black fades, so once the black fades the pill's own rect is cleared and refilled at the black's opacity.
                 let pillPath = outline(size.width, size.height)
                 if pose.black < 1 {
