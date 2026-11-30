@@ -56,11 +56,7 @@ struct AppsPane: View {
                 .rickScrollEdges()
             }
         } else {
-            HStack(spacing: RickSpacing.sm) {
-                ProgressView().controlSize(.small)
-                Text("Finding apps…").settingsFootnote()
-            }
-            .accessibilityElement(children: .combine)
+            RickLoading(slow: String(localized: "Finding your apps is taking a while.")) { Task { await connector.refreshInstalled(force: true) } }
         }
     }
 }

@@ -48,7 +48,8 @@ struct MeetingDetailView: View {
             } else if model.loaded {
                 RickEmptyState(symbol: "person.2.slash", title: "This meeting is gone", message: "It was deleted, or kept longer than your retention allows.")
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                RickLoading(slow: String(localized: "This meeting is taking a while to load.")) { Task { await model.load() } }
+                    .frame(maxHeight: .infinity)
             }
         }
         .task(id: controller.state) { await model.load() }

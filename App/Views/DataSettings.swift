@@ -58,11 +58,7 @@ struct DataSettingsView: View {
                 .accessibilityElement(children: .combine)
             }
         } else {
-            HStack(spacing: RickSpacing.sm) {
-                ProgressView().controlSize(.small)
-                Text("Measuring…").settingsFootnote()
-            }
-            .accessibilityElement(children: .combine)
+            RickLoading(slow: String(localized: "Measuring is taking a while.")) { pass += 1 }
         }
     }
 

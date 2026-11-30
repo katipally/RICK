@@ -40,7 +40,8 @@ struct MeetingsPane: View {
                 }
             }
         } else {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            RickLoading(slow: String(localized: "Your meetings are taking a while to load.")) { list = MeetingsModel(store: controller.store) }
+                .frame(maxHeight: .infinity)
         }
     }
 }

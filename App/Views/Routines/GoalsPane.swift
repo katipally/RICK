@@ -22,7 +22,8 @@ struct GoalsPane: View {
         if model.loaded, model.open.isEmpty, model.finished.isEmpty {
             RickEmptyState(symbol: "target", title: "No goals yet", message: "Tell Rick “make this a goal”, or choose Make a goal on a promise it offers. Rick can then check in on it.")
         } else if !model.loaded {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            RickLoading(slow: String(localized: "Your goals are taking a while to load.")) { Task { await model.refresh() } }
+                .frame(maxHeight: .infinity)
         } else {
             SettingsPage {
                 if let failure = model.failure { StatusLabel(text: LocalizedStringKey(failure), tone: .error) }

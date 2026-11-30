@@ -177,7 +177,7 @@ struct ActivityView: View {
         ListSearchField(title: "Filter", prompt: "Filter tasks and routines", text: $query)
         RoutineNotices(model: model)
         if !model.loaded {
-            ProgressView().controlSize(.small)
+            RickLoading(slow: String(localized: "Your tasks and routines are taking a while to load.")) { Task { await model.load() } }
         } else if activity.isEmpty {
             if query.isEmpty {
                 RickEmptyState(symbol: "clock.arrow.2.circlepath", title: "Nothing going on", message: "Ask Rick to start a task and carry on, or type /routine in the composer. Remind me at 5 to call mom works too.")

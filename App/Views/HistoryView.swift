@@ -196,7 +196,8 @@ struct HistoryView: View {
                             archivedSection(sides.filter { $0.summary.archived }, runningIn: runningIn)
                         }
                     } else {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, RickSpacing.lg)
+                        RickLoading(slow: String(localized: "Your chats are taking a while to load.")) { Task { await ui.browser?.show(query: ui.query) } }
+                            .padding(.vertical, RickSpacing.lg)
                     }
                 }
                 .padding(.vertical, RickSpacing.md)
