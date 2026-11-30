@@ -170,7 +170,6 @@ struct YourMacSheet: View {
                 .disabled(!mac.lidHelperReady && !lidOn)
             if !mac.lidHelperReady, !lidOn { Text("Needs a one-time setup on your Mac.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             if let note = holdNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
-            if let note = curtainNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             if let note = applyNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             SheetFailure(text: failure)
         }
@@ -216,21 +215,6 @@ struct YourMacSheet: View {
         case .helperUnavailable: mac.lidHelperReady ? "The closed-lid hold is not responding on your Mac." : nil
         case nil: nil
         }
-    }
-
-    private func curtainNote(_ mac: MacPresenceView) -> LocalizedStringKey? {
-        guard !mac.state.isAway else { return nil }
-        return switch mac.curtain {
-        case .engaged: "Screen curtained, Mac unlocked for Rick."
-        case .locked: "Locked, unlock at the Mac."
-        case .needsLidOpen: "Open the lid to continue."
-        case .unavailable: "Curtain unavailable. Check Input Monitoring on the Mac."
-        case .off: nil
-        }
-    }
-
-    private static func canReach(_ status: SyncStatus?) -> Bool {
-        if case .unavailable = status { false } else { true }
     }
 
     // MARK: facts

@@ -62,7 +62,6 @@ enum SettingsIndex {
         "phone_enabled": .connections(.phone),
         "stay_reachable": .connections(.phone),
         "lid_awake": .connections(.phone),
-        "curtain_mode": .connections(.phone),
         "scripts_may_answer_approvals": .file,
     ]
 

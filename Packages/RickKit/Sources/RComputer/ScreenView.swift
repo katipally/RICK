@@ -42,7 +42,7 @@ public enum ScreenView {
         return front.map { SensitiveApps.covers(bundleID: $0.bundleID, name: $0.name) } == true ? .sensitive : nil
     }
 
-    /// The display under `target`'s window, else the main one, without Rick (the curtain with it) or any sensitive app. Nil while the driver is busy: ScreenCaptureKit is not asked
+    /// The display under `target`'s window, else the main one, without Rick or any sensitive app. Nil while the driver is busy: ScreenCaptureKit is not asked
     /// then, so no capture worker is held while the driver captures. The longest side is at most `maxEdge`.
     @concurrent public static func display(near target: TaskControl.Target?, maxEdge: Int, host: DriverHost = .shared) async throws -> Still? {
         guard await !host.isBusy else { return nil }

@@ -17,7 +17,7 @@ public final class PresencePublisher {
         var state: String
         var plugged: Bool?, holding: Bool, lowPower: Bool, lidHelper: Bool, stayReachable: Bool, lidAwake: Bool, lidWanted: Bool
         var holdRelease: HoldRelease?
-        var activeTask: String?, curtain: CurtainState
+        var activeTask: String?
     }
 
     private static let macQuiet: TimeInterval = 240, phoneInterval: TimeInterval = 600, pruneInterval: TimeInterval = 86_400

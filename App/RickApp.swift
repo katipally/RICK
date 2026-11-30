@@ -517,7 +517,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
 
     func applicationWillTerminate(_ notification: Notification) {
         core?.phone?.takeBack()
-        core?.phone?.lockCurtain()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

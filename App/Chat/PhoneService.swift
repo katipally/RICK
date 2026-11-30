@@ -44,8 +44,6 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     @ObservationIgnored private let core: RickCore
     @ObservationIgnored private let chat: ChatStore
     @ObservationIgnored private let hub: KeeperHub
-    @ObservationIgnored private let curtain = CurtainController()
-    @ObservationIgnored private var phoneWork = false
     @ObservationIgnored private let away: @MainActor () -> Bool
     @ObservationIgnored private var running: Running?
     @ObservationIgnored private var watching: Task<Void, Never>?
@@ -118,7 +116,7 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
                                  engineEvents: { id, since in try await tasks.subscribe(id, since: since) }, approver: core.approver, device: device)
         let notify: @MainActor () -> Bool = { [core] in core.notifyTaskUpdates }
         let link = LinkHost(macID: device.id, name: device.name, containerID: SyncZone.containerID)
-        let viewer = PhoneViewer(send: { try await link.send($0, to: $1) }, target: { [weak self] in await self?.phoneTarget() }, viewing: { [weak self] in self?.curtain.phoneViewing = $0 },
+        let viewer = PhoneViewer(send: { try await link.send($0, to: $1) }, target: { [weak self] in await self?.phoneTarget() },
                                   media: { link.sendMedia($0, to: $1) }, drops: { link.mediaDrops(for: $0) })
         let control = PhoneControl(send: { try await link.send($0, to: $1) }, frame: { [weak self] device, shown in if let rect = viewer.contentRect(for: device) { return rect }; return await self?.stillFrame(shown) }, target: { [weak self] in await self?.phoneTarget() },
                                    tasks: { [weak self] in self?.drivingTasks() ?? [] }, peers: { Set(link.peers.map(\.device)) }, driving: { [weak self] in self?.driving = $0 })
@@ -158,10 +156,10 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         running = nil
         tracking = false
         generation += 1
-        syncCurtain()
         chat.leases = nil
         old.triggers.forEach { $0.center.removeObserver($0.token) }
         old.status.cancel()
+        old.safetyFetch.cancel()
         draining?.cancel()
         draining = nil
         old.approvals.stop()
@@ -206,21 +204,17 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
 
     /// Presence changes when the awake hold, the keeper's power report or a running task changes. Each change re-arms this, so nothing polls.
     private func track() {
-        syncCurtain()
         guard tracking else { return }
         let armed = generation
         withObservationTracking {
             _ = hub.status
             _ = core.backgroundTasks.items
             _ = core.settingsFile.value
-            _ = curtain.state
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, armed == self.generation else { return }
                 self.running?.publisher.changed()
                 self.running?.control.refresh()
-                await self.refreshPhoneWork()
-                guard armed == self.generation else { return }
                 self.track()
             }
         }
@@ -240,20 +234,6 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
                 self.watchChat()
             }
         }
-    }
-
-    /// The curtain is up only while the link is on, the keeper holds the Mac awake for the iPhone, and the iPhone has a task running (or a viewer open, which sets `curtain.phoneViewing`).
-    private func syncCurtain() {
-        let settings = core.settingsFile.value
-        curtain.update(held: tracking && settings.curtainMode && settings.stayReachable && hub.status?.isHolding == true, working: phoneWork, lidKept: hub.status?.lidAwake == true)
-    }
-
-    /// Whether a task the iPhone started is still running. O(active tasks) lookups, on each task change.
-    private func refreshPhoneWork() async {
-        for task in core.backgroundTasks.items where task.isActive {
-            if await owns(task.id) { return phoneWork = true }
-        }
-        phoneWork = false
     }
 
     /// The window of the task the iPhone started that is running now, for "View screen". O(active tasks).

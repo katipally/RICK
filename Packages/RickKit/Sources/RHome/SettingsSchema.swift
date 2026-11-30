@@ -197,7 +197,6 @@ public enum SettingsSchema {
         SettingSpec("phone_enabled", .bool, "Rick takes work from your iPhone through iCloud.", gate: .locked),
         SettingSpec("stay_reachable", .bool, "Rick Keeper keeps this Mac awake so your iPhone keeps getting answers.", gate: .locked),
         SettingSpec("lid_awake", .bool, "The awake hold also survives a closed lid.", gate: .locked),
-        SettingSpec("curtain_mode", .bool, "While the awake hold is on and the iPhone is running a task or viewing the Mac, the Mac screen shows black and stays unlocked for Rick; any touch locks it.", gate: .locked),
         SettingSpec("scripts_may_answer_approvals", .bool, "Programs may answer approval cards.", gate: .locked),
         SettingSpec("app_control", .bool, "Rick may operate apps for you.", gate: .locked),
         SettingSpec("cancel_window", .bool, "Rick waits a few seconds, with a Cancel, before an allowed outward action.", gate: .confirm),

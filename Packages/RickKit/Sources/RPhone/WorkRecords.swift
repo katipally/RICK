@@ -284,7 +284,6 @@ struct PresenceCodec: RecordCodec {
             record.put(field, (row[column] as Bool?).map { $0 ? 1 : 0 })
         }
         record.put("holdRelease", row["hold_release"] as String?)
-        record.put("curtain", row["curtain"] as String?)
         record.put("activeTask", row["active_task"] as String?)
         record.put("heartbeatAt", row["heartbeat_at"] as Date)
         record.put("appVersion", row["app_version"] as String?)
@@ -295,8 +294,8 @@ struct PresenceCodec: RecordCodec {
         guard let id = record.str("deviceId"), id != device, let name = record.str("name"), let platform = record.str("platform"), let state = record.str("state"), let beat = record.time("heartbeatAt") else { return .ignored }
         var values: [(any DatabaseValueConvertible)?] = [id, name, platform, state]
         values += ["plugged", "holding", "lowPower", "lidHelperReady", "stayReachable", "lidAwake", "lidWanted"].map { record.num($0).map { $0 != 0 } }
-        values += [record.str("holdRelease"), record.str("curtain"), record.str("activeTask"), beat, record.str("appVersion")]
-        try db.execute(sql: "INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, curtain, active_task, heartbeat_at, app_version) VALUES (\(databaseQuestionMarks(count: values.count)))",
+        values += [record.str("holdRelease"), record.str("activeTask"), beat, record.str("appVersion")]
+        try db.execute(sql: "INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, active_task, heartbeat_at, app_version) VALUES (\(databaseQuestionMarks(count: values.count)))",
                        arguments: StatementArguments(values))
         return .applied(touched: [id])
     }
@@ -306,7 +305,7 @@ struct PresenceCodec: RecordCodec {
     }
 
     func merge(local: CKRecord, server: CKRecord) -> CKRecord {
-        server.take(["deviceId", "name", "platform", "state", "plugged", "holding", "lowPower", "lidHelperReady", "stayReachable", "lidAwake", "lidWanted", "holdRelease", "curtain", "activeTask", "heartbeatAt", "appVersion"], from: local)
+        server.take(["deviceId", "name", "platform", "state", "plugged", "holding", "lowPower", "lidHelperReady", "stayReachable", "lidAwake", "lidWanted", "holdRelease", "activeTask", "heartbeatAt", "appVersion"], from: local)
         return server
     }
 }

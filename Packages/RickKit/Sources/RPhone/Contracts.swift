@@ -121,14 +121,13 @@ public struct MacPresenceView: Identifiable, Sendable, Equatable {
     /// `lidAwake` is true only while the Mac's helper holds the lid lease; `lidWanted` is the setting.
     public var lidAwake: Bool, lidWanted: Bool
     public var holdRelease: HoldRelease?
-    public var curtain: CurtainState
     public var activeTaskTitle: String?
     public var lastSeen: Date
 
     public init(id: String, name: String, model: String? = nil, state: State, plugged: Bool? = nil, holding: Bool = false, lidHelperReady: Bool = false, stayReachable: Bool = false, lidAwake: Bool = false,
-                lidWanted: Bool = false, holdRelease: HoldRelease? = nil, curtain: CurtainState = .off, activeTaskTitle: String? = nil, lastSeen: Date) {
+                lidWanted: Bool = false, holdRelease: HoldRelease? = nil, activeTaskTitle: String? = nil, lastSeen: Date) {
         self.id = id; self.name = name; self.model = model; self.state = state; self.plugged = plugged; self.holding = holding; self.lidHelperReady = lidHelperReady; self.stayReachable = stayReachable
-        self.lidAwake = lidAwake; self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.curtain = curtain; self.activeTaskTitle = activeTaskTitle; self.lastSeen = lastSeen
+        self.lidAwake = lidAwake; self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.activeTaskTitle = activeTaskTitle; self.lastSeen = lastSeen
     }
 }
 
@@ -157,16 +156,12 @@ public struct MacDeviceInfo: Sendable {
     public init(id: String, name: String, model: String, appVersion: String) { self.id = id; self.name = name; self.model = model; self.appVersion = appVersion }
 }
 
-/// What the Mac's curtain shows the phone: off, black and unlocked for Rick, locked after a touch, waiting for the lid to open because no virtual display could be made, or unavailable without Input Monitoring or the lock call.
-/// An older phone reading a newer value falls back to `off` (`MacWorkClient`).
-public enum CurtainState: String, Sendable { case off, engaged, locked, needsLidOpen, unavailable }
-
 public struct PresenceInputs: Sendable {
-    public var plugged: Bool?, holding: Bool, lowPower: Bool, lidHelperReady: Bool, stayReachable: Bool, lidAwake: Bool, lidWanted: Bool, holdRelease: HoldRelease?, activeTask: String?, curtain: CurtainState
+    public var plugged: Bool?, holding: Bool, lowPower: Bool, lidHelperReady: Bool, stayReachable: Bool, lidAwake: Bool, lidWanted: Bool, holdRelease: HoldRelease?, activeTask: String?
     public init(plugged: Bool? = nil, holding: Bool = false, lowPower: Bool = false, lidHelperReady: Bool = false, stayReachable: Bool = false, lidAwake: Bool = false, lidWanted: Bool = false,
-                holdRelease: HoldRelease? = nil, activeTask: String? = nil, curtain: CurtainState = .off) {
+                holdRelease: HoldRelease? = nil, activeTask: String? = nil) {
         self.plugged = plugged; self.holding = holding; self.lowPower = lowPower; self.lidHelperReady = lidHelperReady; self.stayReachable = stayReachable; self.lidAwake = lidAwake
-        self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.activeTask = activeTask; self.curtain = curtain
+        self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.activeTask = activeTask
     }
 }
 

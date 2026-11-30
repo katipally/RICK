@@ -13,7 +13,7 @@ struct PhonePresenceTests {
         let mac = try RickDatabase.inMemory(), phone = try RickDatabase.inMemory()
         let key = SyncKey(.presence, SyncName.presence(device: "mac-1"))
         try await mac.writer.write { db in
-            try db.execute(sql: "INSERT INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, curtain, active_task, heartbeat_at, app_version) VALUES ('mac-1', 'Studio', 'mac', 'online', 1, 1, 1, 1, 1, 1, 1, 'low_power', 'engaged', 'Tidy downloads', ?, '1.0')", arguments: [beat])
+            try db.execute(sql: "INSERT INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, active_task, heartbeat_at, app_version) VALUES ('mac-1', 'Studio', 'mac', 'online', 1, 1, 1, 1, 1, 1, 1, 'low_power', 'Tidy downloads', ?, '1.0')", arguments: [beat])
         }
         let record = CKRecord(recordType: SyncType.presence.rawValue, recordID: key.recordID)
         #expect(try await mac.writer.write { try PresenceCodec(device: "mac-1").encode(key, into: record, in: $0) } == .send)
@@ -22,7 +22,7 @@ struct PhonePresenceTests {
             try Row.fetchOne(db, sql: "SELECT * FROM presence WHERE device = 'mac-1'").map { r in Dictionary(uniqueKeysWithValues: r.columnNames.map { ($0, r[$0] as DatabaseValue) }) }
         })
         for column in ["plugged", "holding", "low_power", "lid_helper", "stay_reachable", "lid_awake", "lid_wanted"] { #expect(row[column] == true.databaseValue, "\(column)") }
-        #expect(row["hold_release"] == "low_power".databaseValue && row["curtain"] == "engaged".databaseValue)
+        #expect(row["hold_release"] == "low_power".databaseValue)
         #expect(row["name"] == "Studio".databaseValue && row["active_task"] == "Tidy downloads".databaseValue && row["app_version"] == "1.0".databaseValue)
         #expect(row["heartbeat_at"] == beat.databaseValue)
     }

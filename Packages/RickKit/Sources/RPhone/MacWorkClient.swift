@@ -157,7 +157,7 @@ public final class MacWorkClient: MacWorking {
         return MacPresenceView(id: row["device"], name: row["name"], state: shown, plugged: plugged, holding: holding, lidHelperReady: row["lid_helper"] ?? false,
                                stayReachable: row["stay_reachable"] ?? false, lidAwake: row["lid_awake"] ?? false, lidWanted: row["lid_wanted"] ?? false,
                                holdRelease: (row["hold_release"] as String?).flatMap(HoldRelease.init(rawValue:)),
-                               curtain: (row["curtain"] as String?).flatMap(CurtainState.init(rawValue:)) ?? .off, activeTaskTitle: row["active_task"], lastSeen: beat)
+                               activeTaskTitle: row["active_task"], lastSeen: beat)
     }
 }
 

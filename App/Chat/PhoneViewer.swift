@@ -50,16 +50,15 @@ final class PhoneViewer {
     private var positions: [String: (epoch: UInt16, seq: UInt32)] = [:]
     private let send: (LinkControl, String) async throws -> Void
     private let target: () async -> TaskControl.Target?
-    private let viewing: (Bool) -> Void
     private let media: ((MediaFrame, String) -> Void)?
     private let drops: ((String) -> Int)?
     /// A phone's viewing ended or was refused, so control it held goes back (`PhoneControl.viewingEnded`).
     var onEnd: ((String) -> Void)?
 
     /// `media` hands one video frame to the link and `drops` says how many frames the link has dropped for a phone. Without `media`, a phone that asks for video gets stills.
-    init(send: @escaping (LinkControl, String) async throws -> Void, target: @escaping () async -> TaskControl.Target?, viewing: @escaping (Bool) -> Void,
+    init(send: @escaping (LinkControl, String) async throws -> Void, target: @escaping () async -> TaskControl.Target?,
          media: ((MediaFrame, String) -> Void)? = nil, drops: ((String) -> Int)? = nil) {
-        (self.send, self.target, self.viewing, self.media, self.drops) = (send, target, viewing, media, drops)
+        (self.send, self.target, self.media, self.drops) = (send, target, media, drops)
     }
 
     /// A control message from the phone `device`, which reaches the Mac over `kind`; a kind that is not a view or video one is ignored. Video starts at the high tier on Nearby and medium otherwise.
@@ -97,7 +96,6 @@ final class PhoneViewer {
             halt(old)
         }
         sessions[device] = session
-        viewing(true)
         session.task = Task {
             guard await report(.streaming, nil, to: device) else { return await finish(session, device, nil) }
             if start.mode == .video, !(await video(session, device, start)) { return }
@@ -256,7 +254,6 @@ final class PhoneViewer {
         sessions[device] = nil
         session.task?.cancel()
         halt(session)
-        viewing(!sessions.isEmpty)
         onEnd?(device)
         if let final { _ = await report(final, nil, to: device) }
     }

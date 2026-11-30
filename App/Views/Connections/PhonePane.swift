@@ -74,12 +74,6 @@ struct PhonePane: View {
         SettingsToggle("Keep awake with the lid closed", footnote: "Needs the admin helper below.",
                        isOn: Binding(get: { settings.lidAwake }, set: { on in report.perform { await phone.applyMacPreference(stayReachable: nil, lidAwake: on) } })).disabled(lid.state != .ready)
         LidHelperRow(lid: lid)
-        SettingsToggle("Black out the screen while reachable", footnote: "The screen blacks out only while your iPhone is running a task or viewing the Mac. The Mac stays unlocked for Rick, and touching the keyboard, mouse or trackpad locks it at once. Needs Input Monitoring.",
-                       isOn: Binding(get: { settings.curtainMode }, set: { on in report.perform { try core.settingsFile.update { $0.curtainMode = on } } }))
-        if settings.curtainMode, phone.curtainState == .unavailable {
-            StatusLabel(text: "Curtain unavailable. Check Input Monitoring on the Mac.", tone: .warning)
-            Button("Allow Input Monitoring") { ComputerPermissions.requestInputMonitoring(); NSWorkspace.shared.open(ComputerPermissions.inputMonitoringSettings) }
-        }
         if KeeperControl.needsApproval { Button("Approve Rick Keeper in System Settings") { SMAppService.openSystemSettingsLoginItems() } }
     }
 

@@ -117,8 +117,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var stayReachable = true
     /// With `stayReachable`, the awake hold also survives a closed lid. Needs the admin helper, which the person approves.
     public var lidAwake = true
-    /// While the awake hold is on and the iPhone is running a task or viewing the Mac, the Mac's screen shows black and stays unlocked for Rick. Any touch at the Mac locks it. Needs `stayReachable`.
-    public var curtainMode = true
     /// Meeting audio, transcripts and summaries older than this many days are dropped, clamped to 1...365.
     public var meetingsRetentionDays = 14
     /// When Sentinel asks before a request leaves for a domain you have not allowed.
@@ -135,10 +133,9 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
+        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
-        case curtainMode
         case fanOutLimit, longJobMinutes
         case turnUsageLimit, dailyUsageLimit, unattendedUsageLimit
         case notchDisplays, notchHoverOpens, summonShortcut
@@ -218,7 +215,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&phoneEnabled, .phoneEnabled)
         try c.fill(&stayReachable, .stayReachable)
         try c.fill(&lidAwake, .lidAwake)
-        try c.fill(&curtainMode, .curtainMode)
         try c.fill(&meetingsRetentionDays, .meetingsRetentionDays)
         meetingsRetentionDays = min(max(meetingsRetentionDays, 1), 365)
     }
