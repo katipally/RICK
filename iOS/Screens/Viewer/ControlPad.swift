@@ -1,31 +1,18 @@
 import Observation
-import QuartzCore
 import RLink
 import SwiftUI
 
-/// Sticky modifiers: one tap latches for the next key or click, a second tap within `lockWindow` locks, and a tap on a locked key clears it.
+/// Modifiers armed on the bar. Each goes with the next key or click, then clears.
 struct ModifierLatch {
-    static let lockWindow = 0.3
+    private(set) var armed: Set<KeyModifier> = []
 
-    private(set) var latched: Set<KeyModifier> = []
-    private(set) var locked: Set<KeyModifier> = []
-    private var tapped: [KeyModifier: TimeInterval] = [:]
-
-    mutating func tap(_ modifier: KeyModifier, at now: TimeInterval) {
-        if locked.remove(modifier) != nil { return }
-        if latched.remove(modifier) != nil {
-            if now - (tapped[modifier] ?? 0) <= Self.lockWindow { locked.insert(modifier) }
-        } else {
-            latched.insert(modifier)
-            tapped[modifier] = now
-        }
+    mutating func toggle(_ modifier: KeyModifier) {
+        if armed.remove(modifier) == nil { armed.insert(modifier) }
     }
 
-    /// What the next key or click carries. Latched ones are spent, locked ones stay.
     mutating func consume() -> [KeyModifier] {
-        let used = latched.union(locked)
-        latched = []
-        return used.sorted { $0.rawValue < $1.rawValue }
+        defer { armed = [] }
+        return armed.sorted { $0.rawValue < $1.rawValue }
     }
 }
 
@@ -53,6 +40,8 @@ final class ControlPad {
     private(set) var latch = ModifierLatch()
     var keyboard = false
     var composing = false
+    /// A tap or a double tap sends a right click while on.
+    var rightClickMode = false
     /// Counted up for each click and each hold the pad starts; the screen plays `RickHaptic` on a change.
     private(set) var clicks = 0
     private(set) var holds = 0
@@ -60,6 +49,9 @@ final class ControlPad {
     @ObservationIgnored weak var viewer: ViewerModel?
     @ObservationIgnored private var content = CGSize.zero
     @ObservationIgnored private var moved = false
+    /// A hold becomes a drag only once the finger travels past the tap slop; lifted before that, it is a right click.
+    @ObservationIgnored private var dragging = false
+    @ObservationIgnored private var holdTravel: CGFloat = 0
     @ObservationIgnored private var scrolled = CGPoint.zero
     @ObservationIgnored private var glide: CGPoint?
     /// A tap waits out the double-tap window, so a double tap reaches the Mac as one double click instead of a click and then a double click.
@@ -75,8 +67,8 @@ final class ControlPad {
     func reset() {
         heldClick?.timer.cancel()
         heldClick = nil
-        (pointer, latch, keyboard, composing) = (nil, ModifierLatch(), false, false)
-        (moved, scrolled, glide, lastFrame) = (false, .zero, nil, nil)
+        (pointer, latch, keyboard, composing, rightClickMode) = (nil, ModifierLatch(), false, false, false)
+        (moved, dragging, holdTravel, scrolled, glide, lastFrame) = (false, false, 0, .zero, nil, nil)
     }
 
     // MARK: touches
@@ -86,17 +78,30 @@ final class ControlPad {
         guard view.scale > 0 else { return }
         switch intent {
         case .touched: glide = nil
-        case .tap(let at): click(.click, at, view, direct)
-        case .doubleTap(let at): click(.doubleClick, at, view, direct)
+        case .tap(let at): click(rightClickMode ? .rightClick : .click, at, view, direct)
+        case .doubleTap(let at): click(rightClickMode ? .rightClick : .doubleClick, at, view, direct)
         case .twoFingerTap(let at): click(.rightClick, at, view, direct)
         case .holdStart(let at):
             aim(at, view, direct)
             holds += 1
-            send(.down, modifiers: latch.consume())
-        case .holdMove(let motion): steer(motion, &view, direct)
+            (dragging, holdTravel) = (false, 0)
+        case .holdMove(let motion):
+            if !dragging {
+                holdTravel += motion.delta.length
+                guard holdTravel > GestureInterpreter.tapSlop else { return }
+                dragging = true
+                send(.down, modifiers: latch.consume())
+            }
+            steer(motion, &view, direct)
         case .holdEnd:
             moved = false
-            send(.up)
+            if dragging {
+                dragging = false
+                send(.up)
+            } else {
+                clicks += 1
+                send(.rightClick, modifiers: latch.consume())
+            }
         case .move(let motion):
             if direct { view = view.panned(by: CGSize(width: motion.delta.x, height: motion.delta.y)) } else { steer(motion, &view, false) }
         case .scroll(let motion):
@@ -201,7 +206,7 @@ final class ControlPad {
         viewer?.sendPointer(PointerInput(action: action, x: Double(at.x), y: Double(at.y), dx: Double(scroll.x), dy: Double(scroll.y), modifiers: modifiers))
     }
 
-    func tap(_ modifier: KeyModifier) { latch.tap(modifier, at: CACurrentMediaTime()) }
+    func toggle(_ modifier: KeyModifier) { latch.toggle(modifier) }
 
     /// A key with the modifiers latched on the bar added.
     func key(_ input: KeyInput) {

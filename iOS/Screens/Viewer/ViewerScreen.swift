@@ -3,8 +3,8 @@ import RDesign
 import RPhone
 import SwiftUI
 
-/// The Mac's screen or a task's window, full screen. The frame fits and letterboxes, pinch zooms up to 4x the fit, a drag pans when zoomed and a double tap toggles fit and 1:1.
-/// While the phone drives the Mac, the canvas gestures become a trackpad or direct touch (`GestureInterpreter`, `ControlPad`) and the key bar appears above the keyboard.
+/// The Mac's screen or a task's window, between the top bar and the control bar. The frame fits and letterboxes, pinch zooms up to 4x the fit, a drag pans when zoomed and a double tap toggles fit and 1:1.
+/// While the phone drives the Mac, the canvas gestures become direct touch or a trackpad (`GestureInterpreter`, `ControlPad`) and the control bar (`ControlBar`) offers the keyboard, shortcuts and right click.
 /// It asks the Mac for frames only while it is open (`ViewerModel`), and closing it stops them.
 struct ViewerScreen: View {
     @Environment(AppModel.self) private var app
@@ -15,7 +15,7 @@ struct ViewerScreen: View {
     @GestureState private var drag = CGSize.zero
     @State private var failure: String?
     @State private var pad = ControlPad()
-    @AppStorage("rick.control.direct") private var direct = false
+    @AppStorage("rick.control.direct") private var direct = true
 
     /// The Mac's own pointer is about this tall in its points. Drawn smaller than `minPointerHeight` on the phone, it would be hard to find.
     private static let macPointerHeight: CGFloat = 17
@@ -75,7 +75,6 @@ struct ViewerScreen: View {
                     .accessibilityAddTraits(.isImage)
             }
         }
-        .ignoresSafeArea(.container)
     }
 
     @ViewBuilder private var picture: some View {
@@ -141,45 +140,9 @@ struct ViewerScreen: View {
 
     private var bottomBar: some View {
         VStack(spacing: 0) {
-            driveBar
-            if driving { KeyBar(pad: pad) }
+            ControlBar(pad: pad, driver: viewer.control, reason: viewer.controlReason, canTake: viewer.condition == .live || viewer.condition == .lowQuality, direct: $direct) { viewer.requestControl(take: $0) }
             if let running { stopBar(running) }
         }
-    }
-
-    @ViewBuilder private var driveBar: some View {
-        switch viewer.control {
-        case .phone:
-            driveRow {
-                Button { viewer.requestControl(take: false) } label: { Text("Give back").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget) }
-                    .buttonStyle(.rick(.secondary))
-                RickGlassIconButton(systemName: direct ? "hand.tap" : "cursorarrow.motionlines", label: direct ? "Direct touch" : "Trackpad mode") { direct.toggle() }
-            }
-        case .local:
-            driveRow {
-                VStack(alignment: .leading, spacing: RickSpacing.hair) {
-                    Text("Mac in use").font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary)
-                    if let reason = viewer.controlReason, !reason.isEmpty { Text(verbatim: reason).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary) }
-                }
-                .padding(.horizontal, RickSpacing.md)
-                .padding(.vertical, RickSpacing.sm)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
-            }
-        case .idle, .agent:
-            if viewer.condition == .live || viewer.condition == .lowQuality {
-                driveRow {
-                    Button { viewer.requestControl(take: true) } label: { Text("Take over").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget) }
-                        .buttonStyle(.rick(.primary))
-                }
-            }
-        }
-    }
-
-    private func driveRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: RickSpacing.sm) { content() }
-            .padding(.horizontal, RickSpacing.md)
-            .padding(.bottom, RickSpacing.sm)
     }
 
     private var topBar: some View {
