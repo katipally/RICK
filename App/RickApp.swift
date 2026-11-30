@@ -194,6 +194,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     return answering
                 }, interrupt: interrupt)
                 voice.onCancel = { chat.dropGlance() }
+                voice.onCue = { core.cue($0) }
+                core.approvals.onArrival = { core.cue(.needsApproval) }
                 let pushToTalk = PushToTalkMonitor(voice: voice)
                 let announcer = SpokenAnnouncer(replies: replies, enabled: { core.voiceReady }, taskResults: { core.speakTaskResults }, chatIdle: { chat.phase == .idle },
                                                 voiceIdle: { voice.phase == .idle }, approvalsIdle: { approvals.status == .idle })
@@ -217,7 +219,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.onQuiesce { pills.stop() }
                 core.fireReminders = { [weak self] due, now in ReminderFiring.fire(due, at: now, center: core.proactive, store: core.routineStore, pills: pills, notify: { due, now in Task { await notifier.remind(due, at: now) } }, openList: { self?.manager?.openRoutines() }) }
                 core.proactive.onShown = { if let line = SpokenProactive.line(for: $0) { phone.nudge(line); if core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } } }
-                core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0); phone.consider($0) }
+                core.backgroundTasks.onNotice = {
+                    if case .finished(true, _) = $0.kind { core.cue(.taskDone) }
+                    announcer.enqueue($0); notifier.consider($0); phone.consider($0)
+                }
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
                 chat.onWalkthroughStopped = { replies.announce($0) }
                 chat.onStopLeftWork = { replies.announce(String(localized: "Say stop everything to stop the background tasks.")) }

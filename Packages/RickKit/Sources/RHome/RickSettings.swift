@@ -97,6 +97,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var notifyTaskUpdates = true
     /// A suggestion Rick shows on its own is also read aloud.
     public var speakProactive = true
+    /// Soft system sounds and trackpad taps when listening starts and ends, a task finishes or something needs your approval.
+    public var soundEffects = true
     /// First-run setup has been finished or closed, so it does not open again by itself.
     public var onboardingCompleted = false
     /// The person's answer about the `rick` command: a link in ~/.local/bin and one marked PATH line in their login profile. Nil until they answer, and nothing is installed before then.
@@ -198,6 +200,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&speakTaskResults, .speakTaskResults)
         try c.fill(&notifyTaskUpdates, .notifyTaskUpdates)
         try c.fill(&speakProactive, .speakProactive)
+        try c.fill(&soundEffects, .soundEffects)
         try c.fill(&onboardingCompleted, .onboardingCompleted)
         try c.fill(&commandLineTool, .commandLineTool)
         try c.fill(&auditRetentionDays, .auditRetentionDays)

@@ -57,6 +57,8 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
     @ObservationIgnored private var replies: [UUID: FormReply] = [:]
     @ObservationIgnored private var arming: Task<Void, Never>?
     @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
+    /// Called when a request joins the queue, for a cue that something needs the person.
+    @ObservationIgnored public var onArrival: (() -> Void)?
 
     public init(armingDelay: Duration = Risk.armingDelay, advanceDelay: Duration = .milliseconds(350), now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.armingDelay = armingDelay
@@ -97,6 +99,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
                 guard !Task.isCancelled else { continuation.resume(returning: .deny); return }
                 waiting[id] = continuation
                 queue.append(Pending(id: id, request: request, form: form))
+                onArrival?()
                 if queue.count == 1 { arm() }
             }
         } onCancel: {

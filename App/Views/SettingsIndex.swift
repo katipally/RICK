@@ -14,6 +14,7 @@ enum SettingsIndex {
         "custom_instructions": .settings(.general, section: "Custom instructions"),
         "auto_open_on_answer": .settings(.general, section: "Answers"),
         "notify_task_updates": .settings(.general, section: "Answers"),
+        "sound_effects": .settings(.general, section: "Answers"),
         "notch_displays": .settings(.general, section: "Notch"),
         "notch_hover_opens": .settings(.general, section: "Notch"),
         "summon_shortcut": .settings(.general, section: "Notch"),

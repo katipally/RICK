@@ -40,6 +40,7 @@ final class VoiceController {
     @ObservationIgnored private var capture: Capture?
     /// A session ended without sending, by Esc, silence or a failure.
     @ObservationIgnored var onCancel: (() -> Void)?
+    @ObservationIgnored var onCue: ((SoundCue) -> Void)?
     @ObservationIgnored private let makeCapture: () -> Capture?
     @ObservationIgnored private let interrupt: () -> Void
     @ObservationIgnored private let makeEngine: () -> any TranscriberEngine
@@ -107,6 +108,7 @@ final class VoiceController {
         (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
         queued.removeAll()
         phase = .preparing
+        onCue?(.listenStart)
         let engine: any TranscriberEngine
         if source == .hold, let armed { engine = armed; heardAhead = true } else { discardAhead(); engine = makeEngine(); heardAhead = false }
         armed = nil
@@ -139,6 +141,7 @@ final class VoiceController {
         session = Task { [weak self, stopLimit] in
             let heard = await bounded(by: stopLimit, fallback: "") { await engine?.stop() ?? "" }
             guard let self, !Task.isCancelled else { return }
+            onCue?(.listenStop)
             let words = dictionary()
             let final = DictionaryCorrector.correct(heard.trimmingCharacters(in: .whitespacesAndNewlines), using: words)
             let text = DictionaryCorrector.correct((final.isEmpty ? transcript : final).trimmingCharacters(in: .whitespacesAndNewlines), using: words)

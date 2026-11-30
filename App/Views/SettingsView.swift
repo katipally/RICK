@@ -82,10 +82,13 @@ private struct GeneralSettingsView: View {
             SettingsSection("Answers") {
                 answering
                 SettingsToggle("Show details", footnote: "Shows steps, thinking and which model answered under each reply. Also in the right-click menu on a reply.", isOn: $showDetails)
-                SettingsToggle("Notify me about background tasks",
-                               footnote: "A banner when a task finishes, fails, stops at its limit or needs you, while the notch is closed. An approval banner can allow a low-risk action once; anything risky only opens Rick. Turn Rick on in System Settings > Notifications if macOS blocks it.",
-                               isOn: Binding(get: { core.notifyTaskUpdates }, set: { value in report.attempt { try core.setNotifyTaskUpdates(value) } }))
-                if core.notifyTaskUpdates { NotificationAccessNote() }
+                VStack(alignment: .leading, spacing: 0) {
+                    SettingsToggle("Notify me about background tasks",
+                                   footnote: "A banner when a task finishes, fails, stops at its limit or needs you, while the notch is closed. An approval banner can allow a low-risk action once; anything risky only opens Rick. Turn Rick on in System Settings > Notifications if macOS blocks it.",
+                                   isOn: Binding(get: { core.notifyTaskUpdates }, set: { value in report.attempt { try core.setNotifyTaskUpdates(value) } }))
+                    if core.notifyTaskUpdates { NotificationAccessNote() }
+                }
+                SettingsToggle("Sound effects", footnote: "Soft sounds and a trackpad tap when listening starts and ends, a task finishes or Rick needs your approval.", isOn: notchSetting(\.soundEffects))
             }
             SettingsSection("Notch") { notch }
             SettingsSection("Proactive") { ProactiveSettingsView(core: core) }

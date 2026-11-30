@@ -206,6 +206,7 @@ public enum SettingsSchema {
         SettingSpec("speak_task_results", .bool, "A finished background task's result is read aloud."),
         SettingSpec("notify_task_updates", .bool, "A task that ends, fails or needs you posts a notification."),
         SettingSpec("speak_proactive", .bool, "A suggestion Rick shows on its own is also read aloud."),
+        SettingSpec("sound_effects", .bool, "Soft sounds and haptics when listening starts and ends, a task finishes or Rick needs your approval."),
         SettingSpec("onboarding_completed", .bool, "First-run setup is done.", gate: .locked),
         // It edits the person's shell profile, so only they change it, in setup or Settings.
         SettingSpec("command_line_tool", .bool, "The rick command is linked into ~/.local/bin, with one marked PATH line in ~/.zprofile.", gate: .locked),
