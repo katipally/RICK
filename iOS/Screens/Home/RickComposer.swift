@@ -24,7 +24,7 @@ struct RickComposer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var side = RickSize.hitTarget
+    @ScaledMetric(relativeTo: .body) private var scaledSide = RickSize.hitTarget
     @State private var text: String
     @State private var attachments: [ComposerAttachment] = []
     @State private var importing = 0
@@ -46,6 +46,12 @@ struct RickComposer: View {
     @State private var editing: String?
 
     private static let maxAttachments = 10
+    /// Where the buttons beside the field stop growing with text size: the plus button's size at xxxLarge. Past it the field would lose its width to them.
+    fileprivate static let maxButtonScale: CGFloat = 1.35
+    private static var limitNotice: String { String(localized: "You can attach up to \(maxAttachments) items.") }
+    /// A camera picture is kept at this many pixels on its longer side: more than a model reads, and a fraction of what the sensor makes.
+    private nonisolated static let cameraLongEdge: CGFloat = 2048
+    private nonisolated static let cameraQuality: CGFloat = 0.8
 
     init(thread: ThreadModel, focused: FocusState<Bool>.Binding, reply: ReplyQuote?, clearReply: @escaping () -> Void, onSend: @escaping () -> Void) {
         self.thread = thread
@@ -55,6 +61,8 @@ struct RickComposer: View {
         self.onSend = onSend
         _text = State(initialValue: thread.draft)
     }
+
+    private var side: CGFloat { min(scaledSide, RickSize.hitTarget * Self.maxButtonScale) }
 
     /// A tall field keeps the transcript in view: fewer lines in landscape and at accessibility sizes, where each line is large.
     private var maxLines: Int { verticalSizeClass == .compact ? 3 : typeSize.isAccessibilitySize ? 4 : 6 }
@@ -82,13 +90,15 @@ struct RickComposer: View {
         let running = thread.status.isRunning
         let rows = suggestions
         let queued = thread.queuedHere
+        let alert = notice ?? dictation.failure
         VStack(spacing: RickSpacing.sm) {
             if !rows.isEmpty {
                 SuggestionList(rows: rows, highlighted: min(highlighted, rows.count - 1), pick: accept)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottom)))
             }
-            if let message = notice ?? dictation.failure {
-                Text(message).font(.rickFootnote).foregroundStyle(Color.rickError).frame(maxWidth: .infinity, alignment: .leading)
+            if let message = alert {
+                ComposerNotice(message: message, opensSettings: notice == nil && dictation.needsSettings, dismiss: dismissNotice)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomLeading)))
             }
             if let browser = app.browser, browser.isOpen {
                 BrowsingChip(needsYou: browser.needsYou) { app.showBrowser() }
@@ -118,6 +128,7 @@ struct RickComposer: View {
             }
         }
         .rickAnimation(.morph, value: showsChips)
+        .rickAnimation(.morph, value: alert)
         .rickAnimation(.morph, value: reply?.id)
         .rickAnimation(.morph, value: editing)
         .rickAnimation(.morph, value: rows.map(\.id))
@@ -187,23 +198,26 @@ struct RickComposer: View {
 
     private var attachMenu: some View {
         Menu {
-            Button { showsPhotos = true } label: { Label("Photos", systemImage: "photo.on.rectangle") }
-                .accessibilityIdentifier("composerAttachPhotos")
-            if CameraCapture.isAvailable {
-                Button { showsCamera = true } label: { Label("Camera", systemImage: "camera") }
-                    .accessibilityIdentifier("composerAttachCamera")
+            if attachments.count >= Self.maxAttachments {
+                Text(Self.limitNotice)
+            } else {
+                Button { showsPhotos = true } label: { Label("Photos", systemImage: "photo.on.rectangle") }
+                    .accessibilityIdentifier("composerAttachPhotos")
+                if CameraCapture.isAvailable {
+                    Button { showsCamera = true } label: { Label("Camera", systemImage: "camera") }
+                        .accessibilityIdentifier("composerAttachCamera")
+                }
+                Button { showsFiles = true } label: { Label("Files", systemImage: "folder") }
+                    .accessibilityIdentifier("composerAttachFiles")
             }
-            Button { showsFiles = true } label: { Label("Files", systemImage: "folder") }
-                .accessibilityIdentifier("composerAttachFiles")
         } label: {
             RickGlassIcon(systemName: "plus", label: "Attach")
         }
-        .disabled(attachments.count >= Self.maxAttachments)
         .accessibilityIdentifier("composerAttach")
     }
 
     private func field(running: Bool) -> some View {
-        let prompt: LocalizedStringKey = dictation.isListening ? "Listening…" : "Message Rick"
+        let prompt: LocalizedStringKey = dictation.isListening ? "Listening…" : typeSize.isAccessibilitySize ? "Message" : "Message Rick"
         return HStack(alignment: .bottom, spacing: RickSpacing.xs) {
             TextField(prompt, text: $text, axis: .vertical)
                 .font(.rickBody)
@@ -234,6 +248,10 @@ struct RickComposer: View {
     }
 
     // MARK: actions
+
+    private func dismissNotice() {
+        if notice != nil { notice = nil } else { dictation.dismissFailure() }
+    }
 
     private func send() {
         guard canSend else { return }
@@ -393,7 +411,7 @@ struct RickComposer: View {
                 failed.append(failure.name)
             }
         }
-        if dropped > 0 { notice = String(localized: "You can attach up to \(Self.maxAttachments) items.") }
+        if dropped > 0 { notice = Self.limitNotice }
         else if !failed.isEmpty { notice = String(localized: "Couldn't attach \(failed.joined(separator: ", ")).") }
     }
 
@@ -419,7 +437,13 @@ struct RickComposer: View {
 
     @concurrent private static func stage(_ image: UIImage) async -> Result<ComposerAttachment, StagingFailure> {
         let name = "Photo \(Int(Date.now.timeIntervalSince1970)).jpg"
-        guard let jpeg = image.jpegData(compressionQuality: 1), let staged = try? ComposerStaging.write(jpeg: jpeg, named: name) else {
+        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let shrink = min(1, Self.cameraLongEdge / max(pixels.width, pixels.height))
+        let size = CGSize(width: pixels.width * shrink, height: pixels.height * shrink)
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.scale = 1
+        let jpeg = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: Self.cameraQuality) { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        guard let staged = try? ComposerStaging.write(jpeg: jpeg, named: name) else {
             return .failure(StagingFailure(name: String(localized: "a photo")))
         }
         return .success(staged)
@@ -459,6 +483,36 @@ private struct SendFlightView: View {
     }
 }
 
+/// What went wrong with the message or the microphone, with the way out where there is one: Settings for a permission, or the x.
+private struct ComposerNotice: View {
+    let message: String
+    let opensSettings: Bool
+    let dismiss: @MainActor () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                Image(systemName: RickTone.error.symbol).foregroundStyle(Color.rickError).accessibilityHidden(true)
+                Text(verbatim: message)
+                    .font(.rickFootnote)
+                    .foregroundStyle(Color.rickTextSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                RickCloseButton(Text("Dismiss"), action: dismiss)
+            }
+            if opensSettings {
+                Button { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } } label: { Text("Open Settings") }
+                    .buttonStyle(.rick(.secondary, size: .compact))
+            }
+        }
+        .padding(.horizontal, RickSpacing.md)
+        .padding(.vertical, RickSpacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(Color.rickError.opacity(RickOpacity.wash)))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// Dictate, send and stop are one button in one place. Its glyph is replaced as the state changes and the circle never moves.
 private struct SendStopButton: View {
     enum Slot: Equatable {
@@ -480,7 +534,7 @@ private struct SendStopButton: View {
     @ScaledMetric(relativeTo: .body) private var side = RickSize.hitTarget
 
     var body: some View {
-        let extent = max(side, RickSize.hitTarget) - 2 * RickSpacing.xxs
+        let extent = min(max(side, RickSize.hitTarget), RickSize.hitTarget * RickComposer.maxButtonScale) - 2 * RickSpacing.xxs
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.rickRowEmphasis)

@@ -28,11 +28,14 @@ final class TranscriptHandle {
     func jumpToPreviousTurn(in rows: [ChatRow]) {
         guard let bridge, let top = bridge.topVisibleID(), let index = rows.firstIndex(where: { $0.id == top }),
               let target = rows[..<index].last(where: { $0.kind == .user }) else { return }
-        bridge.reveal(target.id, order: rows.map(\.id), centered: false)
+        bridge.reveal(target.id, order: Self.drawnIDs(rows), centered: false)
     }
 
     /// Scrolls to a loaded message and lets it flash. Nothing happens when it is not loaded.
     func reveal(_ id: String, in rows: [ChatRow]) {
-        bridge?.reveal(id, order: rows.map(\.id), centered: true)
+        bridge?.reveal(id, order: Self.drawnIDs(rows), centered: true)
     }
+
+    /// Only rows the chat draws, since the bridge turns an id into an offset by its index in this list.
+    private static func drawnIDs(_ rows: [ChatRow]) -> [String] { rows.compactMap { $0.drawsNothing ? nil : $0.id } }
 }

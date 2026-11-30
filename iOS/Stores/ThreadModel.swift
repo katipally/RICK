@@ -10,7 +10,9 @@ import SwiftChat
 /// Rows are replaced one at a time and keep their ids, so a streaming token changes one row and nothing else.
 @MainActor @Observable
 final class ThreadModel {
-    private(set) var rows: [ChatRow] = []
+    private(set) var rows: [ChatRow] = [] { didSet { rowsChanged() } }
+    /// The rows the transcript draws: `rows` without the reply that has nothing to show yet. Kept here so a screen reads one array and does no filtering of its own.
+    private(set) var visibleRows: [ChatRow] = []
     private(set) var status = ThreadStatus.idle
     private(set) var hasOlder = false
     /// False until the first page has been read, or the database failed to open, so a chat that exists never shows as empty while it loads.
@@ -18,8 +20,12 @@ final class ThreadModel {
     private(set) var segmentID: String?
     /// Why the newest reply could not be written because the model was not ready (no model, no key). The stored reply keeps only that it failed, so the reason lives here, with its row's id.
     private(set) var notReady: (id: String, reason: String)?
-    /// The newest reply in the thread, which is the only one a setup problem can still be about.
-    var newestReplyID: String? { rows.dropLast(overlayCount).last(where: { $0.kind == .rick })?.id }
+    /// The newest reply in the thread, which is the only one a setup problem can still be about. Stored, so a row reading it does not rebuild with every token.
+    private(set) var newestReplyID: String?
+    /// Replies that came in since `trackUnseen` was given a time. Zero while nothing is tracked.
+    private(set) var unseen = 0
+    /// The thread's last row is not a reply that has begun, so typing dots stand in for it while a turn runs.
+    private var lastIsPending = true
     /// Messages sent while the turn runs that it has not taken in yet. Empty in a thread the turn is not running in.
     var queuedHere: [SteerQueue.Item] { showsTurn ? queued : [] }
     /// What was queued and never landed because the reply was stopped or failed. The field takes it and clears this.
@@ -81,6 +87,12 @@ final class ThreadModel {
     @ObservationIgnored private var seqs: [String: Int] = [:]
     @ObservationIgnored private var overlayCount = 0
     @ObservationIgnored private var streamingID: String?
+    @ObservationIgnored private var unseenSince: Date?
+    /// How far into the streaming reply's text the block Markdown check has read.
+    @ObservationIgnored private var scanned = 0
+    /// The newest reply of the turn that has not been put on its row yet, and the task that does it once per `replyInterval`.
+    @ObservationIgnored private var heldReply: (id: String, reply: Reply)?
+    @ObservationIgnored private var replyPump: Task<Void, Never>?
     /// The thread a turn is running in. Updates for it never touch the rows of another thread.
     @ObservationIgnored private var turnSegment: String?
     @ObservationIgnored private var paused = false
@@ -96,6 +108,8 @@ final class ThreadModel {
     private static let firstPage = 60, olderPage = 50, tailPage = 6
     private static let rowCap = 300, byteCap = 4_000_000, overlayCap = 5
     private static let draftLimit = 8_000
+    /// Tokens arrive faster than frames, and each one re-reads the whole reply, so the row takes the newest at this pace.
+    private static let replyInterval = Duration.milliseconds(33)
     private static let pendingPrefix = "pending-"
 
     // MARK: attaching
@@ -496,14 +510,23 @@ final class ThreadModel {
             let steered = streamingID != nil && streamingID != id
             streamingID = id
             if steered { queued = backing?.turns.steering.pending ?? [] }
+            showHeldReply()
+            scanned = 0
             guard showsTurn, index(of: id) == nil else { return }
             append(ChatRow(id: id, kind: .rick, sentAt: .now))
             if steered { await reloadTail(force: true) }
         case .reply(let id, let reply):
             streamingID = id
             guard !paused, showsTurn else { return }
-            if index(of: id) == nil { append(ChatRow(id: id, kind: .rick, sentAt: .now)) }
-            if let row = index(of: id) { rows[row].apply(reply) }
+            heldReply = (id, reply)
+            guard replyPump == nil else { return }
+            replyPump = Task { [self] in
+                repeat {
+                    showHeldReply()
+                    try? await Task.sleep(for: Self.replyInterval)
+                } while heldReply != nil
+                replyPump = nil
+            }
         case .status(let next):
             // A reaction is a mark on the person's message, so it never reads as a step of work.
             let shown = next == .step(ReactTool.toolName) ? ThreadStatus.thinking : next
@@ -511,6 +534,7 @@ final class ThreadModel {
         case .reacted:
             await reloadTail(force: true, annotations: true)
         case .finished(let result):
+            showHeldReply()
             streamingID = nil
             settling = (turnSegment, result.failure == nil && (result.end == .complete || result.end == .limited))
             turnSegment = nil
@@ -524,8 +548,21 @@ final class ThreadModel {
         }
     }
 
+    /// Puts the held reply on its row: an O(reply) read of the text, once per `replyInterval` and not once per token.
+    private func showHeldReply() {
+        guard let (id, reply) = heldReply else { return }
+        heldReply = nil
+        guard !paused, showsTurn else { return }
+        if index(of: id) == nil {
+            scanned = 0
+            append(ChatRow(id: id, kind: .rick, sentAt: .now))
+        }
+        if let row = index(of: id) { rows[row].apply(reply, scanned: &scanned) }
+    }
+
     func pause() {
         paused = true
+        heldReply = nil
         flushDraft()
         tailReload?.cancel()
     }
@@ -609,6 +646,33 @@ final class ThreadModel {
 
     /// The reply being written now, which is not stored yet and so cannot be reacted to or rated.
     func isStreaming(_ id: String) -> Bool { streamingID == id }
+
+    /// Typing dots while a turn runs and nothing of the reply has landed yet.
+    var awaitsReply: Bool {
+        switch status {
+        case .thinking, .step: lastIsPending
+        case .idle, .needsYou, .macWorking, .failed: false
+        }
+    }
+
+    /// Runs on every change of `rows`. O(rows) for the visible list, O(1) for the newest reply (it sits at the end), and each value is stored only when it changed, so what reads it is not rebuilt for nothing.
+    private func rowsChanged() {
+        visibleRows = rows.filter { !$0.drawsNothing }
+        let newest = rows.last { $0.kind == .rick }?.id
+        if newest != newestReplyID { newestReplyID = newest }
+        let pending = rows.last.map { $0.kind != .rick || ($0.text.isEmpty && $0.reply == nil) } ?? true
+        if pending != lastIsPending { lastIsPending = pending }
+        guard let since = unseenSince else { return }
+        let count = visibleRows.count { $0.sentAt > since && $0.kind != .user && $0.kind != .system }
+        if count != unseen { unseen = count }
+    }
+
+    /// Counts the replies that arrive after `since`, for the jump button, or stops counting with nil.
+    func trackUnseen(since: Date?) {
+        unseenSince = since
+        unseen = 0
+        if since != nil { rowsChanged() }
+    }
 
     private func append(_ row: ChatRow) {
         rows.insert(row, at: rows.count - overlayCount)

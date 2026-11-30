@@ -1,5 +1,6 @@
 import RDesign
 import SwiftUI
+import UIKit
 
 extension View {
     /// The words of a reply that is still streaming come into focus as they arrive, with the same reveal the Mac draws. Settled text is drawn as plain text.
@@ -16,7 +17,12 @@ private struct StreamFade: ViewModifier {
     @State private var fadeEnd = Date.distantPast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let rate = 1 / RickMotion.Mark.motionFrameInterval
+    /// The fastest the screen refreshes. Low Power Mode holds the display to the 60 the mark draws at, so the fade does not ask for more.
+    @MainActor private static let displayRate = Double(UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.screen.maximumFramesPerSecond }.first ?? 60)
+    @MainActor private static var rate: Double {
+        let steady = 1 / RickMotion.Mark.motionFrameInterval
+        return ProcessInfo.processInfo.isLowPowerModeEnabled ? steady : max(steady, displayRate)
+    }
     private static var fadeSpan: TimeInterval { GlyphReveal.span + RickMotion.Mark.motionFrameInterval }
 
     init(streaming: Bool, text: String) {

@@ -11,8 +11,10 @@ struct ReplyRichView: View {
     var streaming = false
     /// Sends a card's press as a message and says whether it went.
     let press: (String) -> Bool
-    /// Answers again from the message this reply answered. Offered next to the error of a failed reply.
+    /// Answers again from the message this reply answered. Offered under the error of a failed reply.
     var retry: (() -> Void)?
+
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         let newestText = reply.parts.lastIndex { if case .text = $0 { true } else { false } }
@@ -21,7 +23,9 @@ struct ReplyRichView: View {
             // Parts only ever append, so position is a stable identity.
             ForEach(Array(reply.parts.enumerated()), id: \.offset) { index, part in
                 switch part {
-                case .text(let text): ReplyMarkdown(text: text).streamFade(streaming: streaming && index == newestText, text: text)
+                case .text(let text):
+                    let live = streaming && index == newestText
+                    ReplyMarkdown(text: text, streaming: live).streamFade(streaming: live, text: text)
                 case .widget(let card): WidgetView(card: card, send: press)
                 case .image(let source):
                     if let file = source.file {
@@ -36,9 +40,9 @@ struct ReplyRichView: View {
                 }
             }
             if let problem {
-                HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                     Text(problem).font(.rickFootnote).foregroundStyle(Color.rickError)
-                    if let retry, case .failed = reply.end {
+                    if let retry, case .failed = reply.end, app.settings.canRunTurn {
                         Button("Retry", action: retry)
                             .font(.rickCaptionMedium)
                             .foregroundStyle(Color.rickAccent)
@@ -89,15 +93,20 @@ private struct ThinkingDisclosure: View {
 }
 
 /// Splits at blank lines outside code fences into blocks that each keep their own view, so a finished block is never parsed again.
+/// While the reply streams, its last block is parsed again with every token, so one that has grown past `liveLimit` (a long list or code fence) is drawn as plain text until it closes.
 private struct ReplyMarkdown: View {
     let text: String
+    let streaming: Bool
     @ScaledMetric(relativeTo: .body) private var bodySize = ReplyMarkdown.designBodySize
     private static let designBodySize = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize
+    private static let liveLimit = 600
 
     var body: some View {
         let blocks = Self.blocks(of: text)
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
-            ForEach(blocks.indices, id: \.self) { Block(source: blocks[$0], bodySize: bodySize) }
+            ForEach(blocks.indices, id: \.self) { index in
+                Block(source: blocks[index], bodySize: bodySize, plain: streaming && index == blocks.count - 1 && blocks[index].utf8.count > Self.liveLimit)
+            }
         }
     }
 
@@ -123,7 +132,18 @@ private struct ReplyMarkdown: View {
     private struct Block: View {
         let source: String
         let bodySize: CGFloat
+        let plain: Bool
 
-        var body: some View { Markdown(source).markdownTheme(.reply(bodySize: bodySize)) }
+        var body: some View {
+            if plain {
+                Text(verbatim: source)
+                    .font(.system(size: bodySize, design: source.hasPrefix("```") ? .monospaced : .default))
+                    .foregroundStyle(Color.rickTextPrimary)
+                    .lineSpacing(bodySize * 0.2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Markdown(source).markdownTheme(.reply(bodySize: bodySize))
+            }
+        }
     }
 }

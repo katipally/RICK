@@ -13,13 +13,16 @@ final class ChatsModel {
     private(set) var sideChats: [Summary] = []
     private(set) var archived: [Summary] = []
     private(set) var results: [Summary] = []
+    /// The list holds `sideChatLimit` chats, so older ones exist and only search finds them.
+    private(set) var truncated = false
 
     @ObservationIgnored private var sessions: SessionManager?
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var coalescing: Task<Void, Never>?
     @ObservationIgnored private var searchToken = 0
 
-    private static let sideChatLimit = 100, resultLimit = 40
+    static let sideChatLimit = 100
+    private static let resultLimit = 40
     private static let coalesce = Duration.milliseconds(500)
 
     /// A wide layout shows the sidebar before the services exist, so a list asked for earlier is read now.
@@ -34,10 +37,14 @@ final class ChatsModel {
         guard let sessions else { return }
         async let found = sessions.mainChat()
         let chats = (try? await sessions.sideChats(limit: Self.sideChatLimit)) ?? []
-        main = await found
-        pinned = chats.filter { $0.pinned && !$0.archived }
-        sideChats = chats.filter { !$0.pinned && !$0.archived }
-        archived = chats.filter(\.archived)
+        let newest = await found
+        if newest != main { main = newest }
+        let (pinnedNow, sideNow, archivedNow) = (chats.filter { $0.pinned && !$0.archived }, chats.filter { !$0.pinned && !$0.archived }, chats.filter(\.archived))
+        if pinnedNow != pinned { pinned = pinnedNow }
+        if sideNow != sideChats { sideChats = sideNow }
+        if archivedNow != archived { archived = archivedNow }
+        let capped = chats.count >= Self.sideChatLimit
+        if capped != truncated { truncated = capped }
     }
 
     /// A chat changed, on this phone or in iCloud. The list refreshes once for a burst, and only after the sidebar has been read once.

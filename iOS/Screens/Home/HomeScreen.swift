@@ -23,11 +23,9 @@ struct HomeScreen: View {
 
     var body: some View {
         let thread = app.thread
-        Chat(thread.rows, typingUsers: awaitsReply(thread) ? [ThreadRows.rick] : []) { row in
-            ThreadRows.message(row, thread: thread, transcript: transcript)
-        }
-        .id(thread.segmentID)
-        .rickChat()
+        TranscriptChat(thread: thread, transcript: transcript)
+            .id(ChatIdentity(segment: thread.segmentID, loaded: thread.hasLoaded))
+            .rickChat()
         .chatHeader { HomeHeader() }
         .chatScrollToBottomButtonHidden(true)
         .chatReactionBloom(!reduceMotion)
@@ -97,15 +95,7 @@ struct HomeScreen: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
         }
         .background { TranscriptScroll(clearance: composerHeight, sends: sends, handle: transcript, onReply: startReply(to:)) }
-        .overlay(alignment: .bottomTrailing) {
-            if transcript.awayFromLatest {
-                JumpButtons(transcript: transcript, thread: thread)
-                    .padding(.trailing, RickSpacing.lg)
-                    .padding(.bottom, composerHeight + RickSpacing.sm)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomTrailing)))
-            }
-        }
-        .rickAnimation(.morph, value: transcript.awayFromLatest)
+        .overlay(alignment: .bottomTrailing) { JumpLayer(transcript: transcript, thread: thread, clearance: composerHeight) }
         .sensoryFeedback(RickHaptic.snap, trigger: transcript.armed)
         .sensoryFeedback(RickHaptic.push, trigger: reactions)
         .onChange(of: thread.segmentID) { replying = nil }
@@ -144,12 +134,22 @@ struct HomeScreen: View {
         replying = row.quote
         composing = true
     }
+}
 
-    /// Typing dots while a turn runs and nothing of the reply has landed yet.
-    private func awaitsReply(_ thread: ThreadModel) -> Bool {
-        switch thread.status {
-        case .thinking, .step: thread.rows.last.map { $0.kind != .rick || ($0.text.isEmpty && $0.reply == nil) } ?? true
-        case .idle, .needsYou, .macWorking, .failed: false
+/// What the transcript is built for. swift-chat draws its empty view again only when a message changes, so a thread that loads empty needs a new transcript to show it.
+private struct ChatIdentity: Hashable {
+    let segment: String?
+    let loaded: Bool
+}
+
+/// The transcript itself. It alone reads the rows and the status, so a token rebuilds this and not the screen around it.
+private struct TranscriptChat: View {
+    let thread: ThreadModel
+    let transcript: TranscriptHandle
+
+    var body: some View {
+        Chat(thread.visibleRows, typingUsers: thread.awaitsReply ? [ThreadRows.rick] : []) { row in
+            ThreadRows.message(row, thread: thread, transcript: transcript)
         }
     }
 }

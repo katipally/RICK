@@ -193,6 +193,8 @@ enum TaskActivityCenter {
     }
 
     private struct TurnLook: Equatable {
+        /// Only the end of the reply is shown, and whitespace is flattened out of it, so this many times the tail's length is read from the end: room for the whitespace, and no pass over a long reply per update.
+        static let window = 4
         var running: Bool
         var segment: String?
         var replyID: String?
@@ -203,7 +205,7 @@ enum TaskActivityCenter {
             running = thread.status.isRunning
             segment = thread.segmentID
             replyID = id
-            text = thread.status.isRunning ? thread.rows.last { $0.id == id }?.text ?? "" : ""
+            text = thread.status.isRunning ? thread.rows.last { $0.id == id }.map { String($0.text.suffix(RickTaskAttributes.maxTail * TurnLook.window)) } ?? "" : ""
         }
     }
 

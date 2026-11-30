@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import RChat
 import RHome
 import RToolsCore
@@ -586,17 +587,39 @@ public final class WebKitBrowser: BrowserDriving {
             snapshot.rect = CGRect(x: 0, y: 0, width: min(width, 4000), height: min(height, 8000))
         }
         let web = tab.webView
-        let png = try await Self.race(Self.callLimit, held: { tab.held != nil }) { try await Self.png(web.takeSnapshot(configuration: snapshot)) ?? Data() }
-        guard let data = png, !data.isEmpty else { throw ChatError.invalidRequest("The page could not be captured. Read the page for its text instead.") }
+        let area = snapshot.rect.isNull ? web.bounds.size : snapshot.rect.size
+        let longEdge = max(area.width, area.height) * Self.pixelScale(of: web)
+        if longEdge > Self.snapshotLongEdge { snapshot.snapshotWidth = NSNumber(value: Double(area.width * Self.snapshotLongEdge / longEdge)) }
+        let image = try await Self.race(Self.callLimit, held: { tab.held != nil }) { Self.cgImage(try await web.takeSnapshot(configuration: snapshot)) }
+        guard let image = image.flatMap({ $0 }), let data = await Self.png(image), !data.isEmpty else { throw ChatError.invalidRequest("The page could not be captured. Read the page for its text instead.") }
         return data
     }
 
-    private static func png(_ image: PlatformImage) -> Data? {
+    /// A full-page snapshot of 4000 by 8000 points is 12000 by 24000 pixels on a 3x screen, a gigabyte of bitmap, so the picture is held to this many pixels on its longer side.
+    private static let snapshotLongEdge: CGFloat = 4096
+
+    private static func pixelScale(of web: WKWebView) -> CGFloat {
         #if canImport(UIKit)
-        image.pngData()
+        web.traitCollection.displayScale
         #else
-        image.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+        web.window?.backingScaleFactor ?? 2
         #endif
+    }
+
+    private static func cgImage(_ image: PlatformImage) -> CGImage? {
+        #if canImport(UIKit)
+        image.cgImage
+        #else
+        image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #endif
+    }
+
+    /// Off the main actor: encoding a screenful of pixels takes long enough to drop frames.
+    @concurrent private static func png(_ image: CGImage) async -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
     /// The page's text as `innerText`, up to 200000 characters. Unlike `snapshot`, it does not hide what the snapshot marks secret, so it is for the host's own use.

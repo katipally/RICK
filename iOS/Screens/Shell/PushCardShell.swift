@@ -72,6 +72,14 @@ struct PushCardShell<Card: View>: View {
             Task { UIAccessibility.post(notification: .screenChanged, argument: nil) }
         }
         .onChange(of: scenePhase) { dragging = nil }
+        .task(id: app.openSide == nil && dragging == nil) { await unmountPanels() }
+    }
+
+    /// Once the card is back and nothing is being dragged, the panels leave the tree after the slide has finished, so a closed shell keeps no list or panel alive to re-render.
+    private func unmountPanels() async {
+        guard app.openSide == nil, dragging == nil, !mounted.isEmpty else { return }
+        try? await Task.sleep(for: .seconds(reduceMotion ? RickMotion.reducedFade : RickMotion.slide.settlingDuration))
+        if !Task.isCancelled { mounted = [] }
     }
 
     // MARK: card
@@ -79,7 +87,8 @@ struct PushCardShell<Card: View>: View {
     private func cardLayer(_ travelled: (side: Side?, distance: CGFloat)) -> some View {
         let slides = !reduceMotion
         let progress = slides && reveal > 0 ? min(travelled.distance / reveal, 1) : 0
-        let shape = CardShape(radius: Push.cornerRadius * progress, insets: insets)
+        // The corners round once, as the card starts to move, so the clip is not redrawn with every touch.
+        let shape = CardShape(radius: progress > 0 ? Push.cornerRadius : 0, insets: insets)
         let open = app.openSide
         return card
             .background(Color(uiColor: .systemBackground))
@@ -93,6 +102,7 @@ struct PushCardShell<Card: View>: View {
                 .allowsHitTesting(false)
             }
             .clipShape(shape)
+            .animation(motion, value: progress > 0)
             .overlay { if let open { closeTarget(open) } }
             .offset(x: slides ? (travelled.side.map { sign($0) * travelled.distance } ?? 0) : 0)
     }

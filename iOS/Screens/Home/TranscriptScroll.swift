@@ -29,7 +29,7 @@ struct TranscriptScroll: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window == nil { bridge.stopListening() } else { bridge.startListening(); DispatchQueue.main.async { [self] in bridge.attach(to: self) } }
+            if window == nil { bridge.stopListening() } else { bridge.startListening(); bridge.missed = 0; DispatchQueue.main.async { [self] in bridge.attach(to: self) } }
         }
 
         override func layoutSubviews() {
@@ -54,6 +54,11 @@ struct TranscriptScroll: UIViewRepresentable {
         private var editing = false
         private var sends = 0
         private var followUntil = Date.distantPast
+        /// The first size change of a send glides to the bottom; the ones that follow, while the reply lands, hold it there without starting the glide again.
+        private var followGlides = false
+        /// Walks of the window that found no transcript since one last did. The walk visits every view, so it stops trying after `missLimit` until the anchor is in a window again.
+        var missed = 0
+        private static let missLimit = 16
         private var settleUntil = Date.distantPast
 
         init() {
@@ -74,8 +79,9 @@ struct TranscriptScroll: UIViewRepresentable {
         }
 
         /// The transcript is the collection view that covers the anchor the most. A sidebar list beside it covers none of it.
+        /// Free once found, so the layout pass and every update can ask: only a missing transcript (a new one replaced it) costs a walk, O(views in the window).
         func attach(to anchor: UIView) {
-            guard scroll?.window == nil, let window = anchor.window else { return }
+            guard scroll?.window == nil, missed < Self.missLimit, let window = anchor.window else { return }
             let frame = anchor.convert(anchor.bounds, to: window)
             var best: (view: UICollectionView, area: CGFloat)?
             var pending: [UIView] = [window]
@@ -87,9 +93,14 @@ struct TranscriptScroll: UIViewRepresentable {
                 }
                 pending += view.subviews
             }
-            guard let found = best?.view else { return }
+            guard let found = best?.view else {
+                missed += 1
+                return
+            }
+            missed = 0
             scroll = found
             swipe.install(on: found)
+            found.keyboardDismissMode = .interactive
             softenEdges()
             base = found.contentInset.bottom
             observers = [
@@ -103,12 +114,12 @@ struct TranscriptScroll: UIViewRepresentable {
             apply()
         }
 
-        /// Run after every layout pass, since swift-chat lays out and styles its own collection view.
+        /// Run after every layout pass, since swift-chat lays out and styles its own collection view. Writes only what differs, so a pass that finds it already soft changes nothing.
         func softenEdges() {
             guard let scroll else { return }
             for edge in [scroll.topEdgeEffect, scroll.bottomEdgeEffect] {
-                edge.isHidden = false
-                edge.style = .soft
+                if edge.isHidden { edge.isHidden = false }
+                if edge.style != .soft { edge.style = .soft }
             }
         }
 
@@ -116,6 +127,7 @@ struct TranscriptScroll: UIViewRepresentable {
             guard count != sends else { return }
             sends = count
             followUntil = .now + 1
+            followGlides = true
         }
 
         private func keyboardMoved(to end: CGRect) {
@@ -139,7 +151,8 @@ struct TranscriptScroll: UIViewRepresentable {
         private func sizeChanged() {
             updateAway()
             guard !editing, let scroll, !scroll.isTracking, Date.now < followUntil else { return }
-            scrollToBottom(animated: true)
+            scrollToBottom(animated: followGlides)
+            followGlides = false
         }
 
         private var extra: CGFloat { max(0, (scroll?.contentInset.bottom ?? 0) - base) }

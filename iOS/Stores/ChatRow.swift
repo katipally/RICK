@@ -37,6 +37,9 @@ struct ChatRow: Identifiable, Equatable, Sendable {
     /// The short replies Rick suggested at the end of this answer, for chips under it. Empty when it suggested none.
     var quickReplies: [String] = []
 
+    /// A reply that has nothing to draw yet or ended with nothing (a turn of tool calls only). The transcript would measure it at zero height on every layout pass, and the typing dots already stand in for it.
+    var drawsNothing: Bool { kind == .rick && text.isEmpty && reply == nil && media.isEmpty && quickReplies.isEmpty && reactions.isEmpty && rating == nil }
+
     /// This row as the message a reply points at.
     var quote: ReplyQuote { ReplyQuote(id: id, role: kind == .user ? .user : .assistant, content: [.text(text)]) }
 
@@ -46,9 +49,10 @@ struct ChatRow: Identifiable, Equatable, Sendable {
     }
 
     /// Sets the streamed reply and bumps `contentVersion` only when something the row shows changed. Once rich, a row stays rich.
-    mutating func apply(_ streamed: Reply) {
+    /// `scanned` is how far into the text the block Markdown check has read, so a plain reply is read once in all, not once per update.
+    mutating func apply(_ streamed: Reply, scanned: inout Int) {
         let text = streamed.text
-        let reply = reply != nil || Self.isRich(streamed, text: text) ? streamed : nil
+        let reply = reply != nil || Self.isRich(streamed, text: text, scanned: &scanned) ? streamed : nil
         guard text != self.text || reply != self.reply else { return }
         (self.text, self.reply) = (text, reply)
         contentVersion += 1
@@ -90,7 +94,8 @@ extension ChatRow {
         }
         let reply = strippingReplay(message)
         var row = ChatRow(id: message.id, kind: .rick, text: reply.text, sentAt: message.createdAt)
-        if isRich(reply, text: row.text) { row.reply = reply }
+        var scanned = 0
+        if isRich(reply, text: row.text, scanned: &scanned) { row.reply = reply }
         (row.reactions, row.rating) = (message.reactions, message.rating)
         row.quickReplies = message.quickReplies
         var rows = [row]
@@ -132,16 +137,21 @@ extension ChatRow {
         return Reply(blocks: message.content.filter { if case .replay = $0 { false } else { true } }, end: full.end, provider: full.provider)
     }
 
-    static func isRich(_ reply: Reply, text: String) -> Bool {
+    static func isRich(_ reply: Reply, text: String, scanned: inout Int) -> Bool {
         if case .failed = reply.end { return true }
         if case .unavailable = reply.end { return true }
         if !reply.thinking.isEmpty { return true }
-        return reply.parts.contains { if case .widget = $0 { true } else if case .image = $0 { true } else { false } } || hasBlockMarkdown(text)
+        return reply.parts.contains { if case .widget = $0 { true } else if case .image = $0 { true } else { false } } || hasBlockMarkdown(text, from: &scanned)
     }
 
-    /// A heading, list, quote, table row or code fence at the start of a line. Stops at the first; O(n) when there is none.
-    private static func hasBlockMarkdown(_ text: String) -> Bool {
-        text.split(separator: "\n").contains { line in
+    /// A heading, list, quote, table row or code fence at the start of a line. Reads from the start of the line `scanned` points into, which the text only grows past, and leaves `scanned` at the start of its last line,
+    /// since that line may still be growing into a marker. O(new text) for a text that grows by appending.
+    private static func hasBlockMarkdown(_ text: String, from scanned: inout Int) -> Bool {
+        let utf8 = text.utf8
+        if scanned > utf8.count { scanned = 0 }
+        let lines = text[utf8.index(utf8.startIndex, offsetBy: scanned)...].split(separator: "\n", omittingEmptySubsequences: false)
+        defer { scanned = utf8.count - (lines.last?.utf8.count ?? 0) }
+        return lines.contains { line in
             let line = line.drop { $0 == " " }
             if line.hasPrefix("#") || line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") || line.hasPrefix(">") || line.hasPrefix("|") || line.hasPrefix("```") { return true }
             let digits = line.prefix { $0.isASCII && $0.isNumber }

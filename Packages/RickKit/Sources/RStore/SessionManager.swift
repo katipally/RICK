@@ -522,7 +522,7 @@ public actor SessionManager {
 
     // MARK: - History
 
-    public struct SegmentSummary: Sendable, Identifiable {
+    public struct SegmentSummary: Sendable, Identifiable, Equatable {
         public let id: String
         public let startedAt: Date
         public var title: String?
