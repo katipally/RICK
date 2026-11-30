@@ -594,7 +594,9 @@ struct ModelSelectionView: View {
             SettingsSection("Model") {
                     RickSegmented(label: "Model source", options: ModelsPane.Source.allCases.map(Optional.some), selection: Binding(get: { source }, set: { if let next = $0 { choose(next) } }), title: { $0?.title ?? "" })
                 switch source {
-                case nil: Text("Pick the one model Rick uses. It never switches to another by itself.").settingsFootnote(.rickTextSecondary)
+                case nil:
+                    Text("Rick needs a model to answer. It uses only the one you pick and never switches to another by itself.").settingsFootnote(.rickTextSecondary)
+                    if core.modelStatus.isAvailable { onDeviceSuggestion }
                 case .thisMac?:
                     OnDeviceModelStatus(core: core)
                     useButton(.apple)
@@ -613,6 +615,20 @@ struct ModelSelectionView: View {
     /// A tab only shows its page; the selected model changes on an explicit pick.
     private func choose(_ next: ModelsPane.Source) {
         chosen = next == ModelsPane.Source(core.selectedModel) ? nil : next
+    }
+
+    /// Offered, never chosen: a model that needs no key or account, for someone who has neither yet.
+    private var onDeviceSuggestion: some View {
+        HStack(alignment: .center, spacing: RickSpacing.md) {
+            Image(systemName: "apple.intelligence").font(.rickIcon).foregroundStyle(Color.rickAccent).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                Text("Start with \(SelectedModel.apple.name)").font(.rickRow)
+                Text("Runs on this Mac. No key, no account, and it works offline.").settingsFootnote()
+            }
+            Spacer(minLength: RickSpacing.sm)
+            Button("Use it") { report.attempt { try core.setModel(.apple) } }.buttonStyle(.rick(.primary, size: .compact))
+        }
+        .rickCard(.tile)
     }
 
     private func useButton(_ model: SelectedModel) -> some View {
@@ -657,7 +673,7 @@ struct ModelStatusRow: View {
                     }
                 }
             } else {
-                StatusLabel(text: "No model selected", tone: .warning)
+                StatusLabel(text: "Pick where Rick thinks")
             }
         }
     }
@@ -692,6 +708,8 @@ struct KeySetupView: View {
     @Environment(\.settingsReport) private var report
     @State private var key = ""
     @State private var address: String?
+    @State private var copied: String?
+    @Environment(\.notchHost) private var host
 
     private var addressText: Binding<String> {
         Binding(get: { address ?? core.baseURL(for: provider) }, set: { address = $0 })
@@ -713,7 +731,13 @@ struct KeySetupView: View {
                 if provider == .custom { addressField }
                 HStack(spacing: RickSpacing.sm) {
                     SecureField(provider.keyRequired ? String(localized: "API key") : String(localized: "API key (optional)"), text: $key).rickField().onSubmit(connect)
+                    if let copied, copied != key { Button("Paste") { key = copied } }
                     Button("Connect", action: connect).disabled(!canConnect)
+                }
+                if let page = provider.keyPage {
+                    Button("Get a key") { openPane(page, host: host) }
+                        .buttonStyle(.rick(.ghost, size: .compact)).foregroundStyle(Color.rickLink)
+                        .accessibilityLabel("Get a \(provider.company) API key")
                 }
                 let destination = provider == .custom ? provider.host(entered: addressText.wrappedValue) : provider.company
                 (provider.keyRequired
@@ -721,7 +745,14 @@ struct KeySetupView: View {
                     : Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Summaries of long chats, skill reviews, screen reading, desktop tasks and side jobs go there too while it is the selected model."))
                     .settingsFootnote()
             }
+            .onAppear(perform: readClipboard)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in readClipboard() }
         }
+    }
+
+    private func readClipboard() {
+        let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        copied = text.flatMap { provider.looksLikeKey($0) ? $0 : nil }
     }
 
     private var addressField: some View {
@@ -742,6 +773,33 @@ struct KeySetupView: View {
             try core.connect(provider, key: key)
             key = ""
             address = nil
+        }
+    }
+}
+
+private extension CloudProvider {
+    /// Where the provider hands out API keys, or nil for a server with no account.
+    var keyPage: URL? {
+        switch self {
+        case .anthropic: URL(string: "https://platform.claude.com/settings/keys")
+        case .google: URL(string: "https://aistudio.google.com/apikey")
+        case .openai: URL(string: "https://platform.openai.com/api-keys")
+        case .minimax: URL(string: "https://platform.minimax.io/user-center/basic-information/interface-key")
+        case .openrouter: URL(string: "https://openrouter.ai/settings/keys")
+        case .custom: nil
+        }
+    }
+
+    /// Whether copied text is shaped like this provider's key: one token with the provider's prefix. MiniMax has no fixed prefix, so any single token that is not a link.
+    func looksLikeKey(_ text: String) -> Bool {
+        guard (20...400).contains(text.count), !text.contains(where: \.isWhitespace), !text.contains("://") else { return false }
+        switch self {
+        case .anthropic: return text.hasPrefix("sk-ant-")
+        case .openrouter: return text.hasPrefix("sk-or-")
+        case .openai: return text.hasPrefix("sk-") && !text.hasPrefix("sk-ant-") && !text.hasPrefix("sk-or-")
+        case .google: return text.hasPrefix("AIza")
+        case .minimax: return true
+        case .custom: return false
         }
     }
 }

@@ -9,8 +9,12 @@ extension NotchViewModel {
         open(on: .chats)
     }
 
-    /// Finishing and skipping both count as done, so setup never opens again by itself.
+    /// Finishing and skipping both count as done, so setup never opens again by itself. Without a model there is nothing to finish: setup goes to the model step, and from there closes unfinished.
     func finishOnboarding(core: RickCore?) {
+        if let core, core.selectedModel == nil {
+            if onboardingStep == .brain { close() } else { onboardingStep = .brain }
+            return
+        }
         if let core, !core.onboardingCompleted {
             do { try core.completeOnboarding() } catch { RickLog.error("Could not save that setup is finished: \(error.localizedDescription)") }
         }

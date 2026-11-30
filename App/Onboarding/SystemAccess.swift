@@ -13,7 +13,8 @@ enum SystemAccess: CaseIterable, Identifiable {
 
     /// `notAsked` for Computer use (Accessibility and Screen Recording) and Input Monitoring means not allowed: macOS does not say whether Rick asked.
     /// `unchecked` is for a grant macOS gives no way to read, such as System Audio Recording.
-    enum Status: Sendable { case allowed, notAsked, denied, restricted, unchecked }
+    /// `needsAccessibility` and `needsScreenRecording` are Computer use with one of its two grants on and the other off.
+    enum Status: Sendable { case allowed, notAsked, denied, restricted, unchecked, needsAccessibility, needsScreenRecording }
 
     var id: Self { self }
 
@@ -53,6 +54,9 @@ enum SystemAccess: CaseIterable, Identifiable {
         }
     }
 
+    /// Grants Rick works well without, which setup tucks away.
+    var isOptional: Bool { self == .systemAudio || self == .inputMonitoring }
+
     /// Whether Rick can raise the system's own prompt.
     var canPrompt: Bool { self != .systemAudio }
 
@@ -85,7 +89,13 @@ enum SystemAccess: CaseIterable, Identifiable {
             case .restricted: .restricted
             default: .denied
             }
-        case .computerUse: SystemFacts.live.grant(.accessibility) == .granted && SystemFacts.live.grant(.screenRecording) == .granted ? .allowed : .notAsked
+        case .computerUse:
+            switch (SystemFacts.live.grant(.accessibility) == .granted, SystemFacts.live.grant(.screenRecording) == .granted) {
+            case (true, true): .allowed
+            case (true, false): .needsScreenRecording
+            case (false, true): .needsAccessibility
+            case (false, false): .notAsked
+            }
         case .systemAudio: .unchecked
         case .inputMonitoring: ComputerPermissions.inputMonitoring ? .allowed : .notAsked
         case .calendar: Status(SystemFacts.live.grant(.calendar))
@@ -116,6 +126,15 @@ enum SystemAccess: CaseIterable, Identifiable {
         }
     }
 
+    /// Screen Recording takes effect only in a new process. A helper waits for this one to exit and then opens the app: a second instance opened while this one is still quitting would see an older Rick and yield.
+    @MainActor static func restartRick() throws {
+        let helper = Process()
+        helper.executableURL = URL(filePath: "/bin/sh")
+        helper.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$2\"", "sh", "\(ProcessInfo.processInfo.processIdentifier)", Bundle.main.bundleURL.path]
+        try helper.run()
+        NSApp.terminate(nil)
+    }
+
     /// One prompt at a time: Accessibility first, then Screen Recording once Accessibility is answered or `accessibilityWait` has passed. Prompts already answered are skipped.
     private static let accessibilityWait = Duration.seconds(20)
 
@@ -132,7 +151,7 @@ enum SystemAccess: CaseIterable, Identifiable {
 }
 
 /// An installed app Rick has AppleScript shortcuts for, with whether macOS lets Rick script it.
-struct SpeedUpApp: Identifiable, Sendable {
+struct SpeedUpApp: Identifiable, Sendable, Equatable {
     let bundleID: String
     let name: String
     let granted: Bool

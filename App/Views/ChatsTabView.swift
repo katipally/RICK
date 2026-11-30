@@ -56,7 +56,8 @@ struct ChatsTabView: View {
                 RickEmptyState(symbol: blocker.kind == .offline ? "wifi.slash" : "bubble.left.and.text.bubble.right",
                     title: blocker.kind == .noModelSelected ? "Choose a model" : blocker.kind == .offline ? "Offline" : "Model not ready",
                     message: "\(blocker.message)",
-                    actionTitle: "Open Settings", action: { vm.select(.settings) })
+                    actionTitle: blocker.kind == .noModelSelected ? "Set up Rick" : "Open Settings",
+                    action: { if blocker.kind == .noModelSelected { OnboardingLauncher.shared.show() } else { vm.select(.settings) } })
                     .onAppear { vm.homeBodyHeight = NotchMetrics.greetingHeight; vm.homeBodyWidth = nil; homeUI.followLatest() }
             } else {
                 HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: scrollToLatestTick, isResizing: vm.isTransitioning)

@@ -5,7 +5,7 @@ import UserNotifications
 
 private let loginItemsPane = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!
 
-/// Setup's two questions about changes outside Rick: start at login and the `rick` command. Each waits for a yes; Not now, Skip or closing setup leaves the Mac as it was.
+/// Setup's questions about changes outside Rick: start at login, the `rick` command and the iPhone link. Each waits for a yes; Not now, Done or closing setup leaves the Mac as it was.
 struct StartupQuestions: View {
     let core: RickCore
 
@@ -13,6 +13,37 @@ struct StartupQuestions: View {
         SettingsSection {
             LoginQuestion()
             CommandQuestion(core: core)
+            PhoneQuestion(core: core)
+        }
+        SettingsSection("Open Rick later") {
+            Text("Hover over the notch or click it, or choose Open Rick from the Rick icon in the menu bar.").settingsFootnote(.rickTextSecondary)
+        }
+    }
+}
+
+/// The same switch as Settings > Connections > iPhone: the setting, then the keeper that holds the Mac awake for the phone.
+private struct PhoneQuestion: View {
+    let core: RickCore
+    @Environment(\.settingsReport) private var report
+    @State private var declined = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            OnboardingFact(symbol: "iphone", title: "Take work from my iPhone",
+                           detail: "Your iPhone can ask this Mac to do things and answer its approvals. Both devices need the same iCloud account.")
+            if core.settingsFile.value.phoneEnabled {
+                StatusLabel(text: "On", tone: .success)
+            } else if declined {
+                StatusLabel(text: "Off")
+            } else {
+                HStack(spacing: RickSpacing.sm) {
+                    Spacer(minLength: 0)
+                    Button("Not now") { declined = true }.accessibilityLabel("Not now: do not take work from my iPhone")
+                    Button("Turn on") { report.perform { try core.settingsFile.update { $0.phoneEnabled = true }; await KeeperControl.ensureRegistered() } }
+                        .accessibilityLabel("Turn on taking work from my iPhone")
+                }
+                .buttonStyle(.rick(.secondary, size: .compact))
+            }
         }
     }
 }
@@ -111,7 +142,7 @@ struct StartupSettings: View {
             .disabled(login == .missing)
         if login == .needsApproval { LoginApproval(open: { SMAppService.openSystemSettingsLoginItems() }) }
         if login == .missing { StatusLabel(text: "This copy of Rick cannot start at login.", tone: .warning) }
-        SettingsToggle("rick command line tool", footnote: "Links ~/.local/bin/rick and, if your shell does not look there yet, adds one marked line to ~/.zprofile. Off removes both and nothing else.",
+        SettingsToggle("Rick command line tool", footnote: "Links ~/.local/bin/rick and, if your shell does not look there yet, adds one marked line to ~/.zprofile. Off removes both and nothing else.",
                        isOn: Binding(get: { CommandLineTool.isInstalled() }, set: { on in
                            installing = true
                            report.perform { defer { installing = false }; try await core.setCommandLineTool(on) }
@@ -134,6 +165,7 @@ struct NotificationAccessNote: View {
                     Button("Open System Settings") { NSWorkspace.shared.open(Self.pane) }.buttonStyle(.rick(.secondary, size: .compact))
                         .accessibilityLabel("Open Notifications in System Settings")
                 }
+                .padding(.top, RickSpacing.md)
             }
         }
         .task { await read() }

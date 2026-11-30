@@ -8,14 +8,9 @@ import XCTest
 
 @MainActor
 final class OnboardingStepTests: XCTestCase {
-    func testContextIsAskedRightAfterTheModelAndSystemChangesJustBeforeTryIt() {
-        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .context, .access, .meetings, .voice, .system, .tryIt])
+    func testTryItComesRightAfterTheModelAndSystemChangesComeLast() {
+        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .tryIt, .context, .access, .voice, .meetings, .system])
         XCTAssertEqual(OnboardingStep.meetings.title, "Let Rick record your meetings?")
-    }
-
-    func testOnlyTheStepsThatChangeNothingByThemselvesCanBeSkipped() {
-        XCTAssertEqual(OnboardingStep.allCases.filter(\.isOptional), [.brain, .access, .meetings, .voice, .system])
-        XCTAssertFalse(OnboardingStep.context.isOptional, "context waits for Allow or Not now, so nothing answers it for the person")
     }
 
     func testANewInstallSharesNoScreenContextAndAsksAboutNoSystemChangeUntilSetupAsks() {
