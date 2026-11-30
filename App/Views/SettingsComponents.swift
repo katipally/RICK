@@ -189,7 +189,7 @@ struct SettingsMenu<Value: Hashable>: View {
         } label: {
             HStack(spacing: RickSpacing.xs) {
                 Text(title(selection)).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.up.chevron.down").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary)
+                Image(systemName: "chevron.up.chevron.down").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true)
             }
             .font(.rickCaption).foregroundStyle(Color.rickTextPrimary)
             .padding(.vertical, RickSpacing.xs).padding(.horizontal, RickSpacing.sm)

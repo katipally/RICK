@@ -134,6 +134,14 @@ private struct GeneralSettingsView: View {
     @ViewBuilder private var instructions: some View {
         TextEditor(text: $draft.instructions).font(.rickBody).writingToolsBehavior(.complete).frame(height: RickSize.editor)
             .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
+            .overlay(alignment: .topLeading) {
+                if draft.instructions.isEmpty {
+                    Text("How Rick should answer, for example “Keep replies short” or “Call me Sam”.")
+                        .font(.rickBody).foregroundStyle(Color.rickPlaceholder)
+                        .padding(RickSpacing.sm).padding(.leading, RickSpacing.xxs)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
         if draft.instructionsChangedOnDisk {
             HStack {
                 StatusLabel(text: "Changed on disk.", tone: .warning, symbol: "info.circle")
@@ -347,6 +355,7 @@ private struct VoiceSettingsView: View {
     /// Unknown until the first read, which runs off the main thread, so no warning shows for a grant that has not been checked.
     @State private var grants: (accessibility: Bool, microphone: AVAuthorizationStatus)?
     @State private var words = ""
+    @State private var speechDownload: Double?
     @Environment(\.rickContentHidden) private var hidden
     @Environment(\.settingsReport) private var report
 
@@ -382,7 +391,7 @@ private struct VoiceSettingsView: View {
                                isOn: option(\.voiceTapToType))
                 .disabled(!core.voiceEnabled)
                 SettingsToggle("Say \u{201C}\(WakePhrase.text)\u{201D} to open the notch",
-                               footnote: "Said on its own, with a pause before and after, it opens the notch the way hovering does, ready for you to type. It listens on this Mac only, never starts talking to Rick and never sends what it hears. While it is on, macOS shows the orange microphone indicator.",
+                               footnote: "Said on its own, it opens the notch ready to type. It listens on this Mac only and never sends what it hears. macOS shows the orange microphone indicator while it is on.",
                                isOn: option(\.wakeWord))
                 .disabled(!core.voiceEnabled)
                 if core.voiceEnabled { wakeStatus }
@@ -424,8 +433,26 @@ private struct VoiceSettingsView: View {
         case .starting?: StatusLabel(text: "Starting to listen…")
         case .listening?: StatusLabel(text: "Listening on this Mac for \u{201C}\(WakePhrase.text)\u{201D}.", tone: .success)
         case .paused(let pause)?: StatusLabel(text: "\(pause.label)")
-        case .failed(let error)?: StatusLabel(text: "\(error.localizedDescription)", tone: .warning)
+        case .failed(let error)?:
+            if let speechDownload {
+                ProgressView(value: speechDownload).accessibilityLabel("Downloading the speech model")
+            } else {
+                HStack(spacing: RickSpacing.sm) {
+                    StatusLabel(text: "\(error.localizedDescription)", tone: .warning)
+                    Spacer(minLength: 0)
+                    if error == .modelMissing { Button("Download", action: downloadSpeechModel) }
+                }.font(.rickCaption)
+            }
         case .off?, nil: EmptyView()
+        }
+    }
+
+    private func downloadSpeechModel() {
+        report.perform {
+            speechDownload = 0
+            defer { speechDownload = nil }
+            try await SpeechAnalyzerEngine.installWakeModel { fraction in Task { @MainActor in speechDownload = fraction } }
+            core.wakeWord?.retry()
         }
     }
 

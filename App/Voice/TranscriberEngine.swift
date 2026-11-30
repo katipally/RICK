@@ -72,7 +72,7 @@ enum VoiceError: LocalizedError, Equatable {
         case .noInput: String(localized: "No microphone is available.")
         case .deviceChanged: String(localized: "The microphone changed. Try again.")
         case .unsupportedLocale: String(localized: "This language is not supported for on-device dictation.")
-        case .modelMissing: String(localized: "The speech model is not on this Mac yet. Hold the talk key once to download it.")
+        case .modelMissing: String(localized: "The speech model is not on this Mac yet.")
         case .captureFailed(let reason): String(localized: "Rick could not start the microphone: \(reason)")
         }
     }

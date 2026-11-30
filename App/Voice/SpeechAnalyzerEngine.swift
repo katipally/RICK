@@ -189,7 +189,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
 
     private func run<Module: LocaleDependentSpeechModule>(_ transcriber: Module, locale supported: Locale, context: AnalysisContext?, out: AsyncStream<TranscriptEvent>.Continuation,
                                                            text: @escaping (Module.Result) -> String) async throws {
-        try await Self.installModel(for: transcriber, locale: supported, out: out)
+        try await Self.installModel(for: transcriber, locale: supported) { out.yield(.preparing($0)) }
         try Task.checkCancellation()
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
@@ -278,19 +278,26 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         }
     }
 
-    private static func installModel(for transcriber: some SpeechModule, locale: Locale, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
+    /// Downloads the model a first hold would, calling `report` with its progress. Nothing happens when it is already installed.
+    static func installModel(for transcriber: some SpeechModule, locale: Locale, report: @escaping @Sendable (Double) -> Void) async throws {
         let key = "\(type(of: transcriber)) \(locale.identifier)"
         if installed.withLock({ $0.contains(key) }) { return }
         if await AssetInventory.status(forModules: [transcriber]) == .installed { installed.withLock { _ = $0.insert(key) }; return }
         guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else { return }
         let progress = Task {
             while !Task.isCancelled {
-                out.yield(.preparing(request.progress.fractionCompleted))
+                report(request.progress.fractionCompleted)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
         defer { progress.cancel() }
         try await request.downloadAndInstall()
         installed.withLock { _ = $0.insert(key) }
+    }
+
+    /// The speech model "Hey Rick" listens with, which the wake word never downloads itself.
+    static func installWakeModel(report: @escaping @Sendable (Double) -> Void) async throws {
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else { throw VoiceError.unsupportedLocale }
+        try await installModel(for: SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: []), locale: locale, report: report)
     }
 }

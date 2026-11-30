@@ -207,6 +207,9 @@ final class WakeWord {
         }
     }
 
+    /// Tries again after a failure the person has since fixed, such as the speech model finishing its download.
+    func retry() { attempt += 1 }
+
     private func apply(_ conditions: WakeConditions) {
         guard conditions.enabled else { return halt(.off) }
         if let pause = conditions.pause { return halt(.paused(pause)) }
