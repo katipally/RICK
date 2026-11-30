@@ -295,6 +295,10 @@ public enum RickSize {
     public static let switchInset: CGFloat = 2
     public static let editor: CGFloat = 90
     public static let editorTall: CGFloat = 135
+    /// The widest an attachment's file name draws in its chip before it truncates, before it scales with text size.
+    public static let chipName: CGFloat = 120
+    /// The tallest a reply's thinking grows before it scrolls, before it scales with text size.
+    public static let thinkingMax: CGFloat = 160
     /// The share of a Settings page's visible height a scrolling list may fill before it scrolls on its own.
     public static let listShare: CGFloat = 0.6
     /// A confirmation sheet's width: it takes its ideal unless the window is narrower or the text needs more.

@@ -45,7 +45,7 @@ struct MCPPane: View {
                 RickTextField("Name", text: $secretName)
                 SecureField("Value", text: $secretValue).rickField()
                 Button("Save") { report.perform { try MCPSecrets.set(secretValue, named: secretName); secretName = ""; secretValue = "" } }.disabled(secretName.isEmpty || secretValue.isEmpty)
-            }.font(.rickCaption)
+            }
             Text("Use a saved secret in headers or env as keychain:NAME, or ${keychain:NAME} inside a longer value.").settingsFootnote()
             if draft.showMCPImport {
                 Text("Paste an mcpServers JSON configuration").settingsFootnote(.rickTextSecondary)
@@ -79,14 +79,13 @@ private struct MCPClientFields: View {
     @Bindable var core: RickCore
     let server: MCPServerConfig
     @Environment(\.settingsReport) private var report
-    @State private var open = false
     @State private var clientID = ""
     @State private var secretName = ""
 
     private static func secretName(of server: MCPServerConfig) -> String { String(server.clientSecret.dropFirst("keychain:".count)) }
 
     var body: some View {
-        DisclosureGroup("Advanced", isExpanded: $open) {
+        SettingsDisclosure("Advanced") {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 RickTextField("OAuth client ID", text: $clientID)
                 RickTextField("Client secret, as a Keychain name (optional)", text: $secretName)
@@ -95,9 +94,7 @@ private struct MCPClientFields: View {
                 Button("Save") { report.perform { try await core.setMCPClient(server.name, id: clientID, secretName: secretName) } }
                     .disabled(clientID == server.clientID && secretName == Self.secretName(of: server))
             }
-            .font(.rickCaption)
         }
-        .font(.rickCaption)
         .onAppear { clientID = server.clientID; secretName = Self.secretName(of: server) }
     }
 }

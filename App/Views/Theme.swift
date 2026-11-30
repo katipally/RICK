@@ -54,8 +54,8 @@ enum NotchMetrics {
     static let readingWidth: CGFloat = 36 * NSFont.rickBody.pointSize
     /// Inset of the open panel's content from its left and right edges.
     static let bodyInset: CGFloat = 34
-    /// Comfortable height of Home's body while there is no conversation, the greeting.
-    static let greetingHeight: CGFloat = 190
+    /// Comfortable height of Home's body while there is no conversation: the greeting and three starter chips, one of which may wrap. Scales with text size.
+    static let greetingHeight: CGFloat = 18 * NSFont.rickBody.pointSize
     /// The least height of a notch drawn into a menu bar strip, tall enough for the open panel's tabs.
     static let minClosedHeight: CGFloat = 30
     /// A notch measured from the menu bar's two halves is this much wider than the gap, so it covers the camera housing's rounded edges.

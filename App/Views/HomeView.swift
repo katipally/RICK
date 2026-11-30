@@ -140,6 +140,7 @@ struct HomeView: View {
     @State private var readings = Readings()
     @State private var flashed: String?
     @Environment(\.rickContentHidden) private var hidden
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let bodyLine = NSFont.rickBody.ascender - NSFont.rickBody.descender + NSFont.rickBody.leading
 
@@ -192,7 +193,7 @@ struct HomeView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if messages.isEmpty {
-                    GreetingView()
+                    GreetingView(chat: chat)
                         .containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
                         .frame(maxWidth: .infinity)
                         .measuringAbove(hidden: hidden, steady: readings.steadyAbove, report: ui.measured(above:))
@@ -215,10 +216,12 @@ struct HomeView: View {
                         Color.clear.containerRelativeFrame(.vertical) { [browsing = ui.historyExtra > 0] length, _ in browsing ? 0 : max(0, length - 14) }
                         NaturalWidth {
                             VStack(alignment: .leading, spacing: RickSpacing.md) {
-                                messageRows(messages[split...])
+                                messageRows(messages[split...], newestUser: lastUserID)
                                 if split == messages.count, chat.foregroundStatus != nil { StatusSpace() }
                             }
                             .fixedSize(horizontal: false, vertical: true)
+                            // The root clears animations so streaming text and panel resizes never animate the transcript; a new question alone is let in.
+                            .rickAnimation(.snap, value: lastUserID)
                         }
                         // Measure the exchange BEFORE adding trailing space. History
                         // and the viewport filler must never drive panel height.
@@ -297,7 +300,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func messageRows(_ messages: ArraySlice<DisplayMessage>) -> some View {
+    private func messageRows(_ messages: ArraySlice<DisplayMessage>, newestUser: String? = nil) -> some View {
         let latestID = chat.latestAssistant?.id
         let idle = chat.phase == .idle
         ForEach(messages) { message in
@@ -320,6 +323,7 @@ struct HomeView: View {
                 .equatable()
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
+                .transition(message.id == newestUser ? (reduceMotion ? .opacity : .opacity.combined(with: .offset(y: RickSpacing.sm))) : .identity)
         }
     }
 
@@ -535,6 +539,7 @@ private struct ErrorBanner: View {
                     .foregroundStyle(Color.rickTextPrimary)
             }
             RickCloseButton(Text("Dismiss error")) { chat.errorText = nil }
+                .help("Dismiss error")
                 .foregroundStyle(Color.rickTextTertiary)
         }
         .padding(.horizontal, RickSpacing.md)
@@ -557,6 +562,7 @@ private struct ErrorBanner: View {
 
 /// LocalNotch-style idle state: a personal greeting with the live date/time.
 private struct GreetingView: View {
+    let chat: ChatStore
     @Environment(\.rickContentHidden) private var hidden
     private func greeting(at date: Date) -> String {
         let hour = Calendar.current.component(.hour, from: date)
@@ -593,6 +599,15 @@ private struct GreetingView: View {
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextTertiary)
                 .padding(.top, RickSpacing.hair)
+            if chat.core.canChat {
+                VStack(spacing: RickSpacing.xs) {
+                    ForEach(chat.core.starterPrompts, id: \.self) { prompt in
+                        Button { _ = chat.sendWidgetPress(prompt) } label: { Text(verbatim: prompt).lineLimit(2) }
+                            .buttonStyle(.rick(.secondary, size: .compact))
+                    }
+                }
+                .padding(.top, RickSpacing.sm)
+            }
             Spacer()
         }
         .multilineTextAlignment(.center)
@@ -643,6 +658,8 @@ struct MessageRow: View, @MainActor Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     @State private var reacting = false
+    /// The tapback capsule is the taller of the two things that float over a reply, so a row reserves its height above the text.
+    @ScaledMetric(relativeTo: .body) private var actionStrip = RickSize.minHit + 2 * RickSpacing.hair
     @State private var askingWhy = false
     /// Reasoning timing, measured live from this row's stream (nil for restored
     /// history, where the elapsed time can't be reconstructed).
@@ -723,7 +740,7 @@ struct MessageRow: View, @MainActor Equatable {
     /// How long the action pill takes to fade in or out.
     private static let actionFade = 0.12
 
-    /// What sits on the trailing top corner of Rick's message: the pointer's action pill or tapback capsule, and the person's own reaction.
+    /// What sits in the strip above Rick's message, at its trailing end: the pointer's action pill or tapback capsule, and the person's own reaction.
     @ViewBuilder private var reactionLayer: some View {
         let mine = message.reactions[.user]
         HStack(spacing: RickSpacing.xxs) {
@@ -737,7 +754,6 @@ struct MessageRow: View, @MainActor Equatable {
             }
             if let mine { ReactionBadge(emoji: mine, by: .user).badgePop(reduceMotion: reduceMotion) }
         }
-        .offset(y: -RickSpacing.sm)
     }
 
     private var turnMenu: some View {
@@ -841,6 +857,7 @@ struct MessageRow: View, @MainActor Equatable {
                 }
                 if askingWhy { RatingReasonField(onDone: explain).transition(.opacity) }
             }
+            .padding(.top, message.isNote ? 0 : actionStrip)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .background(flashFill)
@@ -1211,6 +1228,7 @@ struct AttachmentChip: View {
     let attachment: Attachment
     let onRemove: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption) private var nameWidth = RickSize.chipName
 
     var body: some View {
         RickChip(remove: Text("Remove \(attachment.filename)"), onRemove: onRemove) {
@@ -1224,7 +1242,7 @@ struct AttachmentChip: View {
                 .font(.rickCaption)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 120)
+                .frame(maxWidth: nameWidth)
         }
         .foregroundStyle(Color.rickTextSecondary)
         .transition(reduceMotion ? .opacity : .asymmetric(
@@ -1239,6 +1257,7 @@ private struct ThinkingDisclosure: View {
     var isStreaming = false
 
     @State private var expanded = false
+    @ScaledMetric(relativeTo: .caption) private var maxHeight = RickSize.thinkingMax
 
     private var title: String {
         if isStreaming { return String(localized: "Thinking…") }
@@ -1259,7 +1278,7 @@ private struct ThinkingDisclosure: View {
             }
             .defaultScrollAnchor(isStreaming ? .bottom : .top, for: .sizeChanges)
             .rickScrollEdges()
-            .frame(maxHeight: 160)
+            .frame(maxHeight: maxHeight)
         } label: {
             HStack(spacing: RickSpacing.xxs) {
                 Image(systemName: "brain")
@@ -1328,6 +1347,7 @@ private struct SteerRow: View {
                     Image(systemName: "clock")
                     Text(item.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     RickCloseButton(Text("Take back queued message")) { chat.withdrawQueued(item.id) }
+                        .help("Take back queued message")
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Queued, sends after the current step: \(item.text)")
