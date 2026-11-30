@@ -59,6 +59,9 @@ public struct LinkControl: Codable, Equatable, Sendable {
     public var kind: String
     public var body: Data
 
+    /// Sync records for the peer to apply, ahead of iCloud. The link hands the body to `onSync` and not to `onControl`.
+    public static let syncKind = "sync"
+
     public init(kind: String, body: Data) { (self.kind, self.body) = (kind, body) }
 
     public init(kind: String, _ value: some Encodable) throws { self.init(kind: kind, body: try Wire.encode(value)) }

@@ -48,12 +48,12 @@ private enum Item: Sendable {
 extension SyncCoordinator {
     /// Applies one page of fetched changes in write transactions of at most `applyRecords` records or `applyBytes` bytes. A page is already in memory when it arrives, so
     /// the chunking bounds the transaction, not the page. O(N) records in O(N / applyRecords) transactions, each with one derived refresh per touched conversation.
-    func apply(modifications: [CKRecord], deletions: [CKRecord.ID]) async {
+    func apply(modifications: [CKRecord], deletions: [CKRecord.ID], linked: Bool = false) async {
         let removals: [Item] = deletions.compactMap { id in SyncKey(recordID: id).map { .remove($0) } }
         let saves: [Item] = modifications.compactMap { record in SyncKey(recordID: record.recordID) == nil ? nil : .save(record) }
         let unordered = removals + saves
         let items = (0...4).flatMap { rank in unordered.filter { $0.rank == rank } }
-        for record in modifications {
+        for record in modifications where !linked {
             guard let zone = SyncKey(recordID: record.recordID)?.type.zone, case .collecting(var seen)? = reconciling[zone] else { continue }
             seen.insert(record.recordID.recordName)
             reconciling[zone] = .collecting(seen)
@@ -63,13 +63,14 @@ extension SyncCoordinator {
             chunk.append(item)
             bytes += item.cost
             guard chunk.count >= options.applyRecords || bytes >= options.applyBytes else { continue }
-            await applyChunk(chunk)
+            await applyChunk(chunk, linked: linked)
             (chunk, bytes) = ([], 0)
         }
-        if !chunk.isEmpty { await applyChunk(chunk) }
+        if !chunk.isEmpty { await applyChunk(chunk, linked: linked) }
     }
 
-    private func applyChunk(_ items: [Item]) async {
+    /// A `linked` record came from the peer and not from iCloud, so it has no server change tag to keep; iCloud's own copy brings it.
+    private func applyChunk(_ items: [Item], linked: Bool) async {
         let known = codecs
         do {
             let done = try await database.writer.write { db -> Chunk in
@@ -89,7 +90,7 @@ extension SyncCoordinator {
                                     guard let key = SyncKey(recordID: record.recordID), let codec = known[key.type] else { break }
                                     try SyncAssets.fill(record, type: key.type)
                                     guard case .applied(let touched) = try codec.apply(record, in: db) else { break }
-                                    try SyncStore.saveSystemFields(of: record, in: db)
+                                    if !linked { try SyncStore.saveSystemFields(of: record, in: db) }
                                     done.keys.insert(key)
                                     if key.type == .segment || key.type == .message { done.segments.formUnion(touched) }
                                 }
@@ -102,6 +103,11 @@ extension SyncCoordinator {
                     try SessionManager.refreshDerived(done.segments, in: db)
                 }
                 return done
+            }
+            // A message held back for a conversation that reached this device over the link can go once iCloud's copy of the conversation stores its system fields.
+            if !linked, !waitingOnParent.isEmpty, let engine, done.keys.contains(where: { $0.type == .segment }) {
+                engine.state.add(pendingRecordZoneChanges: waitingOnParent.map { .saveRecord($0) })
+                waitingOnParent = []
             }
             await notify(done.keys)
         } catch {

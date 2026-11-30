@@ -16,7 +16,12 @@ public final class LinkClient {
     /// With no link for this long the phone starts trying for an internet one; the wait keeps a phone that reaches its Mac within a second from writing anything to iCloud.
     private static let upgradeGrace = Duration.seconds(5)
 
-    public private(set) var state = LinkState.offline { didSet { reconcileUpgrade() } }
+    public private(set) var state = LinkState.offline {
+        didSet {
+            reconcileUpgrade()
+            if (oldValue == .offline) != (state == .offline) { onReachable?(state != .offline) }
+        }
+    }
     /// The name the connected Mac gave itself.
     public private(set) var macName: String?
     public var localNetworkDenied: Bool { browser.localNetworkDenied }
@@ -24,6 +29,10 @@ public final class LinkClient {
     @ObservationIgnored public var preferredMac: String?
     /// A control message from the Mac, already authenticated.
     @ObservationIgnored public var onControl: (LinkControl) -> Void = { _ in }
+    /// Sync records from the Mac (`LinkControl.syncKind`), already authenticated.
+    @ObservationIgnored public var onSync: ((Data) -> Void)?
+    /// The link to a Mac came up or went down.
+    @ObservationIgnored public var onReachable: ((Bool) -> Void)?
     /// A video frame from the Mac, already authenticated. Frames arrive in order on the link.
     @ObservationIgnored public var onMedia: ((MediaFrame) -> Void)?
 
@@ -138,8 +147,14 @@ public final class LinkClient {
 
     private func makeUpgrade() -> LinkDirectUpgrade {
         LinkDirectUpgrade(
-            adopt: { [unowned self] stream, mac in await adopt(stream, mac: mac) },
-            mac: { [unowned self] in preferredMac ?? UserDefaults.standard.string(forKey: Self.lastMacKey) },
+            adopt: { [weak self] stream, mac in
+                guard let self else {
+                    stream.cancel()
+                    return false
+                }
+                return await adopt(stream, mac: mac)
+            },
+            mac: { [weak self] in self.flatMap { $0.preferredMac ?? UserDefaults.standard.string(forKey: Self.lastMacKey) } },
             rendezvous: { [rendezvous = self.rendezvous, deviceID = self.deviceID] offer, mac, wait in try await rendezvous.meet(offer, device: deviceID, mac: mac, timeout: wait) })
     }
 
@@ -343,7 +358,8 @@ public final class LinkClient {
                     startKeepalive(session)
                 case .ping(let n): try await session.send(.pong(n))
                 case .pong: break
-                case .control(let control) where self.session === session: onControl(control)
+                case .control(let control) where self.session === session:
+                    if control.kind == LinkControl.syncKind { onSync?(control.body) } else { onControl(control) }
                 case .media(let frame) where self.session === session: onMedia?(frame)
                 default: throw LinkError.malformed
                 }

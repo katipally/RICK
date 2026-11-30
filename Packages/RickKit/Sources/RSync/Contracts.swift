@@ -104,11 +104,17 @@ public protocol RecordCodec: Sendable {
     var type: SyncType { get }
     /// Fills `record` from the current local state. `.gone` turns the key into a delete, `.wait` leaves it queued (a streaming message, a child whose parent is not sent yet).
     func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome
+    /// The same, for a record that goes to the connected peer instead of iCloud. A codec whose record waits on a parent reaching iCloud does not wait here, since the peer takes the parent first.
+    func encode(_ key: SyncKey, into record: CKRecord, in db: Database, link: Bool) throws -> EncodeOutcome
     /// Writes a fetched record into local tables or files. Returns the local ids it touched (segment ids for messages) so derived columns can be recomputed.
     func apply(_ record: CKRecord, in db: Database) throws -> ApplyOutcome
     func remove(_ key: SyncKey, in db: Database) throws
     /// Resolves `serverRecordChanged`: returns the record to re-send, built on `server` (so it carries the server change tag).
     func merge(local: CKRecord, server: CKRecord) -> CKRecord
+}
+
+public extension RecordCodec {
+    func encode(_ key: SyncKey, into record: CKRecord, in db: Database, link: Bool) throws -> EncodeOutcome { try encode(key, into: record, in: db) }
 }
 
 public protocol SyncChangeSink: Sendable {
@@ -138,6 +144,15 @@ public protocol Syncing: Sendable {
     /// Newest-wins stream (`bufferingNewest(1)`).
     var status: AsyncStream<SyncStatus> { get }
     func eraseRemote() async throws
+    /// Turns the direct link to the other device on with a sender for batches of records, or off with nil. A conformer with no link ignores it.
+    func setLink(send: (@Sendable (Data) async -> Bool)?) async
+    /// Applies records the other device sent over the direct link.
+    func receiveLinked(_ payload: Data) async
+}
+
+public extension Syncing {
+    func setLink(send: (@Sendable (Data) async -> Bool)?) async {}
+    func receiveLinked(_ payload: Data) async {}
 }
 
 public struct SyncOptions: Sendable {

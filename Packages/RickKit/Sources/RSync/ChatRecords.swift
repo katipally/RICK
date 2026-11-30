@@ -193,13 +193,17 @@ public struct MessageCodec: RecordCodec {
     }
 
     public func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
+        try encode(key, into: record, in: db, link: false)
+    }
+
+    public func encode(_ key: SyncKey, into record: CKRecord, in db: Database, link: Bool) throws -> EncodeOutcome {
         let id = String(key.name.dropFirst(Self.prefix.count))
         // Primary key lookup.
         guard let row = try Row.fetchOne(db, sql: "SELECT m.*, v.channel AS via FROM message m LEFT JOIN message_via v ON v.message_id = m.id WHERE m.id = ?", arguments: [id]) else { return .gone }
         guard (row["status"] as String) != "streaming" else { return .wait }
         let segment: String = row["segment_id"]
         // A message never points at a segment CloudKit does not have yet.
-        guard try SyncStore.isSent(SyncKey(.segment, SyncName.segment(segment)), in: db) else { return .wait }
+        guard try link || SyncStore.isSent(SyncKey(.segment, SyncName.segment(segment)), in: db) else { return .wait }
         let content = Data((row["content_json"] as String).utf8)
         record.set("segment", CKRecord.Reference(recordID: SyncKey(.segment, SyncName.segment(segment)).recordID, action: .deleteSelf))
         record.set("seq", row["seq"] as Int)
@@ -224,10 +228,9 @@ public struct MessageCodec: RecordCodec {
         record.set("replyToId", row["reply_to_id"] as String?)
         record.set("quickReplies", row["quick_replies"] as String?)
         record.set("runId", row["run_id"] as String?)
-        if record.recordChangeTag == nil {
-            record.set("originDevice", try SyncStore.deviceID(in: db))
-            record.set("schemaVersion", 1)
-        }
+        // The link carries no change tag, so without this the receiver would not know whose copy it is and would overwrite its own.
+        if record.recordChangeTag == nil || link { record.set("originDevice", try SyncStore.deviceID(in: db)) }
+        if record.recordChangeTag == nil { record.set("schemaVersion", 1) }
         return .send
     }
 

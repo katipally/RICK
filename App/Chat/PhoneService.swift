@@ -266,29 +266,55 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     /// The person on this Mac takes control back from the iPhone.
     func takeBack() { running?.control.takeBack() }
 
-    /// The curtain's current state, for the Mac settings.
-    var curtainState: CurtainState { curtain.state }
-
-    /// App quit: the Mac is locked first if the curtain left it unlocked.
-    func lockCurtain() { curtain.update(held: false, working: false, lidKept: false) }
-
     private func presenceInputs() -> PresenceInputs {
         let settings = core.settingsFile.value, kept = hub.status
         return PresenceInputs(plugged: kept.map { !$0.onBattery }, holding: kept?.isHolding ?? false, lowPower: kept?.lowPower ?? ProcessInfo.processInfo.isLowPowerModeEnabled,
                               lidHelperReady: LidHelperControl.service.status == .enabled, stayReachable: settings.stayReachable, lidAwake: kept?.lidAwake ?? false, lidWanted: settings.lidAwake, holdRelease: kept?.holdRelease,
-                              activeTask: core.backgroundTasks.items.first(where: \.isActive)?.title, curtain: curtain.state)
+                              activeTask: core.backgroundTasks.items.first(where: \.isActive)?.title)
     }
 
     /// Whether an iPhone asked for this task, for the "From iPhone" label.
     func owns(_ task: TaskID) async -> Bool { await running?.relay.owns(task) ?? false }
 
-    /// The iPhones that have shown up, newest first.
+    /// The iPhones that have shown up, newest first. One row per name: a reinstalled app leaves its old rows behind in iCloud, and the newest of them is the phone.
     func phones(limit: Int = 5) async -> [Phone] {
         let phones = try? await core.database.reader.read { db in
-            try Row.fetchAll(db, sql: "SELECT device, name, heartbeat_at FROM presence WHERE platform = 'ios' ORDER BY heartbeat_at DESC LIMIT ?", arguments: [limit])
+            try Row.fetchAll(db, sql: "SELECT device, name, MAX(heartbeat_at) AS heartbeat_at FROM presence WHERE platform = 'ios' GROUP BY name ORDER BY heartbeat_at DESC LIMIT ?", arguments: [limit])
                 .map { Phone(id: $0["device"], name: $0["name"], seen: $0["heartbeat_at"]) }
         }
         return phones ?? []
+    }
+
+    /// What `reconnect` found. `account` is nil when iCloud is signed in and usable.
+    struct Check: Sendable {
+        var account: SyncUnavailable?
+        var environment: CloudKitEnvironment?
+        var syncError: String?
+        var presenceWrittenAt: Date?
+        var presenceQueued = false
+        var sent: SyncSendResult?
+        var phones = 0
+    }
+
+    /// Brings the link up if the caller has just turned it on, writes this Mac's presence now, sends it, asks iCloud for news, and reports how the link stands.
+    func reconnect() async -> Check {
+        reconcile()
+        await transition?.value
+        var sent: SyncSendResult?
+        if let running {
+            sent = await running.publisher.republish()
+            await running.sync.fetchNow(.user)
+        }
+        let id = Self.device.id, name = SyncName.presence(device: id)
+        let stored = try? await core.database.reader.read { db in
+            (try Date.fetchOne(db, sql: "SELECT heartbeat_at FROM presence WHERE device = ?", arguments: [id]),
+             try Int.fetchOne(db, sql: "SELECT 1 FROM sync_outbox WHERE record_type = ? AND record_name = ?", arguments: [SyncType.presence.rawValue, name]) != nil,
+             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM presence WHERE platform = 'ios'") ?? 0)
+        }
+        var failure: String?
+        if case .failed(let reason)? = sent { failure = reason } else if case .error(let message)? = link { failure = message }
+        return Check(account: await LiveSyncAccount().status(), environment: CloudKitEntitlement.environment, syncError: failure, presenceWrittenAt: stored?.0,
+                     presenceQueued: stored?.1 ?? false, sent: sent, phones: stored?.2 ?? 0)
     }
 
     /// False when this build cannot share the link secret through iCloud Keychain, so no iPhone could trust this Mac.

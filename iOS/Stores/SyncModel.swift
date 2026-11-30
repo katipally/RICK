@@ -20,6 +20,15 @@ final class SyncModel {
     func attach(_ sync: any Syncing, link: LinkClient?) {
         self.sync = sync
         self.link = link
+        guard let link else { return }
+        link.onSync = { data in Task { await sync.receiveLinked(data) } }
+        link.onReachable = { [weak link] up in
+            guard up else { Task { await sync.setLink(send: nil) }; return }
+            Task { await sync.setLink(send: { [weak link] data in
+                guard let link else { return false }
+                return (try? await link.send(LinkControl(kind: LinkControl.syncKind, body: data))) != nil
+            }) }
+        }
     }
 
     /// How this phone reaches its Mac right now, apart from iCloud: not at all, on the same network, or over the internet.

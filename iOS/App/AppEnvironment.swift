@@ -261,4 +261,6 @@ private struct IdleDrainingSync: Syncing {
     func flush(_ keys: [SyncKey]) async -> [SyncKey: SyncSendResult] { await base.flush(keys) }
     func addSink(_ sink: any SyncChangeSink) async { await base.addSink(sink) }
     func eraseRemote() async throws { try await base.eraseRemote() }
+    func setLink(send: (@Sendable (Data) async -> Bool)?) async { await base.setLink(send: send) }
+    func receiveLinked(_ payload: Data) async { await base.receiveLinked(payload) }
 }

@@ -47,6 +47,17 @@ public final class LinkHost {
     /// A control message from a phone, already authenticated.
     @ObservationIgnored public var onControl: (Peer, LinkControl) -> Void = { _, _ in }
 
+    /// Sync records from a phone (`LinkControl.syncKind`), already authenticated.
+    @ObservationIgnored public var onSync: ((Data) -> Void)?
+
+    /// The first phone linked, or the last one left.
+    @ObservationIgnored public var onReachable: ((Bool) -> Void)?
+
+    /// Offers are read this often while iCloud pushes do not reach this Mac, since nothing else tells it an offer is waiting. Set by the app from the push registration.
+    public var pushUnreliable = false {
+        didSet { if pushUnreliable, !oldValue { sleeper?.cancel() } }
+    }
+
     /// A phone's video fell behind and a delta frame was dropped, so the stream cannot continue until a keyframe: force an IDR. Once per episode, with the phone's device id.
     @ObservationIgnored public var onMediaDrop: ((String) -> Void)?
 
@@ -114,6 +125,13 @@ public final class LinkHost {
     public func send(_ control: LinkControl, to device: String) async throws {
         guard let session = session(for: device) else { throw LinkError.closed }
         try await session.send(.control(control))
+    }
+
+    /// Sends to every linked phone, once per phone. True when at least one took it. O(links).
+    public func broadcast(_ control: LinkControl) async -> Bool {
+        var sent = false
+        for device in Set(peers.map(\.device)) { if (try? await send(control, to: device)) != nil { sent = true } }
+        return sent
     }
 
     /// Sends a video frame to `device`, newest wins: one frame goes out at a time and a newer one replaces the one waiting (`MediaSlot`). Controls never queue behind more than the one frame
@@ -269,7 +287,8 @@ public final class LinkHost {
                     peers = lives.values.compactMap(\.peer)
                 case .ping(let n) where live.peer != nil: try await session.send(.pong(n))
                 case .pong where live.peer != nil: break
-                case .control(let control) where live.peer != nil: if let peer = live.peer { onControl(peer, control) }
+                case .control(let control) where live.peer != nil:
+                    if control.kind == LinkControl.syncKind { onSync?(control.body) } else if let peer = live.peer { onControl(peer, control) }
                 default: throw LinkError.malformed
                 }
             }

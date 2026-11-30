@@ -37,6 +37,12 @@ public actor SyncCoordinator: Syncing {
     private var debounce: Task<Void, Never>?
     private var firstEdit: ContinuousClock.Instant?
     private var lastFetch: Date?
+    /// Sends a batch of records to the peer over the direct link; nil while there is no link.
+    var linkOut: (@Sendable (Data) async -> Bool)?
+    /// Newest outbox row already offered to the link, so a row is encoded for it once.
+    var linkedSeq: Int64 = 0
+    var linkSending = false
+    var linkAgain = false
     /// Newest outbox row already handed to the engine. A replaced row gets a new `seq`, so an edit is handed again.
     var handedSeq: Int64 = 0
     /// Pending changes the engine holds at most; more are handed as it drains, so each batch walks a short list.
@@ -217,6 +223,7 @@ public actor SyncCoordinator: Syncing {
 
     /// One ending `Task` per burst of edits: it waits `debounce` after the newest edit, and never longer than `maxWait` after the first.
     func signal() {
+        if linkOut != nil { Task { await self.sendLinked() } }
         guard ready else { return }
         let first = firstEdit ?? ContinuousClock.now
         firstEdit = first
