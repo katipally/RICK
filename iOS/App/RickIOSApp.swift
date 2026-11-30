@@ -14,8 +14,6 @@ struct RickIOSApp: App {
     @State private var blobs: (any AttachmentFetching)?
     @State private var shareIngest = ShareIngest()
 
-    private static let firstRunKey = "rick.firstRunShown"
-
     init() {
         LaunchSignpost.begin()
         ChatLayoutConstants.readableWidth = ChatTheme.readableWidth
@@ -30,9 +28,10 @@ struct RickIOSApp: App {
                 .environment(\.attachmentFetcher, blobs)
                 .rickAppearance()
                 .task {
-                    showFirstRunOnce()
                     delegate.app = app
                     await app.bootstrap()
+                    await app.settings.refresh()
+                    showSetupIfNeeded()
                     shareIngest.follow(app)
                     TaskActivityCenter.follow(app)
                     await shareIngest.run(into: app)
@@ -58,11 +57,11 @@ struct RickIOSApp: App {
     /// Every `rick://` link: the Live Activity's, a notification's, a Home Screen quick action's and a search result's. `DeepLink` says where each leads.
     private func open(_ url: URL) { delegate.route(url) }
 
-    /// `-RickResetFirstRun YES` shows it once more.
-    private func showFirstRunOnce() {
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: Self.firstRunKey) || defaults.bool(forKey: "RickResetFirstRun") else { return }
+    /// Setup waits for the model and key to be read, since a model picked on the Mac may already make it unneeded. `-RickResetFirstRun YES` starts it again from the first step.
+    private func showSetupIfNeeded() {
+        let reset = UserDefaults.standard.bool(forKey: SetupProgress.resetKey)
+        if reset { SetupProgress.reset() }
+        guard app.sheet == nil, reset || SetupProgress.shouldShow(canRunTurn: app.settings.canRunTurn) else { return }
         app.sheet = .firstRun
-        defaults.set(true, forKey: Self.firstRunKey)
     }
 }

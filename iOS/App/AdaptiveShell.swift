@@ -9,6 +9,8 @@ struct AdaptiveShell: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// True from the browser sheet opening until it has fully left, so the keep-alive never takes the web view while the sheet animates out.
     @State private var browserSheetShown = false
+    /// Set by setup's "Open Rick settings": the push waits for the cover to leave, since one made while it leaves is dropped.
+    @State private var settingsAfterSetup = false
 
     var body: some View {
         @Bindable var app = app
@@ -31,7 +33,7 @@ struct AdaptiveShell: View {
         .sensoryFeedback(RickHaptic.push, trigger: app.picks)
         .onAppear { LaunchSignpost.endFrame() }
         .sheet(item: sheet, onDismiss: { browserSheetShown = false; app.sheetDismissed() }) { sheetContent($0) }
-        .fullScreenCover(isPresented: firstRun) { FirstRunScreen() }
+        .fullScreenCover(isPresented: firstRun, onDismiss: openSettingsAfterSetup) { FirstRunScreen(opensSettings: $settingsAfterSetup) }
         .fullScreenCover(isPresented: viewing) { ViewerScreen() }
     }
 
@@ -63,6 +65,12 @@ struct AdaptiveShell: View {
 
     private var firstRun: Binding<Bool> {
         Binding { app.sheet == .firstRun } set: { if !$0, app.sheet == .firstRun { app.sheet = nil } }
+    }
+
+    private func openSettingsAfterSetup() {
+        guard settingsAfterSetup else { return }
+        settingsAfterSetup = false
+        if app.route.last != .settings { app.route.append(.settings) }
     }
 
     @ViewBuilder
