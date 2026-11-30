@@ -98,10 +98,8 @@ final class SpeechListener: @unchecked Sendable {
 
     private func run(locale: Locale, out: AsyncStream<Event>.Continuation) async throws {
         guard await Self.microphoneAllowed() else { throw VoiceFailure.micDenied }
-        guard SpeechTranscriber.isAvailable else { throw VoiceFailure.speechUnavailable }
-        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw VoiceFailure.unsupportedLocale }
-        let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
-        try await Self.installModel(for: transcriber, locale: supported, out: out)
+        let (transcriber, supported) = try await Self.transcriber(for: locale)
+        try await Self.installModel(for: transcriber, locale: supported) { out.yield(.preparing($0)) }
         try Task.checkCancellation()
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
@@ -169,14 +167,26 @@ final class SpeechListener: @unchecked Sendable {
         }
     }
 
-    private static func installModel(for transcriber: SpeechTranscriber, locale: Locale, out: AsyncStream<Event>.Continuation) async throws {
+    /// Downloads the speech model for `locale` ahead of the first conversation, so that one starts at once. Throws `VoiceFailure` where on-device speech or the language is unsupported.
+    static func prefetch(locale: Locale, progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
+        let (transcriber, supported) = try await Self.transcriber(for: locale)
+        try await installModel(for: transcriber, locale: supported, progress: progress)
+    }
+
+    private static func transcriber(for locale: Locale) async throws -> (SpeechTranscriber, Locale) {
+        guard SpeechTranscriber.isAvailable else { throw VoiceFailure.speechUnavailable }
+        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw VoiceFailure.unsupportedLocale }
+        return (SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: []), supported)
+    }
+
+    private static func installModel(for transcriber: SpeechTranscriber, locale: Locale, progress report: @escaping @MainActor @Sendable (Double) -> Void) async throws {
         let key = locale.identifier
         if installed.withLock({ $0.contains(key) }) { return }
         if await AssetInventory.status(forModules: [transcriber]) == .installed { installed.withLock { _ = $0.insert(key) }; return }
         guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else { return }
         let progress = Task {
             while !Task.isCancelled {
-                out.yield(.preparing(request.progress.fractionCompleted))
+                await report(request.progress.fractionCompleted)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }

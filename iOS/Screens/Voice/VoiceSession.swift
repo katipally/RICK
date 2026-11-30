@@ -84,6 +84,9 @@ final class VoiceSession {
     @ObservationIgnored private var lastActivity = ContinuousClock.now
     @ObservationIgnored private var startedAt = Date.now
     @ObservationIgnored private var closing: Task<Void, Never>?
+    /// The audio session activation that `start` is waiting on, which no longer matters once `epoch` has moved on.
+    @ObservationIgnored private var activation: Task<Void, Never>?
+    @ObservationIgnored private var epoch = 0
 
     /// How long a conversation may stay quiet with the microphone open before it ends. Not measured.
     private static let idleLimit = Duration.seconds(120)
@@ -114,7 +117,9 @@ final class VoiceSession {
     static func startFromIntent(showing: Bool) async {
         let app = AppModel.shared
         await app.bootstrap()
-        current(app: app).start()
+        let session = current(app: app)
+        session.start()
+        await session.activation?.value
         await TaskActivityCenter.settle()
         if showing { app.open(.voice) }
     }
@@ -124,18 +129,26 @@ final class VoiceSession {
         ReadAloud.shared.stop()
         phase = .preparing(nil)
         problem = nil
-        do { try VoiceAudio.beginConversation() } catch { return halt(.stopped(error.localizedDescription, needsSettings: false)) }
         began = true
         startedAt = .now
-        audioEvents = Task { [weak self] in
-            for await event in VoiceAudio.events() {
-                guard let self else { return }
-                audio(event)
+        let generation = epoch
+        activation = Task { [weak self] in
+            guard self?.epoch == generation else { return }
+            do { try await VoiceAudio.beginConversation() } catch {
+                guard let self, epoch == generation else { return }
+                return halt(.stopped(error.localizedDescription, needsSettings: false))
             }
+            guard let self, epoch == generation else { return }
+            audioEvents = Task { [weak self] in
+                for await event in VoiceAudio.events() {
+                    guard let self else { return }
+                    audio(event)
+                }
+            }
+            watchIdle()
+            listen()
+            publish()
         }
-        watchIdle()
-        listen()
-        publish()
     }
 
     /// Lets go of the microphone and the audio session, and takes the conversation off the lock screen. A reply still being written carries on into the thread.
@@ -160,6 +173,7 @@ final class VoiceSession {
     private func teardown() {
         guard began else { return }
         began = false
+        epoch += 1
         for task in [events, audioEvents, watcher, turn, idle] { task?.cancel() }
         (events, audioEvents, watcher, turn, idle) = (nil, nil, nil, nil, nil)
         speech.stop()
@@ -189,10 +203,17 @@ final class VoiceSession {
     /// Starts again after a pause or a failure.
     func retry() {
         guard began else { return start() }
-        do { try VoiceAudio.reactivate() } catch { return halt(.stopped(error.localizedDescription, needsSettings: false)) }
         phase = .preparing(nil)
         problem = nil
-        if !isMuted { listen() } else { phase = .listening }
+        let generation = epoch
+        Task { [weak self] in
+            do { try await VoiceAudio.reactivate() } catch {
+                guard let self, epoch == generation else { return }
+                return halt(.stopped(error.localizedDescription, needsSettings: false))
+            }
+            guard let self, epoch == generation else { return }
+            if !isMuted { listen() } else { phase = .listening }
+        }
     }
 
     /// A muted microphone is closed, not only ignored. Rick can still be heard replying.

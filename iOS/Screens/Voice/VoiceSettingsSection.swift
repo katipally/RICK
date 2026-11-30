@@ -16,6 +16,8 @@ struct VoiceSettingsSection: View {
                 Text("Automatic").tag("")
                 ForEach(options) { Text(verbatim: label(of: $0)).tag($0.id) }
             }
+            .task { options = VoiceCatalog.options() }
+            .onDisappear { sample?.stop() }
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 Text("Speaking rate")
                 Slider(value: $rate, in: Double(VoicePreferences.rates.lowerBound)...Double(VoicePreferences.rates.upperBound)) {
@@ -34,8 +36,6 @@ struct VoiceSettingsSection: View {
             Text("Used when Rick talks with you and when you ask it to read a message aloud. Premium voices sound best and download in Settings, under Accessibility, Spoken Content.")
         }
         .listRowBackground(Color.rickSurface)
-        .task { options = VoiceCatalog.options() }
-        .onDisappear { sample?.stop() }
     }
 
     private func label(of option: VoiceCatalog.Option) -> String {
@@ -51,7 +51,7 @@ struct VoiceSettingsSection: View {
         let synth = sample ?? SpeechSynth()
         sample = synth
         Task {
-            try? VoiceAudio.beginPlayback()
+            try? await VoiceAudio.beginPlayback()
             _ = await synth.speak(String(localized: "Hi, I'm Rick. This is how I sound."))
             VoiceAudio.endPlayback()
         }

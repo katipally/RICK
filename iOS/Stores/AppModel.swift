@@ -91,6 +91,7 @@ final class AppModel {
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var awaiting: NoticeTarget?
     @ObservationIgnored private var pendingView: (target: ViewTarget, task: TaskID?)?
+    @ObservationIgnored private var focusesComposerAfterSheet = false
     /// A link that arrived before the services were built waits here for `bootstrap`.
     @ObservationIgnored private var pendingLink: DeepLink?
 
@@ -185,6 +186,12 @@ final class AppModel {
         await chats.refresh()
     }
 
+    /// Closes the open sheet and puts the cursor in the composer once the sheet is gone, since a field under a sheet cannot take the keyboard.
+    func closeSheetToType() {
+        focusesComposerAfterSheet = true
+        sheet = nil
+    }
+
     /// Opens the viewer. A side in the way closes first, and so does a sheet, and the viewer opens once the sheet is gone, since a screen cannot cover one that is still leaving.
     func watch(_ target: ViewTarget, task: TaskID? = nil) {
         openSide = nil
@@ -194,6 +201,10 @@ final class AppModel {
     }
 
     func sheetDismissed() {
+        if focusesComposerAfterSheet {
+            focusesComposerAfterSheet = false
+            composerRequests += 1
+        }
         guard let pending = pendingView else { return }
         pendingView = nil
         viewer.open(pending.target, task: pending.task)

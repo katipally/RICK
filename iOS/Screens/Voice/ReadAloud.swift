@@ -24,10 +24,15 @@ final class ReadAloud {
     func speak(messageID: String, in thread: ThreadModel) {
         guard let row = thread.rows.last(where: { $0.id == messageID }), let text = SpokenText.reply(row.text, limit: .max) else { return }
         stop()
-        do { try VoiceAudio.beginPlayback() } catch { return }
         readingID = messageID
-        for sentence in Self.sentences(of: text) { speech.enqueue(sentence) }
         run = Task { [self] in
+            guard !Task.isCancelled else { return }
+            do { try await VoiceAudio.beginPlayback() } catch {
+                if !Task.isCancelled { finish() }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            for sentence in Self.sentences(of: text) { speech.enqueue(sentence) }
             _ = await speech.drained()
             guard !Task.isCancelled else { return }
             finish()

@@ -16,25 +16,25 @@ enum VoiceAudio {
     private static var conversations = 0
     private static var playbacks = 0
 
-    static func beginConversation() throws {
-        try reactivate()
+    /// Counted before the activation finishes, so an `endConversation` that lands meanwhile balances it.
+    static func beginConversation() async throws {
         conversations += 1
+        try await reactivate()
     }
 
     /// Takes the session back after an interruption or a media services reset, without counting another conversation.
-    static func reactivate() throws {
+    static func reactivate() async throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
-        try session.setActive(true)
+        _ = try await session.activate(options: [])
     }
 
-    static func beginPlayback() throws {
-        if conversations == 0 {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio)
-            try session.setActive(true)
-        }
+    static func beginPlayback() async throws {
         playbacks += 1
+        guard conversations == 0 else { return }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .spokenAudio)
+        _ = try await session.activate(options: [])
     }
 
     static func endConversation() {
@@ -49,7 +49,7 @@ enum VoiceAudio {
 
     private static func release() {
         guard conversations == 0, playbacks == 0 else { return }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Task { _ = try? await AVAudioSession.sharedInstance().deactivate(options: .notifyOthersOnDeactivation) }
     }
 
     /// Interruptions (a call, Siri, an alarm), the loss of the output device and a media services reset, until the stream is dropped.
@@ -58,15 +58,13 @@ enum VoiceAudio {
         AsyncStream { continuation in
             let center = NotificationCenter.default
             nonisolated(unsafe) let observers: [any NSObjectProtocol] = [
-                center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
-                    let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                    switch raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) {
-                    case .began: continuation.yield(.interrupted)
-                    case .ended:
-                        let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
-                        continuation.yield(.interruptionEnded(shouldResume: options.contains(.shouldResume)))
-                    default: break
-                    }
+                center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: nil) { note in
+                    let context = note.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
+                    if context?.source == .system { continuation.yield(.interrupted) }
+                },
+                center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification, object: nil, queue: nil) { note in
+                    let context = note.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext
+                    continuation.yield(.interruptionEnded(shouldResume: context?.recommendation == .shouldResume))
                 },
                 center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
                     let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt

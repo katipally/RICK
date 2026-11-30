@@ -126,7 +126,10 @@ struct VoiceScreen: View {
                 Label("End", systemImage: "phone.down.fill").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
             }
             .buttonStyle(.rick(.destructive))
-            Button { finish() } label: {
+            Button {
+                session.end()
+                app.closeSheetToType()
+            } label: {
                 Label("Type", systemImage: "keyboard").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
             }
             .buttonStyle(.rick(.secondary))
@@ -150,7 +153,7 @@ struct VoiceScreen: View {
         case .thinking: return "Thinking"
         case .speaking: return "Speaking"
         case .paused: return "Paused"
-        case .stopped: return "Voice stopped"
+        case .stopped(_, let needsSettings): return needsSettings ? "Microphone is off" : "Voice stopped"
         }
     }
 
@@ -164,12 +167,26 @@ struct VoiceScreen: View {
     }
 }
 
+/// The loudness the halo follows: each frame moves it part of the way to the meter's reading, by the time since the last frame, so the halo glides at the display's rate whatever rate the meter reports at.
+private final class LevelSmoother {
+    private var level: Float = 0
+    private var last: Date?
+    private static let settling = 0.06
+
+    func step(toward target: Float, at now: Date) -> Float {
+        if let last, now > last { level += (target - level) * Float(1 - exp(-now.timeIntervalSince(last) / Self.settling)) }
+        last = now
+        return level
+    }
+}
+
 /// Rick's mark in a halo that swells with how loud the voice is. Its own view, so the level changing every frame redraws only this.
 /// Under Reduce Motion the halo holds still and the state shows in the mark and its label.
 private struct VoiceOrb: View {
     let session: VoiceSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @State private var smoother = LevelSmoother()
 
     private var markState: RickMarkState {
         switch session.phase {
@@ -181,14 +198,13 @@ private struct VoiceOrb: View {
 
     var body: some View {
         let moving = !reduceMotion && scenePhase == .active && session.isLive
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { _ in
-            let level = moving ? CGFloat(session.level) : 0
+        TimelineView(.animation(paused: !moving)) { context in
+            let level = moving ? CGFloat(smoother.step(toward: session.level, at: context.date)) : 0
             ZStack {
                 Circle().fill(Color.rickAccent.opacity(RickOpacity.wash)).scaleEffect(1 + 0.5 * level)
                 Circle().fill(Color.rickAccent.opacity(RickOpacity.tint)).scaleEffect(0.78 + 0.3 * level)
                 RickMarkView(state: markState, size: RickSize.voiceMark * 2)
             }
-            .animation(RickMotion.micro, value: level)
         }
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: RickSize.sheetMax / 2, maxHeight: RickSize.sheetMax / 2)
