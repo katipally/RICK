@@ -15,7 +15,7 @@ enum ThreadRows {
         case .user:
             userMessage(row, thread: thread, transcript: transcript)
         case .rick:
-            rickMessage(row, thread: thread)
+            rickMessage(row, thread: thread, transcript: transcript)
         case .system:
             Message(row.text, role: .system, timestamp: row.sentAt)
                 .contentVersion(row.contentVersion)
@@ -29,18 +29,20 @@ enum ThreadRows {
     /// A reply to an earlier message carries a quote above its bubble.
     @MainActor
     private static func userMessage(_ row: ChatRow, thread: ThreadModel, transcript: TranscriptHandle) -> Message {
+        let unanswered = thread.notReady != nil && thread.rows.last { $0.kind == .user }?.id == row.id
         var message = Message(row.text, role: .me, timestamp: row.sentAt)
-            .messageStatus(delivery(of: row))
+            .messageStatus(unanswered && row.delivery == .delivered ? nil : delivery(of: row))
             .messageReactions(reactions(of: row))
             .messageFooter { RowFooter(row: row, note: note(of: row), thread: thread) }
-            .contentVersion(row.contentVersion)
+            .contentVersion(row.contentVersion * 2 + (unanswered ? 1 : 0))
         if !row.media.isEmpty { message = message.messageAttachment { RowMedia(media: row.media, alignment: .trailing) } }
         if let quote = row.replyTo { message = message.messageHeader { QuoteHeader(quote: quote) { transcript.reveal(quote.id, in: thread.rows) } } }
         return message
     }
 
     @MainActor
-    private static func rickMessage(_ row: ChatRow, thread: ThreadModel) -> Message {
+    private static func rickMessage(_ row: ChatRow, thread: ThreadModel, transcript: TranscriptHandle) -> Message {
+        let isNewest = thread.newestReplyID == row.id
         var message: Message
         if let reply = row.reply {
             message = Message("", role: rick, timestamp: row.sentAt)
@@ -48,14 +50,17 @@ enum ThreadRows {
                     VStack(alignment: .leading, spacing: RickSpacing.xs) {
                         if !row.media.isEmpty { RowMedia(media: row.media, alignment: .leading) }
                         VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                            ReplyRichView(reply: reply, streaming: reply.end == nil && thread.newestReplyID == row.id, press: { press($0, thread: thread) },
+                            ReplyRichView(reply: reply, streaming: reply.end == nil && isNewest, press: { press($0, thread: thread) },
                                           retry: retry(row, reply: reply, thread: thread))
                             if case .unavailable = reply.end { OpenSettingsButton() }
-                            else if case .failed = reply.end, thread.newestReplyID == row.id { OpenSettingsButton(untilSetUp: true) }
-                            else if case .limited = reply.end, thread.newestReplyID == row.id { ContinueButton(thread: thread) }
+                            else if case .failed = reply.end, isNewest { OpenSettingsButton(untilSetUp: true) }
+                            else if case .limited = reply.end, isNewest { ContinueButton(thread: thread) }
                         }
                         .padding(.horizontal, RickSpacing.lg)
                         .padding(.vertical, RickSpacing.md)
+                    }
+                    .accessibilityActions {
+                        if !row.text.isEmpty { Button("Reply") { transcript.bridge?.swipe.onReply(row.id) } }
                     }
                 }
         } else {
@@ -65,7 +70,7 @@ enum ThreadRows {
         return message
             .messageReactions(reactions(of: row))
             .messageFooter { RowFooter(row: row, note: nil, thread: thread) }
-            .contentVersion(row.contentVersion)
+            .contentVersion(row.contentVersion * 2 + (isNewest ? 1 : 0))
     }
 
     /// Retry beside the error of a failed reply, for any reply that has a message of the person's before it, not only the newest. Only a failed reply asks the thread.

@@ -132,7 +132,7 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
 
 @Test func theMigrationsRunInTheOrderTheBranchAddedThem() {
     let names = RickDatabase.migrator().migrations
-    let tail = ["chat_v2_segment_pinned", "phone_surfaces_quick_replies", "routines_v2_options", "review_fix_ask_every_time", "sync_outbox_delete_then_insert"]
+    let tail = ["chat_v2_segment_pinned", "phone_surfaces_quick_replies", "routines_v2_options", "review_fix_ask_every_time", "sync_outbox_delete_then_insert", "presence_is_a_rowid_table"]
     #expect(Array(names.suffix(tail.count)) == tail)
 }
 

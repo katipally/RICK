@@ -2,8 +2,6 @@
 # TokenLintTests fails on a literal not listed here and on a listed one that is gone. Fix a literal, then delete its line.
 App/Views/ComposerTextView.swift	nscolor	static let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
 App/Views/DesignSystem/ScrollEdges.swift	color	Color.black
-App/Views/HomeView.swift	frame	.frame(maxWidth: 120)
-App/Views/HomeView.swift	frame	.frame(maxHeight: 160)
 App/Views/NotchSurface.swift	color-init	LinearGradient(colors: [Color(white: 0.25), Color(white: 0.7)],
 App/Views/NotchSurface.swift	color-init	LinearGradient(colors: [Color(white: 0.25), Color(white: 0.7)],
 App/Views/NotchSurface.swift	style	.font(.rickBody).foregroundStyle(.secondary)
@@ -12,7 +10,7 @@ App/Views/NotchSurface.swift	frame	.frame(width: 700, height: 430)
 App/Views/PillContent.swift	color	Color.black
 App/Views/RickMark.swift	nscolor	NSColor.black.setFill()
 App/Views/RickTextField.swift	fixed-font	font ?? (context.environment.controlSize == .small ? .systemFont(ofSize: NSFont.systemFontSize(for: .small)) : .rickBody)
-App/Views/ShimmerText.swift	style	.shadow(color: .white.opacity(RickMotion.StatusLabel.glowOpacity), radius: RickMotion.StatusLabel.glowRadius)
+App/Views/ShimmerText.swift	style	let glowing = content.shadow(color: .white.opacity(RickMotion.StatusLabel.glowOpacity), radius: RickMotion.StatusLabel.glowRadius)
 App/Views/WidgetView.swift	text-style	Image(systemName: node.symbol ?? "questionmark").font(.title2).accessibilityHidden(true, isEnabled: node.text != nil)
 Shared/Cards/ChartPart.swift	frame	RickEmptyState(inline: "No data").frame(maxWidth: .infinity, minHeight: 60)
 Shared/Cards/ChartPart.swift	frame	.frame(maxHeight: 240)
@@ -41,15 +39,16 @@ Shared/Cards/TimelinePart.swift	padding	case nil: Circle().fill(Color.rickTextTe
 Shared/Cards/TimelinePart.swift	padding	Circle().fill(tone.color).padding(1).overlay { Image(systemName: symbol).font(Font.rickGlyph.weight(.heavy)).foregroundStyle(Color.rickOnAccent) }
 Shared/Cards/TimerPart.swift	fixed-font	Text(done ? "Done" : Self.clock(left)).font(.system(size: digits, weight: .semibold, design: .rounded)).monospacedDigit()
 Shared/Cards/TimerPart.swift	frame	.frame(maxWidth: 160)
+iOS/Screens/Home/ReplyRichView.swift	fixed-font	.font(.system(size: bodySize, design: source.hasPrefix("```") ? .monospaced : .default))
 Packages/RickKit/Sources/RComputer/Board/BoardViews.swift	fixed-font	.font(.system(size: fontSize, weight: .bold, design: .rounded))
 Packages/RickKit/Sources/RComputer/Board/BoardViews.swift	radius	.shadow(color: RickInk.halo, radius: 1)
 Packages/RickKit/Sources/RComputer/Board/BoardViews.swift	radius	.shadow(color: RickInk.halo, radius: 3)
 # Why the rest stay: one-off measurements, not drift.
 # ComposerTextView, RickMark, ScrollEdges, PillContent: AppKit text color and black used as an alpha mask or a fill the system tints.
 # NotchSurface: the preview's fake wallpaper and window sizes. RickTextField: AppKit's own small control font. ShimmerText: the glow is white light by definition.
-# WidgetView, ImagePart (largeTitle): a card's placeholder glyph sized to its tile. ImagePart, SourcesPart, TimerPart, BoardViews fixed-font: sizes derived from a measured diameter, glyph box, dial or display scale.
+# WidgetView, ImagePart (largeTitle): a card's placeholder glyph sized to its tile. ImagePart, SourcesPart, TimerPart, BoardViews fixed-font: sizes derived from a measured diameter, glyph box, dial or display scale. ReplyRichView fixed-font: a long streaming block's plain text, at the same scaled body size the markdown theme uses.
 # StepsPart, TimelinePart paddings and line insets: marker geometry inside a dot. HeatmapPart: a 10pt legend cell's 2pt corner. SliderPart, BoardViews shadows: a thumb's lift and the ink halo's blur radii.
-# Frames: HomeView 120 (an attachment chip's longest name before it truncates) and 160 (the thinking text's scroll height before it scrolls); ChartPart 60 (an empty chart's
+# Frames: ChartPart 60 (an empty chart's
 # height, about one plot row) and 240 (a plot's tallest); FlashcardsPart 280 (a card face's tallest); TimerPart 160 (the dial's widest); ChoicePart 40 (a color swatch's widest);
 # DateRange 32 (a month arrow's box, bigger than minHit to match the day cells); RingPart 8 (a legend dot), 34 (a percent column that fits "100%") and 140 (the ring's narrowest);
 # ImagePart 6 (a page dot); SourcesPart 12 (a citation number column); StatPart 120 (a stat's narrowest) and 36 (its sparkline height). Each has one user, so none is a token.

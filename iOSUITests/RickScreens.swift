@@ -13,8 +13,10 @@ final class RickScreens: XCTestCase {
         app.launchArguments = ["-RickSync", "off"]
     }
 
-    private func launch(firstRun: Bool = false, extra: [String] = []) {
-        app.launchArguments = ["-RickSync", "off"] + (firstRun ? ["-RickResetFirstRun", "YES"] : []) + extra
+    /// Setup opens by itself while Rick has no model, so every run but the setup test marks it finished up front.
+    private func launch(firstRun: Bool = false, keepSetupState: Bool = false, extra: [String] = []) {
+        let setup = firstRun ? ["-RickResetFirstRun", "YES"] : keepSetupState ? [] : ["-rick.setupCompleted", "YES"]
+        app.launchArguments = ["-RickSync", "off"] + setup + extra
         app.launch()
     }
 
@@ -37,16 +39,27 @@ final class RickScreens: XCTestCase {
 
     func testFirstRunShowsOnceAndDismisses() {
         launch(firstRun: true)
-        let start = app.buttons["Start chatting"]
-        XCTAssertTrue(start.waitForExistence(timeout: 20))
+        let next = app.buttons["Continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Meet Rick"].exists)
         shot("first-run")
-        start.tap()
+        next.tap()
+        for _ in 0..<2 {
+            let skip = app.buttons["Skip for now"]
+            XCTAssertTrue(skip.waitForExistence(timeout: 5))
+            skip.tap()
+        }
+        XCTAssertTrue(app.staticTexts["Your Mac"].waitForExistence(timeout: 5))
+        next.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
         XCTAssertTrue(app.buttons["Rick menu"].waitForExistence(timeout: 5))
-        XCTAssertFalse(start.exists)
+        XCTAssertFalse(done.exists)
         app.terminate()
-        launch()
+        launch(keepSetupState: true)
         XCTAssertTrue(app.buttons["Rick menu"].waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons["Start chatting"].exists)
+        XCTAssertFalse(app.staticTexts["Meet Rick"].exists)
     }
 
     func testHome() {
@@ -117,7 +130,7 @@ final class RickScreens: XCTestCase {
 
     func testYourMacSheet() {
         openHome()
-        app.buttons["statusCapsule"].tap()
+        app.descendants(matching: .any)["statusPill"].tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5))
         shot("your-mac")
     }
@@ -125,7 +138,7 @@ final class RickScreens: XCTestCase {
     /// The app runs without a direct link here, so the entry says why it cannot open. When a link is up, the viewer opens and says it is connecting.
     func testYourMacOffersViewScreen() {
         openHome()
-        app.buttons["statusCapsule"].tap()
+        app.descendants(matching: .any)["statusPill"].tap()
         let entry = app.buttons["View screen"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         guard entry.isEnabled else {
@@ -167,7 +180,7 @@ final class RickScreens: XCTestCase {
     func testSettings() {
         openHome()
         app.buttons["Rick menu"].tap()
-        menuRow("Settings").tap()
+        tapSettingsRow()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         shot("settings")
     }
@@ -382,7 +395,7 @@ final class RickScreens: XCTestCase {
     func testModelPickerAndKeyEntry() {
         openHome()
         app.buttons["Rick menu"].tap()
-        menuRow("Settings").tap()
+        tapSettingsRow()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model'")).firstMatch.tap()
         let company = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Anthropic'")).firstMatch
         _ = company.waitForExistence(timeout: 5)
@@ -399,7 +412,7 @@ final class RickScreens: XCTestCase {
     func testAppearanceAndAccentChangeTheApp() {
         openHome()
         app.buttons["Rick menu"].tap()
-        menuRow("Settings").tap()
+        tapSettingsRow()
         app.buttons["Dark"].tap()
         app.buttons["Green"].tap()
         shot("settings-dark-green")
@@ -409,6 +422,13 @@ final class RickScreens: XCTestCase {
 
     private func menuRow(_ title: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+    }
+
+    /// The menu is a lazy list, so with a pending approval its Settings row is not drawn until the list scrolls to it.
+    private func tapSettingsRow() {
+        let row = menuRow("Settings")
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        row.tap()
     }
 
     private func openFromMenu(_ title: String) {

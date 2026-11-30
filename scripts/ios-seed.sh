@@ -5,7 +5,7 @@
 #   -d DEVICE   simulator UDID or name (default: the booted one)
 #   seed        default; low: the pending approval is low risk; resolved: it was allowed 100 minutes ago; long: adds 2000 more messages to the main chat
 #   empty       clears the rows and memory files so the empty states show
-# The app is terminated first; relaunch it afterwards.
+# The app is terminated first; relaunch it afterwards. Also persists `RickSync off` in the app's defaults, so a launch the tests did not start stays offline.
 # Run the suite (iPhone, sample data):
 #   scripts/ios-seed.sh && xcodebuild test -project Rick.xcodeproj -scheme RickIOS -destination "id=<UDID>" -only-testing:RickIOSUITests CODE_SIGNING_ALLOWED=NO
 # Add TEST_RUNNER_RICK_SHOTS=<folder> to also write the screenshots there, TEST_RUNNER_RICK_SUFFIX=<text> to tell runs apart.
@@ -21,6 +21,8 @@ ROOT="$DATA/Library/Application Support/Rick"
 DB="$ROOT/data/rick.sqlite"
 PL="$DATA/Library/Preferences/$B.plist"
 [[ -f $DB ]] || { echo "no database at $DB: launch the app once first" >&2; exit 1; }
+# The system relaunches the app by itself after a reinstall (its Live Activity), with no launch arguments, and unsigned sync traps in CloudKit.
+xcrun simctl spawn "$U" defaults write "$B" RickSync off
 forget() { for k in rick.appearance rick.accent rick.draft.main rick.draft.seg-main; do /usr/libexec/PlistBuddy -c "Delete :$k" "$PL" 2>/dev/null || true; done; }
 
 if [[ $mode == empty ]]; then

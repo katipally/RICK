@@ -133,6 +133,8 @@ final class NotchWindow: NSPanel {
     }
     override var canBecomeKey: Bool { keyboardCaptureAllowed && !yieldsKeyboard() }
     override var canBecomeMain: Bool { false }
+    /// The notch sits over the menu-bar strip, so AppKit must not push the frame below it when the window is ordered in.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 private extension NSView {
