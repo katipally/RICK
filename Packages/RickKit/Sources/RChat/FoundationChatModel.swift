@@ -394,7 +394,9 @@ struct LocalTranscript {
                 var kept: [Transcript.ToolCall] = []
                 for call in calls {
                     guard tools.contains(call.name), isObject(call.arguments), let arguments = try? GeneratedContent(json: call.arguments) else {
-                        RickLog.info("The recorded \(call.name, privacy: .public) call cannot be repeated (the tool is gone or its arguments are not a JSON object), so the reply replays from its text.")
+                        if unreplayable.withLock({ $0.insert(call.name).inserted }) {
+                            RickLog.info("The recorded \(call.name, privacy: .public) call cannot be repeated (the tool is gone or its arguments are not a JSON object), so the reply replays from its text.")
+                        }
                         return nil
                     }
                     kept.append(.init(id: call.id, metadata: signed(call.thoughtSignature), toolName: call.name, arguments: arguments))
@@ -412,6 +414,9 @@ struct LocalTranscript {
         }
         return entries
     }
+
+    /// Tools whose recorded calls were already reported, so each history replay does not repeat the line for the same missing tool.
+    private static let unreplayable = OSAllocatedUnfairLock(initialState: Set<String>())
 
     private static func signed(_ signature: String?) -> [String: any ConvertibleToGeneratedContent] {
         var metadata: [String: any ConvertibleToGeneratedContent] = [:]
