@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let content = response.notification.request.content
         let text = (response as? UNTextInputNotificationResponse)?.userText
         if let answer = ReplyNotifier.answer(to: action, userText: text, userInfo: content.userInfo) {
-            if let words = answer.text { await RemoteActions.reply(words, in: answer.thread) } else { await route(DeepLink.chat(answer.thread)) }
+            if let words = answer.text { await RemoteActions.reply(words, in: answer.thread) } else { route(DeepLink.chat(answer.thread)) }
             return
         }
         guard let target = NoticeTarget(userInfo: content.userInfo) else { return }
@@ -95,9 +95,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         case (_, .task(let task)) where action == ReplyCategories.replyField || action.hasPrefix(ReplyCategories.quickPrefix):
             // A suggestion button was put on the alert by the notification service extension; the words it stands for are still in the CloudKit payload.
             let words = action == ReplyCategories.replyField ? text : NoticeTarget.suggestion(userInfo: content.userInfo).flatMap { ReplyCategories.quickReply(action, in: $0.replies) }
-            guard let words, let thread = await RemoteActions.thread(ofTask: task) else { return await tap(target) }
+            guard let words, let thread = await RemoteActions.thread(ofTask: task) else { return tap(target) }
             await RemoteActions.reply(words, in: thread)
-        case (UNNotificationDefaultActionIdentifier, _), (NoticeAlerts.reviewAction, _), (NoticeAlerts.approveAction, _), (NoticeAlerts.denyAction, _): await tap(target)
+        case (UNNotificationDefaultActionIdentifier, _), (NoticeAlerts.reviewAction, _), (NoticeAlerts.approveAction, _), (NoticeAlerts.denyAction, _): tap(target)
         default: break
         }
     }

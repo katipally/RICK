@@ -30,7 +30,11 @@ enum BackgroundWork {
         let routines = BGProcessingTaskRequest(identifier: processing)
         routines.earliestBeginDate = .now.addingTimeInterval(processingAfter)
         routines.requiresNetworkConnectivity = true
-        do { try scheduler.submit(again); try scheduler.submit(routines) } catch { RickLog.error("Could not schedule background work: \(error.localizedDescription)") }
+        for request in [again, routines] {
+            scheduler.submitTaskRequest(request) { error in
+                if let error { RickLog.error("Could not schedule background work: \(error.localizedDescription)") }
+            }
+        }
     }
 
     static func cancel() { BGTaskScheduler.shared.cancelAllTaskRequests() }

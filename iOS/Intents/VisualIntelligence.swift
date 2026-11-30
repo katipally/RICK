@@ -30,7 +30,7 @@ enum VisualCapture {
         var image = pixels.withUnsafeBuffer { CIImage(cvPixelBuffer: $0) }
         let scale = longest / max(image.extent.width, image.extent.height)
         if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
-        guard let jpeg = try CIContext().jpegRepresentation(of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? image.colorSpace ?? CGColorSpaceCreateDeviceRGB()) else { throw CocoaError(.fileWriteUnknown) }
+        guard let jpeg = CIContext().jpegRepresentation(of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? image.colorSpace ?? CGColorSpaceCreateDeviceRGB()) else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         prune()
         let id = UUID().uuidString
