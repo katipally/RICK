@@ -40,14 +40,14 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         case .needsICloud: String(localized: "Needs iCloud to avoid answering twice", bundle: .module, comment: "Shown when a synced thread cannot reach iCloud to claim it")
         case .nothingToRetry: String(localized: "There is no message to try again.", bundle: .module, comment: "Shown when retry has no earlier message")
         case .nothingToSend: String(localized: "Write a message or attach a file.", bundle: .module, comment: "Shown when a message is empty")
-        case .heldElsewhere(let device): String(localized: "Rick is answering on \(device)", bundle: .module, comment: "Shown when another device holds the thread; the argument is its name")
+        case .heldElsewhere(let device): String(localized: "Rick is updating this chat on \(device). Try again in a moment.", bundle: .module, comment: "Shown when another device holds the thread; the argument is its name")
         case .unsupported(let name): String(localized: "Rick can read images, PDFs, Office documents, web pages, and text or code files. “\(name)” is another kind of file.", bundle: .module, comment: "Shown for an attachment of an unsupported type; the argument is its name")
         case .imageTooLarge(let name): String(localized: "“\(name)” is over \(ImageLimits.maxBytes / 1_000_000) MB, the most an image can be.", bundle: .module, comment: "Shown for a picture over the size limit; the arguments are its name and the limit in megabytes")
         }
     }
 }
 
-/// What the screen calls to run a turn on the phone. It owns the one running turn: the lease on its thread, the throttled stream of updates, and the end of the turn when the person stops it or the app is left.
+/// What the screen calls to run a turn on the phone. It owns the one running turn: the throttled stream of updates, and the end of the turn when the person stops it or the app is left.
 @MainActor public final class PhoneTurnService {
     /// Newest values win, with room for the few updates that must not be lost between two frames (a reply starting, a status, the end).
     public nonisolated let updates: AsyncStream<TurnUIUpdate>
@@ -137,16 +137,16 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         busy = true
         do {
             let blocks = try await content()
-            let lease = try await acquireLease(segment)
-            let opened: TurnRunner.Opened
-            do {
-                try await rewind?()
-                opened = try await runner.open(target, content: blocks, source: .notch, replyTo: replyTo)
-            } catch {
+            if let rewind {
+                let lease = try await acquireLease(segment)
+                do { try await rewind() } catch {
+                    if let lease { await leases.release(lease) }
+                    throw error
+                }
                 if let lease { await leases.release(lease) }
-                throw error
             }
-            launch(opened, content: blocks, words: words, lease: lease)
+            let opened = try await runner.open(target, content: blocks, source: .notch, replyTo: replyTo)
+            launch(opened, content: blocks, words: words)
         } catch {
             busy = false
             throw error
@@ -163,9 +163,9 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         }
     }
 
-    private func launch(_ opened: TurnRunner.Opened, content: [ContentBlock], words: String, lease: ThreadLease?) {
-        let (runner, leases, kit, sessions, steering) = (runner, leases, kit, sessions, steering)
-        let pipe = TurnPipe(continuation: continuation, leases: leases, lease: lease)
+    private func launch(_ opened: TurnRunner.Opened, content: [ContentBlock], words: String) {
+        let (runner, kit, sessions, steering) = (runner, kit, sessions, steering)
+        let pipe = TurnPipe(continuation: continuation)
         let onEnd: @MainActor @Sendable () -> Void = { [weak self] in self?.turnEnded() }
         let finished = onFinished
         continuation.yield(.status(.thinking))
@@ -180,12 +180,9 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
             job.messageID = opened.userMessageID
             let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { pipe.observe($0) }
             pipe.finish(result)
-            // Detached so a cancelled turn still gives the thread back.
-            if let held = pipe.lease { await Task.detached { await leases.release(held) }.value }
             await onEnd()
             await finished?(opened.segmentID, result)
         }
-        pipe.attach(running)
         turn = running
     }
 
@@ -305,34 +302,24 @@ enum AttachmentContent {
 }
 
 /// The one source of a turn's updates. A streaming reply changes at every token, so it is passed on at most every 33 ms (66 ms in Low Power Mode): the first at once, the newest of the rest after the gap.
-/// The gap is one sleeping task that ends, never a repeating timer. The thread lease is renewed from the updates themselves, 30 seconds apart.
+/// The gap is one sleeping task that ends, never a repeating timer.
 private final class TurnPipe: Sendable {
     private struct State: Sendable {
         var last: ContinuousClock.Instant?
         var pending: (id: String, reply: Reply)?
         var trailing: Task<Void, Never>?
-        var lease: ThreadLease?
-        var renewAt: ContinuousClock.Instant
-        var renewing = false
-        var running: Task<Void, Never>?
         var macGoal: String?
     }
 
     private let state: OSAllocatedUnfairLock<State>
     private let continuation: AsyncStream<TurnUIUpdate>.Continuation
-    private let leases: any ThreadLeasing
 
-    init(continuation: AsyncStream<TurnUIUpdate>.Continuation, leases: any ThreadLeasing, lease: ThreadLease?) {
-        self.continuation = continuation; self.leases = leases
-        state = .init(initialState: State(lease: lease, renewAt: .now + .seconds(WorkLimits.leaseRenew)))
+    init(continuation: AsyncStream<TurnUIUpdate>.Continuation) {
+        self.continuation = continuation
+        state = .init(initialState: State())
     }
 
-    var lease: ThreadLease? { state.withLock { $0.lease } }
-
-    func attach(_ running: Task<Void, Never>) { state.withLock { $0.running = running } }
-
     func observe(_ update: TurnUpdate) {
-        renewIfDue()
         switch update {
         case .reply(let id, let reply): show(id, reply)
         case .replyStarted(let id):
@@ -390,25 +377,4 @@ private final class TurnPipe: Sendable {
             return s.pending
         }
         if let item { continuation.yield(.reply(id: item.id, item.reply)) }
-    }
-
-    private func renewIfDue() {
-        let due = state.withLock { s -> ThreadLease? in
-            guard let lease = s.lease, !s.renewing, ContinuousClock.now >= s.renewAt else { return nil }
-            s.renewing = true
-            return lease
-        }
-        guard let due else { return }
-        Task { [self, leases] in
-            do {
-                let renewed = try await leases.renew(due)
-                state.withLock { $0.lease = renewed; $0.renewAt = .now + .seconds(WorkLimits.leaseRenew); $0.renewing = false }
-            } catch ThreadLeaseError.heldElsewhere {
-                // Another device took the thread over, so two replies must not be written into it.
-                state.withLock { s -> Task<Void, Never>? in s.renewing = false; return s.running }?.cancel()
-            } catch {
-                state.withLock { $0.renewing = false; $0.renewAt = .now + .seconds(WorkLimits.leaseRenew) }
-            }
-        }
-    }
-}
+    }}

@@ -8,7 +8,7 @@ public enum WorkLimits {
     public static let maxStepsPerTask = 200
     public static let titleMax = 200, detailMax = 1_024, progressMax = 500, summaryMax = 6_144, reportMax = 8_192
     public static let queueExpiry: TimeInterval = 6 * 3600
-    public static let leaseTTL: TimeInterval = 90, leaseRenew: TimeInterval = 30
+    public static let leaseTTL: TimeInterval = 90
     public static let holdToAllowMs = 1200
     public static let heartbeatHolding: TimeInterval = 300
     public static let staleWhileHolding: TimeInterval = 12 * 60, staleOtherwise: TimeInterval = 3 * 3600

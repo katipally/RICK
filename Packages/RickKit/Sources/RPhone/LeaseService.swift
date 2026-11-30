@@ -3,8 +3,8 @@ import GRDB
 import RStore
 import RSync
 
-/// One device at a time generates into a thread (E5). The lease is one compare-and-swap record per thread: the save that reaches iCloud first holds it,
-/// and one whose holder died is taken over once it has expired. Nothing here runs on a timer: the turn service renews it from its own updates.
+/// One device at a time takes messages back from a thread (a rewind or a delete); answering never needs it, so both devices can answer in one thread at once. The lease is one compare-and-swap record per thread: the save that reaches iCloud first holds it,
+/// and one whose holder died is taken over once it has expired. Nothing here runs on a timer, and a holder that never releases is out of the way after `WorkLimits.leaseTTL`.
 public final class LeaseService: ThreadLeasing {
     private let sync: any Syncing
     private let database: RickDatabase
@@ -45,7 +45,7 @@ public final class LeaseService: ThreadLeasing {
     }
 
     /// Writes the row, then lets iCloud decide: only `.saved` means this device holds the lease.
-    private func claim(_ segment: String, token: String, at stamp: Date) async throws -> ThreadLease {
+    private func claim(_ segment: String, token: String, at stamp: Date, retrying: Bool = false) async throws -> ThreadLease {
         let expires = stamp.addingTimeInterval(WorkLimits.leaseTTL), holder = deviceID
         try await database.writer.mappedWrite { db in
             try db.execute(sql: "INSERT OR REPLACE INTO lease (segment, holder, token, expires_at) VALUES (?, ?, ?, ?)", arguments: [segment, holder, token, expires])
@@ -55,8 +55,9 @@ public final class LeaseService: ThreadLeasing {
         case .saved:
             return ThreadLease(segment: segment, token: token, expiresAt: expires)
         case .conflict:
-            // The winning copy reaches the local row through this fetch.
             await sync.fetchNow(.user)
+            // A save also loses to a copy that is released or expired (the server tag moved on), and the sync engine has put the winner in the local row: only a live foreign holder refuses.
+            if !retrying, try await foreign(segment, at: now()) == nil { return try await claim(segment, token: token, at: now(), retrying: true) }
             throw ThreadLeaseError.heldElsewhere(deviceName: await owner(of: segment))
         default:
             throw ThreadLeaseError.needsICloud

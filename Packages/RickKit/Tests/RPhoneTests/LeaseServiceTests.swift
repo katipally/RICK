@@ -45,7 +45,7 @@ struct LeaseServiceTests {
     @Test func aSaveThatLosesAtICloudMeansAnotherDeviceHoldsItAndTriggersAFetch() async throws {
         let database = try RickDatabase.inMemory(), sync = FakeSync(answer: .conflict)
         await #expect(throws: ThreadLeaseError.self) { try await service(database, sync, device: "phone", at: start).acquire(segment: "s1") }
-        #expect(sync.fetchReasons.count == 1)
+        #expect(sync.fetchReasons.count == 2)
     }
 
     @Test func withoutICloudTheLeaseCannotBeHeld() async throws {

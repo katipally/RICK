@@ -176,10 +176,9 @@ final class ChatStore {
     @ObservationIgnored private var replyTimer: Task<Void, Never>?
     private static let replyInterval = Duration.milliseconds(33)
     var activeSegmentID: String?
-    /// Set while this Mac shares threads with an iPhone, so the two never answer into one thread at once. Nil keeps every Mac turn free of it.
+    /// Set while this Mac shares threads with an iPhone. Held only while a rewind or truncate changes a thread, so no other device writes into it meanwhile. Nil keeps every Mac action free of it.
     @ObservationIgnored var leases: (any ThreadLeasing)?
     @ObservationIgnored private var lease: ThreadLease?
-    @ObservationIgnored private var renewing = false
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
     private(set) var queued: [SteerQueue.Item] = []
@@ -677,15 +676,16 @@ final class ChatStore {
             var userPersisted = retry
             var taken = false
             defer { self.releaseLease() }
-            if let refusal = await self.claimLease(for: activeSegmentID) {
-                errorText = refusal
-                (draft, unsentRun, editing) = (restore, runID, replacing)
-                return
-            }
             do {
                 let shownBefore = activeSegmentID
                 if let segment = activeSegmentID, let from = replacing ?? replayFrom {
+                    if let refusal = await self.claimLease(for: segment) {
+                        errorText = refusal
+                        (draft, unsentRun, editing) = (restore, runID, replacing)
+                        return
+                    }
                     try await runner.truncate(segment, from: from, keeping: replayFrom != nil)
+                    self.releaseLease()
                     cut(from: from, keeping: replayFrom != nil)
                     taken = true
                 }
@@ -722,7 +722,6 @@ final class ChatStore {
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
-                    renewLease()
                     switch update {
                     case .event(let event):
                         flushReply(); handle(event, run: run)
@@ -756,27 +755,16 @@ final class ChatStore {
         }
     }
 
-    /// The line to show when an iPhone holds the thread this turn would write into, else nil. Best effort: with iCloud out of reach the Mac goes on without a lease, so it is never blocked.
+    /// The line to show when an iPhone is taking messages back from the thread this rewind would cut, else nil. Best effort: with iCloud out of reach the Mac goes on without a lease, so it is never blocked.
     private func claimLease(for segment: String?) async -> String? {
         guard let leases else { return nil }
         let thread = if let segment { segment } else { await sessions.mainChat()?.id }
         guard let thread else { return nil }
         do { lease = try await leases.acquire(segment: thread) } catch ThreadLeaseError.heldElsewhere(let device) {
-            return String(localized: "Rick is answering on \(device) right now. Send this again when it is done.")
+            return String(localized: "Rick is updating this chat on \(device). Try again in a moment.")
         } catch ThreadLeaseError.needsICloud {
         } catch { RickLog.error("Could not take the thread lease: \(RickLog.kind(error), privacy: .public)") }
         return nil
-    }
-
-    /// Called on every update of a running turn, so the lease is renewed at the turn's own pace and no timer runs.
-    private func renewLease() {
-        guard let leases, let held = lease, !renewing, held.expiresAt.timeIntervalSinceNow < 60 else { return }
-        renewing = true
-        Task { [weak self] in
-            let next = try? await leases.renew(held)
-            if let next, self?.lease == held { self?.lease = next }
-            self?.renewing = false
-        }
     }
 
     private func releaseLease() {
