@@ -3,24 +3,27 @@ import SwiftUI
 import UIKit
 
 /// A zero-size first responder: typed characters and hardware key presses become `KeyInput`. While `active` it holds the keyboard focus, so a hardware keyboard works at once;
-/// `softKeyboard` decides whether the on-screen one shows too.
+/// `softKeyboard` decides whether the on-screen one shows too, and `secure` keeps it from learning or suggesting what is typed, as for a password.
 struct KeyboardCapture: UIViewRepresentable {
     let active: Bool
     let softKeyboard: Bool
-    let send: (KeyInput) -> Void
+    let secure: Bool
+    let send: (_ input: KeyInput, _ repeating: Bool) -> Void
 
     func makeUIView(context: Context) -> Capture { Capture() }
 
     func updateUIView(_ view: Capture, context: Context) {
         view.send = send
+        view.isSecureTextEntry = secure
         view.softKeyboard = softKeyboard
         view.active = active
     }
 
     final class Capture: UIView, UIKeyInput {
-        var send: (KeyInput) -> Void = { _ in }
+        var send: (KeyInput, Bool) -> Void = { _, _ in }
         var active = false { didSet { focus() } }
         var softKeyboard = false { didSet { if isFirstResponder { reloadInputViews() } } }
+        var isSecureTextEntry = false { didSet { if isSecureTextEntry != oldValue, isFirstResponder { reloadInputViews() } } }
 
         var autocorrectionType = UITextAutocorrectionType.no
         var spellCheckingType = UITextSpellCheckingType.no
@@ -48,16 +51,16 @@ struct KeyboardCapture: UIViewRepresentable {
         }
 
         func insertText(_ text: String) {
-            send(text == "\n" ? KeyInput(key: .returnKey) : KeyInput(text: text))
+            send(text == "\n" ? KeyInput(key: .returnKey) : KeyInput(text: text), false)
         }
 
-        func deleteBackward() { send(KeyInput(key: .delete)) }
+        func deleteBackward() { send(KeyInput(key: .delete), false) }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             var rest = presses
             for press in presses {
                 guard let key = press.key, let input = Self.input(for: key) else { continue }
-                send(input)
+                send(input, false)
                 if Self.repeatable.contains(key.keyCode) { startRepeat(key.keyCode, input) }
                 rest.remove(press)
             }
@@ -79,14 +82,13 @@ struct KeyboardCapture: UIViewRepresentable {
             return super.resignFirstResponder()
         }
 
-        /// Same timing as the on-screen arrows in `KeyBar`.
         private func startRepeat(_ code: UIKeyboardHIDUsage, _ input: KeyInput) {
             stopRepeat()
             repeating = (code, Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(400))
+                try? await Task.sleep(for: KeyRepeat.delay)
                 while !Task.isCancelled {
-                    self?.send(input)
-                    try? await Task.sleep(for: .milliseconds(60))
+                    self?.send(input, true)
+                    try? await Task.sleep(for: KeyRepeat.interval)
                 }
             })
         }

@@ -43,8 +43,6 @@ struct VoiceSettings: Equatable {
 
 @MainActor @Observable
 final class RickCore {
-    /// `SensitiveApps` reads the user's list from any thread, so it gets a copy that needs no main-actor hop.
-    private nonisolated static let sensitiveMirror = OSAllocatedUnfairLock<[String]>(initialState: [])
     let database: RickDatabase
     let home: RickHome
     let settingsFile: ConfigFile<RickSettings>
@@ -61,6 +59,8 @@ final class RickCore {
     let taskStore: TaskStore
     let waitStore: WaitStore
     let routineStore: RoutineStore
+    /// The routine files in `~/.rick/routines` and HEARTBEAT.md. The engine starts it next to the scheduler.
+    let routineFiles: RoutineFiles
     let goalStore: GoalStore
     /// Set by the engine once it exists. Chat turns read it when they start, so a turn before then simply has no `task` tool.
     var delegate: (any TaskDelegating)? { didSet { backgroundTasks.delegate = delegate } }
@@ -99,11 +99,14 @@ final class RickCore {
     private(set) var skillCatalog: [RickSkill] = []
     /// Runs a turn for every surface, so a conversation continued from the Notch or the command line sees the other's messages.
     @ObservationIgnored private(set) lazy var runner: TurnRunner = {
+        runnerMade = true
         let made = TurnRunner(store: taskStore, waits: waitStore) { [unowned self] job in try await self.prepareTurn(job) }
         made.whenTaskEnds { [approver] id in await approver.endTask(id) }
         made.whenFolded { [weak self] _ in await MainActor.run { self?.memoryPass?.folded() } }
         return made
     }()
+    @ObservationIgnored private var runnerMade = false
+    @ObservationIgnored private var memoryPressure: DispatchSourceMemoryPressure?
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
     @ObservationIgnored private let appMapDefaults: [AppMap]
     @ObservationIgnored private(set) lazy var appConnector = AppConnector(store: AppMapStore(directory: home.apps, defaults: appMapDefaults)) { [unowned self] url, progress in try await designAppCLI(at: url, progress: progress) }
@@ -199,6 +202,7 @@ final class RickCore {
         taskStore = tasks
         let (waits, routines) = (WaitStore(database: database), RoutineStore(database: database))
         (waitStore, routineStore) = (waits, routines)
+        routineFiles = RoutineFiles(store: routines, database: database, home: home, system: { .autoupdatingCurrent }, now: { Date() })
         goalStore = GoalStore(database: database)
         backgroundTasks = BackgroundTasks(store: tasks)
         backgroundTasks.routines = routines
@@ -206,9 +210,6 @@ final class RickCore {
         audit = AuditStore(database: database)
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
-        let initialSensitive = settings.value.sensitiveApps
-        Self.sensitiveMirror.withLock { $0 = initialSensitive }
-        SensitiveApps.useExtra { RickCore.sensitiveMirror.withLock { $0 } }
         proactive = ProactiveCenter(home: home, settings: { settings.value.proactive })
         mcp = MCPRegistry(browser: { await MCPWebAuth.session() }, elicit: { [approvals] request in await Self.answer(request, via: approvals) })
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
@@ -243,7 +244,6 @@ final class RickCore {
         voiceSeen = VoiceSettings(settings.value)
         settingsFile.onChange = { [unowned self] settings in
             consent.replace(with: settings.cloudConsent)
-            Self.sensitiveMirror.withLock { $0 = settings.sensitiveApps }
             FileSearch.apply(settings)
             let voice = VoiceSettings(settings)
             if voice != voiceSeen { voiceSeen = voice; onVoiceChange?() }
@@ -426,7 +426,17 @@ final class RickCore {
         // A model picked while the list was loading owns `capabilities`; this read belongs to the one before it.
         if router.selection == selectedModel { capabilities = read }
     }
-    deinit { networkWatch?.cancel(); onlineWatch?.cancel() }
+    deinit { networkWatch?.cancel(); onlineWatch?.cancel(); memoryPressure?.cancel() }
+    /// Drops idle conversations under memory pressure. Skips the lazy runner while no turn has made it.
+    func watchMemoryPressure() {
+        guard memoryPressure == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { if let self, self.runnerMade { self.runner.trim() } }
+        }
+        source.activate()
+        memoryPressure = source
+    }
     /// Reads the lists again each time the network comes back, including those that could not be read while it was down.
     func watchNetwork() {
         guard networkWatch == nil else { return }
@@ -508,6 +518,21 @@ final class RickCore {
     func sideBackend() async -> LocalBackend? {
         await keysReady()
         return await router().sideBackend(local: deferredModel().backend)
+    }
+
+    /// The model for a routine step that asks once with no tools: the selected one, or the routine's own choice. Nil when it cannot start, and the step fails.
+    func stepModel(_ choice: ModelArgument?) async -> (any StepModel)? {
+        await keysReady()
+        return await router(choice: choice).sideBackend(local: deferredModel().backend).map(BackendStepModel.init)
+    }
+
+    /// Set by the engine once it exists, so a screen can ask for the card of a routine file's commands without holding the engine.
+    @ObservationIgnored var approveRoutine: (@Sendable (String) async throws -> Void)?
+
+    /// Shows the card for a routine file's shell commands and allowances as they are now, and records the answer. Throws what the engine says when there is nothing to approve or the file is broken.
+    func approveRoutineFile(_ id: String) async throws {
+        guard let approveRoutine else { throw ChatError.invalidRequest("Routines are not ready yet.") }
+        try await approveRoutine(id)
     }
 
     /// What background learning may spend now: the unattended limit per day, the shared day count, and the network.
@@ -618,11 +643,6 @@ final class RickCore {
     func setAppControl(_ on: Bool) throws { try settingsFile.update { $0.appControl = on } }
     func setCancelWindow(_ on: Bool) throws { try settingsFile.update { $0.cancelWindow = on } }
     func setFrontContext(_ on: Bool) throws { try settingsFile.update { $0.frontContext = on } }
-    func setSensitiveApps(_ ids: [String]) throws {
-        try settingsFile.update { $0.sensitiveApps = ids }
-        let ids = settingsFile.value.sensitiveApps
-        Self.sensitiveMirror.withLock { $0 = ids }
-    }
     func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key } } }
     func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = [] } }
     func setSearchInsideFiles(_ enabled: Bool) throws { try settingsFile.update { $0.searchInsideFiles = enabled }; FileSearch.apply(settingsFile.value) }

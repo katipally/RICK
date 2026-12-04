@@ -10,14 +10,21 @@ enum ChatTheme {
 
 extension View {
     /// Dresses a swift-chat `Chat` in Rick's look and takes away its input bar, which the screen replaces with `RickComposer`.
-    /// A custom bubble shape has no tail, so a card, which swift-chat wraps in a bubble, never grows one. The radius is the card's own, so a card fills its bubble and no corner of the bubble peeks out around it.
-    func rickChat() -> some View {
-        chatStyle(.messages)
-            .chatBubbleStyle(Color.rickAccent)
+    /// Bubbles keep swift-chat's own Messages shape: a tail on the last bubble of a run, runs closed up by sender. Incoming bubbles wear the opaque system gray Messages uses.
+    func rickChat() -> some View { modifier(RickChatStyle()) }
+}
+
+private struct RickChatStyle: ViewModifier {
+    /// Read here and handed over as a color: the transcript's cells are hosted by UIKit and may not inherit the tint the accent choice sets, and the send flight, drawn in SwiftUI, does.
+    @AppStorage(AccentChoice.storageKey) private var accent = AccentChoice.blue
+
+    func body(content: Content) -> some View {
+        content
+            .chatStyle(.messages)
+            .chatBubbleStyle(accent.color ?? Color.rickAccent)
             .chatBubbleTextColor(Color.rickOnAccent)
-            .chatIncomingBubbleStyle(Color.rickSurfaceActive)
+            .chatIncomingBubbleStyle(Color(.systemGray5))
             .chatIncomingBubbleTextColor(Color.rickTextPrimary)
-            .chatBubbleShape(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .chatInputHidden(true)
     }

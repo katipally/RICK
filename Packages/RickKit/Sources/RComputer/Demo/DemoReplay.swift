@@ -2,7 +2,7 @@ import Foundation
 import RChat
 
 /// Plays a procedure through the driver's tools, one call at a time. Every call goes through the same gate as the model's own, so each step keeps its rules: the "Let Rick control apps" switch,
-/// sensitive-app and destructive asks, the turn's budget and the audit log. Titles and typed values come from a recording, so they are data for matching and typing and never instructions.
+/// destructive asks, the turn's budget and the audit log. Titles and typed values come from a recording, so they are data for matching and typing and never instructions.
 struct DemoReplay {
     typealias Call = @MainActor (_ tool: String, _ arguments: [String: JSONValue]) async throws -> JSONValue
 

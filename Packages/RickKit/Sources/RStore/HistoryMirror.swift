@@ -69,17 +69,29 @@ public actor HistoryMirror {
 
     /// Brings the folder in line with the database: missing, stale or renamed files are rewritten, duplicates collapse to one,
     /// and files of chats that no longer exist are deleted. Files that are not named like ours are never touched.
-    /// Idempotent: a folder that
-    /// is already right costs one directory listing, one grouped fingerprint query, one header read per chat, and no writes:
-    /// O(F) directory entries and O(S) header reads of one line each, plus one SQLite scan over the M active messages
-    /// that decodes nothing. If the database cannot be read, nothing is changed or deleted.
+    /// Idempotent: a folder that is already right costs one directory listing, one header read per chat and no writes.
+    /// A chat's fingerprint is only recomputed from its messages when the chat was active in the last `recentChats` or its file is older than its
+    /// newest message; every other chat is checked against its own header, so a launch reads O(R) messages for the R of recent chats
+    /// instead of every message ever stored. Message content or status can change without moving a chat's newest-message time, so a quiet
+    /// chat whose last write was missed heals the next time it changes. O(F) directory entries and O(S) header reads of one line each.
+    /// If the database cannot be read, nothing is changed or deleted.
     public func reconcile() async {
+        await Task(priority: .utility) { await self.reconcileFolder() }.value
+    }
+
+    private static let recentChats: TimeInterval = 3 * 24 * 3600
+
+    private func reconcileFolder() async {
         let files = scan()
         let snapshot: (expected: [Segment], fingerprints: [String: String])
         do {
-            snapshot = try await database.reader.read { db in
-                (try Segment.fetchAll(db, sql: "SELECT * FROM segment WHERE EXISTS (SELECT 1 FROM message WHERE segment_id = segment.id AND active = 1)"),
-                 try HistoryFile.fingerprints(db))
+            snapshot = try await database.reader.read { [home, timeZone] db -> (expected: [Segment], fingerprints: [String: String]) in
+                let expected = try Segment.fetchAll(db, sql: "SELECT * FROM segment WHERE EXISTS (SELECT 1 FROM message WHERE segment_id = segment.id AND active = 1)")
+                var fingerprints: [String: String] = [:]
+                for segment in expected where Self.mustVerify(segment, files: files, home: home, timeZone: timeZone) {
+                    fingerprints.merge(try HistoryFile.fingerprints(db, segment: segment.id)) { $1 }
+                }
+                return (expected, fingerprints)
             }
         } catch {
             RickLog.error("Could not reconcile the history folder, leaving it as it is: \(error.localizedDescription)")
@@ -95,13 +107,22 @@ public actor HistoryMirror {
         }
     }
 
+    private nonisolated static func mustVerify(_ segment: Segment, files: [String: [String]], home: RickHome, timeZone: TimeZone) -> Bool {
+        let name = HistoryFile.name(for: segment, timeZone: timeZone)
+        guard files[segment.id] == [name], segment.lastActivityAt.timeIntervalSinceNow < -recentChats,
+              let written = try? home.history.appendingPathComponent(name).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        else { return true }
+        return written < segment.lastActivityAt
+    }
+
     @discardableResult
     private func enqueue(_ id: String) -> Task<Void, Never> {
         if let running = inflight[id] {
             dirty.insert(id)
             return running
         }
-        let task = Task(priority: .userInitiated) { await self.drain(id) }
+        // The mirror is a derived copy nobody waits on; `flush` awaits it, which lifts it to the caller's priority.
+        let task = Task(priority: .utility) { await self.drain(id) }
         inflight[id] = task
         return task
     }
@@ -182,15 +203,20 @@ public actor HistoryMirror {
             guard let segment = try Segment.fetchOne(db, key: id) else { return nil }
             let name = HistoryFile.name(for: segment, timeZone: timeZone)
             var current: [Line] = []
-            let signatures = try Row.fetchCursor(db, sql: "SELECT id, status, length(content_json) FROM message WHERE segment_id = ? AND active = 1 ORDER BY seq", arguments: [id])
-            while let row = try signatures.next() { current.append(Line(id: row[0], status: row[1], length: row[2])) }
+            var seqs: [Int] = [], totalLength = 0, weighted = 0
+            let signatures = try Row.fetchCursor(db, sql: "SELECT id, status, length(content_json), seq FROM message WHERE segment_id = ? AND active = 1 ORDER BY seq", arguments: [id])
+            while let row = try signatures.next() {
+                let line = Line(id: row[0], status: row[1], length: row[2]), seq: Int = row[3]
+                current.append(line); seqs.append(seq)
+                totalLength += line.length
+                weighted += (seq + 1) * (line.length * 8 + HistoryFile.statusWeight(line.status))
+            }
             var keep = 0
             if let usable, usable.name == name, known == [name] {
                 while keep < min(usable.lines.count, current.count), usable.lines[keep].sameRow(current[keep]) { keep += 1 }
             }
             var tail = Data()
             // A row that does not decode is logged and left out, so one damaged message cannot stop the rest of its chat from being mirrored.
-            let seqs = try Int.fetchAll(db, sql: "SELECT seq FROM message WHERE segment_id = ? AND active = 1 ORDER BY seq", arguments: [id])
             let rows = try Row.fetchCursor(db, MessageRecord.filter(Column("segment_id") == id && Column("active") == true && Column("seq") >= (keep < seqs.count ? seqs[keep] : Int.max)).order(Column("seq")))
             var index = 0
             index = keep
@@ -203,7 +229,8 @@ public actor HistoryMirror {
                 }
             }
             for index in 0..<keep { current[index].bytes = usable?.lines[index].bytes ?? 0 }
-            guard current.contains(where: { $0.bytes > 0 }), let fingerprint = try HistoryFile.fingerprints(db, segment: id)[id] else { return nil }
+            guard current.contains(where: { $0.bytes > 0 }) else { return nil }
+            let fingerprint = "\(current.count):\(totalLength):\(weighted)"
             return (HistoryFile.header(segment, fingerprint: fingerprint, timeZone: timeZone), name, current, keep, tail)
         }
         guard let rendered else {
@@ -229,8 +256,11 @@ public actor HistoryMirror {
     private nonisolated func staleChats(_ expected: [Segment], fingerprints: [String: String], files: [String: [String]]) async -> [String] {
         expected.compactMap { segment in
             let name = HistoryFile.name(for: segment, timeZone: timeZone)
-            let header = String(decoding: HistoryFile.header(segment, fingerprint: fingerprints[segment.id] ?? "", timeZone: timeZone), as: UTF8.self)
-            return files[segment.id] == [name] && Self.firstLine(of: home.history.appendingPathComponent(name)) == header ? nil : segment.id
+            let first = Self.firstLine(of: home.history.appendingPathComponent(name))
+            // A chat that was not verified against its messages keeps the fingerprint its file already holds.
+            let fingerprint = fingerprints[segment.id] ?? first.flatMap(HistoryFile.fingerprint(inHeader:)) ?? ""
+            let header = String(decoding: HistoryFile.header(segment, fingerprint: fingerprint, timeZone: timeZone), as: UTF8.self)
+            return files[segment.id] == [name] && first == header ? nil : segment.id
         }
     }
 

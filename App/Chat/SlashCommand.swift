@@ -7,7 +7,7 @@ struct SlashCommand: Equatable {
     let name: String
     let detail: String
 
-    static let routine = SlashCommand(name: "routine", detail: String(localized: "Remind you or have Rick do something on a schedule", comment: "What the /routine command does, in the list that `/` opens"))
+    static let routine = SlashCommand(name: "routine", detail: String(localized: "Set a reminder for a time you pick", comment: "What the /routine command does, in the list that `/` opens"))
     static let reply = SlashCommand(name: "reply", detail: String(localized: "Draft a reply in the field you are using", comment: "What the /reply command does, in the list that `/` opens"))
     static let proofread = SlashCommand(name: "proofread", detail: String(localized: "Fix spelling and grammar in the selected text", comment: "What the /proofread command does, in the list that `/` opens"))
     static let explain = SlashCommand(name: "explain", detail: String(localized: "Walk across your screen and point at each part", comment: "What the /explain command does, in the list that `/` opens"))
@@ -38,7 +38,8 @@ struct SlashTrigger: Equatable {
     func isSameToken(as other: SlashTrigger) -> Bool { query.hasPrefix(other.query) || other.query.hasPrefix(query) }
 }
 
-/// What the `/routine` form holds, and the `schedule add` call it stands for. Creating runs that call through the gate with no model turn, as a card's button does.
+/// What the `/routine` form holds, and the `schedule add` call it stands for: a reminder. Creating runs that call through the gate with no model turn, as a card's button does.
+/// A routine that runs a prompt is a file, which Rick writes when asked.
 struct RoutineSlashForm: Equatable {
     enum Pattern: String, CaseIterable, Identifiable {
         case daily, weekdays, weekly
@@ -56,8 +57,6 @@ struct RoutineSlashForm: Equatable {
     var when = Date.now.addingTimeInterval(3600)
     var repeats = false
     var pattern = Pattern.daily
-    /// Remind surfaces a notice; run has Rick do `what` each time, and asks the person every time.
-    var runs = false
 
     var canCreate: Bool { !what.allSatisfy(\.isWhitespace) }
 
@@ -67,14 +66,14 @@ struct RoutineSlashForm: Equatable {
     /// `when` is read in `calendar`'s zone, which is the tool's own, and the date of a weekly repeat is the day it first runs.
     func action(calendar: Calendar = .current) -> WidgetAction {
         let words = what.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = String((words.split(whereSeparator: \.isNewline).first ?? "").prefix(runs ? RoutineStore.maxName : RoutineStore.maxTitle))
+        let name = String((words.split(whereSeparator: \.isNewline).first ?? "").prefix(RoutineStore.maxTitle))
         let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: when)
         var args: [String: WidgetAction.Value] = [
-            "action": "add", "does": .text(runs ? "run" : "remind"), "title": .text(name),
+            "action": "add", "does": "remind", "title": .text(name),
             "when": .text(String(format: "%04d-%02d-%02dT%02d:%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)),
         ]
         if repeats { args["repeats"] = .text(pattern.rawValue) }
-        if runs || words != name { args["note"] = .text(runs ? words : String(words.prefix(RoutineStore.maxWhy))) }
+        if words != name { args["note"] = .text(String(words.prefix(RoutineStore.maxWhy))) }
         return WidgetAction(tool: "schedule", args: args)
     }
 }

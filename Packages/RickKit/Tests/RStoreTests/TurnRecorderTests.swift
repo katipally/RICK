@@ -29,7 +29,7 @@ private func conversation() -> [RickEvent] {
 private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: TaskStore, flushBytes: Int = 8, snapshotEvery: Int = 100) async throws -> TurnRecorder {
     let recorder = try #require(await TurnRecorder.begin(goal: "Check", store: store, interval: .seconds(3600), flushBytes: flushBytes, snapshotEvery: snapshotEvery))
     for event in events { await recorder.record(event) }
-    if let end { await recorder.finish(end) }
+    if let end { await recorder.finish(end) } else { await recorder.flush() }
     return recorder
 }
 
@@ -83,6 +83,7 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     let recorder = try await recorded(Array(events.prefix(7)), end: nil, store: store)
     #expect(try await store.task(recorder.taskID)?.pendingTool == "calendar")
     await recorder.record(events[7])
+    await recorder.flush()
     let record = try #require(await store.task(recorder.taskID))
     #expect(record.pendingTool == nil && record.progress == "calendar finished.")
     #expect(try await stored(store, recorder.taskID).contains(.checkpoint(progress: "calendar finished.")))
@@ -231,6 +232,7 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     let recorder = try #require(await TurnRecorder.begin(goal: "Check", store: store, interval: .seconds(3600), flushBytes: 1))
     _ = try await store.update(recorder.taskID) { $0.status = .needsApproval; return [.taskStatus(status: .needsApproval, reason: "approval")] }
     await recorder.record(.textSnapshot(text: "Waiting on you."))
+    await recorder.flush()
     #expect(fold(try await stored(store, recorder.taskID)).text == "Waiting on you.")
     await recorder.finish(.stopped)
     #expect(try await store.task(recorder.taskID)?.status == .cancelled)

@@ -29,8 +29,22 @@ final class HistoryBrowser {
     @ObservationIgnored private var cursor: SessionManager.SegmentCursor?
     @ObservationIgnored private var isLoading = false
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var refresh: Task<Void, Never>?
 
-    init(sessions: SessionManager) { self.sessions = sessions }
+    init(sessions: SessionManager) {
+        self.sessions = sessions
+        Task { [weak self] in await sessions.whenRemotelyChanged { [weak self] _ in Task { @MainActor in self?.remoteChanged() } } }
+    }
+
+    /// A chat arrived or changed from another device. The browsing list reloads once for a burst; a search keeps its results until the person searches again.
+    private func remoteChanged() {
+        guard isLoaded, query.isEmpty else { return }
+        refresh?.cancel()
+        refresh = Task {
+            guard (try? await Task.sleep(for: .milliseconds(300))) != nil, query.isEmpty else { return }
+            await show(query: "")
+        }
+    }
 
     /// Replaces the list with the main chat and the side chats, or the first page of results for `query`.
     func show(query text: String) async {

@@ -2,7 +2,7 @@ import RDesign
 import SwiftUI
 
 /// All of Rick's work on one page, grouped as the Mac groups it: what needs the person, what runs, what waits, what is scheduled and what just finished.
-/// Each group hides when empty. A routine is made with the plus button and changed from its sheet.
+/// Each group hides when empty. The plus button adds a reminder or asks Rick for a routine, which is a file on the Mac; a routine is changed by asking Rick from its sheet.
 struct RoutinesScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
@@ -35,8 +35,15 @@ struct RoutinesScreen: View {
         }
         .navigationTitle("Routines")
         .navigationBarTitleDisplayMode(.large)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("New routine", systemImage: "plus") { adding = true } } }
-        .sheet(isPresented: $adding) { RoutineEditor().presentationBackground(Color.rickSolid) }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("New", systemImage: "plus") {
+                    Button("New reminder", systemImage: "bell") { adding = true }
+                    Button("Ask Rick for a routine", systemImage: "sparkles") { app.startChat(asking: RoutineAsk.make) }
+                }
+            }
+        }
+        .sheet(isPresented: $adding) { ReminderEditor().presentationBackground(Color.rickSolid) }
         .task {
             await app.routines.refresh()
             loaded = true

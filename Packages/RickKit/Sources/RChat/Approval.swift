@@ -15,7 +15,7 @@ public struct ApprovalRequest: Sendable, Equatable {
     public var scope: String?
     /// Always asked and never auto-allowed or remembered: neither the approval mode nor an "Always allow" answer applies, so a surface should not offer one.
     public var askEveryTime: Bool
-    /// One of the few things that ask even on Auto and under "Let Rick act freely": a payment, a password manager or bank, a bulk delete outside the workspace, quitting an app with unsaved work.
+    /// One of the few things that ask even on Auto and under "Let Rick act freely": a payment, a bulk delete outside the workspace, quitting an app with unsaved work.
     /// It implies `askEveryTime`, and an unattended run declines it. The summary says which.
     public var alwaysAsk: Bool
     public var taskID: TaskID?
@@ -303,9 +303,6 @@ public final class Approver {
 
     func isUnattended(_ id: TaskID?) -> Bool { id.map(unattended.contains) ?? false }
 
-    /// Bundle IDs the user added in Settings for computer use to ask about every time.
-    public var sensitiveApps: [String] { settings.value.sensitiveApps }
-
     /// Whether "Let Rick control apps" is on.
     public var appControl: Bool { settings.value.appControl }
 
@@ -365,7 +362,7 @@ public final class Approver {
     private func askSessionPass(for taskID: TaskID?) async throws {
         if let shared = passQuestion.current { return try await shared.task.value }
         let asked = SubAgentContext.detached { Task<Void, any Error> { @MainActor in
-            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for what it does, including deleting and sending, until you quit Rick. It still asks before sending to anyone you did not name, and once it has read a web page, mail or other outside content, for as long as that content is in the conversation, it asks before every action except one that reaches only people and places you named. Payments, password managers, banks, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines and delegation still ask, and so do memory changes while outside content is in the conversation. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
+            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for what it does, including deleting and sending, until you quit Rick. It still asks before sending to anyone you did not name, and once it has read a web page, mail or other outside content, for as long as that content is in the conversation, it asks before every action except one that reaches only people and places you named. Payments, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines and delegation still ask, and so do memory changes while outside content is in the conversation. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
         } }
         let id = UUID()
         passQuestion.current = (id, asked)

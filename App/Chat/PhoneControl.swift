@@ -11,7 +11,7 @@ import RLink
 /// (`TaskControl` hold, reason `person`), and gives them back when it lets go, which makes each read the screen again. The person's own keyboard or mouse ends it for the phone at once and leaves the tasks held.
 @MainActor
 final class PhoneControl {
-    private static let idleLimit = Duration.seconds(60)
+    private static let idleLimit = Duration.seconds(300)
     private static let settle = Duration.seconds(5)
     /// Finger travel in points that makes one wheel notch.
     private static let notch = 40.0
@@ -38,6 +38,8 @@ final class PhoneControl {
     private var queue: Task<Void, Never>?
     private var drag: (from: CGPoint, modifiers: [String])?
     private var carry = CGSize.zero
+    /// The newest pointer move not yet sent. Older ones are dropped, so hover never lags behind the finger.
+    private var hover: PointerInput?
     private var stopped = false
 
     init(send: @escaping (LinkControl, String) async throws -> Void, frame: @escaping (String, ViewTarget) async -> CGRect?, target: @escaping () async -> TaskControl.Target?,
@@ -95,7 +97,7 @@ final class PhoneControl {
     private func take(_ device: String) async {
         guard let shown = viewing[device], holder != device, taking == nil else { return }
         guard await frame(device, shown) != nil else { return push(ControlState(driver: state(for: device).driver, reason: String(localized: "The window Rick was using is gone")), to: device) }
-        guard !RemoteHand.isLocked else { return push(ControlState(driver: .idle, reason: RemoteHand.Refusal.locked.reason), to: device) }
+        DisplayWake.shared.wake()
         guard holder == nil, taking == nil else { return push(state(for: device), to: device) }
         taking = device
         changed()
@@ -139,6 +141,7 @@ final class PhoneControl {
         RemoteHand.end()
         drag = nil
         carry = .zero
+        hover = nil
         queue?.cancel()
         queue = nil
         if handedToPerson {
@@ -225,7 +228,9 @@ final class PhoneControl {
     }
 
     private func pointer(_ input: PointerInput, from device: String) {
-        guard accepts(device), input.action != .move else { return }
+        guard accepts(device) else { return }
+        guard input.action != .move else { return move(input, from: device) }
+        DisplayWake.shared.wake()
         let modifiers = input.modifiers.map(\.driverName)
         let wheel = input.action == .scroll ? wheelStep(input) : nil
         guard input.action != .scroll || wheel != nil else { return }
@@ -250,6 +255,20 @@ final class PhoneControl {
         }
     }
 
+    /// Keeps `input` as the pointer's next stop and queues one move to it unless one is already queued, which then takes this newer point instead. Only a display's pointer is real.
+    private func move(_ input: PointerInput, from device: String) {
+        guard viewing[device] == .display else { return }
+        let queued = hover != nil
+        hover = input
+        guard !queued else { return }
+        act(for: device, isHover: true) { [self] target in
+            guard let input = hover else { return }
+            hover = nil
+            guard let point = await mapped(input, for: device) else { return }
+            try await RemoteHand.hover(at: point, in: target)
+        }
+    }
+
     /// Adds `input`'s travel to what is left over and takes out whole notches, so a flood of small scrolls queues one driver call per notch and not one per message.
     private func wheelStep(_ input: PointerInput) -> (direction: String, amount: Int)? {
         carry.width += input.dx
@@ -263,6 +282,7 @@ final class PhoneControl {
 
     private func key(_ input: KeyInput, from device: String) {
         guard accepts(device) else { return }
+        DisplayWake.shared.wake()
         let modifiers = input.modifiers.map(\.driverName)
         act(for: device) { target in
             if let key = input.key {
@@ -275,8 +295,9 @@ final class PhoneControl {
         }
     }
 
-    /// Runs `work` after everything before it, on the device's current target. A refusal goes to the phone as the reason.
-    private func act(for device: String, _ work: @escaping @MainActor (RemoteHand.Target) async throws -> Void) {
+    /// Runs `work` after everything before it, on the device's current target. A refusal goes to the phone as the reason, except that a hover over Rick's own window or off the target is dropped silently, since moves arrive about once per frame.
+    /// A hover job that cannot reach `work` still empties the `hover` slot, so the next move queues a job again.
+    private func act(for device: String, isHover: Bool = false, _ work: @escaping @MainActor (RemoteHand.Target) async throws -> Void) {
         let previous = queue, issued = generation
         queue = Task { [self] in
             await previous?.value
@@ -287,9 +308,13 @@ final class PhoneControl {
             case nil: nil
             }
             do {
-                guard let remote else { throw RemoteHand.Refusal.gone }
+                guard let remote else {
+                    if isHover { hover = nil }
+                    throw RemoteHand.Refusal.gone
+                }
                 try await work(remote)
             } catch let refusal as RemoteHand.Refusal {
+                if isHover, refusal == .own || refusal == .outside { return }
                 push(ControlState(driver: .phone, reason: refusal.reason), to: device)
             } catch where !(error is CancellationError) {
                 RickLog.error("A control action from the phone failed: \(RickLog.kind(error), privacy: .public)")

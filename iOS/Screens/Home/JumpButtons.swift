@@ -13,7 +13,9 @@ struct JumpLayer: View {
         Group {
             if transcript.awayFromLatest {
                 JumpButtons(transcript: transcript, thread: thread)
-                    .padding(.trailing, RickSpacing.lg)
+                    .frame(maxWidth: ChatTheme.readableWidth, alignment: .trailing)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, RickSpacing.lg)
                     .padding(.bottom, clearance + RickSpacing.sm)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottomTrailing)))
             }

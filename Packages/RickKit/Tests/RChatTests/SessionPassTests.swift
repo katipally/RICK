@@ -98,7 +98,7 @@ struct SessionPassTests {
             try await warmUp(approver, presenter)
             try await approver.authorize(request("shell", "run", .system))
             let before = presenter.asked.count
-            let all = [request("mail", "send", .externalEffect, askEveryTime: true), request("files", "delete", .destructive), request("apps", "sensitive", .system, askEveryTime: true),
+            let all = [request("mail", "send", .externalEffect, askEveryTime: true), request("files", "delete", .destructive), request("apps", "act", .destructive, askEveryTime: true),
                        request("mcp", "call", .system, caller: "mcp"), request("app", "run", .read, caller: "rick app"), request("computer", "act", .destructive, askEveryTime: true)]
             for each in all { try await approver.authorize(each); #expect(approver.allowsWithoutCard(each)) }
             #expect(presenter.asked.count == before)

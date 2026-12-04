@@ -26,6 +26,10 @@ public struct RickHome: Sendable, Equatable {
     public var settings: URL { root.appendingPathComponent("settings.json") }
     public var mcp: URL { root.appendingPathComponent("mcp.json") }
     public var skills: URL { root.appendingPathComponent("skills", isDirectory: true) }
+    /// One `<name>.md` per routine Rick runs on a schedule: settings between `---` lines, then the prompt. Mac only; the folder never exists on iOS.
+    public var routines: URL { root.appendingPathComponent("routines", isDirectory: true) }
+    /// The standing checklist Rick works through on a heartbeat.
+    public var heartbeat: URL { root.appendingPathComponent("HEARTBEAT.md") }
     /// One `<bundle id>.json` command map per app that has a generated CLI.
     public var apps: URL { root.appendingPathComponent("apps", isDirectory: true) }
     /// The routes Rick learned from its own verified runs, one JSON file.

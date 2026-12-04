@@ -60,7 +60,7 @@ struct ChatsTabView: View {
                     action: { if blocker.kind == .noModelSelected { OnboardingLauncher.shared.show() } else { vm.select(.settings) } })
                     .onAppear { vm.homeBodyHeight = NotchMetrics.greetingHeight; vm.homeBodyWidth = nil; homeUI.followLatest() }
             } else {
-                HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: scrollToLatestTick, isResizing: vm.isTransitioning)
+                HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: scrollToLatestTick)
                     .id(chat.activeSegmentID)
             }
         }

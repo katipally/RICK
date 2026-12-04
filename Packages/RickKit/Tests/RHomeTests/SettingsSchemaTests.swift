@@ -24,7 +24,7 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
 }
 
 @Test func theKeysThatGovernSafetyAreNeverOpenToAChat() {
-    let guarded = ["always_allow", "approval_mode", "scripts_may_answer_approvals", "app_control", "sensitive_apps", "cloud_consent", "sentinel_mode", "sentinel_allow", "sentinel_block",
+    let guarded = ["always_allow", "approval_mode", "scripts_may_answer_approvals", "app_control", "cloud_consent", "sentinel_mode", "sentinel_allow", "sentinel_block",
                    "browser_engine", "browser_consent", "browser_extension", "cloud_base_urls", "sources.cloud", "onboarding_completed"]
     for key in guarded { #expect(SettingsSchema.byKey[key]?.gate == .locked, "\(key)") }
     for spec in SettingsSchema.all { #expect(!SettingsSchema.looksSecret(spec.key), "\(spec.key) reads like a secret") }

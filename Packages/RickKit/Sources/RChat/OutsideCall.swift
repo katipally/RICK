@@ -12,6 +12,8 @@ public enum CallOrigin: String, Sendable, CaseIterable {
     case cardTap
     /// A form in the composer, such as `/routine`.
     case composer
+    /// A tool step of a routine file. Its arguments were written in the file, and what it passes along came from earlier steps, so a run vouches for no destination in them.
+    case routineStep
 }
 
 /// Security invariant: "Let Rick act freely" stands in for a card only for a call a user turn's trust ledger checked, which `TurnLoop.invoke` marks

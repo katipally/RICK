@@ -15,10 +15,9 @@ final class HomeUIState {
     @ObservationIgnored private(set) var aboveHeight: CGFloat = 0
     /// What the transcript holds beyond its viewport while the panel is at its resting height; the panel never grows by more, so it cannot open a gap below the last message.
     @ObservationIgnored private(set) var scrollable: CGFloat = .infinity
+    /// First message of the turn the expanded panel keeps showing as its latest, so a prompt that arrives from the phone appends to it instead of reshaping the panel.
+    private(set) var heldTurn: String?
     @ObservationIgnored private weak var host: NotchViewModel?
-    @ObservationIgnored private var shrinking: Task<Void, Never>?
-    /// How long the reader must rest at the bottom before the panel gives the history back.
-    @ObservationIgnored var restDwell: Duration = .seconds(1)
 
     init(host: NotchViewModel? = nil) { self.host = host }
 
@@ -27,10 +26,11 @@ final class HomeUIState {
     /// Panel height added while browsing earlier messages; zero when following the latest.
     var historyExtra: CGFloat { host?.homeHistoryExtra ?? 0 }
 
-    func followLatest() { shrinking?.cancel(); scrolledUp = false; host?.setHomeHistoryExtra(0) }
+    func followLatest() { heldTurn = nil; scrolledUp = false; host?.setHomeHistoryExtra(0) }
+
+    func hold(turn id: String) { heldTurn = id }
 
     func setBrowsing(_ browsing: Bool) {
-        if browsing { shrinking?.cancel() }
         guard scrolledUp != browsing else { return }
         scrolledUp = browsing
     }
@@ -47,37 +47,20 @@ final class HomeUIState {
 
     /// The first scroll away from the bottom grows the panel by everything above the current turn. Later gestures leave its size alone, so scrolling never resizes under the finger.
     func browsedAway() {
-        shrinking?.cancel()
         if historyExtra == 0 { host?.setHomeHistoryExtra(extra) }
-    }
-
-    /// The panel shrinks only after a gesture ended at the bottom, no resize is in flight and the reader has stayed there for `restDwell`, so a flick past the bottom does not bounce it.
-    /// Releasing on at-bottom alone would loop: the taller viewport can put the content at the bottom, which would shrink the panel, move the content off the bottom, and grow it again.
-    func settle(userScrolling: Bool, resizing: Bool, atBottom: Bool) {
-        guard !userScrolling, !resizing, atBottom else { if userScrolling || !atBottom { shrinking?.cancel() }; return }
-        guard historyExtra > 0 else { return }
-        shrinking?.cancel()
-        shrinking = Task { [restDwell] in
-            try? await Task.sleep(for: restDwell)
-            if !Task.isCancelled { host?.setHomeHistoryExtra(0) }
-        }
     }
 }
 
-/// Where the latest reply starts in the transcript. Everything before it, the newest user message included,
-/// stays in the scroll view above the reply, so the reply fills the view at the latest and scrolling up shows the full history.
+/// Where the latest turn starts in the transcript: the newest user message, which the compact panel shows above Rick's reply.
+/// Everything before it stays in the scroll view above, so the turn fills the view at the latest and scrolling up shows the full history.
 enum LatestReply {
     /// Tool steps a reply finished before it stopped, which its note counts.
     static func steps(in parts: [ReplyPart]) -> Int {
         parts.finishedSteps
     }
 
-    /// A user message whose replies show nothing but an end note (stopped, failed) or have not arrived, with nothing running, stays in the latest turn:
-    /// without it the panel would shrink to the note and scroll the question out of sight.
-    static func start(in messages: [DisplayMessage], working: Bool, details: Bool) -> Int {
-        guard let user = messages.lastIndex(where: { $0.role == .user }) else { return 0 }
-        let bare = messages[(user + 1)...].allSatisfy { TurnDetail.shownParts($0.reply.parts, details: details) == 0 }
-        return bare && !working ? user : user + 1
+    static func start(in messages: [DisplayMessage]) -> Int {
+        messages.lastIndex { $0.role == .user } ?? 0
     }
 }
 
@@ -96,7 +79,31 @@ private final class Readings {
     /// Set by the jump to the latest reply until the transcript's length has stopped changing: the rows above are still sized lazily when the jump lands, so the length can grow afterwards and leave the offset on rows that are not laid out.
     var pinned = false
     var repinTask: Task<Void, Never>?
+    var landingTask: Task<Void, Never>?
     var flashTask: Task<Void, Never>?
+    /// How tall the transcript's viewport was at the panel's resting height, which the filler under the turn keeps while the panel grows to browse, so growing changes no row's place.
+    var restingLength: CGFloat = 0
+    /// The viewport's bottom edge in the transcript's own coordinates, as last seen while the panel was open.
+    var bottomEdge: CGFloat = 0
+    /// Scrolls to the latest turn spent since the viewport last showed it, so a transcript that cannot be settled stops being chased and shows the pill instead.
+    var heals = 0
+    /// The pill is up because the viewport sits above the latest turn although nobody scrolled there.
+    var lost = false
+
+    private struct RunKey: Equatable { let count: Int; let first: String?; let last: String? }
+    private var runKey: RunKey?
+    private var joinedRuns = Set<String>()
+
+    /// The person's messages that another of theirs follows directly from the same place (the notch or the phone), which end no run: their bubbles have no tail and sit close to the next.
+    /// Rows keep their roles, so the set changes only when the list gains, loses or reorders rows; it is rebuilt then in O(n) and read per row in O(1), not rebuilt on every streamed token.
+    func joined(in all: [DisplayMessage]) -> Set<String> {
+        let key = RunKey(count: all.count, first: all.first?.id, last: all.last?.id)
+        if key != runKey {
+            runKey = key
+            joinedRuns = Set(zip(all, all.dropFirst()).compactMap { $0.role == .user && $1.role == .user && $0.via == $1.via ? $0.id : nil })
+        }
+        return joinedRuns
+    }
 }
 
 /// MarkdownUI lays out each new block twice a millisecond apart, and the lazy rows above the turn correct their estimates the same way, so a measured length can flip
@@ -130,8 +137,6 @@ struct HomeView: View {
     let vm: NotchViewModel
     /// Bumped by the "Latest" pill to jump the transcript back to the newest row.
     var scrollToLatestTick: Int = 0
-    /// True while the panel animates a resize. Growing the viewport can itself put the content at the bottom.
-    var isResizing = false
 
     @AppStorage(TurnDetail.key) private var showDetails = false
     @Environment(\.displayScale) private var displayScale
@@ -162,7 +167,11 @@ struct HomeView: View {
             // Transient composing accessories (pending attachments + the single
             // error surface). The composer itself is the floating glass tray
             // below the notch; these stay in the body so they ride the answer.
-            accessories
+            HomeAccessories(chat: chat, vm: vm, showDetails: showDetails).equatable()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    readings.accessories = height
+                    reportBodySize()
+                }
         }
         .dropDestination(for: DropIntake.Item.self) { items, _ in
             chat.attach(items: items)
@@ -182,18 +191,18 @@ struct HomeView: View {
         .transaction { if $0.animation != RickMotion.micro { $0.animation = nil } }
     }
 
-    /// Earlier turns, and the newest user message, stay above a viewport-sized latest reply. The trailing
+    /// Earlier turns stay above a viewport-sized latest turn, the newest user message and Rick's reply. The trailing
     /// space lets even a short answer align at the top without history
     /// sliding back into view when the response finishes. While the view sits at
     /// the bottom, growth keeps it there; scrolling up pauses that.
     private var transcript: some View {
         let messages = chat.messages
         let lastUserID = messages.last(where: { $0.role == .user })?.id
-        let split = LatestReply.start(in: messages, working: chat.foregroundStatus != nil, details: showDetails)
+        let split = ui.heldTurn.flatMap { held in messages.firstIndex { $0.id == held } } ?? LatestReply.start(in: messages)
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if messages.isEmpty {
-                    GreetingView(chat: chat)
+                    GreetingView()
                         .containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
                         .frame(maxWidth: .infinity)
                         .measuringAbove(hidden: hidden, steady: readings.steadyAbove, report: ui.measured(above:))
@@ -212,12 +221,14 @@ struct HomeView: View {
                         .padding(.bottom, RickSpacing.md)
                     }
                     ZStack(alignment: .topLeading) {
-                        // Browsing grows the viewport to the content, so a viewport-sized filler would only add a gap under the last message.
-                        Color.clear.containerRelativeFrame(.vertical) { [browsing = ui.historyExtra > 0] length, _ in browsing ? 0 : max(0, length - 14) }
+                        // Browsing grows the viewport, and the filler keeps the length it had at rest, so the panel's growth never changes what the rows lay out in.
+                        Color.clear.containerRelativeFrame(.vertical) { [readings = self.readings, browsing = ui.historyExtra > 0] length, _ in
+                            if !browsing { readings.restingLength = length }
+                            return max(0, readings.restingLength - 14)
+                        }
                         NaturalWidth {
                             VStack(alignment: .leading, spacing: RickSpacing.md) {
                                 messageRows(messages[split...], newestUser: lastUserID)
-                                if split == messages.count, chat.foregroundStatus != nil { StatusSpace() }
                             }
                             .fixedSize(horizontal: false, vertical: true)
                             // The root clears animations so streaming text and panel resizes never animate the transcript; a new question alone is let in.
@@ -249,7 +260,14 @@ struct HomeView: View {
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(.automatic)
         .rickScrollEdges()
-        .onChange(of: lastUserID, initial: true) { _, _ in
+        .onChange(of: lastUserID, initial: true) { old, new in
+            let newest = messages.last { $0.role == .user }
+            // A prompt from the phone lands in a panel the reader expanded without taking it back; from here, or into a compact panel, it shows as the latest turn.
+            if old != new, newest?.via == .phone, ui.historyExtra > 0 {
+                if let held = ui.heldTurn ?? messages.last(where: { $0.role == .user && $0.id != new })?.id { ui.hold(turn: held) }
+                reportBodySize()
+                return
+            }
             ui.followLatest()
             reportBodySize()
             readings.jumpPending = true
@@ -257,7 +275,18 @@ struct HomeView: View {
         }
         .onChange(of: hidden) { _, hidden in
             guard !hidden else { return }
-            if readings.jumpPending { jumpToLatest() } else if !ui.scrolledUp { position.scrollTo(edge: .bottom) }
+            readings.heals = 0
+            if readings.jumpPending { jumpToLatest() } else if !ui.scrolledUp {
+                position.scrollTo(edge: .bottom)
+                // The reply caught up while hidden lands right after this scroll, and lazy rows above resize under it: settle once the length rests, as after a jump.
+                readings.pinned = true
+                repinWhenSteady()
+            }
+            readings.landingTask?.cancel()
+            readings.landingTask = Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled { checkLanding() }
+            }
         }
         .onChange(of: chat.phase == .responding) { reportBodySize() }
         .onScrollPhaseChange { _, phase in
@@ -270,11 +299,7 @@ struct HomeView: View {
                 ui.setBrowsing(true)
             } else if phase == .idle && wasUserScrolling {
                 ui.setBrowsing(!readings.atBottom)
-                settleHistory()
             }
-        }
-        .onChange(of: isResizing) { _, resizing in
-            if !resizing { settleHistory() }
         }
         // Out of sight the rows are still being resized by a send, and following every pass only makes the handlers cycle.
         .onScrollGeometryChange(for: Bool.self) { [hidden] geo in
@@ -293,7 +318,16 @@ struct HomeView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height.rounded() } action: { _, _ in
             repinWhenSteady()
         }
+        // Where the viewport's bottom sits against the latest turn's top is the one fact that says the latest turn is on screen, so the pill follows it and not only the gestures.
+        .onScrollGeometryChange(for: CGSize.self) { [hidden] geo in
+            hidden ? .zero : CGSize(width: (geo.contentOffset.y + geo.containerSize.height).rounded(), height: geo.contentSize.height.rounded())
+        } action: { _, edge in
+            readings.bottomEdge = edge.width
+            checkLanding()
+        }
         .onChange(of: scrollToLatestTick) { _, _ in
+            readings.lost = false
+            readings.heals = 0
             ui.followLatest()
             position.scrollTo(edge: .bottom)
         }
@@ -303,7 +337,10 @@ struct HomeView: View {
     private func messageRows(_ messages: ArraySlice<DisplayMessage>, newestUser: String? = nil) -> some View {
         let latestID = chat.latestAssistant?.id
         let idle = chat.phase == .idle
+        let all = chat.messages
+        let joined = readings.joined(in: all)
         ForEach(messages) { message in
+            let runs = joined.contains(message.id)
             MessageRow(message: message,
                        onRetry: idle && message.role == .assistant && !message.isNote && !message.isStreaming
                            ? { message.id == latestID && chat.canRetry ? chat.retryLast() : chat.retry(reply: message.id) } : nil,
@@ -319,9 +356,11 @@ struct HomeView: View {
                        onRate: { chat.rate(messageID: message.id, value: $0, reason: $1) },
                        onJump: jump(to:),
                        onWatchBrowser: { chat.core.showBrowser() },
-                       flash: message.id == flashed)
+                       flash: message.id == flashed,
+                       endsRun: !runs)
                 .equatable()
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, (runs ? RickSpacing.hair : RickSpacing.sm) - RickSpacing.md)
                 .id(message.id)
                 .transition(message.id == newestUser ? (reduceMotion ? .opacity : .opacity.combined(with: .offset(y: RickSpacing.sm))) : .identity)
         }
@@ -359,6 +398,33 @@ struct HomeView: View {
         readings.pinned = true
     }
 
+    private func settleOnLatest() {
+        // A reply still arriving is followed, so a turn taller than the view must not be sent back to its top.
+        if chat.messages.last?.isStreaming == true { position.scrollTo(edge: .bottom) } else { position.scrollTo(id: "current-turn", anchor: .top) }
+    }
+
+    /// The viewport ends above the latest turn although the reader did not scroll there: lazy rows above resized after a jump or a reveal and left the offset in the history.
+    /// Following readers are taken back up to `Self.maxHeals` times, then the pill shows; a reader browsing, or a panel grown to browse, is left where they are.
+    private func checkLanding() {
+        guard !hidden, readings.bottomEdge > 0, !readings.userScrolling, !chat.messages.isEmpty else { return }
+        let lost = readings.bottomEdge <= ui.aboveHeight
+        if readings.lost {
+            if !lost { readings.lost = false; readings.heals = 0; ui.setBrowsing(false) }
+            return
+        }
+        guard !ui.scrolledUp, ui.historyExtra == 0 else { return }
+        guard lost else { readings.heals = 0; return }
+        if readings.heals < Self.maxHeals {
+            readings.heals += 1
+            settleOnLatest()
+        } else {
+            readings.lost = true
+            ui.setBrowsing(true)
+        }
+    }
+
+    private static let maxHeals = 6
+
     private func repinWhenSteady() {
         guard readings.pinned else { return }
         readings.repinTask?.cancel()
@@ -366,19 +432,24 @@ struct HomeView: View {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled, readings.pinned else { return }
             readings.pinned = false
-            // A reply still arriving is followed, so a turn taller than the view must not be sent back to its top.
-            if chat.messages.last?.isStreaming == true { position.scrollTo(edge: .bottom) } else { position.scrollTo(id: "current-turn", anchor: .top) }
+            settleOnLatest()
         }
     }
+}
 
-    private func settleHistory() { ui.settle(userScrolling: readings.userScrolling, resizing: isResizing, atBottom: readings.atBottom) }
+/// Transient composing accessories shown at the bottom of the body: pending
+/// attachments + the single error surface. The composer itself is the
+/// floating glass tray below the notch; these ride the answer so drag-drop
+/// and errors stay visually attached to the conversation.
+/// Its own view over references and a flag, so a streamed flush of the transcript leaves it alone.
+private struct HomeAccessories: View, Equatable {
+    let chat: ChatStore
+    let vm: NotchViewModel
+    let showDetails: Bool
 
-    /// Transient composing accessories shown at the bottom of the body: pending
-    /// attachments + the single error surface. The composer itself is the
-    /// floating glass tray below the notch; these ride the answer so drag-drop
-    /// and errors stay visually attached to the conversation.
-    @ViewBuilder
-    private var accessories: some View {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.chat === rhs.chat && lhs.vm === rhs.vm && lhs.showDetails == rhs.showDetails }
+
+    var body: some View {
         // The trim notice is a detail; retry and deferred notices are live status and always show.
         let notice = chat.contextNotice.flatMap { showDetails || $0 != ChatEngine.contextTrimmedNotice ? $0 : nil }
         let background = chat.core.backgroundTasks
@@ -430,10 +501,6 @@ struct HomeView: View {
         .rickAnimation(RickMotion.content, value: chat.editing)
         .rickAnimation(RickMotion.content, value: chat.pendingDelete)
         .holdsNotchOpen(chat.pendingDelete != nil)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            readings.accessories = height
-            reportBodySize()
-        }
     }
 }
 
@@ -560,9 +627,8 @@ private struct ErrorBanner: View {
     }
 }
 
-/// LocalNotch-style idle state: a personal greeting with the live date/time.
+/// Idle state: a personal greeting.
 private struct GreetingView: View {
-    let chat: ChatStore
     @Environment(\.rickContentHidden) private var hidden
     private func greeting(at date: Date) -> String {
         let hour = Calendar.current.component(.hour, from: date)
@@ -580,37 +646,20 @@ private struct GreetingView: View {
     }
 
     private func stamp(at date: Date) -> some View {
-        VStack(spacing: RickSpacing.sm) {
-            Text(greeting(at: date))
-                .font(.rickGreeting)
-                .foregroundStyle(Color.rickTextPrimary)
-            Text(date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
-                .font(.rickRow)
-                .monospacedDigit()
-                .foregroundStyle(Color.rickTextSecondary)
-        }
+        Text(greeting(at: date))
+            .font(.rickGreeting)
+            .foregroundStyle(Color.rickTextPrimary)
     }
 
     var body: some View {
         VStack(spacing: RickSpacing.sm) {
             Spacer()
             if hidden { stamp(at: .now) } else { TimelineView(.everyMinute) { stamp(at: $0.date) } }
-            Text("Ask anything, or drop a file to attach")
-                .font(.rickCaption)
-                .foregroundStyle(Color.rickTextTertiary)
-                .padding(.top, RickSpacing.hair)
-            if chat.core.canChat {
-                VStack(spacing: RickSpacing.xs) {
-                    ForEach(chat.core.starterPrompts, id: \.self) { prompt in
-                        Button { _ = chat.sendWidgetPress(prompt) } label: { Text(verbatim: prompt).lineLimit(2) }
-                            .buttonStyle(.rick(.secondary, size: .compact))
-                    }
-                }
-                .padding(.top, RickSpacing.sm)
-            }
             Spacer()
         }
         .multilineTextAlignment(.center)
+        .opacity(hidden ? 0 : 1)
+        .rickAnimation(.reveal, value: hidden)
     }
 }
 
@@ -644,6 +693,8 @@ struct MessageRow: View, @MainActor Equatable {
     var onWatchBrowser: (() -> Void)? = nil
     /// Shows the highlight that follows a jump to this row.
     var flash = false
+    /// The last bubble of a run of the person's messages, which carries the tail.
+    var endsRun = true
 
     /// The closures act on the same chat every time, so only whether each is offered changes what is drawn.
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
@@ -651,15 +702,15 @@ struct MessageRow: View, @MainActor Equatable {
             && (lhs.onEdit == nil) == (rhs.onEdit == nil) && (lhs.onReplay == nil) == (rhs.onReplay == nil) && (lhs.onDelete == nil) == (rhs.onDelete == nil) && (lhs.onQuickReply == nil) == (rhs.onQuickReply == nil)
             && (lhs.onWidgetPress == nil) == (rhs.onWidgetPress == nil) && (lhs.onPaste == nil) == (rhs.onPaste == nil)
             && (lhs.onReact == nil) == (rhs.onReact == nil) && (lhs.onReply == nil) == (rhs.onReply == nil) && (lhs.onRate == nil) == (rhs.onRate == nil)
-            && (lhs.onJump == nil) == (rhs.onJump == nil) && (lhs.onWatchBrowser == nil) == (rhs.onWatchBrowser == nil) && lhs.flash == rhs.flash
+            && (lhs.onJump == nil) == (rhs.onJump == nil) && (lhs.onWatchBrowser == nil) == (rhs.onWatchBrowser == nil)
+            && lhs.flash == rhs.flash && lhs.endsRun == rhs.endsRun
     }
 
     @AppStorage(TurnDetail.key) private var showDetails = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchHost) private var host
     @State private var hovering = false
     @State private var reacting = false
-    /// The tapback capsule is the taller of the two things that float over a reply, so a row reserves its height above the text.
-    @ScaledMetric(relativeTo: .body) private var actionStrip = RickSize.minHit + 2 * RickSpacing.hair
     @State private var askingWhy = false
     /// Reasoning timing, measured live from this row's stream (nil for restored
     /// history, where the elapsed time can't be reconstructed).
@@ -685,7 +736,7 @@ struct MessageRow: View, @MainActor Equatable {
     }
 
     private func chip(_ symbol: String, _ label: String) -> Text {
-        Text("\(Image(systemName: symbol)) \(label)").foregroundStyle(Color.rickAccent)
+        Text("\(Image(systemName: symbol)) \(label)").fontWeight(.semibold)
     }
 
     private var shownParts: Int { TurnDetail.shownParts(message.reply.parts, details: showDetails) }
@@ -694,8 +745,11 @@ struct MessageRow: View, @MainActor Equatable {
     private var engages: Bool { !message.isNote && !message.isStreaming && message.hasText }
 
     private func react(_ emoji: String) {
-        onReact?(message.reactions[.user] == emoji ? nil : emoji)
+        guard let onReact else { reacting = false; return }
+        let clearing = message.reactions[.user] == emoji
+        onReact(clearing ? nil : emoji)
         reacting = false
+        AccessibilityNotification.Announcement(clearing ? String(localized: "Reaction removed") : String(localized: "You reacted \(emoji)")).post()
     }
 
     /// Choosing the rating already given clears it. A thumbs down asks for a reason once.
@@ -710,6 +764,8 @@ struct MessageRow: View, @MainActor Equatable {
         askingWhy = false
         if let reason, !reason.isEmpty { onRate?(.down, reason) }
     }
+
+    private var bubble: ChatBubbleShape { ChatBubbleShape(tail: endsRun) }
 
     private var flashFill: some View {
         RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous).fill(Color.rickAccent.opacity(flash ? RickOpacity.edge : 0))
@@ -737,22 +793,15 @@ struct MessageRow: View, @MainActor Equatable {
         }
     }
 
-    /// How long the action pill takes to fade in or out.
-    private static let actionFade = 0.12
-
-    /// What sits in the strip above Rick's message, at its trailing end: the pointer's action pill or tapback capsule, and the person's own reaction.
-    @ViewBuilder private var reactionLayer: some View {
-        let mine = message.reactions[.user]
-        HStack(spacing: RickSpacing.xxs) {
-            if hovering && engages {
-                if reacting {
-                    TapbackCapsule(current: mine, onPick: react).transition(.opacity)
-                } else {
-                    MessageActionPill(rating: message.rating, reacted: mine != nil, onRate: rate, onReact: { reacting = true }, onReply: { onReply?() })
-                        .transition(.opacity)
-                }
+    /// The pointer's action pill or tapback capsule. It is drawn over the gap above the row, not in the row's layout, so replies sit as close as a bubble does.
+    @ViewBuilder private var actionLayer: some View {
+        if hovering && engages {
+            if reacting {
+                TapbackCapsule(current: message.reactions[.user], onPick: react).transition(.opacity)
+            } else {
+                MessageActionPill(rating: message.rating, reacted: message.reactions[.user] != nil, onRate: rate, onReact: { reacting = true }, onReply: { onReply?() }, onCopy: copyText)
+                    .transition(.opacity)
             }
-            if let mine { ReactionBadge(emoji: mine, by: .user).badgePop(reduceMotion: reduceMotion) }
         }
     }
 
@@ -782,14 +831,15 @@ struct MessageRow: View, @MainActor Equatable {
                             if let quote = message.replyTo { ReplyQuoteHeader(quote: quote, onJump: onJump) }
                             userText
                                 .font(.rickBody)
-                                .foregroundStyle(Color.rickTextPrimary)
+                                .foregroundStyle(Color.rickOnSystemAccent)
                                 .multilineTextAlignment(.leading)
                                 .textSelection(.enabled)
+                                .accessibilityLabel(Text("You said: \(message.text)"))
                         }
                         .padding(.horizontal, RickSpacing.md)
                         .padding(.vertical, RickSpacing.sm)
-                        .background(Color.rickAccent.opacity(RickOpacity.tint), in: RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
-                        .background(flashFill)
+                        .background(bubble.fill(Color.rickAccent).flipsForRightToLeftLayoutDirection(true))
+                        .overlay(bubble.fill(Color.rickOnSystemAccent.opacity(flash ? RickOpacity.edge : 0)).flipsForRightToLeftLayoutDirection(true).allowsHitTesting(false))
                         .overlay(alignment: .topLeading) {
                             if let emoji = message.reactions[.rick] {
                                 ReactionBadge(emoji: emoji, by: .rick).badgePop(reduceMotion: reduceMotion)
@@ -810,13 +860,20 @@ struct MessageRow: View, @MainActor Equatable {
                         }
                     }
                 }
-                if message.via == .phone {
-                    Label("From iPhone", systemImage: "iphone").symbolRenderingMode(.hierarchical).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                if message.via == .phone, endsRun {
+                    Text("From iPhone").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 }
             }
+            // The room a reaction takes above the bubble's leading corner, so it never lies over the bubble before it or past the transcript's top.
+            .padding(.top, message.reactions[.rick] == nil ? 0 : RickSpacing.sm)
+            .rickAnimation(RickMotion.content, value: message.reactions[.rick] == nil)
+            .padding(.trailing, ChatBubbleShape.reach)
             .frame(maxWidth: .infinity, alignment: .trailing)
         default:
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                if let mine = message.reactions[.user] {
+                    ReactionBadge(emoji: mine, by: .user).badgePop(reduceMotion: reduceMotion).frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 if showDetails, !message.thinking.isEmpty {
                     ThinkingDisclosure(text: message.thinking, duration: thinkingDuration, isStreaming: message.isStreaming && !message.hasText)
                 }
@@ -857,23 +914,30 @@ struct MessageRow: View, @MainActor Equatable {
                 }
                 if askingWhy { RatingReasonField(onDone: explain).transition(.opacity) }
             }
-            .padding(.top, message.isNote ? 0 : actionStrip)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .background(flashFill)
-            .overlay(alignment: .topTrailing) { reactionLayer }
+            // Flush above the row at its leading edge, clear of the person's bubbles, which sit at the trailing one. It is part of the row's hover region, so the pointer can move up to it.
+            .overlay(alignment: .topLeading) { actionLayer.alignmentGuide(.top) { $0[.bottom] } }
             .onHover { inside in
-                hovering = inside
-                if !inside { reacting = false }
+                // Rows move under a still pointer while the panel resizes, which is no hover to fade a pill in or out for.
+                var change = Transaction()
+                change.disablesAnimations = host?.isTransitioning == true
+                withTransaction(change) {
+                    hovering = inside
+                    if !inside { reacting = false }
+                }
             }
             .background(SwipeLeftProbe(active: hovering && engages && onReply != nil) { onReply?() })
             .rickAnimation(.success, value: message.reactions[.user])
             .rickAnimation(RickMotion.content, value: flash)
-            .rickAnimation(.easeOut(duration: Self.actionFade), value: hovering && engages)
-            .rickAnimation(.easeOut(duration: Self.actionFade), value: reacting)
+            .rickAnimation(RickMotion.micro, value: hovering && engages)
+            .rickAnimation(RickMotion.micro, value: reacting)
             .contextMenu {
                 turnMenu
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Rick said"))
             .accessibilityActions {
                 if engages {
                     if onReply != nil { Button("Reply") { onReply?() } }
@@ -931,6 +995,15 @@ private struct TurnMenu: View {
         let targets = TurnTargets.find(in: strings())
         let links = targets.filter { $0.kind == .link }
         let files = targets.filter { $0.kind == .file && !pictures.contains($0.url) }
+        if let onReply { Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply) }
+        if let onReact {
+            Menu("React", systemImage: "face.smiling") {
+                ForEach(Tapback.emoji, id: \.self) { emoji in
+                    Button { onReact(emoji) } label: { Text(verbatim: emoji) }.accessibilityLabel(Tapback.label(emoji))
+                }
+            }
+        }
+        if onReply != nil || onReact != nil { Divider() }
         Button("Copy", action: onCopy)
         if let onPaste { Button("Paste", action: onPaste) }
         if !targets.isEmpty || !pictures.isEmpty { Divider() }
@@ -960,15 +1033,7 @@ private struct TurnMenu: View {
             let reading = MessageReader.shared.isReading(message.id)
             Button(reading ? "Stop reading" : "Read aloud", systemImage: reading ? "speaker.slash" : "speaker.wave.2") { MessageReader.shared.toggle(id: message.id, text: message.text) }
         }
-        if onReact != nil || onReply != nil || onRate != nil { Divider() }
-        if let onReply { Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply) }
-        if let onReact {
-            Menu("React", systemImage: "face.smiling") {
-                ForEach(Tapback.emoji, id: \.self) { emoji in
-                    Button { onReact(emoji) } label: { Text(verbatim: emoji) }.accessibilityLabel(Tapback.label(emoji))
-                }
-            }
-        }
+        if onRate != nil || onDelete != nil { Divider() }
         if let onRate {
             Button("Good Response", systemImage: message.rating?.value == .up ? "hand.thumbsup.fill" : "hand.thumbsup") { onRate(.up) }
             Button("Bad Response", systemImage: message.rating?.value == .down ? "hand.thumbsdown.fill" : "hand.thumbsdown") { onRate(.down) }
@@ -1171,7 +1236,6 @@ private struct ToolStepRow: View {
                     .rickHitTarget()
                 }
                 .buttonStyle(.plain)
-                .pointerStyle(.link)
                 .accessibilityLabel(isDriverStep ? step.argument : "\(step.name) \(step.argument)")
                 if let onWatch { Button("Watch", systemImage: "eye", action: onWatch).buttonStyle(.rick(.secondary, size: .compact)) }
             }

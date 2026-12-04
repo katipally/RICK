@@ -92,11 +92,11 @@ struct ZoomGrounding {
         ZoomGrounding(sees: { await SideModel.backend()?.supportsImages == true }, displays: ShowTell.screenFrames, capture: Self.captureLive, ask: Self.askLive)
     }
 
-    /// A native-resolution picture of `region` from its display, with Rick's windows and every sensitive app's left out, as the glance's own captures leave them. Nil without Screen Recording.
+    /// A native-resolution picture of `region` from its display, with Rick's windows left out, as the glance's own captures leave them. Nil without Screen Recording.
     @concurrent private static func captureLive(_ region: CGRect) async -> Crop? {
         guard CGPreflightScreenCaptureAccess(), let content = try? await ScreenshotTimeout.content(excludingDesktopWindows: false, onScreenWindowsOnly: true),
               let display = content.displays.first(where: { $0.frame.intersects(region) && $0.frame.contains(CGPoint(x: region.midX, y: region.midY)) }) ?? content.displays.first(where: { $0.frame.intersects(region) }) else { return nil }
-        let hidden = SensitiveApps.hiddenApps(in: content, ownPID: ProcessInfo.processInfo.processIdentifier)
+        let ownPID = ProcessInfo.processInfo.processIdentifier, hidden = content.applications.filter { $0.processID == ownPID }
         let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
         let area = region.intersection(display.frame)
         let scale = CGFloat(filter.pointPixelScale)

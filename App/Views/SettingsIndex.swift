@@ -45,7 +45,6 @@ enum SettingsIndex {
         "app_control": .settings(.privacy, section: "System access"),
         "cancel_window": .settings(.privacy, section: "System access"),
         "front_context": .settings(.privacy, section: "What Rick sees"),
-        "sensitive_apps": .settings(.privacy, section: "Sensitive apps"),
         "browser_engine": .settings(.privacy, section: "Browser"),
         "browser_use_real_profile": .settings(.privacy, section: "Browser"),
         "browser_consent": .settings(.privacy, section: "Browser"),

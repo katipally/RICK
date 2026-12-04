@@ -76,7 +76,7 @@ struct BrainStep: View {
                     Label { Text(settings.apiKeyState.title) } icon: { Image(systemName: RickTone.success.symbol).foregroundStyle(Color.rickSuccess) }
                         .font(.rickRow)
                     Spacer(minLength: RickSpacing.sm)
-                    Button("Replace") { replacing = true }.buttonStyle(.rick(.ghost, size: .compact)).foregroundStyle(Color.rickLink)
+                    Button { replacing = true } label: { Text("Replace").frame(minHeight: RickSize.hitTarget) }.buttonStyle(.rick(.ghost, size: .compact)).foregroundStyle(Color.rickLink)
                 }
                 .rickCard(.tile)
             } else {

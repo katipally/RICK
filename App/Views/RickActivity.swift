@@ -10,6 +10,8 @@ final class RickActivity {
     private(set) var dormant = false
     /// Low Power Mode: per-frame animation is capped at 30 fps.
     private(set) var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    /// The system is throttling (serious or critical thermal state): the blur layers of text fades drop, and the fades keep their opacity.
+    private(set) var throttled = RickActivity.isThrottled(ProcessInfo.processInfo.thermalState)
     /// The fastest refresh of the screen the notch is on, so `frameInterval` follows it (120 Hz on ProMotion).
     private(set) var screenRate = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
 
@@ -25,10 +27,15 @@ final class RickActivity {
         center.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled }
         }
+        center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.throttled = Self.isThrottled(ProcessInfo.processInfo.thermalState) }
+        }
         center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshDormant() }
         }
     }
+
+    private static func isThrottled(_ state: ProcessInfo.ThermalState) -> Bool { state == .serious || state == .critical }
 
     private func refreshDormant() {
         var any = false, visible = false, rate = 0

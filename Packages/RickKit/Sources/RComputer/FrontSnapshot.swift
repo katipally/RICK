@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import RChat
 
-/// What the person is looking at, read from accessibility alone: no screenshot. A sensitive app yields its name only, and a field is nil when it cannot be read or may not be.
+/// What the person is looking at, read from accessibility alone: no screenshot. A field is nil when it cannot be read or may not be.
 public struct FrontSnapshot: Sendable, Equatable {
     public var app: String
     public var bundleID: String
@@ -49,13 +49,10 @@ public struct FrontSnapshot: Sendable, Equatable {
         private static let nameEnders = [", window \"", ", page \"", ", selected: \"", " (already observed"]
     }
 
-    /// `hidden` keeps only the app's name. `secureFocus` drops the selection, which could be a password. A page whose host `sensitiveHost` flags drops its URL, title and selection too.
-    static func make(app: String, bundleID: String, title: String?, selection: String?, url: String?, hidden: Bool, secureFocus: Bool,
-                     sensitiveHost: (String) -> Bool = SensitiveApps.coversHost) -> FrontSnapshot {
-        let address = cleaned(url)
-        let shown = !hidden && !(address.flatMap { URL(string: $0)?.host }.map(sensitiveHost) ?? false)
-        return FrontSnapshot(app: app, bundleID: bundleID, windowTitle: shown ? clip(title, titleLimit) : nil,
-                             selection: shown && !secureFocus ? clip(selection, selectionLimit) : nil, pageURL: shown ? clip(address, urlLimit) : nil)
+    /// `secureFocus` drops the selection, which could be a password.
+    static func make(app: String, bundleID: String, title: String?, selection: String?, url: String?, secureFocus: Bool) -> FrontSnapshot {
+        FrontSnapshot(app: app, bundleID: bundleID, windowTitle: clip(title, titleLimit),
+                      selection: secureFocus ? nil : clip(selection, selectionLimit), pageURL: clip(cleaned(url), urlLimit))
     }
 
     /// Whitespace runs become one space; text past `limit` characters ends in an ellipsis. Nil when nothing is left. Reads at most 4x `limit` characters.
@@ -83,19 +80,18 @@ public struct FrontSnapshot: Sendable, Equatable {
             return dialogs.isEmpty ? nil : FrontSnapshot(app: "", bundleID: "", dialogs: dialogs)
         }
         let bundleID = app.bundleIdentifier ?? "", name = app.localizedName ?? ""
-        let hidden = SensitiveApps.covers(bundleID: bundleID, name: name)
         let pid = app.processIdentifier, browser = DemoAX.isBrowser(bundleID)
-        let facts = hidden || !AXIsProcessTrusted() ? nil : (try? await bounded(1) { () -> (title: String?, selection: String?, url: String?, secure: Bool) in
+        let facts = !AXIsProcessTrusted() ? nil : (try? await bounded(1) { () -> (title: String?, selection: String?, url: String?, secure: Bool) in
             let root = SystemComputerAX().application(pid: pid)
             let focus = root.element(kAXFocusedUIElementAttribute)
             return (root.element(kAXFocusedWindowAttribute)?.text(kAXTitleAttribute), focus?.text(kAXSelectedTextAttribute), browser ? DemoAX.pageURL(pid: pid) : nil, focus?.node().isSecure ?? false)
         }) ?? nil
-        var snapshot = make(app: name, bundleID: bundleID, title: facts?.title, selection: facts?.selection, url: facts?.url, hidden: hidden, secureFocus: facts?.secure ?? false)
+        var snapshot = make(app: name, bundleID: bundleID, title: facts?.title, selection: facts?.selection, url: facts?.url, secureFocus: facts?.secure ?? false)
         snapshot.dialogs = await OnScreenDialogs.read(ownPID: ownPID)
         return snapshot
     }
 
-    /// The front app's window as a JPEG of at most `maxPixels` pixels, with where on the desktop it came from. Nil when it has none, Screen Recording is off, the app or its focused field is sensitive, or the caller was cancelled.
+    /// The front app's window as a JPEG of at most `maxPixels` pixels, with where on the desktop it came from. Nil when it has none, Screen Recording is off, its focused field is secure, or the caller was cancelled.
     /// Capture and encode run off the main actor, and a cancelled caller skips the encode.
     /// `provider` and `model` name the model that will see it, as `LocalBackend` does, so the capture is already within what that provider keeps.
     @concurrent public static func screenshot(maxPixels: Int, provider: String?, model: String?) async -> GlanceFrame? {

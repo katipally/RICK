@@ -3,8 +3,9 @@ import RDesign
 import RPhone
 import SwiftUI
 
-/// The Mac's screen or a task's window, between the top bar and the control bar. The frame fits and letterboxes, pinch zooms up to 4x the fit, a drag pans when zoomed and a double tap toggles fit and 1:1.
-/// While the phone drives the Mac, the canvas gestures become direct touch or a trackpad (`GestureInterpreter`, `ControlPad`) and the control bar (`ControlBar`) offers the keyboard, shortcuts and right click.
+/// The Mac's screen or a task's window, under the top bar and the control bar. The frame fits the whole canvas, which the keyboard never shrinks, so zoom and pan work with it open. The bars and the keyboard only cover
+/// part of it (`Viewport.covered`): the picture centers and stays in what is left. Pinch zooms up to 4x the fit, a drag pans when zoomed and a double tap toggles fit and 1:1.
+/// While the phone drives the Mac, the canvas gestures become a trackpad (`GestureInterpreter`, `ControlPad`) and the control bar (`ControlBar`) offers the mode switch, the key row, shortcuts and right click.
 /// It asks the Mac for frames only while it is open (`ViewerModel`), and closing it stops them.
 struct ViewerScreen: View {
     @Environment(AppModel.self) private var app
@@ -15,7 +16,11 @@ struct ViewerScreen: View {
     @GestureState private var drag = CGSize.zero
     @State private var failure: String?
     @State private var pad = ControlPad()
-    @AppStorage("rick.control.direct") private var direct = true
+    @AppStorage("rick.control.mode") private var mode = ControlMode.trackpad
+    /// Where the canvas sits on screen, and the edges the bars and the keyboard leave of it, all in window coordinates.
+    @State private var stageFrame = CGRect.zero
+    @State private var topEdge: CGFloat = 0
+    @State private var bottomEdge = CGFloat.infinity
 
     /// The Mac's own pointer is about this tall in its points. Drawn smaller than `minPointerHeight` on the phone, it would be hard to find.
     private static let macPointerHeight: CGFloat = 17
@@ -36,18 +41,24 @@ struct ViewerScreen: View {
 
     private var driving: Bool { viewer.control == .phone }
 
+    private var locked: Bool { viewer.condition == .locked }
+
+    private var covered: Viewport.Covered {
+        Viewport.Covered(top: max(topEdge - stageFrame.minY, 0), bottom: max(stageFrame.maxY - bottomEdge, 0))
+    }
+
     var body: some View {
         ZStack {
             Color.rickNotch.ignoresSafeArea()
                 .onGeometryChange(for: CGFloat.self) { max($0.size.width, $0.size.height) } action: { viewer.resize(longSide: $0, scale: displayScale) }
             canvas
-            if viewer.pixelSize == nil { panel }
+            chrome
         }
-        .safeAreaInset(edge: .top, spacing: 0) { topBar }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
-        .background { KeyboardCapture(active: driving && !pad.composing, softKeyboard: pad.keyboard) { pad.key($0) }.frame(width: 0, height: 0) }
+        .background { KeyboardCapture(active: driving && !pad.composing, softKeyboard: mode == .keyboard, secure: locked) { pad.key($0, repeating: $1) }.frame(width: 0, height: 0) }
         .onAppear { pad.viewer = viewer }
         .onChange(of: driving) { pad.reset() }
+        .onChange(of: driving && locked) { _, typing in if typing { mode = .keyboard } }
+        .onChange(of: covered) { revealPointer() }
         .preferredColorScheme(.dark)
         .onChange(of: viewer.linkUp) { viewer.linkChanged() }
         .sensoryFeedback(RickHaptic.medium, trigger: viewer.control)
@@ -57,6 +68,15 @@ struct ViewerScreen: View {
     }
 
     // MARK: frame
+
+    /// Bars over the canvas, not beside it. What they leave, with the keyboard, is measured here and handed to the viewport.
+    private var chrome: some View {
+        VStack(spacing: 0) {
+            topBar.onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { topEdge = $0 }
+            if viewer.pixelSize == nil { panel.frame(maxHeight: .infinity) } else { Spacer(minLength: 0) }
+            bottomBar.onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { bottomEdge = $0 }
+        }
+    }
 
     private var canvas: some View {
         GeometryReader { proxy in
@@ -75,6 +95,8 @@ struct ViewerScreen: View {
                     .accessibilityAddTraits(.isImage)
             }
         }
+        .ignoresSafeArea(.keyboard)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stageFrame = $0 }
     }
 
     @ViewBuilder private var picture: some View {
@@ -89,6 +111,7 @@ struct ViewerScreen: View {
         var base = committed
         base.container = container
         base.content = CGSize(width: pixels.width / displayScale, height: pixels.height / displayScale)
+        base.covered = covered
         return base
     }
 
@@ -106,9 +129,15 @@ struct ViewerScreen: View {
 
     /// A pinch and a drag end together, so each builds on what the other left, not on the view they both started from.
     private func commit(_ base: Viewport, _ change: (Viewport) -> Viewport) {
-        var next = committed
-        (next.container, next.content) = (base.container, base.content)
-        committed = change(next)
+        committed = change(committed.adopting(base))
+    }
+
+    /// The keyboard or a bar came up over the pointer: the view follows it out.
+    private func revealPointer() {
+        guard driving, let pixels = viewer.pixelSize else { return }
+        var next = base(for: pixels, in: stageFrame.size)
+        pad.reveal(in: &next)
+        if next != committed { committed = next }
     }
 
     // MARK: control
@@ -130,9 +159,8 @@ struct ViewerScreen: View {
 
     /// The viewport is read again for every intent, since one touch callback can bring several.
     private func control(_ intent: GestureInterpreter.Intent, base: Viewport) {
-        var next = committed
-        (next.container, next.content) = (base.container, base.content)
-        pad.handle(intent, in: &next, direct: direct)
+        var next = committed.adopting(base)
+        pad.handle(intent, in: &next)
         if next != committed { committed = next }
     }
 
@@ -140,7 +168,7 @@ struct ViewerScreen: View {
 
     private var bottomBar: some View {
         VStack(spacing: 0) {
-            ControlBar(pad: pad, driver: viewer.control, reason: viewer.controlReason, canTake: viewer.condition == .live || viewer.condition == .lowQuality, direct: $direct) { viewer.requestControl(take: $0) }
+            ControlBar(pad: pad, driver: viewer.control, reason: viewer.controlReason, canTake: viewer.condition.allowsControl, locked: locked, mode: $mode) { viewer.requestControl(take: $0) }
             if let running { stopBar(running) }
         }
     }
@@ -247,22 +275,19 @@ extension ViewerModel.Condition {
         case .lowQuality: ("Live, low quality", "circle.fill", .warning)
         case .paused: ("Paused", "pause.circle", .neutral)
         case .locked: ("Mac locked", "lock.fill", .warning)
-        case .sensitive: ("Sensitive app hidden", "eye.slash", .warning)
         case .noPermission: ("Needs permission", "exclamationmark.triangle.fill", .warning)
         case .noTask: ("No task", "moon.zzz", .neutral)
         case .unreachable: ("Not reachable", "wifi.slash", .error)
         }
     }
 
-    /// What to do about it. Not reachable explains itself through `ViewerModel.unreachable`, which knows why.
+    /// What to do about it. Not reachable explains itself through `ViewerModel.unreachable`, which knows why, and a locked Mac through the hint on the control bar.
     var message: LocalizedStringKey? {
         switch self {
         case .reconnecting: "The stream went quiet. Asking your Mac again."
-        case .locked: "Unlock your Mac to see it here."
-        case .sensitive: "Rick hides this app's window. It shows again when you switch away."
         case .noPermission: "Turn on Screen Recording for Rick in System Settings on your Mac."
         case .noTask: "Nothing to watch right now. The window shows up while a task runs on your Mac."
-        case .connecting, .live, .lowQuality, .paused, .unreachable: nil
+        case .connecting, .live, .lowQuality, .paused, .locked, .unreachable: nil
         }
     }
 }

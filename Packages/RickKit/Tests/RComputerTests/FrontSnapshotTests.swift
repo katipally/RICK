@@ -3,8 +3,8 @@ import Testing
 @testable import RComputer
 
 @Suite struct FrontSnapshotTests {
-    private func snapshot(app: String = "Safari", bundleID: String = "com.apple.Safari", title: String? = nil, selection: String? = nil, url: String? = nil, hidden: Bool = false, secure: Bool = false) -> FrontSnapshot {
-        FrontSnapshot.make(app: app, bundleID: bundleID, title: title, selection: selection, url: url, hidden: hidden, secureFocus: secure)
+    private func snapshot(app: String = "Safari", bundleID: String = "com.apple.Safari", title: String? = nil, selection: String? = nil, url: String? = nil, secure: Bool = false) -> FrontSnapshot {
+        FrontSnapshot.make(app: app, bundleID: bundleID, title: title, selection: selection, url: url, secureFocus: secure)
     }
 
     @Test func whatALineSharedIsReadBackForTheNotch() {
@@ -60,12 +60,6 @@ import Testing
         #expect(shot.windowTitle == nil && shot.selection == nil)
     }
 
-    @Test func aSensitiveAppKeepsItsNameOnly() {
-        let shot = snapshot(app: "1Password", bundleID: "com.1password.1password", title: "Vault", selection: "hunter2", url: "https://example.com", hidden: true)
-        #expect(shot == FrontSnapshot(app: "1Password", bundleID: "com.1password.1password"))
-        #expect(shot.line == "Front app now: 1Password.")
-    }
-
     @Test func aSecureFieldDropsTheSelectionButNotTheWindow() {
         let shot = snapshot(title: "Sign in", selection: "hunter2", secure: true)
         #expect(shot.windowTitle == "Sign in" && shot.selection == nil)
@@ -76,24 +70,6 @@ import Testing
         #expect(FrontSnapshot.cleaned("file:///Users/me/secret.pdf") == nil)
         #expect(FrontSnapshot.cleaned("not a url") == nil)
         #expect(FrontSnapshot.cleaned(nil) == nil)
-    }
-
-    @Test func aSensitivePageHostDropsUrlTitleAndSelectionButKeepsTheApp() {
-        for url in ["https://www.chase.com/login", "https://bank.example.org/a", "https://app.coinbase.com/x?token=1"] {
-            #expect(snapshot(title: "Accounts", selection: "1234", url: url).line == "Front app now: Safari.")
-        }
-    }
-
-    @Test func aHostTheUserAddedCoversItsSubdomainsOnly() {
-        let list = SensitiveAppList(extra: ["Pay.Acme.com"])
-        #expect(list.coversHost("pay.acme.com") && list.coversHost("eu.pay.acme.com"))
-        #expect(!list.coversHost("acme.com") && !list.coversHost("notpay.acme.com"))
-        let line = FrontSnapshot.make(app: "Safari", bundleID: "com.apple.Safari", title: "t", selection: "s", url: "https://eu.pay.acme.com/", hidden: false, secureFocus: false, sensitiveHost: list.coversHost).line
-        #expect(line == "Front app now: Safari.")
-    }
-
-    @Test func anOrdinaryHostIsKept() {
-        #expect(!SensitiveAppList().coversHost("example.com") && !SensitiveAppList().coversHost("purchase.example.com"))
     }
 
     @Test func theFrontAppIsTheOneInFrontOrTheLastBeforeRickWhenRickIsInFront() {

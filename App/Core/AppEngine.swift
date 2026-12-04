@@ -37,6 +37,10 @@ final class AppEngine {
         host.runner = core.runner
         host.skillEnabled = { name in await MainActor.run { core.enabledSkills.contains { $0.name == name } } }
         host.routines = core.routineStore
+        host.routineFiles = core.routineFiles
+        host.stepRuns = StepRunStore(database: core.database)
+        host.heartbeatStore = HeartbeatStore(database: core.database)
+        host.stepModel = { choice in await core.stepModel(choice) }
         host.waits = core.waitStore
         host.fireReminders = { due, now in await core.fireReminders(due, now) }
         host.followUpResumed = { id, note in await core.followUpResumed(id, note) }
@@ -94,6 +98,7 @@ final class AppEngine {
         host.peers = policy.description
         DriverHost.shared.onLocked = { Self.lockedLine }
         engine = Engine(host: host)
+        core.approveRoutine = { [engine] id in _ = try await engine.perform(.routineApprove(id: id)) }
         let delegate = EngineTaskDelegate(engine: engine, store: core.taskStore, waits: core.waitStore)
         core.delegate = delegate
         Task { [goals = core.goalStore] in await goals.stopRuns { task in try await delegate.stop(task) } }
@@ -108,6 +113,7 @@ final class AppEngine {
         var socketFailure: (any Error)?
         do { try server.start() } catch let error as EngineError where error.message == EngineServer.alreadyRunning { throw error } catch { socketFailure = error }
         core.backgroundTasks.start()
+        await core.routineFiles.start(stopping: { [engine] task in _ = try await engine.perform(.stop(task: task)) })
         await engine.resumeQueued()
         await engine.startScheduler()
         // Sleep, wake and a changed clock or zone are read from the clock at every tick; these only make the next check come at once.

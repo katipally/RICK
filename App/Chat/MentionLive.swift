@@ -50,7 +50,7 @@ extension MentionSeams {
         return seams
     }
 
-    /// On-screen app windows, frontmost first, without Rick's own and without apps whose screens Rick never reads. O(w) for w windows.
+    /// On-screen app windows, frontmost first, without Rick's own. O(w) for w windows.
     private static func openWindows() -> [WindowInfo] {
         let listed = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let own = ProcessInfo.processInfo.processIdentifier
@@ -60,7 +60,6 @@ extension MentionSeams {
                   let owner = window[kCGWindowOwnerName as String] as? String else { return nil }
             let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
             let title = window[kCGWindowName as String] as? String
-            guard !SensitiveApps.covers(bundleID: bundleID, name: owner), !SensitiveApps.hidesWindow(bundleID: bundleID, title: title) else { return nil }
             return WindowInfo(id: id, owner: owner, title: title ?? "", bundleID: bundleID)
         }
     }

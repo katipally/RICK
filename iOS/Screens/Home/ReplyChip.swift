@@ -2,14 +2,6 @@ import RCore
 import RDesign
 import SwiftUI
 
-/// The first line of a message's Markdown with its inline marks taken off, for a quote that has room for one line.
-enum QuotePreview {
-    static func text(_ markdown: String) -> String {
-        let line = markdown.split(whereSeparator: \.isNewline).first.map(String.init) ?? markdown
-        return (try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnly))).map { String($0.characters) } ?? line
-    }
-}
-
 /// Above the composer while a reply is chosen: who is being answered and a line of what they said, with a way out.
 struct ReplyChip: View {
     let quote: ReplyQuote
@@ -45,7 +37,7 @@ struct ReplyChip: View {
     }
 }
 
-/// Above a message that replied to another: who said it and a short quote. Tapping it scrolls to the original, if it is loaded.
+/// A card above the person's message that replied to another: who said it and a short quote. Tapping it scrolls to the original, if it is loaded.
 struct QuoteHeader: View {
     let quote: ReplyQuote
     let open: () -> Void
@@ -53,21 +45,22 @@ struct QuoteHeader: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: RickSpacing.xs) {
-                Capsule().fill(Color.rickAccent.opacity(RickOpacity.outline)).frame(width: RickSize.rule)
+                Capsule().fill(Color.rickAccent).frame(width: RickSize.rule)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(quote.fromRick ? "Rick" : "You").font(.rickGlyph)
-                    Text(QuotePreview.text(quote.text)).font(.rickFootnote).lineLimit(2)
+                    Text(quote.fromRick ? "Rick" : "You").font(.rickGlyph).foregroundStyle(Color.rickAccent)
+                    Text(QuotePreview.text(quote.text, lines: 2)).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(2)
                 }
-                .foregroundStyle(Color.rickTextSecondary)
                 .multilineTextAlignment(.leading)
             }
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: RickSize.sheetMin, alignment: .leading)
+            .padding(RickSpacing.sm)
+            .background(Color.rickAccent.opacity(RickOpacity.wash), in: RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
             .contentShape(Rectangle())
+            .frame(maxWidth: RickSize.sheetMin, alignment: .trailing)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("In reply to \(quote.fromRick ? "Rick" : "you"): \(QuotePreview.text(quote.text))"))
+        .accessibilityLabel(Text("In reply to \(quote.fromRick ? "Rick" : "you"): \(QuotePreview.text(quote.text, lines: 2))"))
         .accessibilityHint(Text("Scrolls to the message"))
     }
 }

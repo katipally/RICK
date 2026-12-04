@@ -25,6 +25,9 @@ final class SettingsModel {
     /// The person's own spellings, which a voice conversation applies to what it heard.
     var voiceDictionary: [String] { file?.value.voiceDictionary ?? [] }
 
+    /// Whether Rick speaks the reply to a message that was dictated. The Mac's Voice switch, which reaches this iPhone with the settings.
+    var voiceEnabled: Bool { file?.value.voiceEnabled ?? true }
+
     /// Whether a turn can start from what is known here: a model is picked and, when its provider needs one, the key is stored.
     var canRunTurn: Bool { !modelName.isEmpty && !(selectedProvider.map { $0.keyRequired && apiKeyState == .missing } ?? false) }
 

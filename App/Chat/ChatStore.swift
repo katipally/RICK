@@ -64,14 +64,18 @@ struct DisplayMessage: Identifiable, Equatable {
         return message
     }
 
+    static func isRow(_ item: SessionManager.StoredMessage) -> Bool { item.kind == "chat" && (item.role == .user || item.role == .assistant) }
+
+    static func row(_ item: SessionManager.StoredMessage) -> DisplayMessage {
+        var message = item.role == .assistant ? DisplayMessage(id: item.id, role: item.role, reply: item.reply) : .user(id: item.id, content: item.content, via: item.via.flatMap { TurnChannel(rawValue: $0) }, replyTo: item.replyTo)
+        if item.role == .assistant { message.memory = MemoryUse(stored: item.memory) }
+        (message.reactions, message.rating) = (item.reactions, item.rating)
+        message.quickReplies = item.quickReplies
+        return message
+    }
+
     static func rows(from stored: [SessionManager.StoredMessage]) -> [DisplayMessage] {
-        stored.filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.map { item in
-            var message = item.role == .assistant ? DisplayMessage(id: item.id, role: item.role, reply: item.reply) : .user(id: item.id, content: item.content, via: item.via.flatMap { TurnChannel(rawValue: $0) }, replyTo: item.replyTo)
-            if item.role == .assistant { message.memory = MemoryUse(stored: item.memory) }
-            (message.reactions, message.rating) = (item.reactions, item.rating)
-            message.quickReplies = item.quickReplies
-            return message
-        }
+        stored.filter(isRow).map(row)
     }
 }
 
@@ -89,7 +93,14 @@ final class ChatStore {
     let core: RickCore
     let sessions: SessionManager
     private var runner: TurnRunner { core.runner }
-    var messages: [DisplayMessage] = []
+    var messages: [DisplayMessage] = [] {
+        didSet {
+            let failed = messages.last.map { AccessNeeded.screenReadFailed(in: $0.reply.parts) } ?? false
+            if failed != screenReadFailed { screenReadFailed = failed }
+        }
+    }
+    /// The latest message has a failed screen read, kept apart from `messages` so the closed notch does not redraw with every streamed part. Follows every change to `messages`, so it cannot outlive the message it was read from.
+    private(set) var screenReadFailed = false
     /// The message being written, in order. Attachments and mentions sit between the text runs.
     var draft: [ComposerSegment] = []
     /// The message the draft answers, set by Reply and cleared when the draft is sent or the chat changes.
@@ -148,7 +159,23 @@ final class ChatStore {
     var lastTurnWasSpoken: Bool { lastSource == .voice }
     /// The finished-tasks line the last message carried. Asking for it clears it, so a retry reuses this copy instead of losing it.
     private var lastResumeCheckpointID: String?
-    var phase: Phase = .idle
+    var phase: Phase = .idle {
+        didSet {
+            guard remoteStale || followStale, phase == .idle, oldValue != .idle else { return }
+            if remoteStale, let activeSegmentID { runner.forgetIfIdle(activeSegmentID) }
+            scheduleRemoteMerge(full: remoteStale)
+        }
+    }
+    /// Another device changed the open chat while a turn ran, so the transcript is merged once the turn ends.
+    @ObservationIgnored private var remoteStale = false
+    /// Chats changed elsewhere while a turn ran, so a newer main thread that came with them is looked for once the turn ends.
+    @ObservationIgnored private var followStale = false
+    @ObservationIgnored private var remoteMerge: Task<Void, Never>?
+    /// What the next merge must do: nil when none is wanted, true to merge the open chat's transcript too, false to look for a newer main thread only.
+    @ObservationIgnored private var mergeWanted: Bool?
+    @ObservationIgnored private var lastMerge: ContinuousClock.Instant?
+    /// The least time between two merges while changes keep arriving, as when a phone streams a reply into the open chat.
+    private static let mergeFloor = Duration.seconds(1)
     /// Live "what Rick is doing" for the compact notch and the chat. Held for `minimumWorking` so fast replies still show it.
     private(set) var foregroundStatus: WorkingStatus?
     @ObservationIgnored private var workingSince = ContinuousClock.now
@@ -196,6 +223,8 @@ final class ChatStore {
     @ObservationIgnored private var frozen: [Int: String]?
     /// Spoken words that interrupted a reply. They go out as a new message once it has ended.
     @ObservationIgnored private var interruptingDictation: String?
+    /// Told when a reply ends with an answer: its conversation, its message, its words and the answers Rick suggested.
+    @ObservationIgnored var onReplySettled: ((_ segment: String, _ message: String, _ text: String, _ replies: [String]) -> Void)?
     /// Fires when a message from the person is accepted, whether it starts a reply or joins one.
     @ObservationIgnored var onUserSend: (() -> Void)?
     /// Fires when a spoken "stop" finds the chat idle while background work still runs, which only "stop everything" ends.
@@ -220,6 +249,7 @@ final class ChatStore {
         core.onQuiesce { [weak self] in await self?.quiesce() }
         TaskControl.shared.observe { [weak self] in Task { @MainActor in self?.syncHold() } }
         syncHold()
+        Task { [weak self, sessions] in await sessions.whenRemotelyChanged { [weak self] segments in Task { @MainActor in self?.remoteChanged(segments) } } }
     }
 
     private func syncHold() {
@@ -229,6 +259,8 @@ final class ChatStore {
 
     var canSend: Bool { phase == .idle && !draft.isBlank && core.canChat }
     var hasDraft: Bool { !draft.isBlank }
+    /// A draft, a quoted message or an edit is open, so the chat is not swapped under the person.
+    private var isComposing: Bool { hasDraft || replyTarget != nil || editing != nil }
     var latestAssistant: DisplayMessage? { messages.last { $0.role == .assistant && !$0.isNote } }
     /// The newest message that is part of the conversation, not a task's note.
     private var lastTurnMessage: DisplayMessage? { messages.last { !$0.isNote } }
@@ -733,6 +765,7 @@ final class ChatStore {
                 }
                 flushReply()
                 if result.failure == nil { await showQuickReplies() }
+                if endedWithAnswer, !Task.isCancelled, frozen == nil, let reply = latestAssistant, reply.id != replyBefore { onReplySettled?(opened.segmentID, reply.id, reply.text, reply.quickReplies) }
                 if result.failure == nil, !Task.isCancelled, cuesSeen == 0 { onReplyUnpointed?() }
                 // An interrupt that landed after the runner read what was shown still cuts the reply.
                 if frozen != nil { cutFinishedReply() }
@@ -1059,6 +1092,58 @@ final class ChatStore {
         let shown = Set(messages.map(\.id))
         messages.insert(contentsOf: DisplayMessage.rows(from: stored).filter { !shown.contains($0.id) }, at: 0)
         noteEarlier(stored, of: page.segment)
+    }
+
+    /// Another device or the direct link changed these chats. The model's copy of each is dropped so its next turn reads what the other device said, and the open chat is merged into the transcript.
+    private func remoteChanged(_ segments: Set<String>) {
+        segments.forEach(runner.forgetIfIdle)
+        if phase == .idle { return scheduleRemoteMerge(full: activeSegmentID.map { segments.contains($0) } ?? false) }
+        followStale = true
+        if let active = activeSegmentID, segments.contains(active) { remoteStale = true }
+    }
+
+    /// The first change merges at once and later ones follow `mergeFloor` after the last merge, so a burst is one merge however many changes it holds. A change to another chat only looks for a newer main thread, one indexed read.
+    private func scheduleRemoteMerge(full: Bool) {
+        mergeWanted = (mergeWanted ?? false) || full
+        remoteStale = false
+        followStale = false
+        guard remoteMerge == nil else { return }
+        remoteMerge = Task { [self] in
+            defer { remoteMerge = nil }
+            while let merge = mergeWanted {
+                if let lastMerge { try? await Task.sleep(until: lastMerge + Self.mergeFloor, tolerance: .milliseconds(100), clock: .continuous) }
+                guard !Task.isCancelled else { return }
+                mergeWanted = nil
+                lastMerge = .now
+                await mergeStored(full: merge)
+            }
+        }
+    }
+
+    /// Brings the transcript in line with the store: rows already shown keep their text and reveal state and only refresh their reactions, rating and quick replies, new rows join in order,
+    /// and rows deleted elsewhere go. Nothing is touched while a turn runs; it is merged when the turn ends. O(shownMessages) here and O(rows log N) in the database; only rows not shown are built.
+    private func mergeStored(full: Bool) async {
+        guard phase == .idle else { if full { remoteStale = true } else { followStale = true }; return }
+        // The main thread is shared, so a newer one that arrived wins unless a side chat or a draft is open; the person is never moved mid-turn.
+        if !isComposing, let newest = await sessions.newerMainThread(than: activeSegmentID), phase == .idle, !isComposing { return continueConversation(segmentID: newest) }
+        guard full, let segment = activeSegmentID else { return }
+        let fresh = await sessions.recentMessages(inSegment: segment, limit: Self.shownMessages).filter(DisplayMessage.isRow)
+        let freshIDs = Set(fresh.map(\.id))
+        let gone = await sessions.missing(ofMessages: messages.map(\.id).filter { !freshIDs.contains($0) })
+        guard segment == activeSegmentID else { return }
+        guard phase == .idle else { remoteStale = true; return }
+        let shown = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let merged = fresh.map { item -> DisplayMessage in
+            guard var kept = shown[item.id] else { return DisplayMessage.row(item) }
+            if kept.reactions != item.reactions { kept.reactions = item.reactions }
+            if kept.rating != item.rating { kept.rating = item.rating }
+            if kept.quickReplies != item.quickReplies { kept.quickReplies = item.quickReplies }
+            return kept
+        }
+        // Rows above the newest page stay, as do rows a task note added meanwhile.
+        let start = messages.firstIndex { freshIDs.contains($0.id) } ?? messages.count
+        let next = messages[..<start].filter { !gone.contains($0.id) } + merged + messages[start...].filter { !freshIDs.contains($0.id) && !gone.contains($0.id) }
+        if next != messages { messages = next }
     }
 
     func continueConversation(segmentID: String) {

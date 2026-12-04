@@ -105,22 +105,6 @@ struct SmallToolTests {
         #expect(h.presenter.asked.isEmpty)
     }
 
-    @Test func openingASensitiveAppAsksByNameBundleOrUserList() async throws {
-        let h = Harness([.allowOnce, .allowOnce, .deny])
-        defer { h.cleanUp() }
-        SensitiveApps.useExtra { ["com.acme.books"] }
-        defer { SensitiveApps.useExtra { [] } }
-        let tool = appsTool(h)
-        h.workspace.apps.append(AppInfo(name: "Acme Books", bundleID: "com.acme.books", pid: 90))
-        #expect(try await tool.call(arguments: .init(action: .open, target: "Notes")) == "Opened Notes.")
-        #expect(h.presenter.asked.isEmpty)
-        #expect(try await tool.call(arguments: .init(action: .open, target: "1Password")) == "Opened 1Password.")
-        #expect(try await tool.call(arguments: .init(action: .open, target: "Acme Books")) == "Opened Acme Books.")
-        #expect(try await tool.call(arguments: .init(action: .open, target: "Chase Bank")).contains("Declined"))
-        #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .reversibleWrite, .reversibleWrite] && h.presenter.asked[1].summary == "Open Acme Books")
-        #expect(h.workspace.launched == ["Notes", "1Password", "Acme Books"])
-    }
-
     @Test func appsOpenRunsWithoutACardAndQuitAsks() async throws {
         let h = Harness([.allowOnce, .deny])
         defer { h.cleanUp() }

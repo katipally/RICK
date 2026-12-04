@@ -8,6 +8,8 @@ public protocol RoutineBackedScheduling: Scheduling {
     var routines: RoutineStore { get }
     var now: @Sendable () -> Date { get }
     var zone: @Sendable () -> TimeZone { get }
+    /// What reads and writes routine files, nil where there is none.
+    var files: (any RoutineFileEditing)? { get }
 }
 
 extension RoutineBackedScheduling {
@@ -27,14 +29,13 @@ extension RoutineBackedScheduling {
         guard request.when <= now().addingTimeInterval(Self.horizon) else { throw ChatError.invalidRequest("That is more than a year away.") }
         do {
             switch request.kind {
-            case .remind: break
+            case .remind, .routine: break
             case .followUp: try followUp(repeating)
-            case .routine: try ScheduleTool.checkAllowed(request.allow)
             }
             try RoutineStore.validate(try draft(request, repeating: repeating, chat: nil, taskID: taskID), now: now())
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
         let first = request.kind == .remind ? request.when : (repeating ?? .once(request.when)).next(after: now(), in: zone)
-        return (ScheduleEntry(id: "", kind: request.kind, title: Self.title(request), summary: (repeating?.summary(in: zone) ?? "once") + (try Self.check(request.check).map { ", only " + $0.summary } ?? ""), next: Self.fires(first, repeating, in: zone), isTimer: request.timer, repeats: repeating.map(Self.pattern) ?? .once), repeating)
+        return (ScheduleEntry(id: "", kind: request.kind, title: Self.title(request), summary: repeating?.summary(in: zone) ?? "once", next: Self.fires(first, repeating, in: zone), isTimer: request.timer, repeats: repeating.map(Self.pattern) ?? .once), repeating)
     }
 
     private static func title(_ request: ScheduleRequest) -> String { request.kind == .followUp ? request.note.clipped(characters: RoutineStore.maxName) : request.title }
@@ -44,20 +45,7 @@ extension RoutineBackedScheduling {
         switch request.kind {
         case .remind: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, action: .remind, timer: request.timer, chatID: chat, taskID: taskID)
         case .followUp: return RoutineDraft(name: Self.title(request), prompt: String(request.note.prefix(RoutineStore.maxWhy)), schedule: schedule, chatID: chat, taskID: taskID)
-        case .routine: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, check: try Self.check(request.check), options: request.options)
-        }
-    }
-
-    /// The routine check a tool request names. A file needs its absolute path and the calendar looks ahead a day; mail and messages take words or none.
-    private static func check(_ check: ScheduleCheck?) throws -> RoutineCheck? {
-        guard let check else { return nil }
-        switch check.watch {
-        case .mail: return .mailChanged(query: check.query)
-        case .messages: return .messagesChanged(query: check.query)
-        case .calendar: return check.lead.map { .calendarLead(minutes: $0, query: check.query) } ?? .calendarChanged(hours: RoutineCheck.defaultLookAhead)
-        case .file:
-            guard let path = check.query, path.hasPrefix("/") else { throw ChatError.invalidRequest("watch file needs query, the file's absolute path.") }
-            return .fileChanged(path: path)
+        case .routine: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, options: request.options)
         }
     }
 
@@ -71,20 +59,29 @@ extension RoutineBackedScheduling {
         return times
     }
 
+    // MARK: routine files
+
+    private func editor<T>(_ use: (any RoutineFileEditing) async throws -> T) async throws -> T {
+        guard let files else { throw ChatError.invalidRequest("Routine files are not available here.") }
+        do { return try await use(files) }
+        catch let failure as RoutineFileFailure { throw ChatError.invalidRequest("The routine file has errors. Fix them and send the whole file again.\n" + failure.message) }
+        catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
+    }
+
+    public func readFile(_ id: String) async throws -> RoutineFileSnapshot? { try await editor { try await $0.snapshot(id) } }
+
+    public func planFile(_ text: String, replacing id: String?) async throws -> RoutineFilePlan { try await editor { try await $0.plan(text, replacing: id) } }
+
+    /// The approval the card gave covers the commands and allowed actions of exactly this text, so the file is stored with it recorded.
+    public func writeFile(_ plan: RoutineFilePlan) async throws -> RoutineFileOutcome { try await editor { try await $0.write(plan, recordingApproval: true) } }
+
     // MARK: acting
 
-    /// Stores a resolved request and its grants. `chat` and `taskID` tie a reminder or follow-up to the chat or task that set it.
+    /// Stores a resolved request. `chat` and `taskID` tie a reminder or follow-up to the chat or task that set it.
     package func commit(_ request: ScheduleRequest, planned: ScheduleEntry, repeating: RoutineSchedule?, chat: String?, taskID: TaskID?) async throws -> ScheduleEntry {
         let zone = zone()
         do {
             let added = try await routines.add(try draft(request, repeating: repeating, chat: chat, taskID: taskID), now: now(), system: zone)
-            if request.kind == .routine, !request.allow.isEmpty {
-                let grants = request.allow.map { name in
-                    let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
-                    return ApprovalGrant(tool: parts[0], action: parts[1], ceiling: .reversibleWrite, lifetime: .thisRoutine(added.id), createdAt: now(), source: "creation")
-                }
-                try await routines.grant(added.id, grants, now: now())
-            }
             return ScheduleEntry(id: added.id, kind: request.kind, title: added.name, summary: planned.summary, next: planned.next, isTimer: added.timer, repeats: planned.repeats)
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
     }
@@ -103,15 +100,21 @@ extension RoutineBackedScheduling {
     /// A reminder surfaced and not yet finished says it is due, whether or not it repeats.
     private static func entry(_ routine: Routine, system: TimeZone) -> ScheduleEntry {
         let zone = routine.timeZone(system: system)
-        let summary = (routine.enabled ? "" : "off, ") + (routine.notifiedAt != nil ? "due, " : "") + (routine.repeats ? routine.schedule.summary(in: zone) : "once") + (routine.check.map { ", only " + $0.summary } ?? "")
+        let summary = (routine.enabled ? "" : "off, ") + state(of: routine.file) + (routine.notifiedAt != nil ? "due, " : "") + (routine.repeats ? routine.schedule.summary(in: zone) : "once") + (routine.check.map { ", only " + $0.summary } ?? "")
         return ScheduleEntry(id: routine.id, kind: kind(routine), title: routine.name, summary: summary, next: routine.enabled ? routine.nextAt.map { fires($0, routine.schedule, in: zone) } ?? [] : [], isTimer: routine.timer,
-                             repeats: pattern(routine.schedule), enabled: routine.enabled)
+                             repeats: pattern(routine.schedule), enabled: routine.enabled, file: routine.file?.path)
+    }
+
+    /// What is wrong with or waiting on a routine's file, in the words `list` shows.
+    private static func state(of file: RoutineFileRef?) -> String {
+        guard let file else { return "" }
+        return (file.summary.isBroken ? "broken, " : "") + (file.summary.needsApproval ? "needs approval, " : "") + (file.proposalPending ? "waiting for the Mac, " : "")
     }
 
     private static func pattern(_ schedule: RoutineSchedule) -> ScheduleRepeat {
         switch schedule {
         case .once: .once
-        case .every: .interval
+        case .every, .cron: .interval
         case .daily(_, _, let weekdays): weekdays.isEmpty ? .daily : Set(weekdays) == [2, 3, 4, 5, 6] ? .weekdays : .weekly
         }
     }
@@ -124,7 +127,7 @@ extension RoutineBackedScheduling {
         guard let routine = try await routines.routine(id), routine.isLive else { return nil }
         let gone = ScheduleEntry(id: id, kind: Self.kind(routine), title: routine.name, summary: "", next: [], isTimer: routine.timer)
         if routine.action == .prompt, !routine.isFollowUp {
-            try await routines.remove(id, stopping: delegate)
+            do { try await routines.remove(id, stopping: delegate) } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
             return ScheduleEntry(id: id, kind: .routine, title: routine.name, summary: routine.schedule.summary(in: zone), next: [])
         }
         guard try await routines.dismiss(id, now: now()) != nil else { return nil }
@@ -177,7 +180,7 @@ extension RoutineBackedScheduling {
             calendar.timeZone = zone
             let parts = calendar.dateComponents([.hour, .minute], from: when)
             return .daily(hour: parts.hour ?? 0, minute: parts.minute ?? 0, weekdays: weekdays)
-        case .every: throw ChatError.invalidRequest("Give repeats with when to change how often it runs.")
+        case .every, .cron: throw ChatError.invalidRequest("Give repeats with when to change how often it runs.")
         }
     }
 }

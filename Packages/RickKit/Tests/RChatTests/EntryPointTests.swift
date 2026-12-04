@@ -23,7 +23,7 @@ private let entryPoints: [String: String] = [
     "Packages/RickKit/Sources/RComputer/ComputerTurn.swift": "wrapper: runs inside the computer call of a turn",
     "Packages/RickKit/Sources/RComputer/DesktopWorker.swift": "wrapper: runs inside the desktop worker's own turn",
     "Packages/RickKit/Sources/RToolsCore/CardActions.swift": "OutsideCall: cardTap (a card's button), composer (a composer form)",
-    "Packages/RickKit/Sources/REngine/Engine.swift": "OutsideCall: mcpClient (`rick mcp serve`), commandLine (`rick tools call`, `rick app`)",
+    "Packages/RickKit/Sources/REngine/Engine.swift": "OutsideCall: mcpClient (`rick mcp serve`), commandLine (`rick tools call`, `rick app`), routineStep (a tool step of a routine file)",
 ]
 
 @Test func everyPlaceThatRunsAToolIsATurnAWrapperOrAnOutsideCallWithItsOrigin() throws {
@@ -37,7 +37,7 @@ private let entryPoints: [String: String] = [
     }
     let markers = sources.filter { $0.text.replacingOccurrences(of: "$turnChecked.withValue(false)", with: "").contains("$turnChecked.withValue(") }.map(\.path)
     #expect(markers == ["Packages/RickKit/Sources/RChat/TurnLoop.swift"], "only a turn marks its calls checked: \(markers)")
-    #expect(Set(CallOrigin.allCases.map(\.rawValue)) == ["mcpClient", "commandLine", "cardTap", "composer"])
+    #expect(Set(CallOrigin.allCases.map(\.rawValue)) == ["mcpClient", "commandLine", "cardTap", "composer", "routineStep"])
 }
 
 @Test func anOutsideCallIsCheckedAsIfNothingWereNamedAndOutsideContentWereRead() async throws {

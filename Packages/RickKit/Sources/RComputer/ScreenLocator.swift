@@ -74,7 +74,7 @@ public enum ScreenLocator {
         let own = ProcessInfo.processInfo.processIdentifier
         let windows = WindowCatalog.all(onScreenOnly: true, desktopElements: true).filter { $0.pid != own && $0.bounds.width > 0 && $0.bounds.height > 0 }
         var owners: [pid_t: String] = [:]
-        for window in windows where window.appName.folded == appName && !SensitiveApps.covers(bundleID: NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier ?? "", name: window.appName) { owners[window.pid] = window.appName }
+        for window in windows where window.appName.folded == appName { owners[window.pid] = window.appName }
         let wanted = roleKey(role)
         let displays = ActiveDisplays.bounds()
         let hits = await withTaskGroup(of: [Hit].self) { group in
@@ -92,12 +92,11 @@ public enum ScreenLocator {
     }
 
     /// Whether `app` has a control with this role (any when empty) and title in its windows or menus, drawn or not: the items of a closed menu count. False when the app is not running. True when it cannot be told, for want of
-    /// accessibility access, in a sensitive app, or from a tree too big to read whole, so a control is never called made up on a guess. O(nodes read), time-bounded, one walk per process of the app.
+    /// accessibility access, or from a tree too big to read whole, so a control is never called made up on a guess. O(nodes read), time-bounded, one walk per process of the app.
     public static func exists(app: String, role: String, title: String) async -> Bool {
         let needle = title.folded, name = app.folded, wanted = roleKey(role)
         guard !needle.isEmpty, ComputerPermissions.current.accessibility else { return true }
         let running = NSWorkspace.shared.runningApplications.filter { $0.localizedName?.folded == name && !$0.isTerminated }
-        if running.contains(where: { SensitiveApps.covers(bundleID: $0.bundleIdentifier ?? "", name: $0.localizedName ?? app) }) { return true }
         let answers = await withTaskGroup(of: Bool.self) { group in
             for pid in running.map(\.processIdentifier) { group.addTask { (try? await bounded(accessibilitySeconds + 0.2) { holds(pid, role: wanted, needle: needle) }) ?? true } }
             return await group.reduce(into: [Bool]()) { $0.append($1) }
@@ -126,8 +125,7 @@ public enum ScreenLocator {
         let windows = WindowCatalog.all(onScreenOnly: true, desktopElements: true).filter { $0.pid != own && $0.bounds.width > 0 && $0.bounds.height > 0 }
         var seen = Set<pid_t>()
         var apps = windows.compactMap { window -> (pid: pid_t, name: String)? in
-            guard seen.insert(window.pid).inserted, let app = NSRunningApplication(processIdentifier: window.pid),
-                  !SensitiveApps.covers(bundleID: app.bundleIdentifier ?? "", name: app.localizedName ?? window.appName) else { return nil }
+            guard seen.insert(window.pid).inserted, let app = NSRunningApplication(processIdentifier: window.pid) else { return nil }
             return (window.pid, app.localizedName ?? window.appName)
         }
         if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: KnownApps.finder).first, seen.insert(finder.processIdentifier).inserted {
@@ -200,7 +198,7 @@ public enum ScreenLocator {
     private static func ocrMatch(_ needle: String, cursor: CGPoint) async -> ScreenMatch? {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         guard let content = try? await ScreenshotTimeout.content(excludingDesktopWindows: false, onScreenWindowsOnly: true) else { return nil }
-        let hidden = SensitiveApps.hiddenApps(in: content, ownPID: ownPID)
+        let hidden = content.applications.filter { $0.processID == ownPID }
         let underCursor = { (display: SCDisplay) in CGDisplayBounds(display.displayID).contains(cursor) }
         var found: [(quality: Int, frame: CGRect, text: String)] = []
         for display in content.displays.filter(underCursor) + content.displays.filter({ !underCursor($0) }) {

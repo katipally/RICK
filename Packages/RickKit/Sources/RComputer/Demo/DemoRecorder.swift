@@ -10,7 +10,7 @@ public enum DemoRecordingError: LocalizedError {
 }
 
 /// Watches the person do a task so Rick can write it down: apps brought forward, clicks with the control's role and name, menu choices, typed text, shortcuts and addresses.
-/// Password fields, password managers and banking apps are skipped, and so is anything that looks like a key or code. Nothing leaves this Mac and nothing is stored until the person saves a skill.
+/// Password fields and Rick's own windows are skipped, and so is anything that looks like a key or code. Nothing leaves this Mac and nothing is stored until the person saves a skill.
 @MainActor
 public final class DemoRecorder {
     public nonisolated static let maxSteps = 300
@@ -24,7 +24,6 @@ public final class DemoRecorder {
     /// Typing is seen only with Input Monitoring. Without it the demo still records apps, clicks, menus and addresses.
     public var capturesTyping: Bool { CGPreflightListenEventAccess() }
 
-    private let sensitive: SensitiveAppList
     private var monitor: Any?
     private var activation: NSObjectProtocol?
     private var ticker: Task<Void, Never>?
@@ -34,7 +33,7 @@ public final class DemoRecorder {
     /// Changes on every start and cancel, so a worker that outlives its recording cannot add to the next one.
     private var generation = 0
 
-    public init(extraSensitiveApps: [String] = []) { sensitive = SensitiveAppList(extra: extraSensitiveApps) }
+    public init() {}
 
     public func start() throws {
         guard !isRecording else { return }
@@ -48,10 +47,10 @@ public final class DemoRecorder {
             feed.yield(.activated(DemoApp(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)))
         }
         ticker = Task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(1)); feed.yield(.tick(DemoApp(NSWorkspace.shared.frontmostApplication))) } }
-        let (policy, own) = (sensitive, Bundle.main.bundleIdentifier ?? "")
+        let own = Bundle.main.bundleIdentifier ?? ""
         worker = Task.detached(priority: .utility) { [weak self] in
             let recorder = self
-            await Self.consume(events, sensitive: policy, own: own) { kind in await recorder?.append(kind, generation: current) }
+            await Self.consume(events, own: own) { kind in await recorder?.append(kind, generation: current) }
         }
         feed.yield(.activated(DemoApp(NSWorkspace.shared.frontmostApplication)))
         isRecording = true
@@ -141,16 +140,11 @@ public final class DemoRecorder {
     private nonisolated static let keyNames: [UInt16: String] = [36: "Return", 76: "Return", 48: "Tab", 53: "Escape", 49: "Space", 51: "Delete", 117: "Forward Delete"]
 
     /// Turns raw events into steps, in order, off the main actor. O(events); Accessibility calls are bounded at half a second each.
-    nonisolated static func consume(_ events: AsyncStream<Raw>, sensitive: SensitiveAppList, own: String, reads: DemoReads = .system, emit: @Sendable (DemoStep.Kind) async -> Void) async {
+    nonisolated static func consume(_ events: AsyncStream<Raw>, own: String, reads: DemoReads = .system, emit: @Sendable (DemoStep.Kind) async -> Void) async {
         var run: Run?
         var lastApp = "", lastURL = ""
-        /// Whether the front browser page's host names a bank, wallet or password manager; nil while the page is unknown, which fails closed for typing.
-        var pageSensitive: Bool?
 
-        func hides(_ app: DemoApp?) -> Bool {
-            guard let app else { return false }
-            return app.bundleID == own || sensitive.covers(bundleID: app.bundleID, name: app.name) || (DemoAX.isBrowser(app.bundleID) && pageSensitive == true)
-        }
+        func hides(_ app: DemoApp?) -> Bool { app?.bundleID == own }
         func flush() async {
             guard let finished = run else { return }
             run = nil
@@ -163,7 +157,6 @@ public final class DemoRecorder {
             switch event {
             case .activated(let app):
                 await flush()
-                pageSensitive = nil
                 guard let app, !hides(app), app.name != lastApp else { continue }
                 lastApp = app.name
                 await emit(.open(app: app.name))
@@ -192,17 +185,16 @@ public final class DemoRecorder {
                 if run?.app != app.name { await flush() }
                 if run == nil || Date.now.timeIntervalSince(run?.checked ?? .now) > 0.5 {
                     let focus = (try? await bounded(0.5, { reads.focus() })) ?? DemoFocus(capturable: false, label: "")
-                    let capture = focus.capturable && (!DemoAX.isBrowser(app.bundleID) || pageSensitive != nil)
+                    let capture = focus.capturable
                     if run == nil { run = Run(app: app.name, field: focus.label, capture: capture) } else { run?.capture = capture; run?.checked = .now }
                 }
                 if run?.capture == true { run?.text += press.characters }
                 run?.lastKey = .now
             case .tick(let app):
                 if let open = run, Date.now.timeIntervalSince(open.lastKey) > 1.5 { await flush() }
-                guard let app, DemoAX.isBrowser(app.bundleID), !sensitive.covers(bundleID: app.bundleID, name: app.name), app.bundleID != own else { pageSensitive = nil; continue }
+                guard let app, DemoAX.isBrowser(app.bundleID), app.bundleID != own else { continue }
                 let address = (try? await bounded(0.5, { reads.pageAddress(app.pid) })) ?? nil
-                pageSensitive = address.flatMap { URL(string: $0)?.host }.map { sensitive.covers(bundleID: "", name: $0) }
-                guard let address, !hides(app), address != lastURL else { continue }
+                guard let address, address != lastURL else { continue }
                 lastURL = address
                 await emit(.visit(app: app.name, url: address))
             }

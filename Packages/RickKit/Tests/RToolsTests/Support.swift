@@ -226,7 +226,6 @@ final class FakeWorkspace: Workspacing {
     var revealed: [URL] { state.withLock { $0.revealed } }
     func runningApps() -> [AppInfo] { apps }
     func launch(_ target: String) async throws -> String { state.withLock { $0.launched.append(target) }; return target }
-    func bundleID(of target: String) -> String? { apps.first { $0.name.caseInsensitiveCompare(target) == .orderedSame || $0.bundleID.caseInsensitiveCompare(target) == .orderedSame }?.bundleID }
     func terminate(pid: Int32) -> Bool { state.withLock { $0.terminated.append(pid) }; return true }
     func open(_ url: URL) async throws { state.withLock { $0.opened.append(url) } }
     func trash(_ urls: [URL]) async throws -> [URL: URL] { state.withLock { $0.trashed += urls }; return Dictionary(uniqueKeysWithValues: urls.map { ($0, $0) }) }

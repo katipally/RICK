@@ -8,48 +8,35 @@ final class LatestReplyTests: XCTestCase {
         roles.enumerated().map { DisplayMessage(id: "\($0.offset)", role: $0.element, reply: $0.element == .assistant ? Reply(text: "answer") : Reply()) }
     }
 
-    private func start(_ messages: [DisplayMessage], working: Bool) -> Int { LatestReply.start(in: messages, working: working, details: false) }
+    private func start(_ messages: [DisplayMessage]) -> Int { LatestReply.start(in: messages) }
 
     func testEmptyTranscriptStartsAtZero() {
-        XCTAssertEqual(start([], working: false), 0)
-        XCTAssertEqual(start([], working: true), 0)
+        XCTAssertEqual(start([]), 0)
     }
 
-    func testReplyStartsAfterTheNewestUserMessage() {
-        let messages = transcript([.user, .assistant, .user, .assistant])
-        XCTAssertEqual(start(messages, working: false), 3)
-        XCTAssertEqual(start(messages, working: true), 3)
+    func testTheLatestTurnStartsAtTheNewestUserMessage() {
+        XCTAssertEqual(start(transcript([.user, .assistant, .user, .assistant])), 2)
     }
 
-    func testUserMessageStaysHiddenWhileTheReplyIsStillComing() {
-        let messages = transcript([.user, .assistant, .user])
-        XCTAssertEqual(start(messages, working: true), messages.count)
-    }
-
-    func testUnansweredUserMessageStaysVisibleWhenNothingIsRunning() {
-        let messages = transcript([.user, .assistant, .user])
-        XCTAssertEqual(start(messages, working: false), 2)
-        XCTAssertEqual(start(transcript([.user]), working: false), 0)
+    func testAnUnansweredUserMessageIsTheWholeLatestTurn() {
+        XCTAssertEqual(start(transcript([.user, .assistant, .user])), 2)
+        XCTAssertEqual(start(transcript([.user])), 0)
     }
 
     func testTranscriptWithoutAUserMessageIsAllReply() {
-        XCTAssertEqual(start(transcript([.assistant, .assistant]), working: false), 0)
+        XCTAssertEqual(start(transcript([.assistant, .assistant])), 0)
     }
 
-    func testEveryAssistantMessageAfterTheUserMessageIsPartOfTheReply() {
-        XCTAssertEqual(start(transcript([.user, .assistant, .assistant]), working: false), 1)
+    func testEveryAssistantMessageAfterTheUserMessageIsPartOfTheTurn() {
+        XCTAssertEqual(start(transcript([.user, .assistant, .assistant])), 0)
+        XCTAssertEqual(start(transcript([.assistant, .user, .assistant, .assistant])), 1)
     }
 
-    func testStoppedReplyWithNothingShownKeepsTheQuestionInTheTurn() {
+    func testAStoppedReplyKeepsTheQuestionInTheTurnWhateverItShows() {
         let stopped = DisplayMessage(id: "1", role: .assistant, reply: Reply(blocks: [], end: .stopped))
-        let messages = [transcript([.user])[0], stopped]
-        XCTAssertEqual(start(messages, working: false), 0)
-        XCTAssertEqual(start(messages, working: true), 1)
-    }
-
-    func testReplyWithAnswerLetsTheQuestionScrollAboveIt() {
-        let stopped = DisplayMessage(id: "1", role: .assistant, reply: Reply(blocks: [.text("partial")], end: .stopped))
-        XCTAssertEqual(start([transcript([.user])[0], stopped], working: false), 1)
+        XCTAssertEqual(start([transcript([.user])[0], stopped]), 0)
+        let partial = DisplayMessage(id: "1", role: .assistant, reply: Reply(blocks: [.text("partial")], end: .stopped))
+        XCTAssertEqual(start([transcript([.user])[0], partial]), 0)
     }
 
     func testStoppedNoteCountsToolStepsAndAgreesWithTheirNumber() {

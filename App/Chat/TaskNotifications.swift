@@ -58,7 +58,7 @@ enum TaskNotificationPolicy {
     }
 
     /// A banner is easy to hit by accident and says little, so it follows the phone's rule (`RemoteApprovalPolicy`): only a low-risk, one-line request within the banner's length gets Approve,
-    /// and high-stakes actions, anything marked ask-every-time (destructive shell, sensitive apps) and anything the hardline refuses are Open only. What a banner allows is allow-once.
+    /// and high-stakes actions, anything marked ask-every-time (destructive shell, a script app) and anything the hardline refuses are Open only. What a banner allows is allow-once.
     static func mayDecideFromNotification(_ request: ApprovalRequest) -> Bool {
         RemoteApprovalPolicy.way(tool: request.tool, summary: request.summary, truncated: false, risk: request.badge, askEveryTime: request.askEveryTime) == .direct
     }

@@ -118,7 +118,7 @@ struct ConfigSyncTests {
         let values = try #require(JSONSerialization.jsonObject(with: wire) as? [String: Any])
         #expect(Set(values.keys).isSubset(of: Set(RickSettings.syncedKeys)))
         #expect(values["custom_instructions"] as? String == "Be brief.")
-        for local in ["phone_enabled", "always_allow", "sensitive_apps", "approval_mode", "stay_reachable", "lid_awake"] { #expect(!RickSettings.syncedKeys.contains(local), "\(local)") }
+        for local in ["phone_enabled", "always_allow", "approval_mode", "stay_reachable", "lid_awake"] { #expect(!RickSettings.syncedKeys.contains(local), "\(local)") }
         #expect(try await device.queued(.settings) == [SyncName.settings])
     }
 

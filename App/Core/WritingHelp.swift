@@ -7,7 +7,7 @@ import RHome
 
 /// Why a writing helper could not do its job, in words for the person.
 enum WritingError: LocalizedError, Equatable {
-    case noAccessibility, noField, secureField, sensitiveApp(String), noSelection, selectionTooLong(Int)
+    case noAccessibility, noField, secureField, noSelection, selectionTooLong(Int)
     case noModel, modelBusy, noContext(seesImages: Bool), modelFailed(String), nothingWritten, changedTooMuch
 
     var errorDescription: String? {
@@ -15,7 +15,6 @@ enum WritingError: LocalizedError, Equatable {
         case .noAccessibility: String(localized: "Accessibility is off, so Rick cannot work in other apps. Turn it on in Privacy.")
         case .noField: String(localized: "No text field is focused. Click where the reply goes first.")
         case .secureField: String(localized: "Rick never writes into a password field.")
-        case .sensitiveApp(let name): String(localized: "Rick stays out of \(name).")
         case .noSelection: String(localized: "Nothing is selected. Select the text to proofread first.")
         case .selectionTooLong(let limit): String(localized: "That selection is too long. Select up to \(limit) characters.")
         case .noModel: String(localized: "No model is selected. Pick one in Settings.")
@@ -104,7 +103,6 @@ final class WritingHelp {
         guard let backend = await SideModel.backend() else { throw WritingError.modelBusy }
         guard let field = await FocusedField.current(pid: FrontSnapshot.frontPID), field.element != nil else { throw missingField }
         guard !field.isSecure else { throw WritingError.secureField }
-        guard !SensitiveApps.covers(bundleID: field.bundleID, name: field.appName, extra: core.settingsFile.value.sensitiveApps) else { throw WritingError.sensitiveApp(field.appName) }
         return (field, backend)
     }
 

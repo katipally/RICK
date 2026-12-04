@@ -68,15 +68,13 @@ struct ApproverPolicyTests {
         #expect(presenter.asked[0].summary == "Delete x\n\nrm x")
     }
 
-    @Test func autoModeDoesNotAskForADestructiveAppActionButStillAsksForAPasswordManager() async throws {
+    @Test func autoModeDoesNotAskForADestructiveAppAction() async throws {
         let file = try settings(mode: .auto)
         try file.update { $0.appControl = true }
         let presenter = AnsweringPresenter(.deny)
         let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
         try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "Delete x", approver: approver, taskID: TaskID())
         #expect(presenter.asked.isEmpty)
-        await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "Open vault", approver: approver, taskID: TaskID()) }
-        #expect(presenter.asked.count == 1 && presenter.asked[0].alwaysAsk)
     }
 }
 
@@ -85,11 +83,10 @@ struct AppControlGateTests {
     @MainActor private final class World {
         var on: Bool
         var answer = true
-        var action = 0, sensitive = 0
+        var action = 0
         init(on: Bool) { self.on = on }
         func gate() -> AppControlGate {
-            AppControlGate(isOn: { self.on }, approveAction: { _ in self.action += 1; return self.answer },
-                           approveSensitive: { _ in self.sensitive += 1; return self.answer }, sensitiveIDs: { ["com.t.bank"] })
+            AppControlGate(isOn: { self.on }, approveAction: { _ in self.action += 1; return self.answer })
         }
     }
 
@@ -98,30 +95,30 @@ struct AppControlGateTests {
         for risk in [AppControlRisk.read, .write, .destructive] {
             await #expect(throws: ChatError.self) { try await gate.authorize(bundleID: "com.t.alpha", appName: "Alpha", risk: risk, summary: "x") }
         }
-        await #expect(throws: ChatError.self) { try await gate.authorize(bundleID: "com.t.bank", appName: "Bank", risk: .read, summary: "x") }
-        #expect(!world.on && world.action == 0 && world.sensitive == 0)
+        await #expect(throws: ChatError.self) { try await gate.authorize(bundleID: "com.apple.Terminal", appName: "Terminal", risk: .read, summary: "x") }
+        #expect(!world.on && world.action == 0)
     }
 
     @Test func onNeverAsksForReadsAndWrites() async throws {
         let world = World(on: true)
         try await world.gate().authorize(bundleID: "com.t.alpha", appName: "Alpha", risk: .write, summary: "write")
-        #expect(world.action + world.sensitive == 0)
+        #expect(world.action == 0)
     }
 
-    @Test func destructiveAndSensitiveAlwaysAskEvenWhenOn() async throws {
+    @Test func destructiveAndScriptAppAlwaysAskEvenWhenOn() async throws {
         let world = World(on: true), gate = world.gate()
         for _ in 0..<2 { try await gate.authorize(bundleID: "com.t.alpha", appName: "Alpha", risk: .destructive, summary: "delete") }
-        for _ in 0..<2 { try await gate.authorize(bundleID: "com.t.bank", appName: "Bank", risk: .read, summary: "look") }
-        #expect(world.action == 2 && world.sensitive == 2)
+        for _ in 0..<2 { try await gate.authorize(bundleID: "com.apple.Terminal", appName: "Terminal", risk: .read, summary: "look") }
+        #expect(world.action == 4)
     }
 
-    @Test func aDeniedSensitiveCardRefuses() async {
+    @Test func aDeniedScriptAppCardRefuses() async {
         let world = World(on: true)
         world.answer = false
-        await #expect(throws: ChatError.self) { try await world.gate().authorize(bundleID: "com.t.bank", appName: "Bank", risk: .write, summary: "tap") }
+        await #expect(throws: ChatError.self) { try await world.gate().authorize(bundleID: "com.apple.Terminal", appName: "Terminal", risk: .write, summary: "tap") }
     }
 
-    @Test func theSessionPassCoversDestructiveButNotAPasswordManagerAndTheSwitchStillRefuses() async throws {
+    @Test func theSessionPassCoversDestructiveAndTheSwitchStillRefuses() async throws {
         // Only a call a turn's trust ledger checked rides the pass.
         try await ApprovalScope.$turnChecked.withValue(true) {
             let file = try settings()
@@ -132,11 +129,9 @@ struct AppControlGateTests {
             #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && approver.sessionPass == .granted)
             try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
             #expect(presenter.asked.count == cards)
-            try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "x", approver: approver)
-            #expect(presenter.asked.count == cards + 1)
             try file.update { $0.appControl = false }
             await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .read, summary: "x", approver: approver) }
-            #expect(presenter.asked.count == cards + 1)
+            #expect(presenter.asked.count == cards)
         }
     }
 
@@ -189,13 +184,6 @@ struct AlwaysAskGateTests {
     @Test func aPaymentStepAsksOnAutoAndUnderThePass() async throws {
         let asked = try await run("com.t.shop", "Shop", payment: true)
         #expect(asked.count == 1 && asked[0].alwaysAsk && asked[0].summary.contains("Payment step"))
-    }
-
-    @Test func aPasswordManagerAndABankAskOnAuto() async throws {
-        for (id, name) in [("com.1password.1password", "1Password"), ("com.bitwarden.desktop", "Bitwarden"), ("com.apple.keychainaccess", "Keychain Access"), ("com.apple.Passwords", "Passwords"), ("com.t.chase", "Chase Bank")] {
-            let asked = try await run(id, name)
-            #expect(asked.count == 1 && asked[0].alwaysAsk, "\(name)")
-        }
     }
 
     @Test func quittingAnAppAsksOnlyWhenItHasUnsavedWork() async throws {

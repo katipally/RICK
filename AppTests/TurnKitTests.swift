@@ -240,7 +240,7 @@ final class TurnKitTests: XCTestCase {
         let step = PlanState.Item(step: "Send it", status: .completed, check: nil, proof: .checked("saw it"), actions: [.init(tool: "mail", arguments: "{\"action\":\"send\"}", app: "Mail")])
         let state = PlanState()
         state.replace([step])
-        core.routes.save(goal: words, completion: try XCTUnwrap(state.completion), isSensitive: { _ in false })
+        core.routes.save(goal: words, completion: try XCTUnwrap(state.completion))
         let both = (await kit(front: "Mail")).request.turnContext
         let route = try XCTUnwrap(both.range(of: "A route that worked before")), playbook = try XCTUnwrap(both.range(of: "Notes on this Mac"))
         XCTAssertLessThan(route.lowerBound, playbook.lowerBound, "a route proven on this Mac comes before the shipped notes")
@@ -335,11 +335,11 @@ final class TurnKitTests: XCTestCase {
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
-        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 452bc6e9e8a6"),
-        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 038aaacaa09a"),
-        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
-        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 35e05df165d6")
+        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
+        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 08e66784ace0"),
+        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 6f163954cfd4"),
+        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
+        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 2e6e92a0a1f4")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.

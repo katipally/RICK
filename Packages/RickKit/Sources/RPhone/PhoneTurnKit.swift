@@ -16,7 +16,7 @@ public final class PhoneTurnKit: Sendable {
     /// Fixed for a given install (the browser is built once), so it caches with the message it rides on.
     public static func phoneNote(hasBrowser: Bool) -> String {
         let browser = hasBrowser ? " You do have a browser, the browse tool, which runs on this phone and stops when the app goes to the background." : ""
-        return "This message came from the Rick app on the user's iPhone. Reads are on a small screen: short plain answers, no wide tables. You have no screen, shell, files, Mail or Messages here.\(browser) Use the mac tool for work that needs the Mac's apps or the user's own desktop browser sessions. Say plainly when you handed work to it."
+        return "This message came from the Rick app on the user's iPhone. Reads are on a small screen: short plain answers, no wide tables. You run on the phone, so the Mac tools named in your instructions (list_apps, get_window_state, run_steps, launch_app, app, shell, files, mail, messages, searching for more tools) are not yours here; the mac tool is how you act on the Mac.\(browser) Anything about the Mac's apps, windows, files, desktop browser sessions or commands, such as closing an app or listing what is open, goes to the mac tool with a complete brief, called in the same reply. Never say you cannot, or tell the user to ask on the Mac, while the mac tool is there to call. Say plainly when you handed work to it."
     }
     /// Phone turns are watched; long work is what the `mac` tool is for.
     static let wallClock = Duration.seconds(10 * 60)
@@ -98,6 +98,7 @@ public final class PhoneTurnKit: Sendable {
     private func selectedRouter(_ limits: RickSettings) -> ModelRouter {
         var router = ModelRouter(selection: limits.model.flatMap(SelectedModel.init(setting:)), consent: consent, baseURLs: limits.cloudBaseURLs, session: session)
         router.efforts = limits.reasoningEffort
+        router.listsEveryTool = true
         return router
     }
 

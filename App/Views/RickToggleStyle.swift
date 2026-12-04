@@ -44,7 +44,7 @@ private struct RickSwitch: View {
                 .rickAnimation(.snap, value: isOn)
             RickEdge(value: lower) { lo in
                 RickEdge(value: upper) { hi in
-                    Capsule().fill(Color.rickOnAccent).frame(width: max(hi - lo, 0), height: Self.thumb).offset(x: direction == .rightToLeft ? -lo : lo)
+                    Capsule().fill(isOn ? Color.rickOnSystemAccent : Color.rickOnAccent).frame(width: max(hi - lo, 0), height: Self.thumb).offset(x: direction == .rightToLeft ? -lo : lo)
                 }.animation(RickMotion.edge(leading: movingUp, reduceMotion: reduceMotion), value: upper)
             }.animation(RickMotion.edge(leading: !movingUp, reduceMotion: reduceMotion), value: lower)
         }

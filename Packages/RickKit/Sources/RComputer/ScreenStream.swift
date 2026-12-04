@@ -5,13 +5,11 @@ import ScreenCaptureKit
 import os
 
 /// A live ScreenCaptureKit feed of one display or one task window, for the iPhone's video view. Frames are NV12 and reach `onFrame` on a private serial queue.
-/// It does not check Screen Recording, the lock or a sensitive front app: its owner asks `ScreenView.refusal` each second and stops the stream. What it does keep out of a display feed
-/// is Rick and every app `SensitiveApps.hiddenApps` names, refreshed (debounced) as apps launch, quit or come to the front.
+/// It does not check Screen Recording: its owner asks `ScreenView.refusal` each second and stops the stream. A display feed leaves Rick's own windows out.
 @MainActor
 public final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
     public enum Source: Sendable { case display(near: TaskControl.Target?), window(TaskControl.Target) }
 
-    private static let debounce = Duration.milliseconds(300)
     private static let resizePoll = Duration.milliseconds(500)
 
     private let source: Source
@@ -19,14 +17,12 @@ public final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "com.katipally.rick.screen-stream", qos: .userInteractive)
     nonisolated private let onFrame: @Sendable (CVPixelBuffer) -> Void
     nonisolated private let ended = OSAllocatedUnfairLock(initialState: false)
-    private var filter: SCContentFilter
+    private let filter: SCContentFilter
     private var stream: SCStream?
     private var longest: Int
     private var fps: Double
     private var output = (width: 0, height: 0)
     private var resizing: Task<Void, Never>?
-    private var refreshing: Task<Void, Never>?
-    private var observers: [any NSObjectProtocol] = []
 
     private init(_ source: Source, _ filter: SCContentFilter, displayID: CGDirectDisplayID?, longest: Int, fps: Double, onFrame: @escaping @Sendable (CVPixelBuffer) -> Void) {
         (self.source, self.filter, self.displayID, self.longest, self.fps, self.onFrame) = (source, filter, displayID, longest, fps, onFrame)
@@ -73,9 +69,6 @@ public final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
 
     public func stop() async {
         resizing?.cancel()
-        refreshing?.cancel()
-        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-        observers = []
         ended.withLock { $0 = true }
         try? await stream?.stopCapture()
         stream = nil
@@ -114,7 +107,6 @@ public final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         try await stream.startCapture()
         (self.stream, output) = (stream, size)
         resizing = Task { await watchSize() }
-        if case .display = source { watchApps() }
     }
 
     /// ScreenCaptureKit scales the content to the configured size, so a resized window would stretch until the size is reconfigured. The window server is asked twice a second, O(windows).
@@ -122,28 +114,6 @@ public final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.resizePoll)
             if let size = try? targetSize(longestSide: longest), size != output { _ = try? await reconfigure(longestSide: longest, fps: fps) }
-        }
-    }
-
-    private func watchApps() {
-        let names: [Notification.Name] = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didActivateApplicationNotification]
-        observers = names.map { name in
-            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.appsChanged() }
-            }
-        }
-    }
-
-    private func appsChanged() {
-        refreshing?.cancel()
-        refreshing = Task {
-            try? await Task.sleep(for: Self.debounce)
-            guard !Task.isCancelled, let displayID,
-                  let content = try? await ScreenshotTimeout.content(excludingDesktopWindows: true, onScreenWindowsOnly: true),
-                  let display = content.displays.first(where: { $0.displayID == displayID }), !Task.isCancelled else { return }
-            let fresh = ScreenView.filter(for: display, in: content)
-            guard (try? await stream?.updateContentFilter(fresh)) != nil else { return }
-            filter = fresh
         }
     }
 

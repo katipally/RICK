@@ -47,3 +47,22 @@ public struct ReplyQuote: Sendable, Equatable {
         .text(fromRick ? QuotedText.marker + "In reply to your earlier message:\n" + text : "In reply to their earlier message:\n" + text)
     }
 }
+
+/// A message's Markdown as plain lines for a quote: inline, heading, list and quote marks taken off.
+public enum QuotePreview {
+    /// The first `lines` non-empty lines of `markdown`, joined by newlines.
+    public static func text(_ markdown: String, lines: Int = 1) -> String {
+        markdown.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .prefix(lines)
+            .map(plain)
+            .joined(separator: "\n")
+    }
+
+    private static func plain(_ line: String) -> String {
+        let inline = (try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnly))).map { String($0.characters) } ?? line
+        let stripped = inline.drop { "#>-*+ ".contains($0) }
+        return stripped.isEmpty ? line : String(stripped)
+    }
+}

@@ -7,6 +7,8 @@ public enum WorkLimits {
     public static let stepsPerBatch = 25
     public static let maxStepsPerTask = 200
     public static let titleMax = 200, detailMax = 1_024, progressMax = 500, summaryMax = 6_144, reportMax = 8_192
+    /// The most of a task's report the phone's lists read from the store; the lists show three lines.
+    public static let reportShown = 1_024
     public static let queueExpiry: TimeInterval = 6 * 3600
     public static let leaseTTL: TimeInterval = 90
     public static let holdToAllowMs = 1200

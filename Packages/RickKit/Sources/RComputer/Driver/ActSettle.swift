@@ -20,8 +20,6 @@ final class ActSettle {
     struct Target: Sendable {
         var pid: pid_t
         var window: Int?
-        /// Whether a glance may be taken: the window is known and its app is not a sensitive one.
-        var glances: Bool
         /// An act aimed at a point, which the tree cannot vouch for.
         var pixelAct: Bool
     }
@@ -65,10 +63,9 @@ final class ActSettle {
     func prepare(_ target: Target) async {
         let key = Key(pid: target.pid, window: target.window)
         let held = seen[key].flatMap { timing.now() - $0.at < timing.fresh ? $0 : nil }
-        let window = target.glances ? target.window : nil
-        if held?.tree != nil, held?.pixels != nil || window == nil { return }
+        if held?.tree != nil, held?.pixels != nil || target.window == nil { return }
         async let tree = held?.tree == nil ? sources.tree(target.pid, target.window) : held?.tree
-        async let pixels = held?.pixels == nil ? glance(window) : held?.pixels
+        async let pixels = held?.pixels == nil ? glance(target.window) : held?.pixels
         store(Seen(tree: await tree, pixels: await pixels, at: timing.now()), for: key)
     }
 
@@ -89,7 +86,7 @@ final class ActSettle {
             last = next
         }
         let treeChanged = last != origin
-        let after = stable && !treeChanged && target.glances ? await glance(target.window) : nil
+        let after = stable && !treeChanged ? await glance(target.window) : nil
         let milliseconds = Int((timing.now() - began) / .milliseconds(1))
         guard stable else {
             seen[key] = nil

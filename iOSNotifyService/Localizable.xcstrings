@@ -1,14 +1,14 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Message Rick" : {
-      "comment" : "Placeholder in a notification's reply field",
+    "%u more from Rick" : {
+      "comment" : "Summary line of a collapsed stack of Rick's notifications; %u is how many are hidden",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Message Rick"
+            "value" : "%u more from Rick"
           }
         }
       }
@@ -21,6 +21,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reply"
+          }
+        }
+      }
+    },
+    "Reply to Rick" : {
+      "comment" : "Placeholder in a notification's reply field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reply to Rick"
           }
         }
       }

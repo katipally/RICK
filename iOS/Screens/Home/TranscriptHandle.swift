@@ -24,6 +24,17 @@ final class TranscriptHandle {
 
     func jumpToLatest() { bridge?.jumpToLatest() }
 
+    func landing(of id: String?) -> TranscriptScroll.Bridge.Landing? { bridge?.landing(of: id) }
+
+    func conceal(_ id: String?, for flight: UUID) -> Bool { bridge?.conceal(id, for: flight) ?? false }
+
+    func unconceal(_ flight: UUID) { bridge?.unconceal(flight) }
+
+    /// Returns at the next display frame, or after about one frame when there is no transcript to follow.
+    func nextFrame() async {
+        if let bridge { await bridge.nextFrame() } else { try? await Task.sleep(for: .milliseconds(16)) }
+    }
+
     /// Brings the reader to the person's message before the one at the top of the screen. Nothing happens with none loaded above.
     func jumpToPreviousTurn(in rows: [ChatRow]) {
         guard let bridge, let top = bridge.topVisibleID(), let index = rows.firstIndex(where: { $0.id == top }),

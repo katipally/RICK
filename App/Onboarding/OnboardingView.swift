@@ -4,7 +4,7 @@ import RTools
 import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
-    case welcome, brain, tryIt, context, access, voice, meetings, system
+    case welcome, brain, context, access, voice, meetings, system
 
     var title: String {
         switch self {
@@ -15,7 +15,6 @@ enum OnboardingStep: Int, CaseIterable {
         case .meetings: String(localized: "Let Rick record your meetings?")
         case .voice: String(localized: "Talk to Rick")
         case .system: String(localized: "Fit Rick into your Mac")
-        case .tryIt: String(localized: "Try it")
         }
     }
 
@@ -28,25 +27,39 @@ enum OnboardingStep: Int, CaseIterable {
         case .meetings: String(localized: "When a call starts, Rick can offer to record it and write a transcript, a summary and action items.")
         case .voice: String(localized: "Hold a key and speak. Rick listens on this Mac and can answer out loud.")
         case .system: String(localized: "Each is optional. Nothing changes until you say yes, and you can undo it later in Settings.")
-        case .tryIt: String(localized: "Send one message to see Rick work.")
         }
     }
 }
 
-/// First-run setup, shown inside the open notch: what Rick is, where it thinks, what it may use, and one real message. The step lives with the panel so closing it mid-setup loses nothing.
+/// First-run setup, shown inside the open notch: what Rick is, where it thinks, and what it may use. The step lives with the panel so closing it mid-setup loses nothing.
 struct OnboardingView: View {
     let core: RickCore
-    let chat: ChatStore
     @Binding var step: OnboardingStep
     let finish: () -> Void
     @State private var report = SettingsReport()
     @State private var scroll = ScrollPosition(edge: .top)
+    @State private var turn = Turn()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Which way the last move went. The leaving page keeps the transition it was last drawn with, so a move sets this first and the step follows once it is drawn (`onChange`).
+    private struct Turn: Equatable {
+        var to: OnboardingStep?
+        var forward = true
+        var serial = 0
+    }
+
+    /// Forward slides the old page out to the left; back slides it out to the right. Reduce Motion crossfades.
+    private var slide: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(insertion: .move(edge: turn.forward ? .trailing : .leading).combined(with: .opacity),
+                           removal: .move(edge: turn.forward ? .leading : .trailing).combined(with: .opacity))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             progress
             ScrollView {
-                page.id(step).transition(.opacity)
+                page.id(step).transition(slide)
                     .frame(maxWidth: NotchMetrics.readingWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
                     .padding(RickSpacing.xl)
@@ -65,6 +78,7 @@ struct OnboardingView: View {
         .disclosureGroupStyle(RickDisclosureStyle())
         .environment(\.settingsReport, report)
         .rickAnimation(.morph, value: step)
+        .onChange(of: turn) { _, now in if let to = now.to { step = to } }
         .onChange(of: step) { _, now in
             OnboardingProgress.save(now)
             scroll.scrollTo(edge: .top)
@@ -76,7 +90,7 @@ struct OnboardingView: View {
             ForEach(OnboardingStep.allCases, id: \.self) { item in
                 let capsule = Capsule().fill(item.rawValue <= step.rawValue ? Color.rickAccent : Color.rickStroke).frame(height: RickSpacing.xxs)
                 if item.rawValue < step.rawValue {
-                    Button { step = item } label: { capsule.padding(.vertical, RickSpacing.xs).contentShape(Rectangle()) }
+                    Button { go(to: item) } label: { capsule.padding(.vertical, RickSpacing.xs).contentShape(Rectangle()) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Go back to step \(item.rawValue + 1): \(item.title)")
                 } else {
@@ -104,7 +118,6 @@ struct OnboardingView: View {
             switch step {
             case .welcome: WelcomeStep(core: core)
             case .brain: BrainStep(core: core)
-            case .tryIt: TryStep(core: core, chat: chat)
             case .context: ContextStep(core: core)
             case .access: SystemAccessSection(items: [.calendar, .reminders, .contacts, .systemAudio, .inputMonitoring], includesSpeedUp: true, forSetup: true)
             case .voice: VoiceStep(core: core)
@@ -157,8 +170,10 @@ struct OnboardingView: View {
     }
 
     private func move(by delta: Int) {
-        if let next = OnboardingStep(rawValue: step.rawValue + delta) { step = next }
+        if let next = OnboardingStep(rawValue: step.rawValue + delta) { go(to: next) }
     }
+
+    private func go(to next: OnboardingStep) { turn = Turn(to: next, forward: next.rawValue > step.rawValue, serial: turn.serial + 1) }
 
     private func answerContext(_ on: Bool) {
         report.attempt { try core.setFrontContext(on) }
@@ -249,7 +264,7 @@ private struct ContextStep: View {
     var body: some View {
         SettingsSection("What a message carries") {
             OnboardingFact(symbol: "macwindow", title: "The app in front and its window title",
-                           detail: "Password managers, banking apps and any app you add under Sensitive apps in Settings > Privacy share only their name.")
+                           detail: "Which app you are in and what its window is called.")
             OnboardingFact(symbol: "link", title: "The page address in a browser", detail: "Without the part after ? or #, which often holds sign-in codes.")
             OnboardingFact(symbol: "text.cursor", title: "Text you have selected", detail: "Up to 1,500 characters. Never from a password field.")
             OnboardingFact(symbol: "exclamationmark.bubble", title: "Dialogs open on screen", detail: "From any app, so Rick knows when one is waiting for you.")
@@ -528,83 +543,5 @@ private extension SystemAccess.Status {
         case .notAsked, .unchecked, .needsAccessibility, .needsScreenRecording: .neutral
         case .denied, .restricted: .warning
         }
-    }
-}
-
-extension RickCore {
-    /// Setup asks this before the screen and calendar questions, so the first two work whatever is allowed; the others appear only once their access is on.
-    var starterPrompts: [String] {
-        let screen = settingsFile.value.frontContext ? [String(localized: "What am I looking at? Keep it short.")] : []
-        let calendar = SystemAccess.calendar.status == .allowed ? [String(localized: "What is on my calendar today?")] : []
-        let generic = [String(localized: "What can you help me with on this Mac? Keep it short."),
-                       String(localized: "Tell me something surprising I probably do not know. Keep it short."),
-                       String(localized: "Help me plan the next hour. Ask me one question first.")]
-        return Array((generic.prefix(1) + screen + calendar + generic.dropFirst()).prefix(3))
-    }
-}
-
-private struct TryStep: View {
-    let core: RickCore
-    let chat: ChatStore
-    @State private var sentRun: Int?
-    @State private var refusal: String?
-
-    private enum Outcome {
-        case ready, working
-        case done(String)
-        case failed(String)
-
-        var isWorking: Bool { if case .working = self { true } else { false } }
-        var isDone: Bool { if case .done = self { true } else { false } }
-    }
-
-    private var outcome: Outcome {
-        guard let sentRun, chat.runID == sentRun else { return .ready }
-        if chat.phase != .idle { return .working }
-        if chat.endedCleanly, let reply = chat.latestAssistant { return .done(reply.text) }
-        return .failed(chat.errorText ?? String(localized: "Rick stopped before it finished."))
-    }
-
-    var body: some View {
-        let current = outcome
-        SettingsSection("Pick a first message") {
-            ForEach(core.starterPrompts, id: \.self) { prompt in
-                Button { send(prompt) } label: {
-                    Label { Text(verbatim: prompt) } icon: { Image(systemName: "paperplane") }
-                        .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .disabled(current.isWorking)
-                .accessibilityLabel("Ask Rick: \(prompt)")
-            }
-            if let refusal { StatusLabel(text: "\(refusal)", tone: .warning) }
-            result(current)
-        }
-        .onChange(of: current.isDone) { _, done in if done { AccessibilityNotification.Announcement(String(localized: "Rick answered.")).post() } }
-    }
-
-    @ViewBuilder private func result(_ outcome: Outcome) -> some View {
-        switch outcome {
-        case .ready: EmptyView()
-        case .working:
-            HStack(spacing: RickSpacing.sm) {
-                ProgressView().controlSize(.small)
-                Text("Rick is thinking…").settingsFootnote(.rickTextSecondary)
-            }
-        case .done(let text):
-            StatusLabel(text: "It works. Rick answered.", tone: .success)
-            ReplyMarkdown(text: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).rickCard(.tile)
-        case .failed(let detail):
-            StatusLabel(text: "Rick could not answer. You can try again.", tone: .error)
-            Text(detail).settingsFootnote()
-        }
-    }
-
-    private func send(_ prompt: String) {
-        refusal = nil
-        guard chat.sendWidgetPress(prompt) else {
-            refusal = core.modelBlocker?.message ?? (core.keysPending ? String(localized: "Rick is still starting. Try again in a moment.") : String(localized: "Rick is busy with another message. Try again in a moment."))
-            return
-        }
-        sentRun = chat.runID
     }
 }

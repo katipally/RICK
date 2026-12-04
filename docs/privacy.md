@@ -16,14 +16,14 @@ This page lists every kind of data that can leave your Mac, where it goes, when,
 - **What:** the name of the app in front, its window title, text you have selected (up to a short excerpt), the text of alerts and dialogs open on screen from any app and, in a browser, the page address without the part after a question mark. When a message seems to be about your screen and the model can read images, a picture of the front window is attached too. Your clipboard is never included.
 - **Where:** the same model provider as your messages.
 - **When:** with a message you type or say in the notch that may be about what is on screen.
-- **How to stop it:** turn off Settings > Privacy > Tell Rick what I am looking at. Apps you mark as sensitive, and password managers, banks and similar apps Rick already treats as sensitive, share only their name and are never captured.
+- **How to stop it:** turn off Settings > Privacy > Tell Rick what I am looking at.
 
 ## Screenshots while Rick uses apps
 
 - **What:** pictures of the windows of apps Rick is working in, and what macOS accessibility reports about them, such as button names and text in fields.
 - **Where:** the same model provider as your messages.
 - **When:** only while Rick is operating an app for you, after you asked it to.
-- **How to stop it:** turn off Settings > Privacy > Let Rick control apps, or do not grant Screen Recording and Accessibility. Sensitive apps are never captured.
+- **How to stop it:** turn off Settings > Privacy > Let Rick control apps, or do not grant Screen Recording and Accessibility.
 
 ## Your voice and meetings
 

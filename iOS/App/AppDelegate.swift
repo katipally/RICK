@@ -73,7 +73,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     private func presentation(of notification: UNNotification) -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
-        let routed = NoticeTarget(userInfo: info) != nil || info[ReplyNotifier.userInfoKey] != nil
+        let target = NoticeTarget(userInfo: info)
+        // A reply from the Mac reaches the open app through sync, so it never needs a banner on top of it.
+        if case .thread? = target { return [] }
+        let routed = target != nil || info[ReplyNotifier.userInfoKey] != nil
         return showsInThread(routed) ? [] : [.banner, .list]
     }
 
@@ -96,6 +99,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // A suggestion button was put on the alert by the notification service extension; the words it stands for are still in the CloudKit payload.
             let words = action == ReplyCategories.replyField ? text : NoticeTarget.suggestion(userInfo: content.userInfo).flatMap { ReplyCategories.quickReply(action, in: $0.replies) }
             guard let words, let thread = await RemoteActions.thread(ofTask: task) else { return tap(target) }
+            await RemoteActions.reply(words, in: thread)
+        case (_, .thread(let thread)) where action == ReplyCategories.replyField || action.hasPrefix(ReplyCategories.quickPrefix):
+            let words = action == ReplyCategories.replyField ? text : NoticeTarget.suggestion(userInfo: content.userInfo).flatMap { ReplyCategories.quickReply(action, in: $0.replies) }
+            guard let words else { return tap(target) }
             await RemoteActions.reply(words, in: thread)
         case (UNNotificationDefaultActionIdentifier, _), (NoticeAlerts.reviewAction, _), (NoticeAlerts.approveAction, _), (NoticeAlerts.denyAction, _): tap(target)
         default: break
@@ -138,6 +145,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 await graph.sync.fetchNow(.push)
                 await TaskActivityCenter.refresh(graph.services.work)
                 if case .task(let task)? = target, let suggestion, let thread = await RemoteActions.thread(ofTask: task) {
+                    await TaskActivityCenter.suggest(thread: thread, title: suggestion.title, preview: suggestion.title, replies: suggestion.replies)
+                }
+                if case .thread(let thread)? = target, let suggestion {
                     await TaskActivityCenter.suggest(thread: thread, title: suggestion.title, preview: suggestion.title, replies: suggestion.replies)
                 }
                 return .newData

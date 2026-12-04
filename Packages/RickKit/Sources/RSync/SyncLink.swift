@@ -61,14 +61,22 @@ extension SyncCoordinator {
     /// Conversations and their messages are what the person watches for, so they are what the link carries first. Everything else still goes through iCloud alone.
     static let linkedTypes: Set<SyncType> = [.segment, .message]
     /// A record bigger than this stays with iCloud, which spills it into an asset; a batch stays well under the link's frame limit.
-    private static let linkRecordLimit = 400_000, linkBatchLimit = 800_000, linkRows = 100
+    private static let linkRecordLimit = 400_000, linkBatchLimit = 800_000, linkRows = 100, linkTail = 20
 
     /// Turns the direct link on with `send`, which hands one batch to the peer and says whether it took it, or off with nil. From here on each outbox row of a linked type is also sent
-    /// to the peer as soon as it is queued. Rows queued before the link opened go through iCloud only.
+    /// to the peer as soon as it is queued. The newest few chat rows still queued when the link opens go too, so what was written just before it opened is not left to iCloud alone;
+    /// older rows are iCloud's.
     public func setLink(send: (@Sendable (Data) async -> Bool)?) async {
+        guard send != nil else { linkOut = nil; return }
+        // The `(record_type, seq)` index, O(log Q + linkTail). The link opens only once its start is known, so a row queued meanwhile cannot send the whole outbox.
+        linkedSeq = (try? await database.reader.read { db in
+            try Int64.fetchOne(db, sql: """
+                SELECT COALESCE((SELECT MIN(seq) - 1 FROM (SELECT seq FROM sync_outbox WHERE record_type IN (?, ?) ORDER BY seq DESC LIMIT ?)),
+                                (SELECT COALESCE(MAX(seq), 0) FROM sync_outbox))
+                """, arguments: [SyncType.segment.rawValue, SyncType.message.rawValue, Self.linkTail])
+        }) ?? 0
         linkOut = send
-        guard send != nil else { return }
-        linkedSeq = (try? await database.reader.read { try Int64.fetchOne($0, sql: "SELECT COALESCE(MAX(seq), 0) FROM sync_outbox") }) ?? 0
+        await sendLinked()
     }
 
     /// Applies records the peer sent over the link, through the codecs a fetched record goes through. The peer's copy in iCloud arrives later and applies again to the same result,

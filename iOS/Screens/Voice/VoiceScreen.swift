@@ -172,10 +172,13 @@ private final class LevelSmoother {
     private var level: Float = 0
     private var last: Date?
     private static let settling = 0.06
+    /// The halo is at rest and the voice is silent, so there is nothing to draw until the meter moves.
+    private(set) var resting = true
 
     func step(toward target: Float, at now: Date) -> Float {
         if let last, now > last { level += (target - level) * Float(1 - exp(-now.timeIntervalSince(last) / Self.settling)) }
         last = now
+        resting = level < 0.002 && target < 0.002
         return level
     }
 }
@@ -187,6 +190,16 @@ private struct VoiceOrb: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var smoother = LevelSmoother()
+    @State private var resting = true
+
+    private static let frameInterval = 1.0 / 60
+    private static let restingInterval = 0.1
+
+    /// Tells the view, once per change, that the halo has settled or woken, so the timeline's pace follows.
+    private func noteResting(_ now: Bool) {
+        guard now != resting else { return }
+        Task { @MainActor in resting = now }
+    }
 
     private var markState: RickMarkState {
         switch session.phase {
@@ -198,8 +211,10 @@ private struct VoiceOrb: View {
 
     var body: some View {
         let moving = !reduceMotion && scenePhase == .active && session.isLive
-        TimelineView(.animation(paused: !moving)) { context in
+        // 60 Hz while the halo moves, which is smoother than the eye needs even on a 120 Hz display, and a slow look at the meter while it is silent.
+        TimelineView(.animation(minimumInterval: resting ? Self.restingInterval : Self.frameInterval, paused: !moving)) { context in
             let level = moving ? CGFloat(smoother.step(toward: session.level, at: context.date)) : 0
+            let _ = noteResting(moving && smoother.resting)
             ZStack {
                 Circle().fill(Color.rickAccent.opacity(RickOpacity.wash)).scaleEffect(1 + 0.5 * level)
                 Circle().fill(Color.rickAccent.opacity(RickOpacity.tint)).scaleEffect(0.78 + 0.3 * level)

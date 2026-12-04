@@ -96,6 +96,7 @@ final class PhoneViewer {
             halt(old)
         }
         sessions[device] = session
+        if start.target == .display { DisplayWake.shared.keepAwake() }
         session.task = Task {
             guard await report(.streaming, nil, to: device) else { return await finish(session, device, nil) }
             if start.mode == .video, !(await video(session, device, start)) { return }
@@ -105,6 +106,7 @@ final class PhoneViewer {
 
     /// Streams video to `device` until the session ends, and returns false. Returns true when video cannot run, after telling the phone, so the stills loop takes over.
     /// Each second it checks the lease and what may be shown; while something is refused the capture is stopped and released, and on resuming it starts again with a keyframe.
+    /// A Mac that is locked is not refused: capture is tried and `locked` is reported for as long as the Mac stays locked, with frames still flowing when capture works, so the phone can type the password where it sees the lock screen.
     private func video(_ session: Session, _ device: String, _ start: ViewStart) async -> Bool {
         guard media != nil else { return await unavailable(session, device, String(localized: "This Mac is not set up to stream video.")) }
         let edge = min(max(start.maxDimension, 64), Self.maxEdge)
@@ -117,22 +119,24 @@ final class PhoneViewer {
             if ContinuousClock.now - session.renewed > Self.lease { await finish(session, device, .stopped); return false }
             let task = await target()
             if start.target == .task, task == nil { await finish(session, device, .noTask); return false }
-            let next: ViewStatus
+            let next: ViewStatus, refused: Bool
             switch await ScreenView.refusal(window: start.target == .task ? task : nil) {
-            case nil: next = .streaming
-            case .noPermission: next = .noPermission
-            case .sensitive: next = .sensitive
-            case .locked: next = .locked
+            case nil: (next, refused) = (ScreenView.isLocked ? .locked : .streaming, false)
+            case .noPermission: (next, refused) = (.noPermission, true)
+            case .locked: (next, refused) = (.locked, true)
             case .gone: await finish(session, device, .noTask); return false
             }
             if next != status {
                 status = next
                 guard await report(status, nil, to: device) else { await finish(session, device, nil); return false }
             }
-            guard status == .streaming else { halt(session); try? await Task.sleep(for: .seconds(1)); continue }
+            guard !refused else { halt(session); try? await Task.sleep(for: .seconds(1)); continue }
             if let live = session.live {
                 if live.encoder.failed { return await unavailable(session, device, String(localized: "The video encoder could not start.")) }
-                if !live.stream.isLive { failures += 1; healthy = 0; halt(session) } else if start.target == .task, live.window != task?.windowID { halt(session) }
+                if !live.stream.isLive {
+                    halt(session)
+                    if !ScreenView.isLocked { failures += 1; healthy = 0 }
+                } else if start.target == .task, live.window != task?.windowID { halt(session) }
             }
             if failures >= 3 { return await unavailable(session, device, String(localized: "Screen capture keeps stopping.")) }
             if session.live == nil {
@@ -140,6 +144,7 @@ final class PhoneViewer {
                     session.live = try await open(session, device, start, task: task, tier: governor.tier, edge: edge)
                     seen.encoder = 0
                 } catch is ScreenView.Refusal {
+                } catch where ScreenView.isLocked {
                 } catch {
                     return await unavailable(session, device, error.localizedDescription)
                 }
@@ -235,7 +240,6 @@ final class PhoneViewer {
             } catch let refusal as ScreenView.Refusal {
                 switch refusal {
                 case .noPermission: next = .noPermission
-                case .sensitive: next = .sensitive
                 case .locked: next = .locked
                 case .gone: return await finish(session, device, .noTask)
                 }
@@ -252,6 +256,7 @@ final class PhoneViewer {
     private func finish(_ session: Session, _ device: String, _ final: ViewStatus?) async {
         guard sessions[device] === session else { return }
         sessions[device] = nil
+        if sessions.isEmpty { DisplayWake.shared.release() }
         session.task?.cancel()
         halt(session)
         onEnd?(device)

@@ -68,10 +68,12 @@ struct AnthropicModel: LanguageModel {
     var effort = Effort.default
     /// How long the tools and system prompt are kept: an hour pays only where they stay the same for the whole conversation.
     var ttl = CacheTTL.fiveMinutes
-    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, dialect: dialect, clock: TurnClockRef(), binding: binding, effort: effort, ttl: ttl) }
+    /// False sends every tool in full. The phone's set is small and has no `find`, so nothing there should wait behind the search.
+    var defers = true
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, dialect: dialect, clock: TurnClockRef(), binding: binding, effort: effort, ttl: ttl, defers: defers) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var dialect: AnthropicDialect; var clock: TurnClockRef; var binding: ThinkingBinding; var effort: Effort; var ttl: CacheTTL }
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var dialect: AnthropicDialect; var clock: TurnClockRef; var binding: ThinkingBinding; var effort: Effort; var ttl: CacheTTL; var defers: Bool }
         typealias Model = AnthropicModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -99,7 +101,7 @@ struct AnthropicModel: LanguageModel {
             let drops = configuration.binding.dropsMismatched
             var http = URLRequest(url: configuration.baseURL.appending(components: "v1", "messages"))
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dialect: configuration.dialect, dropMismatched: drops, effort: configuration.effort, sendsToolChoice: sendsToolChoice, ttl: configuration.ttl,
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dialect: configuration.dialect, dropMismatched: drops, effort: configuration.effort, sendsToolChoice: sendsToolChoice, ttl: configuration.ttl, defers: configuration.defers,
                                                                          vision: ModelCatalog.traits(configuration.dialect.provider, configuration.modelID).images == true), options: .sortedKeys)
             http.setValue("application/json", forHTTPHeaderField: "content-type")
             configuration.dialect.authenticate(&http, key: key)
@@ -214,7 +216,7 @@ struct AnthropicModel: LanguageModel {
         /// a block that no longer follows what it followed is refused or dropped by the API, which `respond` answers with `ThinkingBinding`.
         /// A failed call's result carries `is_error` for Anthropic; MiniMax documents no such field. A picture in a tool result goes inside the `tool_result` for Anthropic. MiniMax documents images only as message content, so its pictures follow the round's results as image blocks of the same user message.
         /// Without `vision` the pictures are left out and the tool's text stands alone.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true, ttl: CacheTTL = .fiveMinutes, vision: Bool = true) throws -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true, ttl: CacheTTL = .fiveMinutes, defers: Bool = true, vision: Bool = true) throws -> [String: Any] {
             var system: [String] = [], messages: [(role: String, content: [[String: Any]])] = [], pictures: [[String: Any]] = []
             func add(_ role: String, _ blocks: [[String: Any]]) {
                 guard !blocks.isEmpty else { return }
@@ -310,7 +312,7 @@ struct AnthropicModel: LanguageModel {
                 // so a tool the model discovers changes no byte before the messages. A deferred tool cannot carry `cache_control`, so the mark goes on the last tool that is not deferred.
                 func isCore(_ tool: [String: Any]) -> Bool { AnthropicModel.core.contains(tool["name"] as? String ?? "") }
                 let direct = tools.filter(isCore), rest = tools.filter { !isCore($0) }
-                if dialect == .anthropic, !direct.isEmpty, !rest.isEmpty {
+                if dialect == .anthropic, defers, !direct.isEmpty, !rest.isEmpty {
                     tools = direct + [AnthropicModel.nativeSearch] + rest.map { $0.merging(["defer_loading": true]) { $1 } }
                     if caches { tools[direct.count]["cache_control"] = stable }
                 } else if caches { tools[tools.count - 1]["cache_control"] = stable }

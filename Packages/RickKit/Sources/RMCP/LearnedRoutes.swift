@@ -98,14 +98,13 @@ public final class LearnedRoutes: Sendable {
     // MARK: save
 
     /// Saves the route of a verified plan, or replaces the route of a similar goal with it. Nil when nothing was saved: not verified, no calls, a pasted or private goal,
-    /// an app `isSensitive` covers, or a credential in a call. At most `maxRoutes` are kept; a demoted route goes first, then the oldest. O(n) in the routes kept plus the size of the plan.
+    /// or a credential in a call. At most `maxRoutes` are kept; a demoted route goes first, then the oldest. O(n) in the routes kept plus the size of the plan.
     @discardableResult
-    public func save(goal: String, completion: PlanState.Completion, isSensitive: (String) -> Bool) -> LearnedRoute? {
+    public func save(goal: String, completion: PlanState.Completion) -> LearnedRoute? {
         let goal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         let apps = completion.apps
-        let named = completion.steps.compactMap(\.check?.app).filter { !$0.isEmpty } + apps
         guard completion.verified, completion.steps.contains(where: { !$0.actions.isEmpty }), SkillReview.isTypedRequest(goal), !goal.isEmpty,
-              !Self.isPrivate(goal), !named.contains(where: isSensitive) else { return nil }
+              !Self.isPrivate(goal) else { return nil }
         var steps: [LearnedRoute.Step] = []
         for item in completion.steps {
             var calls: [LearnedRoute.Call] = []
@@ -161,7 +160,7 @@ public final class LearnedRoutes: Sendable {
 
     /// What a turn's end teaches: a verified plan is saved under the person's own `goal` (nil when they did not type it) and clears the misses of the routes the turn was offered;
     /// a plan that was tried and did not end verified counts one miss against them. A stop, an interruption, an unreachable model or a turn with no plan teaches nothing.
-    public func ended(_ end: ReplyEnd, plan: PlanState, offered: [String], goal: String?, isSensitive: (String) -> Bool) {
+    public func ended(_ end: ReplyEnd, plan: PlanState, offered: [String], goal: String?) {
         let done = end == .complete ? plan.completion : nil
         let verified = done?.verified == true
         let tried: Bool = switch end {
@@ -172,7 +171,7 @@ public final class LearnedRoutes: Sendable {
             let used = Set((plan.items.flatMap(\.actions).compactMap(\.app) + plan.items.compactMap { $0.check?.app }).flatMap(Self.appTokens))
             finished(offered, verified: verified, used: used)
         }
-        if verified, let done, let goal { save(goal: goal, completion: done, isSensitive: isSensitive) }
+        if verified, let done, let goal { save(goal: goal, completion: done) }
     }
 
     /// Scores the routes a turn was offered once it ended: a verified run clears their misses, any other end counts one against each whose apps the turn's plan used (`used` holds the words of those apps; nil counts every route).

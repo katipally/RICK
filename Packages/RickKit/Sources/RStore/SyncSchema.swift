@@ -65,6 +65,13 @@ public enum SyncSchema {
         try db.execute(sql: trigger("sync_routine_run_upd", "UPDATE OF kind, note, task_id, summary, read, skip, device, verdict, attempt", on: "routine_runs", enqueue("RoutineRun", runName)))
     }
 
+    /// A routine's file, its summary and the phone's proposal for it re-send the record. The definition trigger does not watch them: the definition's own columns move when a file changes.
+    public static func installRoutineFileTriggers(in db: Database) throws {
+        try db.execute(sql: "DROP TRIGGER sync_routine_upd")
+        try db.execute(sql: routineUpdateTrigger(columns: routineColumns + ["options_json", "retry_next", "retry_attempt", "file_path", "file_hash", "file_text", "file_summary",
+                                                                               "proposed_text", "proposed_base", "proposed_at", "proposed_handled_at", "proposal_error"]))
+    }
+
     private static let tables = [
         // The CloudKit system fields (the change tag lives in them) and the per-field merge clocks of one synced record.
         """

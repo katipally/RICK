@@ -38,7 +38,6 @@ final class ControlPad {
     /// 0...1 across the content from its top left; nil until placed.
     private(set) var pointer: CGPoint?
     private(set) var latch = ModifierLatch()
-    var keyboard = false
     var composing = false
     /// A tap or a double tap sends a right click while on.
     var rightClickMode = false
@@ -67,22 +66,21 @@ final class ControlPad {
     func reset() {
         heldClick?.timer.cancel()
         heldClick = nil
-        (pointer, latch, keyboard, composing, rightClickMode) = (nil, ModifierLatch(), false, false, false)
+        (pointer, latch, composing, rightClickMode) = (nil, ModifierLatch(), false, false)
         (moved, dragging, holdTravel, scrolled, glide, lastFrame) = (false, false, 0, .zero, nil, nil)
     }
 
     // MARK: touches
 
-    func handle(_ intent: GestureInterpreter.Intent, in view: inout Viewport, direct: Bool) {
+    func handle(_ intent: GestureInterpreter.Intent, in view: inout Viewport) {
         content = view.content
         guard view.scale > 0 else { return }
         switch intent {
         case .touched: glide = nil
-        case .tap(let at): click(rightClickMode ? .rightClick : .click, at, view, direct)
-        case .doubleTap(let at): click(rightClickMode ? .rightClick : .doubleClick, at, view, direct)
-        case .twoFingerTap(let at): click(.rightClick, at, view, direct)
-        case .holdStart(let at):
-            aim(at, view, direct)
+        case .tap: click(rightClickMode ? .rightClick : .click)
+        case .doubleTap: click(rightClickMode ? .rightClick : .doubleClick)
+        case .twoFingerTap: click(.rightClick)
+        case .holdStart:
             holds += 1
             (dragging, holdTravel) = (false, 0)
         case .holdMove(let motion):
@@ -92,7 +90,7 @@ final class ControlPad {
                 dragging = true
                 send(.down, modifiers: latch.consume())
             }
-            steer(motion, &view, direct)
+            steer(motion, &view)
         case .holdEnd:
             moved = false
             if dragging {
@@ -102,13 +100,11 @@ final class ControlPad {
                 clicks += 1
                 send(.rightClick, modifiers: latch.consume())
             }
-        case .move(let motion):
-            if direct { view = view.panned(by: CGSize(width: motion.delta.x, height: motion.delta.y)) } else { steer(motion, &view, false) }
+        case .move(let motion): steer(motion, &view)
         case .scroll(let motion):
-            aim(motion.at, view, direct)
             scrolled = scrolled + motion.delta * Self.scrollGain(motion.speed)
         case .scrollEnd(let velocity): glide = velocity.length > Self.glideStart ? velocity : nil
-        case .pinch(let factor, let anchor): view = view.zoomed(by: factor, about: direct ? anchor : onScreen(position(in: content), view))
+        case .pinch(let factor): view = view.zoomed(by: factor, about: onScreen(position(in: content), view))
         case .pan(let delta): view = view.panned(by: CGSize(width: delta.x, height: delta.y))
         }
     }
@@ -136,8 +132,7 @@ final class ControlPad {
 
     private static func scrollGain(_ speed: CGFloat) -> CGFloat { smoothGain(speed, over: scrollSpeeds, from: 1, to: 5) }
 
-    private func click(_ action: PointerAction, _ at: CGPoint, _ view: Viewport, _ direct: Bool) {
-        aim(at, view, direct)
+    private func click(_ action: PointerAction) {
         clicks += 1
         let modifiers = latch.consume()
         switch action {
@@ -163,33 +158,23 @@ final class ControlPad {
         send(.click, at: held.at, modifiers: held.modifiers)
     }
 
-    /// Direct touch puts the pointer under the finger.
-    private func aim(_ at: CGPoint, _ view: Viewport, _ direct: Bool) {
-        guard direct else { return }
-        place(CGPoint(x: (at.x - view.offset.x) / view.scale, y: (at.y - view.offset.y) / view.scale))
-    }
-
-    private func steer(_ motion: GestureInterpreter.Motion, _ view: inout Viewport, _ direct: Bool) {
-        if direct {
-            aim(motion.at, view, true)
-            moved = true
-            return
-        }
+    private func steer(_ motion: GestureInterpreter.Motion, _ view: inout Viewport) {
         let gain = smoothGain(motion.speed, over: Self.trackpadSpeeds, from: 1, to: 2.5)
         let shift = motion.delta * gain / view.scale
         place(position(in: content) + shift)
         moved = true
-        let shown = onScreen(position(in: content), view)
-        view = view.panned(by: CGSize(width: Self.reveal(shown.x, within: view.container.width), height: Self.reveal(shown.y, within: view.container.height)))
+        reveal(in: &view)
+    }
+
+    /// Brings the pointer back inside the part of the view that nothing covers, such as when the keyboard comes up over it.
+    func reveal(in view: inout Viewport) {
+        content = view.content
+        guard view.scale > 0 else { return }
+        view = view.revealing(onScreen(position(in: content), view), margin: Self.followInset)
     }
 
     private func onScreen(_ point: CGPoint, _ view: Viewport) -> CGPoint {
         CGPoint(x: view.offset.x + point.x * view.scale, y: view.offset.y + point.y * view.scale)
-    }
-
-    /// How far to move the view so `x` is inside `length` with the follow inset on both sides.
-    private static func reveal(_ x: CGFloat, within length: CGFloat) -> CGFloat {
-        max(followInset - x, 0) + min(length - followInset - x, 0)
     }
 
     /// `point` is in content units.
@@ -209,16 +194,16 @@ final class ControlPad {
     func toggle(_ modifier: KeyModifier) { latch.toggle(modifier) }
 
     /// A key with the modifiers latched on the bar added.
-    func key(_ input: KeyInput) {
+    func key(_ input: KeyInput, repeating: Bool = false) {
         var input = input
         let spent = latch.consume().filter { !input.modifiers.contains($0) }
         input.modifiers += spent
-        send(input)
+        send(input, repeating: repeating)
     }
 
-    func send(_ input: KeyInput) {
+    func send(_ input: KeyInput, repeating: Bool = false) {
         flushClick()
-        viewer?.sendKey(input)
+        viewer?.sendKey(input, repeating: repeating)
     }
 
     // MARK: paste

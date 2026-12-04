@@ -33,6 +33,31 @@ private func say(_ sessions: SessionManager, _ text: String, to segment: String?
     #expect(summary?.parentID == nil && summary?.parentDay == nil && summary?.day == "2026-11-01")
 }
 
+@Test func aNewerMainThreadFromAnotherDeviceIsFollowedAndAChatWithoutADayIsNot() async throws {
+    let (sessions, database) = try await byDay()
+    let now = Date()
+    let old = try await sessions.beginUserTurn(now: now).segmentID
+    let day = await sessions.segment(old)?.day
+    let session = Session(), newer = Segment(sessionId: session.id, startedAt: now + 60, source: "phone", day: day)
+    try await database.writer.write { try session.insert($0); try newer.insert($0) }
+    #expect(await sessions.newerMainThread(than: old) == newer.id)
+    #expect(await sessions.newerMainThread(than: nil) == newer.id)
+    #expect(await sessions.newerMainThread(than: newer.id) == nil)
+    let other = try await sessions.startConversation(source: "notch")
+    #expect(await sessions.newerMainThread(than: other) == nil)
+    await sessions.noteRemoteChange([newer.id])
+    #expect(try await sessions.beginUserTurn(now: now + 120).segmentID == newer.id)
+}
+
+@Test func aMessageAnotherDeviceTookBackCountsAsMissing() async throws {
+    let (sessions, _) = try await byDay()
+    let id = try await sessions.beginUserTurn().segmentID
+    let message = try await sessions.append(role: .assistant, content: [.text("hi")], status: .complete, to: id)
+    #expect(await sessions.missing(ofMessages: [message]).isEmpty)
+    try await sessions.deactivateMessage(message)
+    #expect(await sessions.missing(ofMessages: [message]) == [message])
+}
+
 @Test func closingAnEmptyGreetingKeepsTheNextMessageInTheDayChat() async throws {
     let (sessions, _) = try await byDay()
     let now = Date()

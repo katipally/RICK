@@ -86,6 +86,15 @@ struct WordPacer {
         return released > before
     }
 
+    /// Releases at once everything queued, or what fits within `limit` words released in all. Returns whether anything was released. O(units released).
+    @discardableResult
+    mutating func releaseAll(upTo limit: Double = .infinity) -> Bool {
+        let before = released
+        while released < units.count, Double(wordsShown + units[released].words) <= limit { releaseNext() }
+        credit = min(credit, 1)
+        return released > before
+    }
+
     private mutating func releaseNext() {
         wordsShown += units[released].words
         backlog -= units[released].words

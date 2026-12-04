@@ -44,9 +44,11 @@ struct ShellVerdict: Sendable, Equatable {
     private(set) var blindDeletes = false
     /// What `kill`, `killall`, `pkill` and an AppleScript `quit` aim at: process ids, bundle IDs and app names, for the caller to check for unsaved work.
     private(set) var quitTargets: [String] = []
+    /// A write into a routine file or HEARTBEAT.md, which only the schedule tool may make.
+    private(set) var routineWrite = false
 
     /// Why the line asks even on Auto, or nil.
-    var alwaysAsk: String? { findDeletes ? "Deletes files with find outside your workspace" : blindDeletes ? "Deletes files Rick cannot count before it runs, outside your workspace" : BulkDelete.reason(deletes) }
+    var alwaysAsk: String? { routineWrite ? "Edits a routine file, use the schedule tool" : findDeletes ? "Deletes files with find outside your workspace" : blindDeletes ? "Deletes files Rick cannot count before it runs, outside your workspace" : BulkDelete.reason(deletes) }
 
     var risk: Risk { worst.risk }
 
@@ -68,12 +70,14 @@ struct ShellVerdict: Sendable, Equatable {
         findDeletes = findDeletes || other.findDeletes
         blindDeletes = blindDeletes || other.blindDeletes
         quitTargets += other.quitTargets
+        routineWrite = routineWrite || other.routineWrite
     }
 
     mutating func delete(items: Int) { deletes += items }
     mutating func deleteWithFind() { findDeletes = true }
     mutating func deleteBlind() { blindDeletes = true }
     mutating func quit(_ targets: [String]) { quitTargets += targets }
+    mutating func writeRoutineFile() { routineWrite = true }
 }
 
 /// Reads a shell line the way the shell would, enough to find every command in it: pipelines, `;`, `&&`, `||`, subshells, `$( )`, backticks and `<( )`.
@@ -264,7 +268,10 @@ struct ShellClassifier: Sendable {
             let changes = verdict.worst == .write || verdict.worst == .destructive
             var unread = scripts
             for arg in args where !arg.hasPrefix("-") {
-                if let script = unread.firstIndex(of: arg) { unread.remove(at: script) } else { touch(arg, writes: changes, into: &verdict) }
+                if let script = unread.firstIndex(of: arg) { unread.remove(at: script) } else {
+                    touch(arg, writes: changes, into: &verdict)
+                    if changes, inRoutineFiles(arg) { verdict.writeRoutineFile() }
+                }
             }
             for target in Self.sedTargets(in: scripts) where !Self.devices.contains(target) { touch(target, writes: changes, into: &verdict) }
         }
@@ -272,8 +279,15 @@ struct ShellClassifier: Sendable {
             let writes = redirect.kind != .read
             if writes { verdict.add(redirect.kind == .write && overwrites(redirect.target) ? .destructive : .write) }
             touch(redirect.target, writes: writes, into: &verdict)
+            if writes, inRoutineFiles(redirect.target) { verdict.writeRoutineFile() }
         }
         return verdict
+    }
+
+    /// Whether a word names a file the schedule tool owns. A path decided at run time is not seen, like everywhere in this classifier. O(1) per word.
+    private func inRoutineFiles(_ word: String) -> Bool {
+        guard let url = resolve(word) else { return false }
+        return [RickHome.resolved(), RickHome(root: paths.home.appending(path: ".rick"))].contains { paths.inside(url, $0.routines, ignoringCase: true) || paths.inside(url, $0.heartbeat, ignoringCase: true) }
     }
 
     private static let removers: Set<String> = ["rm", "trash", "unlink", "rmdir", "srm"]

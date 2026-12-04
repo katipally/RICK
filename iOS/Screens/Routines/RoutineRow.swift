@@ -5,6 +5,51 @@ import RStore
 import SwiftUI
 import UIKit
 
+/// Where a routine stands when it needs a look. On, Off and Done are the switch and the next line, so they are not here.
+enum RoutineAttention: Equatable {
+    case broken, needsApproval, waitingForMac, newFile, managed
+
+    init?(_ routine: Routine) {
+        guard let file = routine.file else {
+            if routine.isManaged { self = .managed } else { return nil }
+            return
+        }
+        if file.summary.isBroken { self = .broken }
+        else if file.summary.needsApproval { self = .needsApproval }
+        else if file.proposalPending { self = .waitingForMac }
+        else if routine.isLive, !routine.enabled, routine.lastRun == nil { self = .newFile }
+        else { return nil }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .broken: "Broken"
+        case .needsApproval: "Needs approval"
+        case .waitingForMac: "Waiting for your Mac"
+        case .newFile: "New file, switch on to start"
+        case .managed: "Managed by Rick"
+        }
+    }
+
+    var tone: RickTone {
+        switch self {
+        case .broken: .error
+        case .needsApproval: .warning
+        case .waitingForMac, .newFile, .managed: .neutral
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .broken: "exclamationmark.triangle.fill"
+        case .needsApproval: "hand.raised.fill"
+        case .waitingForMac: "macbook"
+        case .newFile: "doc.badge.plus"
+        case .managed: "gearshape"
+        }
+    }
+}
+
 /// One scheduled routine: its name, when it runs in plain words, where, and when next. A tap opens its sheet.
 struct RoutineRow: View {
     let routine: Routine
@@ -15,7 +60,8 @@ struct RoutineRow: View {
             HStack(spacing: RickSpacing.sm) {
                 VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                     Text(verbatim: routine.name).font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).multilineTextAlignment(.leading)
-                    Text(verbatim: routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent))).font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
+                    Text(verbatim: scheduleLine).font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
+                    if let attention = RoutineAttention(routine) { Label { Text(attention.title) } icon: { Image(systemName: attention.symbol) }.font(.rickFootnote).foregroundStyle(attention.tone.color) }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: RickSpacing.md) { place; next }
                         VStack(alignment: .leading, spacing: RickSpacing.xxs) { place; next }
@@ -31,6 +77,12 @@ struct RoutineRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint(Text("Opens the routine"))
+    }
+
+    /// A broken file has no schedule to speak of, so it says where the file is.
+    private var scheduleLine: String {
+        if let file = routine.file, file.summary.isBroken { return file.summary.displayPath }
+        return routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent))
     }
 
     @ViewBuilder

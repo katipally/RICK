@@ -59,12 +59,19 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick app start|stop|status         the engine host (stop quits it; running tasks resume at the next start); login on|off|status starts it at login
   rick routines [list]               everything scheduled: routines, reminders, timers and follow-ups, each with its next time and last result
   rick routines add NAME [PROMPT] --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
+                                     writes ~/.rick/routines/NAME.md, the routine's file (a reminder with --remind is not a file)
                                      [--remind]: a reminder that shows a notice instead of running PROMPT, which is then an optional note
                                      [--zone Europe/Berlin] [--missed run|skip]
                                      [--watch FILE | --when calendar-changes [--ahead HOURS] | --when mail-changes|messages-changes [--query WORDS]
                                      | --when task-finished]: the model runs only when the check finds a change; a quiet tick costs no tokens
                                      Adding or switching on a routine shows a card with all of it in Rick; a person allows it there.
+  rick routines show ID              a routine's file: its path, then its text
+  rick routines path                 the folder of routine files, ~/.rick/routines
+  rick routines validate PATH        check a routine file without Rick: exit 0 when it is valid, 1 with each problem and its line
+  rick routines reload               read the folder again now (Rick also watches it)
+  rick routines approve ID           approve the exact shell steps and allow list of a routine's file; a card shows them first
   rick routines on|off|rm|run|runs ID
+                                     rm moves a routine's file to ~/.rick/routines/.trash
   rick waits [list | cancel ID]      tasks paused until a file, page or process changes
   rick logs [-n COUNT] [--follow]
   rick extract FILE [--limit BYTES]  a file's text as one JSON line; what Rick's file search runs for PDF and rich text files

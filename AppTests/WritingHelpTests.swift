@@ -166,7 +166,7 @@ final class WritingHelpTests: XCTestCase {
     }
 
     func testNoWordingHasAnEmDash() {
-        let errors: [WritingError] = [.noAccessibility, .noField, .secureField, .sensitiveApp("Mail"), .noSelection, .selectionTooLong(100), .noModel, .modelBusy,
+        let errors: [WritingError] = [.noAccessibility, .noField, .secureField, .noSelection, .selectionTooLong(100), .noModel, .modelBusy,
                                       .noContext(seesImages: true), .noContext(seesImages: false), .modelFailed("x"), .nothingWritten, .changedTooMuch]
         let words = errors.compactMap(\.errorDescription) + [ReplyDraft.instructions(style: "x"), Proofread.instructions, WritingStyle.instructions, SlashCommand.reply.detail, SlashCommand.proofread.detail]
         XCTAssertEqual(errors.compactMap(\.errorDescription).count, errors.count)

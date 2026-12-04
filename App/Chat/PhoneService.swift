@@ -1,6 +1,7 @@
 import AppKit
 import GRDB
 import Observation
+import os
 import RBrowser
 import RChat
 import RCore
@@ -12,6 +13,13 @@ import RPhone
 import RStore
 import RSync
 import ServiceManagement
+
+/// Counts the batches sync applied, so the safety poll can tell when polling finds nothing.
+private final class ChangeCount: SyncChangeSink {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    var value: Int { count.withLock { $0 } }
+    func synced(_ keys: Set<SyncKey>) async { count.withLock { $0 += 1 } }
+}
 
 /// This Mac, usable from the iPhone. It owns everything the link needs (iCloud sync, the work relay, approvals, presence, notices, thread leases) and builds all of it only while `phoneEnabled` is on.
 /// Away detection, quiet hours and Focus are not repeated here: `away` comes from `AwayMonitor`, and the caller of `nudge` has already passed the quiet-hours and Focus checks.
@@ -56,10 +64,16 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     @ObservationIgnored private var draining: Task<Void, Never>?
     /// macOS handed this app a push token. Until it has, iCloud cannot tell this Mac about changes, so it reads on a short timer instead.
     @ObservationIgnored private var pushConfirmed = false
+    /// Seconds between safety polls while push is unconfirmed, by how many polls in a row found nothing new; any change received starts it over.
+    private static let pollBackoff: [TimeInterval] = [20, 60, 120, 300]
+
+    /// What macOS last said about the push token. It can answer at launch, before this service exists to hear it, so `bringUp` reads it.
+    private static var pushResult: Bool?
 
     init(core: RickCore, chat: ChatStore, hub: KeeperHub, away: @escaping @MainActor () -> Bool) {
         self.core = core; self.chat = chat; self.hub = hub; self.away = away
         TaskControl.shared.observe { [weak self] in Task { @MainActor in self?.running?.control.refresh() } }
+        chat.onReplySettled = { [weak self] thread, message, text, replies in self?.replied(in: thread, message: message, text: text, replies: replies) }
     }
 
     // MARK: lifecycle
@@ -106,15 +120,20 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
                                    .init(service: "com.katipally.rick.search-keys", accounts: ["tavily"])], phoneEnabled: true)
         }.value
         RickLog.info("Keys copied to iCloud Keychain: \(migrated.copied, privacy: .public), already there: \(migrated.leftLocal.count - migrated.copied, privacy: .public)")
+        pushConfirmed = Self.pushResult ?? pushConfirmed
         let device = Self.device, database = core.database, tasks = core.taskStore, away = away
         let cookieBackup = WebKitOptions.cookieBackup(in: core.home)
         let codecs = SyncCodecs.all(database: database, home: core.home, settings: core.settingsFile, memory: memory,
                                     onScheduleChanged: { NotificationCenter.default.announceScheduleChange() },
                                     onRunRequested: { [weak self] id in await self?.handleRunRequest(routine: id) },
+                                    onProposal: { [files = core.routineFiles] id in await files.applyProposal(id) },
                                     cookies: CookieHooks(install: { await BrowserDataModel.installCookies($0, backup: cookieBackup) }, remove: { await BrowserDataModel.removeCookies($0, backup: cookieBackup) }))
             + WorkCodecs.all(database: database, device: device.id, settings: self)
         let sync = SyncCoordinator(database: database, home: core.home, codecs: codecs)
         for sink in SyncCodecs.sinks(of: codecs) { await sync.addSink(sink) }
+        await sync.addSink(SessionSink(sessions: chat.sessions, database: database))
+        let changes = ChangeCount()
+        await sync.addSink(changes)
         let bridges = SyncBridges(database: database, home: core.home, settings: core.settingsFile, memory: memory, lessons: core.lessons)
         let relay = MacWorkRelay(sync: sync, database: database, delegate: delegate, tasks: tasks,
                                  engineEvents: { id, since in try await tasks.subscribe(id, since: since) }, approver: core.approver, device: device)
@@ -134,13 +153,18 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
                           triggers: fetchTriggers(sync: sync, bridges: bridges),
                           status: Task { [weak self] in for await status in sync.status { self?.link = status; if case .idle = status { self?.drainBlobs() } } },
                           safetyFetch: Task { [weak self] in
+                              var seen = changes.value, empty = 0
                               while !Task.isCancelled {
+                                  if changes.value != seen { (seen, empty) = (changes.value, 0) }
                                   var wait: TimeInterval = 300
-                                  if let self, self.pushConfirmed == false, !self.syncUnavailable { wait = 20 }
+                                  if let self, self.pushConfirmed == false, !self.syncUnavailable { wait = Self.pollBackoff[min(empty, Self.pollBackoff.count - 1)] }
+                                  if ProcessInfo.processInfo.isLowPowerModeEnabled { wait *= 2 }
                                   if let hold = await sync.holdUntil { wait = max(wait, hold.timeIntervalSinceNow) }
                                   try? await Task.sleep(for: .seconds(wait * .random(in: 1...1.25)), tolerance: .seconds(2))
                                   guard !Task.isCancelled else { return }
                                   await sync.fetchNow(.poll)
+                                  empty = changes.value == seen ? empty + 1 : 0
+                                  seen = changes.value
                               }
                           })
         guard let running = self.running else { return }
@@ -202,7 +226,13 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     /// A deleted chat's attachments leave iCloud too. Nothing happens while the link is off.
     func removeFromICloud(_ files: [String]) async { await running?.blobs.removeRemote(files) }
 
-    func pushRegistration(succeeded: Bool) {
+    /// The result of `registerForRemoteNotifications`, passed on to `phone` when it exists and kept for the one that comes up later.
+    static func pushRegistration(succeeded: Bool, to phone: PhoneService?) {
+        pushResult = succeeded
+        phone?.confirmPush(succeeded)
+    }
+
+    private func confirmPush(_ succeeded: Bool) {
         pushConfirmed = succeeded
         running?.link.pushUnreliable = !succeeded
     }
@@ -361,7 +391,7 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
 
     /// The phone's "Your Mac" sheet changed one of the two settings that keep this Mac reachable.
     func applyMacPreference(stayReachable: Bool?, lidAwake: Bool?) async {
-        do { try core.settingsFile.update { if let stayReachable { $0.stayReachable = stayReachable }; if let lidAwake { $0.lidAwake = lidAwake } } } catch {
+        do { try await core.settingsFile.updateOffMain { if let stayReachable { $0.stayReachable = stayReachable }; if let lidAwake { $0.lidAwake = lidAwake } } } catch {
             return RickLog.error("Could not apply the iPhone's Mac setting: \(RickLog.kind(error), privacy: .public)")
         }
         if stayReachable == true { hub.push(.rearm) }
@@ -418,6 +448,13 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     func consider(_ notice: BackgroundNotice) {
         guard case .question(_, let options) = notice.kind, let notices = running?.notices else { return }
         Task { await notices.question(title: notice.title, task: notice.taskID, replies: QuickReplies.clean(options)) }
+    }
+
+    /// A reply this Mac finished goes to the iPhone's lock screen when the phone shares its conversation and the notice gate (`NoticeWriter`) lets it through.
+    private func replied(in thread: String, message: String, text: String, replies: [String]) {
+        guard let notices = running?.notices else { return }
+        let sessions = chat.sessions
+        Task { if await sessions.reachesPhone(thread) { await notices.reply(thread: thread, message: message, text: text, replies: replies) } }
     }
 
     /// A proactive suggestion goes to the iPhone under three a day. The quiet-hours and Focus checks were the caller's.

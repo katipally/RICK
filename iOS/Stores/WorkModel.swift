@@ -8,6 +8,8 @@ import RPhone
 final class WorkModel {
     private(set) var snapshot = MacWorkSnapshot()
     private(set) var mac: MacPresenceView?
+    /// A Mac task that has not finished or a Mac request still waiting for an answer, which is when the direct link earns its radio time. The phone's own approvals do not count.
+    private(set) var hasLiveMacWork = false
     /// Why the last decision or cancel did not go through, in words the person can read. Cleared by the next one.
     private(set) var failure: String?
 
@@ -57,6 +59,8 @@ final class WorkModel {
         snapshot = merged
         let latest = merged.macs.max { $0.lastSeen < $1.lastSeen }
         if latest != mac { mac = latest }
+        let live = base.tasks.contains { !$0.state.isTerminal } || base.approvals.contains { $0.state == .pending }
+        if live != hasLiveMacWork { hasLiveMacWork = live }
         onChange?(merged)
     }
 

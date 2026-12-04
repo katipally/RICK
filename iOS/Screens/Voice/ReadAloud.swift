@@ -24,6 +24,7 @@ final class ReadAloud {
     func speak(messageID: String, in thread: ThreadModel) {
         guard let row = thread.rows.last(where: { $0.id == messageID }), let text = SpokenText.reply(row.text, limit: .max) else { return }
         stop()
+        ReplySpeaker.shared.stop()
         readingID = messageID
         run = Task { [self] in
             guard !Task.isCancelled else { return }

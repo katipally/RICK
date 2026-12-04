@@ -1,7 +1,7 @@
 import RDesign
 import SwiftUI
 
-/// Messages worth sending to a new Rick, which setup and an empty thread both offer.
+/// Messages worth sending to a new Rick, offered by an empty thread.
 enum StarterPrompts {
     static var all: [String] {
         [

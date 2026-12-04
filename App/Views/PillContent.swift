@@ -946,22 +946,23 @@ private struct PillReplyText: View {
         if sizing {
             Text(PillReply.plain(text)).font(.rickStatus)
         } else {
-            let line = TimelineView(.animation(minimumInterval: activity.frameInterval, paused: settled || activity.dormant)) { context in
-                Text(shown)
+            // One clock above both candidates, so the line that does not fit never runs a clock of its own.
+            TimelineView(.animation(minimumInterval: activity.frameInterval, paused: settled || activity.dormant)) { context in
+                let line = Text(shown)
                     .font(.rickStatus)
                     .foregroundStyle(Color.rickTextPrimary)
-                    .textRenderer(PillWordFade(reveal: reveal, frame: Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval), settled: settled, blur: reduceMotion ? 0 : RickMotion.wordFadeBlur))
+                    .textRenderer(PillWordFade(reveal: reveal, frame: Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval), settled: settled, blur: reduceMotion || activity.throttled ? 0 : RickMotion.wordFadeBlur))
                     .fixedSize()
-            }
-            ViewThatFits(in: .horizontal) {
-                line
-                line
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .clipped()
-                    .mask(HStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: RickSpacing.lg)
-                        Color.black
-                    })
+                ViewThatFits(in: .horizontal) {
+                    line
+                    line
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .clipped()
+                        .mask(HStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: RickSpacing.lg)
+                            Color.black
+                        })
+                }
             }
             .onAppear(perform: start)
             .onChange(of: flow?.pieces, initial: true) { _, pieces in shown = PillReply.plain(pieces?.map(\.text).joined() ?? "") }

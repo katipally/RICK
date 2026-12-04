@@ -88,18 +88,12 @@ public protocol Workspacing: Sendable {
     func runningApps() -> [AppInfo]
     /// Launches or activates the app with this name or bundle id. Returns its display name.
     func launch(_ nameOrBundleID: String) async throws -> String
-    /// The bundle id of the app that `launch` would start for this name or bundle id, or nil when there is none.
-    func bundleID(of nameOrBundleID: String) -> String?
     func terminate(pid: Int32) -> Bool
     /// Opens a URL or file in its default app.
     func open(_ url: URL) async throws
     /// Moves items to the Trash and returns where each one went. Never deletes.
     func trash(_ urls: [URL]) async throws -> [URL: URL]
     func reveal(_ url: URL)
-}
-
-extension Workspacing {
-    public func bundleID(of nameOrBundleID: String) -> String? { nil }
 }
 
 public protocol Notifying: Sendable {

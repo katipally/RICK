@@ -22,10 +22,10 @@ enum MessageSearch {
             JOIN message_key k ON k.message_id = found.mid WHERE found.t <> '';
         """
 
-    private static func index(_ row: String) -> String {
+    private static func index(_ row: String, when settled: String = "") -> String {
         """
         INSERT INTO message_fts (rowid, text)
-            SELECT k.id, found.t FROM (SELECT \(text(of: row)) AS t WHERE \(isSearchable(row))) AS found
+            SELECT k.id, found.t FROM (SELECT \(text(of: row)) AS t WHERE \(isSearchable(row))\(settled)) AS found
             JOIN message_key k ON k.message_id = \(row).id WHERE found.t <> '';
         """
     }
@@ -66,6 +66,17 @@ enum MessageSearch {
             CREATE TRIGGER message_search_update AFTER UPDATE OF content_json, active, status ON message WHEN new.status <> 'streaming' BEGIN
                 DELETE FROM message_fts WHERE rowid = (SELECT id FROM message_key WHERE message_id = new.id);
                 \(index("new"))
+            END
+            """)
+    }
+
+    /// The key row is still made for every insert, since the update trigger finds a message's index row through it.
+    static func indexInsertOnceSettled(in db: Database) throws {
+        try db.execute(sql: "DROP TRIGGER message_search_insert")
+        try db.execute(sql: """
+            CREATE TRIGGER message_search_insert AFTER INSERT ON message BEGIN
+                INSERT INTO message_key (message_id) VALUES (new.id);
+                \(index("new", when: " AND new.status <> 'streaming'"))
             END
             """)
     }

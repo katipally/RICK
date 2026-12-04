@@ -11,7 +11,6 @@ private actor Steps {
 
 private let editor = DemoApp(name: "Notes", bundleID: "com.example.notes", pid: 100)
 private let browser = DemoApp(name: "Safari", bundleID: "com.apple.Safari", pid: 200)
-private let vault = DemoApp(name: "1Password", bundleID: "com.1password.1password", pid: 300)
 
 private func press(_ text: String, code: UInt16 = 0, flags: NSEvent.ModifierFlags = []) -> DemoRecorder.Raw {
     .key(DemoRecorder.Press(characters: text, base: text.lowercased(), code: code, flags: flags), nil)
@@ -22,11 +21,11 @@ private func keys(_ text: String, in app: DemoApp) -> [DemoRecorder.Raw] {
 }
 
 private func record(_ events: [DemoRecorder.Raw], focus: DemoFocus = DemoFocus(capturable: true, label: "Body"), address: String? = nil, hit: DemoHit = DemoHit(app: nil, landed: .nothing),
-                    sensitive: [String] = [], gap: Duration = .zero) async -> [DemoStep.Kind] {
+                    gap: Duration = .zero) async -> [DemoStep.Kind] {
     let (stream, feed) = AsyncStream.makeStream(of: DemoRecorder.Raw.self)
     let steps = Steps()
     let reads = DemoReads(hit: { _ in hit }, focus: { focus }, pageAddress: { _ in address })
-    let consumer = Task { await DemoRecorder.consume(stream, sensitive: SensitiveAppList(extra: sensitive), own: "com.katipally.rick", reads: reads) { await steps.add($0) } }
+    let consumer = Task { await DemoRecorder.consume(stream, own: "com.katipally.rick", reads: reads) { await steps.add($0) } }
     for event in events {
         feed.yield(event)
         if gap > .zero { try? await Task.sleep(for: gap) }
@@ -58,22 +57,13 @@ private func record(_ events: [DemoRecorder.Raw], focus: DemoFocus = DemoFocus(c
     #expect(await record(keys("4111111111111111", in: editor)) == [.secret(app: "Notes", field: "Body")])
 }
 
-@Test func nothingIsRecordedInAPasswordManagerBankOrRicksOwnWindows() async {
+@Test func nothingIsRecordedInRicksOwnWindows() async {
     let own = DemoApp(name: "Rick", bundleID: "com.katipally.rick", pid: 1)
-    let steps = await record([.activated(vault), .click(.zero, vault), .activated(own)] + keys("anything", in: vault) + keys("anything", in: own),
-                             hit: DemoHit(app: vault, landed: .control(role: "button", title: "Unlock")))
+    let steps = await record([.activated(own), .click(.zero, own)] + keys("anything", in: own), hit: DemoHit(app: own, landed: .control(role: "button", title: "Send")))
     #expect(steps.isEmpty)
 }
 
-@Test func aBrowserPageThatIsUnknownOrSensitiveCapturesNoTyping() async {
-    let unknown = await record([.activated(browser)] + keys("typed text", in: browser), address: nil)
-    #expect(unknown == [.open(app: "Safari"), .uncaptured(app: "Safari", field: "Body")])
-
-    let bank = await record([.activated(browser), .tick(browser)] + keys("typed text", in: browser), address: "https://www.chase.com", gap: .milliseconds(5))
-    #expect(!bank.contains { if case .type = $0 { true } else { false } } && !"\(bank)".contains("typed"))
-}
-
-@Test func aBrowserPageOnAnOrdinarySiteCapturesTypingAndRecordsOnlySchemeAndHost() async {
+@Test func aBrowserPageCapturesTypingAndRecordsOnlySchemeAndHost() async {
     let steps = await record([.activated(browser), .tick(browser)] + keys("hello", in: browser), address: "https://example.com", gap: .milliseconds(5))
     #expect(steps.contains(.visit(app: "Safari", url: "https://example.com")))
     #expect(steps.contains(.type(app: "Safari", text: "hello", field: "Body")))
@@ -99,7 +89,7 @@ private func record(_ events: [DemoRecorder.Raw], focus: DemoFocus = DemoFocus(c
     let (stream, feed) = AsyncStream.makeStream(of: DemoRecorder.Raw.self)
     let steps = Steps()
     let reads = DemoReads(hit: { DemoHit(app: editor, landed: .control(role: "text field", title: $0.y < 10 ? "a.pdf" : "b.pdf")) }, focus: { DemoFocus(capturable: false, label: "") }, pageAddress: { _ in nil })
-    let consumer = Task { await DemoRecorder.consume(stream, sensitive: SensitiveAppList(extra: []), own: "com.katipally.rick", reads: reads) { await steps.add($0) } }
+    let consumer = Task { await DemoRecorder.consume(stream, own: "com.katipally.rick", reads: reads) { await steps.add($0) } }
     feed.yield(.click(CGPoint(x: 1, y: 5), editor)); feed.yield(.click(CGPoint(x: 1, y: 50), editor)); feed.finish()
     await consumer.value
     let kinds = await steps.kinds

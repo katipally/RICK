@@ -14,6 +14,7 @@ public actor SessionManager {
     private var sessionID: String?
     private var segmentID: String?
     private var observers: [@Sendable (String) -> Void] = []
+    private var remoteObservers: [@Sendable (Set<String>) -> Void] = []
 
     public init(database: RickDatabase, attachments: AttachmentStore? = nil, history: HistoryMirror? = nil) {
         self.database = database
@@ -58,6 +59,27 @@ public actor SessionManager {
         try? await database.reader.read { db in
             try Row.fetchOne(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE id = (SELECT id FROM (\(Self.mainThreadSQL)))").map(Self.summary)
         }
+    }
+
+    /// The newest main thread when `id` is nil, gone, or an older main thread, so a surface showing it can follow; nil when `id` already is the newest or is a side chat or an older kind of chat. One read, O(log S).
+    public func newerMainThread(than id: String?) async -> String? {
+        try? await database.reader.read { db -> String? in
+            guard let newest = try String.fetchOne(db, sql: "SELECT id FROM (\(Self.mainThreadSQL))"), newest != id else { return nil }
+            if let id, try Bool.fetchOne(db, sql: "SELECT side = 1 OR day IS NULL FROM segment WHERE id = ?", arguments: [id]) == true { return nil }
+            return newest
+        }
+    }
+
+    /// Whether an iPhone can have seen this conversation: it is the main thread, or a message in it came from the phone. O(log S + M) for its M messages, at worst.
+    public func reachesPhone(_ id: String) async -> Bool {
+        let found = try? await database.reader.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT id = (SELECT id FROM (\(Self.mainThreadSQL)))
+                    OR EXISTS (SELECT 1 FROM message m JOIN message_via v ON v.message_id = m.id WHERE m.segment_id = segment.id AND v.channel = ?)
+                FROM segment WHERE id = ?
+                """, arguments: [TurnChannel.phone.rawValue, id])
+        }
+        return found == true
     }
 
     /// The main thread, made live again when the app restarted or it was closed. Nil when there is none.
@@ -248,10 +270,11 @@ public actor SessionManager {
                 kind: MessageRecord.Kind = .chat, to segment: String? = nil, id: String? = nil, replyTo: String? = nil, now: Date = .now) async throws -> String {
         guard let segmentID = segment ?? segmentID else { throw ChatError.invalidRequest("no active segment") }
         let messageID = id ?? UUID().uuidString
-        let inserted = try await database.writer.mappedWrite { [attachments] db -> Bool in
+        // Attachment files are written, and the content encoded, before the write so the writer lock covers only SQL. A file written for a message that turns out to be a duplicate is content addressed and swept by `removeOrphans`.
+        let stored = try content.map { try attachments?.stored($0) ?? $0 }
+        let json = encodeContent(stored), preview = role == .user ? previewText(json) : ""
+        let inserted = try await database.writer.mappedWrite { db -> Bool in
             if id != nil, try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM message WHERE id = ?)", arguments: [messageID]) == true { return false }
-            let stored = try content.map { try attachments?.stored($0) ?? $0 }
-            let json = encodeContent(stored)
             let maxSeq = try Int.fetchOne(db, sql:
                 "SELECT COALESCE(MAX(seq), -1) FROM message WHERE segment_id = ?", arguments: [segmentID]) ?? -1
             let record = MessageRecord(
@@ -265,7 +288,7 @@ public actor SessionManager {
             for file in Self.files(in: stored) { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
             try db.execute(
                 sql: "UPDATE segment SET message_count = message_count + 1, last_activity_at = ?, preview = CASE WHEN preview = '' AND ? = 'user' THEN ? ELSE preview END WHERE id = ?",
-                arguments: [now, role.rawValue, previewText(json), segmentID])
+                arguments: [now, role.rawValue, preview, segmentID])
             return true
         }
         if inserted { await changed(segmentID) }
@@ -285,14 +308,16 @@ public actor SessionManager {
 
     /// `model` and `provider` correct what a reply records once it is known what answered it.
     public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil, model: String? = nil, provider: String? = nil, quickReplies: [String]? = nil) async throws {
-        let owner = try await database.writer.mappedWrite { [attachments] db -> String? in
+        // Picture files and the encoding come before the write so the writer lock covers only SQL.
+        let stored = try content?.map { block -> ContentBlock in
+            guard case .replay = block else { return block }
+            return try attachments?.stored(block) ?? block
+        }
+        let json = stored.map(encodeContentStatic)
+        let owner = try await database.writer.mappedWrite { db -> String? in
             guard let owner = try String.fetchOne(db, sql: "SELECT segment_id FROM message WHERE id = ?", arguments: [messageID]) else { return nil }
-            let stored = try content?.map { block -> ContentBlock in
-                guard case .replay = block else { return block }
-                return try attachments?.stored(block) ?? block
-            }
             var changes = ["status = ?"], arguments: [(any DatabaseValueConvertible)?] = [status.rawValue]
-            if let stored { changes.append("content_json = ?"); arguments.append(encodeContentStatic(stored)) }
+            if let json { changes.append("content_json = ?"); arguments.append(json) }
             if let model { changes.append("model = ?"); arguments.append(model) }
             if let provider { changes.append("provider = ?"); arguments.append(provider) }
             if let quickReplies { changes.append("quick_replies = ?"); arguments.append(quickReplies.isEmpty ? nil : String(decoding: (try? JSONEncoder().encode(quickReplies)) ?? Data(), as: UTF8.self)) }
@@ -445,6 +470,8 @@ public actor SessionManager {
         public let request: String
         /// Seconds since the person's last message before this turn's, or nil when there is none.
         public let idle: TimeInterval?
+        /// One line per reply since the person's previous message that they rated or reacted to.
+        public var feedback: [String] = []
 
         static let requestCharacters = 200
         /// An absence worth telling the model about.
@@ -463,8 +490,19 @@ public actor SessionManager {
                 let hours = Int(idle / 3_600), days = hours / 24
                 lines.append("Last exchange with the user was " + (days >= 2 ? "\(days) days" : hours >= 1 ? "\(hours) hour" + (hours == 1 ? "" : "s") : "\(Int(idle / 60)) minutes") + " ago.")
             }
-            return lines.joined(separator: "\n")
+            return (lines + feedback).joined(separator: "\n")
         }
+    }
+
+    private static func feedbackLine(for reply: StoredMessage, newest: Bool) -> String? {
+        var marks: [String] = []
+        if let rating = reply.rating {
+            marks.append(rating.value == .up ? "marked it helpful" : "marked it not helpful" + (rating.reason.map { " (reason: \"\($0)\")" } ?? ""))
+        }
+        if let emoji = reply.reactions[.user] { marks.append("reacted \(emoji)") }
+        guard !marks.isEmpty else { return nil }
+        let subject = newest ? "your previous reply" : "your earlier reply \"\(String((reply.transcriptMessage?.plainText ?? "").prefix(40)))\""
+        return "On \(subject), the user " + marks.joined(separator: " and ") + "."
     }
 
     /// The state of `segment` before the turn that is starting: the reply it ended with and the request that reply answered, from the newest few messages. O(log N).
@@ -472,7 +510,7 @@ public actor SessionManager {
         try? await database.reader.read { db -> ThreadState? in
             let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND \(Self.displayable) AND status != 'streaming'", arguments: [id]).order(Column("seq").desc).limit(12), in: db)
             // The message this turn answers is the newest one, and the reply row it started is not stored finished yet.
-            var earlier = records.map(Self.stored)[...]
+            var earlier = try Self.stored(records, in: db)[...]
             if earlier.first?.role == .user { earlier = earlier.dropFirst() }
             guard let reply = earlier.firstIndex(where: { $0.role == .assistant }) else { return nil }
             let asked = earlier[reply...].first { $0.role == .user }
@@ -482,7 +520,9 @@ public actor SessionManager {
             default: .answered
             }
             let request = asked?.transcriptMessage?.plainText ?? ""
-            return ThreadState(ending: ending, request: String(request.prefix(ThreadState.requestCharacters)), idle: earlier.first { $0.role == .user }.map { now.timeIntervalSince($0.createdAt) })
+            // The replies after the person's previous message, newest first, come from the rows already read with their marks, so feedback costs no query. O(12).
+            let feedback = earlier.prefix { $0.role == .assistant }.enumerated().compactMap { Self.feedbackLine(for: $1, newest: $0 == 0) }
+            return ThreadState(ending: ending, request: String(request.prefix(ThreadState.requestCharacters)), idle: earlier.first { $0.role == .user }.map { now.timeIntervalSince($0.createdAt) }, feedback: feedback)
         }
     }
 
@@ -492,6 +532,9 @@ public actor SessionManager {
     /// Runs `run` with a conversation's id after each committed change to it, including its deletion; a reply still streaming does not count.
     public func whenChanged(_ run: @escaping @Sendable (String) -> Void) { observers.append(run) }
 
+    /// Runs `run` with the conversations that iCloud or the direct link changed, once per applied batch. A change made here does not count.
+    public func whenRemotelyChanged(_ run: @escaping @Sendable (Set<String>) -> Void) { remoteObservers.append(run) }
+
     private func changed(_ segmentID: String, partial: Bool = false) async {
         await history?.changed(segmentID, partial: partial)
         if !partial { for run in observers { run(segmentID) } }
@@ -499,16 +542,22 @@ public actor SessionManager {
 
     /// Tells observers and the readable copy that iCloud changed these conversations. Their derived columns were already refreshed inside the apply transaction (`refreshDerived`).
     /// A live conversation another device deleted is let go, so the next send opens a fresh one.
+    /// A live main thread that a newer one has replaced is let go too, so the next send joins the newest main thread and every device converges on it. A side chat the person opened stays.
     public func noteRemoteChange(_ segments: Set<String>) async {
-        if let segmentID, segments.contains(segmentID), await startedAt(ofSegment: segmentID) == nil { self.segmentID = nil }
+        if let live = segmentID {
+            if segments.contains(live), await startedAt(ofSegment: live) == nil { segmentID = nil }
+            else if await newerMainThread(than: live) != nil { segmentID = nil }
+        }
         for id in segments { await changed(id) }
+        for run in remoteObservers { run(segments) }
     }
 
     /// Recomputes `message_count`, `last_activity_at` and `preview` of each segment from its messages, for a transaction that applied messages from iCloud.
-    /// Per segment one aggregate on the unique `(segment_id, seq)` index, O(log N + M) for its M messages, and a scan that stops at the first user message with text.
+    /// Per segment the count comes from the partial `message_active_seq` index without reading a row and the newest time from `message_segment_created`, O(log N + M) index entries for its M messages,
+    /// plus a scan that stops at the first user message with text.
     public static func refreshDerived(_ segments: Set<String>, in db: Database) throws {
         for id in segments {
-            guard let row = try Row.fetchOne(db, sql: "SELECT COUNT(*) FILTER (WHERE active = 1) AS n, MAX(created_at) AS last FROM message WHERE segment_id = ?", arguments: [id]) else { continue }
+            guard let row = try Row.fetchOne(db, sql: "SELECT (SELECT COUNT(*) FROM message WHERE segment_id = ?1 AND active = 1) AS n, (SELECT MAX(created_at) FROM message WHERE segment_id = ?1) AS last", arguments: [id]) else { continue }
             var preview = ""
             let users = try String.fetchCursor(db, sql: "SELECT content_json FROM message WHERE segment_id = ? AND active = 1 AND role = 'user' ORDER BY seq", arguments: [id])
             while preview.isEmpty, let json = try users.next() { preview = previewText(json) }
@@ -675,14 +724,14 @@ public actor SessionManager {
         }
     }
 
-    /// Of these message ids, the ones no longer stored, for a surface that must drop rows another device deleted. O(K log N).
+    /// Of these message ids, the ones no longer stored or no longer active, for a surface that must drop rows another device deleted or took back. O(K log N).
     public func missing(ofMessages ids: [String]) async -> Set<String> {
         guard !ids.isEmpty else { return [] }
         let found = try? await database.reader.read { db -> Set<String> in
             var present: Set<String> = []
             for start in stride(from: 0, to: ids.count, by: 500) {
                 let chunk = Array(ids[start..<min(start + 500, ids.count)])
-                present.formUnion(try String.fetchAll(db, sql: "SELECT id FROM message WHERE id IN (\(databaseQuestionMarks(count: chunk.count)))", arguments: StatementArguments(chunk)))
+                present.formUnion(try String.fetchAll(db, sql: "SELECT id FROM message WHERE active = 1 AND id IN (\(databaseQuestionMarks(count: chunk.count)))", arguments: StatementArguments(chunk)))
             }
             return present
         }
@@ -837,7 +886,7 @@ public actor SessionManager {
         try await database.reader.read { db in
             guard let summary = try Row.fetchOne(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE id = ?", arguments: [id]).map(Self.summary) else { return nil }
             let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND seq BETWEEN ? AND ? AND \(Self.displayable)", arguments: [id, seq - radius, seq + radius]).order(Column("seq")), in: db)
-            return (summary, records.map(Self.stored))
+            return (summary, try Self.stored(records, in: db))
         }
     }
 
@@ -906,6 +955,7 @@ public actor SessionManager {
     }
 
     /// The newest `limit` active messages below `seq`, oldest first, so a transcript pages back from its oldest row. O(log N + limit).
+    /// For a screen: a reply's replay payload, which only the model reads, is skipped without being built. A model transcript comes from `messages(inSegment:after:)`.
     public func recentMessages(inSegment id: String, before seq: Int = .max, limit: Int) async -> [StoredMessage] {
         (try? await database.reader.read { db -> [StoredMessage] in
             let records = try MessageRecord.readable(MessageRecord
@@ -914,7 +964,7 @@ public actor SessionManager {
                 .filter(Column("active") == true)
                 .order(Column("seq").desc)
                 .limit(limit), in: db)
-            return try Self.stored(Array(records.reversed()), in: db)
+            return try Self.stored(Array(records.reversed()), in: db, display: true)
         }) ?? []
     }
 
@@ -948,7 +998,7 @@ public actor SessionManager {
     private static let displayable = "active = 1 AND kind = 'chat' AND role IN ('user', 'assistant')"
 
     /// Chunked below SQLite's variable limit. O(messages + facts the replies used).
-    private static func stored(_ records: [MessageRecord], in db: Database) throws -> [StoredMessage] {
+    private static func stored(_ records: [MessageRecord], in db: Database, display: Bool = false) throws -> [StoredMessage] {
         let replies = records.filter { $0.role == MessageRecord.Role.assistant.rawValue }.map(\.id)
         var used: [String: [MemoryUsed]] = [:]
         var via: [String: String] = [:]
@@ -971,7 +1021,7 @@ public actor SessionManager {
         let marks = try reactions(for: records.map(\.id), in: db)
         let rated = try ratings(for: records.map(\.id), in: db)
         return records.map {
-            var message = stored($0)
+            var message = stored($0, display: display)
             message.memory = used[$0.id] ?? []; message.via = via[$0.id]
             message.quickReplies = $0.quickReplies.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
             message.replyTo = $0.replyToId.flatMap { quoted[$0] }; message.reactions = marks[$0.id] ?? [:]; message.rating = rated[$0.id]
@@ -1012,12 +1062,12 @@ public actor SessionManager {
         return found
     }
 
-    private static func stored(_ r: MessageRecord) -> StoredMessage {
+    private static func stored(_ r: MessageRecord, display: Bool) -> StoredMessage {
         StoredMessage(
             id: r.id,
             seq: r.seq,
             role: MessageRole(rawValue: r.role) ?? .assistant,
-            content: decodeContent(r.contentJson),
+            content: display ? decodeDisplayContent(r.contentJson) : decodeContent(r.contentJson),
             status: MessageRecord.Status(rawValue: r.status) ?? .complete,
             createdAt: r.createdAt,
             kind: r.kind,
@@ -1096,6 +1146,32 @@ func decodeContent(_ json: String) -> [ContentBlock] {
     guard let data = json.data(using: .utf8),
           let blocks = try? JSONDecoder().decode([ContentBlock].self, from: data) else { return [] }
     return blocks
+}
+
+/// `decodeContent` without the replay blocks: they are the largest part of a reply and no screen draws them.
+func decodeDisplayContent(_ json: String) -> [ContentBlock] {
+    guard let data = json.data(using: .utf8), let blocks = try? JSONDecoder().decode([DisplayBlock].self, from: data) else { return [] }
+    return blocks.compactMap(\.block)
+}
+
+private struct DisplayBlock: Decodable {
+    let block: ContentBlock?
+
+    private struct Key: CodingKey {
+        let stringValue: String
+        let intValue: Int? = nil
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    init(from decoder: any Decoder) throws {
+        // Blocks are stored as `{"replay": {...}}`, one key naming the case.
+        if let keyed = try? decoder.container(keyedBy: Key.self), keyed.allKeys.count == 1, keyed.allKeys[0].stringValue == "replay" {
+            block = nil
+        } else {
+            block = try ContentBlock(from: decoder)
+        }
+    }
 }
 
 func previewText(_ json: String) -> String {

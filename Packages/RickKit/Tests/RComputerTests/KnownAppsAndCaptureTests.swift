@@ -31,12 +31,6 @@ import Testing
         #expect(KnownApps.finder == "com.apple.finder" && KnownApps.dock == "com.apple.dock")
     }
 
-    @Test func builtInSensitiveAppsStillCoverPasswordManagersAndTheLoginWindow() {
-        for id in ["com.apple.loginwindow", "com.1password.1password", "org.keepassxc.keepassxc", "com.apple.passwords"] {
-            #expect(SensitiveAppList.builtIn.contains(id) && SensitiveAppList().covers(bundleID: id.uppercased(), name: ""))
-        }
-    }
-
     @Test func aHungCallTimesOutSoftlyAndItsLateResultIsDropped() async throws {
         let finished = Locked(false)
         await #expect(throws: SoftFailure.self) {

@@ -38,8 +38,6 @@ public struct LiveWorkspace: Workspacing {
         return app.localizedName ?? nameOrBundleID
     }
 
-    public func bundleID(of nameOrBundleID: String) -> String? { appURL(nameOrBundleID).flatMap { Bundle(url: $0)?.bundleIdentifier } }
-
     public func terminate(pid: Int32) -> Bool { NSRunningApplication(processIdentifier: pid)?.terminate() ?? false }
 
     public func open(_ url: URL) async throws {

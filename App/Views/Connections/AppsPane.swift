@@ -13,7 +13,7 @@ struct AppsPane: View {
         VStack(alignment: .leading, spacing: RickSpacing.md) {
             SettingsSection {
                 SettingsToggle("Let Rick control apps",
-                               footnote: "Rick can use your apps for you. Turn this off and Rick will not operate any app. Unless you let Rick act freely until you quit, it asks before it deletes or sends something, and in banking and password apps.",
+                               footnote: "Rick can use your apps for you. Turn this off and Rick will not operate any app. Unless you let Rick act freely until you quit, it asks before it deletes or sends something.",
                                isOn: Binding(get: { control }, set: { value in report.attempt { try core.setAppControl(value) } }))
             }
             HStack(spacing: RickSpacing.sm) {

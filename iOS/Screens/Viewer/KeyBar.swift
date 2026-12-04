@@ -1,3 +1,4 @@
+import RDesign
 import RLink
 import SwiftUI
 
@@ -13,90 +14,185 @@ struct KeyFill: ViewModifier {
     }
 }
 
+/// How a held key repeats, on the bar and on a hardware keyboard: once at the press, then every `interval` after `delay`.
+enum KeyRepeat {
+    static let delay = Duration.milliseconds(400)
+    static let interval = Duration.milliseconds(45)
+}
+
 // MARK: keys
 
-/// Shown above the buttons of `ControlBar` while the keyboard is open: the modifiers (each goes with the next key or click), the keys the on-screen keyboard lacks, and the text box.
+/// Shown in the control bar in keyboard mode, over the on-screen keyboard: a scrolling row of the keys that keyboard lacks, and under it a row of the text box, the arrows, Paste and a wide Return.
+/// A modifier armed here goes with the next key or click.
 struct KeyBar: View {
     let pad: ControlPad
-    @ScaledMetric(relativeTo: .subheadline) private var key = RickSize.hitTarget * 1.2
+    @ScaledMetric(relativeTo: .subheadline) private var key = RickSize.hitTarget
+    @State private var taps = 0
+    @State private var pasted: String?
 
     private static let modifiers: [(modifier: KeyModifier, label: String)] = [(.command, "⌘ Cmd"), (.option, "⌥ Opt"), (.control, "⌃ Ctrl"), (.shift, "⇧ Shift")]
+    private static let arrows: [(key: SpecialKey, symbol: String, label: LocalizedStringKey)] = [
+        (.left, "arrow.left", "Left arrow"), (.up, "arrow.up", "Up arrow"), (.down, "arrow.down", "Down arrow"), (.right, "arrow.right", "Right arrow"),
+    ]
 
     var body: some View {
         VStack(spacing: RickSpacing.sm) {
             if pad.composing { TextBox(pad: pad) }
-            grid {
-                ForEach(Self.modifiers, id: \.modifier) { item in
-                    let on = pad.latch.armed.contains(item.modifier)
-                    Button { pad.toggle(item.modifier) } label: { keycap(Text(verbatim: item.label), on: on) }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(on ? .isSelected : [])
+            rare
+            ViewThatFits(in: .horizontal) {
+                EnterRow(spacing: RickSpacing.sm) { compose; arrows; paste; enter }
+                VStack(spacing: RickSpacing.sm) {
+                    arrows
+                    HStack(spacing: RickSpacing.sm) { compose; paste; enter }
                 }
             }
-            grid {
-                press(.escape, label: "Escape") { keycap(Text(verbatim: "Esc")) }
-                press(.tab, label: "Tab") { keycap(Text(verbatim: "Tab")) }
-                RepeatingKey(key: .left, symbol: "arrow.left", label: "Left arrow", press: send)
-                RepeatingKey(key: .up, symbol: "arrow.up", label: "Up arrow", press: send)
-                RepeatingKey(key: .down, symbol: "arrow.down", label: "Down arrow", press: send)
-                RepeatingKey(key: .right, symbol: "arrow.right", label: "Right arrow", press: send)
-                let compose: LocalizedStringKey = pad.composing ? "Close text box" : "Open text box"
-                Button { pad.composing.toggle() } label: { keycap(Image(systemName: "text.cursor"), on: pad.composing) }
-                    .buttonStyle(.plain).accessibilityLabel(compose).accessibilityAddTraits(pad.composing ? .isSelected : [])
-            }
+        }
+        .sensoryFeedback(RickHaptic.selection, trigger: taps)
+        .confirmationDialog("Type this on your Mac?", isPresented: Binding(get: { pasted != nil }, set: { if !$0 { pasted = nil } }), titleVisibility: .visible, presenting: pasted) { text in
+            Button("Type it") { pad.type(text) }
+        } message: { text in
+            Text("\(text.count) characters")
         }
     }
 
-    private func grid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: key), spacing: RickSpacing.sm)], spacing: RickSpacing.sm, content: content)
+    private var rare: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: RickSpacing.sm) {
+                press(.escape, label: "Escape") { word("Esc") }
+                press(.tab, label: "Tab") { word("Tab") }
+                ForEach(Self.modifiers, id: \.modifier) { item in
+                    let on = pad.latch.armed.contains(item.modifier)
+                    Button { latch(item.modifier) } label: { word(item.label, on: on) }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                }
+                press(.forwardDelete, label: "Delete forward") { word("Del") }
+                press(.home, label: "Home") { word("Home") }
+                press(.end, label: "End") { word("End") }
+                press(.pageUp, label: "Page up") { word("PgUp") }
+                press(.pageDown, label: "Page down") { word("PgDn") }
+            }
+            .padding(.horizontal, RickSpacing.xxs)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(minHeight: RickSize.hitTarget)
+    }
+
+    private func word(_ text: String, on: Bool = false) -> some View {
+        keycap(Text(verbatim: text).padding(.horizontal, RickSpacing.sm), on: on)
+    }
+
+    private var compose: some View {
+        let label: LocalizedStringKey = pad.composing ? "Close text box" : "Open text box"
+        return Button { pad.composing.toggle() } label: { keycap(Image(systemName: "text.cursor"), on: pad.composing).frame(width: key) }
+            .buttonStyle(.plain).accessibilityLabel(label).accessibilityAddTraits(pad.composing ? .isSelected : [])
+    }
+
+    private var arrows: some View {
+        HStack(spacing: 0) {
+            ForEach(Self.arrows, id: \.key) { arrow in
+                RepeatingKey(symbol: arrow.symbol, label: arrow.label) { send(arrow.key, repeating: $0) }
+            }
+        }
+        .modifier(KeyFill(on: false))
+    }
+
+    private var paste: some View {
+        PasteButton(payloadType: String.self) { strings in
+            let text = ControlPad.pasteText(strings.first ?? "")
+            guard !text.isEmpty else { return }
+            if ControlPad.needsConfirmation(text) { pasted = text } else { pad.type(text) }
+        }
+        .labelStyle(.iconOnly)
+        .buttonBorderShape(.capsule)
+    }
+
+    private var enter: some View {
+        press(.returnKey, label: "Return") { keycap(Image(systemName: "return"), on: true) }
+    }
+
+    private func latch(_ modifier: KeyModifier) {
+        taps += 1
+        pad.toggle(modifier)
     }
 
     private func press<Face: View>(_ key: SpecialKey, label: LocalizedStringKey, @ViewBuilder face: () -> Face) -> some View {
-        Button { send(key) } label: { face() }.buttonStyle(.plain).accessibilityLabel(label)
+        Button { send(key, repeating: false) } label: { face() }.buttonStyle(.plain).accessibilityLabel(label)
     }
 
-    private func send(_ key: SpecialKey) { pad.key(KeyInput(key: key)) }
+    private func send(_ key: SpecialKey, repeating: Bool) {
+        if !repeating { taps += 1 }
+        pad.key(KeyInput(key: key), repeating: repeating)
+    }
 }
 
-func keycap<Face: View>(_ face: Face, on: Bool = false) -> some View {
+/// `filled` false leaves the fill to a group of keys that share one.
+func keycap<Face: View>(_ face: Face, on: Bool = false, filled: Bool = true) -> some View {
     face
         .font(.rickCaptionMedium)
         .lineLimit(1)
         .minimumScaleFactor(0.7)
         .foregroundStyle(on ? Color.rickOnAccent : Color.rickTextPrimary)
-        .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
-        .modifier(KeyFill(on: on))
+        .frame(minWidth: RickSize.hitTarget, maxWidth: .infinity, minHeight: RickSize.hitTarget)
+        .modifier(KeyFill(on: on && filled))
 }
 
-/// A key that repeats while held: once at the press, then every `interval` after `delay`.
+/// Lays the keys out in one row. The last, Return, takes the room the others leave but no more than the width of the second view (the arrows), so it stays a key on a wide screen.
+/// With no width to go by it asks for the least, which is what `ViewThatFits` measures a row by. O(views).
+private struct EnterRow: Layout {
+    let spacing: CGFloat
+
+    private func widths(_ subviews: Subviews, in available: CGFloat?) -> [CGFloat] {
+        var widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard widths.count > 1 else { return widths }
+        let last = widths.count - 1
+        let least = subviews[last].sizeThatFits(ProposedViewSize(width: 0, height: nil)).width
+        let rest = widths.dropLast().reduce(0, +) + spacing * CGFloat(last)
+        widths[last] = available.map { min(max($0 - rest, least), widths[1]) } ?? least
+        return widths
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = widths(subviews, in: proposal.width.flatMap { $0.isFinite ? $0 : nil })
+        let height = zip(subviews, widths).map { $0.sizeThatFits(ProposedViewSize(width: $1, height: proposal.height)).height }.max() ?? 0
+        return CGSize(width: widths.reduce(0, +) + spacing * CGFloat(max(widths.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (view, width) in zip(subviews, widths(subviews, in: bounds.width)) {
+            view.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
+    }
+}
+
+/// A key that repeats while held, in order. It fires at the touch, as a real key does, and keeps firing from `KeyRepeat.delay` on.
 private struct RepeatingKey: View {
-    let key: SpecialKey
     let symbol: String
     let label: LocalizedStringKey
-    let press: (SpecialKey) -> Void
+    let press: (_ repeating: Bool) -> Void
     @State private var repeating: Task<Void, Never>?
 
-    private static let delay = Duration.milliseconds(400)
-    private static let interval = Duration.milliseconds(60)
-
     var body: some View {
-        keycap(Image(systemName: symbol))
+        keycap(Image(systemName: symbol), filled: false)
             .gesture(DragGesture(minimumDistance: 0).onChanged { _ in start() }.onEnded { _ in stop() })
             .onDisappear(perform: stop)
             .accessibilityElement()
             .accessibilityLabel(label)
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { press(key) }
+            .accessibilityAction { press(false) }
     }
 
     private func start() {
         guard repeating == nil else { return }
-        press(key)
+        press(false)
         repeating = Task {
-            try? await Task.sleep(for: Self.delay)
+            try? await Task.sleep(for: KeyRepeat.delay)
             while !Task.isCancelled {
-                press(key)
-                try? await Task.sleep(for: Self.interval)
+                press(true)
+                try? await Task.sleep(for: KeyRepeat.interval)
             }
         }
     }
@@ -109,12 +205,11 @@ private struct RepeatingKey: View {
 
 // MARK: text box
 
-/// A real field, so dictation and emoji work, with Paste for the iPhone's clipboard. Send types it on the Mac as it is.
+/// A real field, so dictation and emoji work. Send types it on the Mac as it is; the eye hides it for a password.
 private struct TextBox: View {
     let pad: ControlPad
     @State private var text = ""
     @State private var secure = false
-    @State private var pasted: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -133,23 +228,11 @@ private struct TextBox: View {
             .padding(.horizontal, RickSpacing.md)
             .frame(minHeight: RickSize.hitTarget)
             .modifier(KeyFill(on: false))
-            PasteButton(payloadType: String.self) { strings in
-                let text = ControlPad.pasteText(strings.first ?? "")
-                guard !text.isEmpty else { return }
-                if ControlPad.needsConfirmation(text) { pasted = text } else { pad.type(text) }
-            }
-            .labelStyle(.iconOnly)
-            .buttonBorderShape(.circle)
             Button { submit(returning: false) } label: { keycap(Image(systemName: "arrow.up"), on: !text.isEmpty).frame(width: RickSize.hitTarget) }
                 .buttonStyle(.plain).disabled(text.isEmpty).accessibilityLabel("Send text")
         }
         .onAppear { focused = true }
         .onChange(of: secure) { focused = true }
-        .confirmationDialog("Type this on your Mac?", isPresented: Binding(get: { pasted != nil }, set: { if !$0 { pasted = nil } }), titleVisibility: .visible, presenting: pasted) { text in
-            Button("Type it") { pad.type(text) }
-        } message: { text in
-            Text("\(text.count) characters")
-        }
     }
 
     /// The text goes as typed, with no armed modifier added, then Return when asked.

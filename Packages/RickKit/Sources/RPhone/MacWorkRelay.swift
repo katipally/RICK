@@ -236,9 +236,10 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
         }
     }
 
-    /// Whether a task that ended is announced on the phone: a routine run follows its routine's notify policy and the verdict its run ended with. O(log n) on `routine_runs_task`.
+    /// Whether a task that ended is announced on the phone: a routine run follows its routine's notify policy and the verdict its run ended with, and one already marked read, as a silent one is, tells no one. O(log n) on `routine_runs_task`.
     private static func tellsPerson(task: TaskID, in db: Database) throws -> Bool {
-        guard let row = try Row.fetchOne(db, sql: "SELECT r.options_json AS options, u.verdict AS verdict FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ?", arguments: [task]) else { return true }
+        guard let row = try Row.fetchOne(db, sql: "SELECT r.options_json AS options, u.verdict AS verdict, u.read AS seen FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ?", arguments: [task]) else { return true }
+        if row["seen"] as Bool? ?? false { return false }
         let options = (try? JSONDecoder().decode(RoutineOptions.self, from: Data((row["options"] as String? ?? "{}").utf8))) ?? RoutineOptions()
         return options.notifies(verdict: (row["verdict"] as String?).flatMap(RunVerdict.init))
     }

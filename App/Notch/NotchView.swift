@@ -88,7 +88,7 @@ struct NotchView: View {
                                 status: workingStatus, responding: chat?.phase == .responding,
                                 failed: !isOpen && chat?.showsFailure == true, speaking: vm.isSpeaking, open: isOpen, glance: glanceReply,
                                 meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer, offline: !isOpen && core?.modelOffline == true,
-                                access: isOpen ? nil : AccessWatch.shared.need(talkKey: core?.voiceEnabled == true, latest: chat?.messages.last?.reply.parts)))
+                                access: isOpen ? nil : AccessWatch.shared.need(talkKey: core?.voiceEnabled == true, screenReadFailed: chat?.screenReadFailed == true)))
     }
     /// Dictation that starts while a pill is out takes that pill over at once, so it never goes home and comes back when audio arrives.
     private var voicePhase: VoiceController.Phase {
@@ -118,6 +118,7 @@ struct NotchView: View {
 
     var body: some View {
         let now = resolved
+        let canvas = vm.windowSize
         ZStack(alignment: .top) {
             ZStack(alignment: .top) {
                 if vm.attachCard.isOpen {
@@ -143,7 +144,7 @@ struct NotchView: View {
                     .transition(reduceMotion ? .opacity : isOpen ? .offset(y: -18).combined(with: .opacity) : .identity)
                 }
             }
-            .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
+            .frame(width: canvas.width, height: canvas.height, alignment: .top)
             .rickAnimation(RickMotion.content, value: now.pill == .hidden)
             // The click-away layer under the tray must draw above the body to catch taps on it. At rest the tray stays behind, where the drop tucks into the notch.
             .zIndex(vm.attachCard.isMounted ? 1 : 0)
@@ -179,7 +180,7 @@ struct NotchView: View {
                         } else { vm.hoverExited() }
                     }
                     .onTapGesture { if vm.state == .closed { vm.open() } }
-                    .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
+                    .frame(width: canvas.width, height: canvas.height, alignment: .top)
                     .rickAnimation(sizeMotion, value: size)
                     .rickAnimation(RickMotion.micro, value: hovering)
                     .rickAnimation(RickMotion.micro, value: dragOver.isEmpty)
@@ -202,10 +203,10 @@ struct NotchView: View {
                             }
                         }
                     }
-                    .frame(width: vm.windowSize.width,
-                           height: max(0, vm.windowSize.height - vm.closedNotchSize.height), alignment: .top)
+                    .frame(width: canvas.width,
+                           height: max(0, canvas.height - vm.closedNotchSize.height), alignment: .top)
                 }
-                .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
+                .frame(width: canvas.width, height: canvas.height, alignment: .top)
                 .opacity(vm.state == .open ? 1 : 0)
                 .environment(\.rickContentHidden, vm.state != .open)
                 .rickAnimation(RickMotion.content, value: vm.state)
@@ -214,15 +215,15 @@ struct NotchView: View {
                 .allowsHitTesting(vm.state == .open)
                 .accessibilityHidden(true, isEnabled: vm.state != .open)
             }
-            .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
+            .frame(width: canvas.width, height: canvas.height, alignment: .top)
             .contentShape(revealShape)
             .dropDestination(for: DropIntake.Item.self, action: { items, _ in drop(items) }, isTargeted: { dragTargeted($0, .notch) })
         }
         .preferredColorScheme(.dark)
         .environment(\.appearsActive, true)
         .transaction { if reduceMotion { $0.animation = nil } }
-        .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
-        .animation(nil, value: vm.windowSize)
+        .frame(width: canvas.width, height: canvas.height, alignment: .top)
+        .animation(nil, value: canvas)
         .onExitCommand { escape() }
         .onAppear {
             historyUI.showMemory = { [vm] in vm.memoryRequested = true; vm.select(.routines) }
@@ -253,7 +254,9 @@ struct NotchView: View {
             }
             core?.proactive.tick()
         }
-        .onChange(of: chat?.runID) { if isOpen, !vm.isOnboarding { closeForSend() } }
+        .onChange(of: chat?.runID) {
+            if isOpen, !vm.isOnboarding { closeForSend() }
+        }
         .onChange(of: core?.approvals.current?.id) { _, id in
             if id != nil, vm.state == .open { vm.select(.chats) }
         }
@@ -309,9 +312,9 @@ struct NotchView: View {
         if state != .speaking, !(state.isAnswer && vm.isSpeaking), let text = state.spoken(detail: detail) { AccessibilityNotification.Announcement(text).post() }
     }
 
-        /// A run started with the notch open: the pill rides from the composer's slot to the floating spot while the panel closes. It starts at rest so it never retracts into the notch first.
     private func escape() { keys.escape(on: vm) }
 
+    /// A run started with the notch open: the pill rides from the composer's slot to the floating spot while the panel closes. It starts at rest so it never retracts into the notch first.
     private func closeForSend() {
         if let pill = ClosedPill.floating(pill, closed: true, voiceHere: voiceHere, otherOpen: vm.otherPanelOpen) {
             closedPill.follow(pill, finishedCleanly: false)
@@ -363,7 +366,7 @@ struct NotchView: View {
                 if let count = core?.approvals.queue.count, count > 1 { Text("\(count)").monospacedDigit() }
             }
             .font(.rickFootnote.weight(.bold))
-            .foregroundStyle(Color.rickOnAccent)
+            .foregroundStyle(Color.rickOnSystemAccent)
             .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xxs)
             .background(Capsule().fill(Color.rickAccent))
             .contentShape(Capsule())
@@ -420,7 +423,7 @@ struct NotchView: View {
     }
 
     @ViewBuilder private var onboardingContent: some View {
-        if let core, let chat { OnboardingView(core: core, chat: chat, step: $vm.onboardingStep, finish: { vm.finishOnboarding(core: core) }) } else { starting }
+        if let core, chat != nil { OnboardingView(core: core, step: $vm.onboardingStep, finish: { vm.finishOnboarding(core: core) }) } else { starting }
     }
     private func panelBody<Body: View>(size: CGSize, @ViewBuilder _ body: () -> Body) -> some View {
         body()

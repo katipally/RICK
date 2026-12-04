@@ -23,8 +23,8 @@ enum FieldClocks {
 }
 
 extension RickSettings {
-    /// The settings that follow the person to every device, spelled as in `settings.json`. Everything else is this device's: approvals and sensitive apps (`always_allow`,
-    /// `sensitive_apps`, `approval_mode`, `sentinel_*`), voice, notch, browser and shortcut keys, sources and meetings, `phone_enabled`, and the Mac hardware
+    /// The settings that follow the person to every device, spelled as in `settings.json`. Everything else is this device's: approvals (`always_allow`,
+    /// `approval_mode`, `sentinel_*`), voice, notch, browser and shortcut keys, sources and meetings, `phone_enabled`, and the Mac hardware
     /// keys `stay_reachable` and `lid_awake` (those travel as a `MacPreference`). A key added later syncs nothing until it is listed here.
     static let syncedKeys = [
         "model", "cloud_consent", "cloud_base_urls", "reasoning_effort", "image_output", "image_output_models", "custom_instructions", "memory_suggestions",
@@ -209,19 +209,28 @@ extension SettingsCodec: SyncChangeSink {
 /// the larger clock winning and a tie going to the larger device id. `updatedAt` is kept for display: the Mac also moves it for its own bookkeeping.
 /// `optionsJson` (where it runs, budget, model, notify, retry) is part of the definition. The Mac owns what it computes and does with a routine (`computedZone`, `checkState`, `nextAt`, `runHandledAt`, `status`, `notifiedAt`, `completedAt`, `retryNext`, `retryAttempt`): the Mac never takes them
 /// from iCloud once the routine exists, and the phone always does. The phone owns `runRequestedAt` (Run now); both sides keep the later one. `held_offline` and `meeting_id` stay local.
+/// A routine defined by a file on the Mac (`filePath`, `fileHash`, `fileText`, `fileSummary`) takes its whole definition from the Mac, whatever the clocks say: the Mac never lets a record change it, and the phone always takes it.
+/// Only the switch (`enabled`) is merged by clock. The Mac also owns `proposedHandledAt` and `proposalError`; the phone owns a proposed change to the file (`proposedText`, `proposedBase`, `proposedAt`), and both sides keep the later `proposedAt`.
 public struct RoutineCodec: RecordCodec {
     private static let prefix = "rt-"
     private static let definitionKeys = ["name", "prompt", "scheduleJson", "zone", "missed", "checkJson", "enabled", "grantsJson", "action", "timer", "chatId", "taskId", "optionsJson", "updatedAt", "clocks"]
-    private static let macKeys = ["computedZone", "checkState", "nextAt", "runHandledAt", "status", "notifiedAt", "completedAt", "retryNext", "retryAttempt"]
+    private static let macKeys = ["computedZone", "checkState", "nextAt", "runHandledAt", "status", "notifiedAt", "completedAt", "retryNext", "retryAttempt",
+                                  "filePath", "fileHash", "fileText", "fileSummary", "proposedHandledAt", "proposalError"]
+    /// What stays user state on a routine defined by a file, as record fields and as columns.
+    private static let switchKeys: Set = ["enabled", "updatedAt", "clocks"]
+    private static let switchColumns: Set = ["enabled", "updated_at"]
     private let database: RickDatabase
     private let onScheduleChanged: @Sendable () async -> Void
     private let onRunRequested: @Sendable (String) async -> Void
+    private let onProposal: @Sendable (String) async -> Void
 
-    /// The Mac passes closures that post `announceScheduleChange` and start a run; the phone passes closures that do nothing.
-    public init(database: RickDatabase, onScheduleChanged: @escaping @Sendable () async -> Void, onRunRequested: @escaping @Sendable (String) async -> Void) {
+    /// The Mac passes closures that post `announceScheduleChange`, start a run and write a file the phone proposed; the phone passes closures that do nothing.
+    public init(database: RickDatabase, onScheduleChanged: @escaping @Sendable () async -> Void, onRunRequested: @escaping @Sendable (String) async -> Void,
+                onProposal: @escaping @Sendable (String) async -> Void = { _ in }) {
         self.database = database
         self.onScheduleChanged = onScheduleChanged
         self.onRunRequested = onRunRequested
+        self.onProposal = onProposal
     }
 
     public var type: SyncType { .routine }
@@ -255,6 +264,15 @@ public struct RoutineCodec: RecordCodec {
         record.set("createdAt", row["created_at"] as Date)
         record.set("updatedAt", row["updated_at"] as Date)
         record.set("runRequestedAt", row["run_requested_at"] as Date?)
+        record.set("filePath", row["file_path"] as String?)
+        record.set("fileHash", row["file_hash"] as String?)
+        record.set("fileText", (row["file_text"] as String?).map { Data($0.utf8) })
+        record.set("fileSummary", (row["file_summary"] as String?).map { Data($0.utf8) })
+        record.set("proposedText", (row["proposed_text"] as String?).map { Data($0.utf8) })
+        record.set("proposedBase", row["proposed_base"] as String?)
+        record.set("proposedAt", row["proposed_at"] as Date?)
+        record.set("proposedHandledAt", row["proposed_handled_at"] as Date?)
+        record.set("proposalError", row["proposal_error"] as String?)
         record.set("clocks", FieldClocks.encode(try SyncStore.clocks(of: key, in: db)))
         record.set("originDevice", try SyncStore.deviceID(in: db))
         if record.recordChangeTag == nil { record.set("schemaVersion", 1) }
@@ -277,9 +295,14 @@ public struct RoutineCodec: RecordCodec {
             ("run_handled_at", record.date("runHandledAt")), ("status", record.string("status") ?? "open"), ("notified_at", record.date("notifiedAt")), ("completed_at", record.date("completedAt")),
             ("retry_next", record.date("retryNext")), ("retry_attempt", record.int("retryAttempt") ?? 0),
         ]
+        let file: [(String, (any DatabaseValueConvertible)?)] = [
+            ("file_path", record.string("filePath")), ("file_hash", record.string("fileHash")), ("file_text", Self.text(record.data("fileText"))), ("file_summary", Self.text(record.data("fileSummary"))),
+            ("proposed_handled_at", record.date("proposedHandledAt")), ("proposal_error", record.string("proposalError")),
+        ]
+        let proposal: [(String, (any DatabaseValueConvertible)?)] = [("proposed_text", Self.text(record.data("proposedText"))), ("proposed_base", record.string("proposedBase")), ("proposed_at", record.date("proposedAt"))]
         let key = SyncKey(.routine, record.recordID.recordName), theirs = FieldClocks.decode(record), mine = try SyncStore.clocks(of: key, in: db)
-        guard let held = try Row.fetchOne(db, sql: "SELECT run_requested_at, schedule_json, zone, enabled FROM routines WHERE id = ?", arguments: [id]) else {
-            let columns = definition + owned + [("created_at", created), ("updated_at", updated), ("run_requested_at", requested)]
+        guard let held = try Row.fetchOne(db, sql: "SELECT run_requested_at, schedule_json, zone, enabled, file_path, file_summary, proposed_at FROM routines WHERE id = ?", arguments: [id]) else {
+            let columns = definition + owned + file + proposal + [("created_at", created), ("updated_at", updated), ("run_requested_at", requested)]
             let arguments: [(any DatabaseValueConvertible)?] = [id] + columns.map(\.1)
             try db.execute(sql: "INSERT INTO routines (id, \(columns.map(\.0).joined(separator: ", "))) VALUES (?, \(databaseQuestionMarks(count: columns.count)))", arguments: StatementArguments(arguments))
             if !theirs.isEmpty { try SyncStore.setClocks(theirs, of: key, in: db) }
@@ -288,9 +311,14 @@ public struct RoutineCodec: RecordCodec {
         let definitionWins = FieldClocks.wins("definition", theirs, over: mine, from: record.string("originDevice"), against: try SyncStore.deviceID(in: db))
         if definitionWins { try SyncStore.setClocks(mine.merging(["definition": theirs["definition"] ?? 0]) { $1 }, of: key, in: db) }
         var changes: [(String, (any DatabaseValueConvertible)?)] = definitionWins ? definition + [("updated_at", updated)] : []
-        #if !os(macOS)
-        changes += owned
+        #if os(macOS)
+        let heldFile = (held["file_path"] as String?) != nil
+        if heldFile { changes = changes.filter { Self.switchColumns.contains($0.0) } }
+        #else
+        changes += owned + file
+        if record.string("fileHash") != nil, !definitionWins { changes += definition.filter { $0.0 != "enabled" } }
         #endif
+        if let proposed = record.date("proposedAt"), proposed > (held["proposed_at"] as Date? ?? .distantPast) { changes += proposal }
         if let requested, requested > (held["run_requested_at"] as Date? ?? .distantPast) { changes.append(("run_requested_at", requested)) }
         if !changes.isEmpty {
             let arguments: [(any DatabaseValueConvertible)?] = changes.map(\.1) + [id]
@@ -298,14 +326,17 @@ public struct RoutineCodec: RecordCodec {
         }
         #if os(macOS)
         // The next time is the Mac's to compute, and the quiet apply would not tell iCloud, so it is queued here.
-        if definitionWins, (held["schedule_json"] as String) != schedule || (held["zone"] as String?) != record.string("zone") || (held["enabled"] as Bool) != enabled,
-           let parsed = try? Self.decoder.decode(RoutineSchedule.self, from: Data(schedule.utf8)) {
-            let zone = record.string("zone").flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent
-            let next = enabled ? parsed.next(after: .now, in: zone) : nil
+        // A routine defined by a file keeps the schedule its file gave it, and one whose file has errors never gets a next time from the switch.
+        let (usedSchedule, usedZone) = heldFile ? (held["schedule_json"] as String, held["zone"] as String?) : (schedule, record.string("zone"))
+        let broken = (held["file_summary"] as String?).flatMap { try? Self.decoder.decode(RoutineFileSummary.self, from: Data($0.utf8)) }?.isBroken == true
+        if definitionWins, (held["schedule_json"] as String) != usedSchedule || (held["zone"] as String?) != usedZone || (held["enabled"] as Bool) != enabled,
+           let parsed = try? Self.decoder.decode(RoutineSchedule.self, from: Data(usedSchedule.utf8)) {
+            let zone = usedZone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent
+            let next = enabled && !broken ? parsed.next(after: .now, in: zone) : nil
             try db.execute(sql: """
                 UPDATE routines SET next_at = ?, computed_zone = ?, status = CASE WHEN ? IS NOT NULL THEN 'open' ELSE status END,
                     completed_at = CASE WHEN ? IS NOT NULL THEN NULL ELSE completed_at END, notified_at = CASE WHEN ? IS NOT NULL THEN NULL ELSE notified_at END WHERE id = ?
-                """, arguments: [next, record.string("zone") == nil ? TimeZone.autoupdatingCurrent.identifier : nil, next, next, next, id])
+                """, arguments: [next, usedZone == nil ? TimeZone.autoupdatingCurrent.identifier : nil, next, next, next, id])
             try SyncOutbox.enqueue([SyncKey(.routine, record.recordID.recordName)], in: db)
         }
         #endif
@@ -317,21 +348,28 @@ public struct RoutineCodec: RecordCodec {
     #endif
 
     /// A routine deleted on another device takes its runs with it, so a run of its still going would be left with no record. Its tasks are named in `rickRoutineTasksOrphaned` for the Mac to stop.
+    /// A routine defined by a file on this Mac is not deleted by a record: a phone cannot delete a file.
     public func remove(_ key: SyncKey, in db: Database) throws {
         let id = String(key.name.dropFirst(Self.prefix.count))
+        #if os(macOS)
+        if try String.fetchOne(db, sql: "SELECT file_path FROM routines WHERE id = ?", arguments: [id]) != nil { return }
+        #endif
         let live = try String.fetchAll(db, sql: "SELECT u.task_id FROM routine_runs u JOIN tasks t ON t.id = u.task_id WHERE u.routine_id = ? AND t.status IN ('queued', 'running', 'waiting', 'needsApproval', 'needsInput', 'paused')", arguments: [id])
         try db.execute(sql: "DELETE FROM routines WHERE id = ?", arguments: [id])
         if !live.isEmpty { NotificationCenter.default.post(name: .rickRoutineTasksOrphaned, object: nil, userInfo: ["tasks": live]) }
     }
 
     public func merge(local: CKRecord, server: CKRecord) -> CKRecord {
+        let fileBacked = local.string("fileHash") != nil || server.string("fileHash") != nil
         if FieldClocks.wins("definition", FieldClocks.decode(local), over: FieldClocks.decode(server), from: local.string("originDevice"), against: server.string("originDevice")) {
-            for field in Self.definitionKeys { server.take(field, from: local) }
+            for field in Self.definitionKeys where !fileBacked || Self.switchKeys.contains(field) { server.take(field, from: local) }
             server.set("originDevice", local.string("originDevice"))
         }
         #if os(macOS)
         for field in Self.macKeys { server.take(field, from: local) }
+        if local.string("fileHash") != nil { for field in Self.definitionKeys where !Self.switchKeys.contains(field) { server.take(field, from: local) } }
         #endif
+        if let proposed = local.date("proposedAt"), proposed > (server.date("proposedAt") ?? .distantPast) { for field in ["proposedText", "proposedBase", "proposedAt"] { server.take(field, from: local) } }
         if let requested = local.date("runRequestedAt"), requested > (server.date("runRequestedAt") ?? .distantPast) { server.take("runRequestedAt", from: local) }
         return server
     }
@@ -350,6 +388,12 @@ extension RoutineCodec: SyncChangeSink {
                 """, arguments: StatementArguments(ids))
         }) ?? []
         for id in asked { await onRunRequested(id) }
+        let proposed = (try? await database.reader.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT id FROM routines WHERE id IN (\(databaseQuestionMarks(count: ids.count))) AND proposed_at IS NOT NULL AND (proposed_handled_at IS NULL OR proposed_at > proposed_handled_at)
+                """, arguments: StatementArguments(ids))
+        }) ?? []
+        for id in proposed { await onProposal(id) }
     }
 }
 

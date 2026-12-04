@@ -9,8 +9,13 @@ final class Dictation {
     /// False where the device's language has no recognizer, so the field offers no microphone.
     static let isSupported = SFSpeechRecognizer() != nil
 
+    /// What the composer shows, named as the Mac's `VoiceController.Phase`: `preparing` until the microphone is live (the permission prompt, the audio session), `finishing` while the last words settle.
+    enum Phase { case idle, preparing, listening, finishing }
+
     private(set) var isListening = false
     private(set) var level: Float = 0
+    private var isLive = false
+    private var isFinishing = false
     private(set) var failure: String?
     /// Whether `failure` is a permission only Settings can grant.
     private(set) var needsSettings = false
@@ -18,7 +23,10 @@ final class Dictation {
     private var onText: (@MainActor (String) -> Void)?
     private var heard = false
 
+    var phase: Phase { isListening ? (isLive ? .listening : .preparing) : isFinishing ? .finishing : .idle }
+
     func start(onText: @escaping @MainActor (String) -> Void) {
+        if isFinishing { cancel() }
         guard !isListening, let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
             if !isListening { failure = String(localized: "Dictation isn't available right now.") }
             return
@@ -49,6 +57,8 @@ final class Dictation {
                         self.session = nil
                         self.onText = nil
                         self.isListening = false
+                        self.isLive = false
+                        self.isFinishing = false
                         self.level = 0
                         if let error, !self.heard, !event.session.wasAsked, !Self.heardNothing(error) { self.failure = String(localized: "Dictation isn't available right now.") }
                     }
@@ -57,11 +67,13 @@ final class Dictation {
             session = started
             do {
                 try await started.begin()
+                if session === started, isListening { isLive = true }
             } catch {
                 guard session === started else { return }
                 session = nil
                 self.onText = nil
                 isListening = false
+                isLive = false
                 failure = String(localized: "Dictation isn't available right now.")
             }
         }
@@ -74,7 +86,9 @@ final class Dictation {
 
     /// Stops listening and lets what was already said settle into its final wording.
     func stop() {
+        isFinishing = isListening && session != nil
         isListening = false
+        isLive = false
         level = 0
         session?.stop()
     }
@@ -82,6 +96,8 @@ final class Dictation {
     /// Stops at once and drops anything still on its way, for when the field is about to change under it.
     func cancel() {
         isListening = false
+        isLive = false
+        isFinishing = false
         level = 0
         session?.cancel()
         session = nil

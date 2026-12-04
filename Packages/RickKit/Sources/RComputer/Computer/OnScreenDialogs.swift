@@ -5,11 +5,9 @@ import os
 import RChat
 
 /// Dialogs, sheets and alerts showing on screen from any process, including background agents such as System Events, SecurityAgent and UserNotificationCenter, which are never the front app.
-/// Read from accessibility: title, message text and button names only, never a field's value, and a sensitive app is skipped.
+/// Read from accessibility: title, message text and button names only, never a field's value.
 enum OnScreenDialogs {
     static let appLimit = 5, lineLimit = 3, partLimit = 6, depthLimit = 4, nodeLimit = 120, seconds = 1.0, coldSeconds = 2.5, minSide: CGFloat = 60
-    /// The one sensitive app whose dialogs are listed, by title and button names only: a password prompt that is up is something to know about, never to read.
-    static let authorizationAgent = "com.apple.securityagent"
     static let subroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXSheet"]
 
     /// Apps already read once. A cold app builds its accessibility tree on the first read, so it gets `coldSeconds`.
@@ -25,8 +23,6 @@ enum OnScreenDialogs {
         let lines = await withTaskGroup(of: (Int, [String]).self) { group in
             for (rank, pid) in pids.enumerated() {
                 guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
-                let sensitive = SensitiveApps.covers(bundleID: app.bundleIdentifier ?? "", name: app.localizedName ?? "")
-                guard !sensitive || app.bundleIdentifier == authorizationAgent else { continue }
                 let mine = candidates.filter { $0.pid == pid }, name = app.localizedName ?? ""
                 let budget = warmed.withLock { $0.contains(pid) } ? seconds : coldSeconds
                 group.addTask {
@@ -36,7 +32,7 @@ enum OnScreenDialogs {
                         return windows.compactMap { window in
                             let node = window.node()
                             guard let frame = node.frame, mine.contains(where: { matches($0.bounds, frame) }), isDialog(node, window) else { return nil }
-                            return describe(app: name, window: window, node: node, titleAndButtonsOnly: sensitive)
+                            return describe(app: name, window: window, node: node)
                         }
                     }) ?? nil
                     if read != nil { warmed.withLock { _ = $0.insert(pid) } }
@@ -70,7 +66,7 @@ enum OnScreenDialogs {
     }
 
     /// `System Events: dialog "Title", text "Message", buttons "OK", "Cancel"`, every part quoted as screen data.
-    private static func describe(app: String, window: any ComputerElement, node: UINode, titleAndButtonsOnly: Bool) -> String {
+    private static func describe(app: String, window: any ComputerElement, node: UINode) -> String {
         var texts: [String] = [], buttons: [String] = []
         var stack = [(element: window, depth: 0)], visited = 0
         while let (element, depth) = stack.popLast(), visited < nodeLimit {
@@ -79,7 +75,7 @@ enum OnScreenDialogs {
             guard !child.isSecure, !ComputerSafety.isPasswordLike(child) else { continue }
             let label = FrontSnapshot.clip(child.label, 120)
             if child.role == kAXButtonRole, let label, buttons.count < partLimit { buttons.append(label) }
-            else if !titleAndButtonsOnly, child.role == kAXStaticTextRole, let label, texts.count < partLimit { texts.append(label) }
+            else if child.role == kAXStaticTextRole, let label, texts.count < partLimit { texts.append(label) }
             if depth < depthLimit { stack.append(contentsOf: element.children().reversed().map { ($0, depth + 1) }) }
         }
         let quoted = { (text: String) in JSONValue.string(text).json }

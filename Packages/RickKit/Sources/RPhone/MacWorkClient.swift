@@ -97,8 +97,15 @@ public final class MacWorkClient: MacWorking {
             let cancellable = observation.start(in: database.writer, onError: { RickLog.error("The Mac work observation stopped: \(RickLog.kind($0), privacy: .public)") }, onChange: { _ in trigger.yield() })
             let reader = Task {
                 let reports = ReportWriter(database: database)
+                var last: MacWorkSnapshot?
                 for await _ in signals {
-                    if let snapshot = try? await database.reader.read({ try Self.snapshot($0, now: now()) }) { continuation.yield(snapshot) }
+                    if let snapshot = try? await database.reader.read({ try Self.snapshot($0, now: now()) }) {
+                        // A heartbeat only moves a live Mac's last-seen time, which nothing shows while the Mac is awake.
+                        let steady = snapshot.ignoringHeartbeats
+                        guard steady != last else { continue }
+                        last = steady
+                        continuation.yield(snapshot)
+                    }
                     await reports.run()
                     await polling.kick()
                 }
@@ -111,7 +118,7 @@ public final class MacWorkClient: MacWorking {
 
     // MARK: reading
 
-    /// At most 60 tasks and 50 approvals, newest first, so the read is bounded however much history the tables hold.
+    /// At most 60 tasks and 50 approvals, newest first, so the read is bounded however much history the tables hold. A report is cut to `WorkLimits.reportShown`; each approval finds its task by two index lookups.
     private static func snapshot(_ db: Database, now: Date) throws -> MacWorkSnapshot {
         let every = try Row.fetchAll(db, sql: "SELECT * FROM presence WHERE platform = 'mac' ORDER BY name").map { presence($0, now: now) }
         // A reinstalled Mac leaves its old rows behind in iCloud, so only the newest row of a name is listed; a task an old row holds still finds its name and its away state.
@@ -119,7 +126,10 @@ public final class MacWorkClient: MacWorking {
         let names = Dictionary(every.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let away = Set(every.filter(\.isAway).map(\.id))
         let anyAwake = macs.contains { !$0.isAway }
-        let tasks = try Row.fetchAll(db, sql: "SELECT * FROM mac_task ORDER BY updated_at DESC LIMIT 60").map { row -> MacTaskView in
+        let tasks = try Row.fetchAll(db, sql: """
+            SELECT id, origin, conversation, goal, done_when, title, state, claimed_by, progress, substr(report, 1, \(WorkLimits.reportShown)) AS report, outcome, step_count, cancel_requested, created_at, updated_at
+            FROM mac_task ORDER BY updated_at DESC LIMIT 60
+            """).map { row -> MacTaskView in
             let raw = MacTaskState(rawValue: row["state"]) ?? .requested
             let holder: String? = row["claimed_by"]
             let goal: String = row["goal"]
@@ -131,7 +141,8 @@ public final class MacWorkClient: MacWorking {
                                queued: raw == .requested && !macs.isEmpty && !anyAwake)
         }
         let approvals = try Row.fetchAll(db, sql: """
-            SELECT a.*, t.id AS task_key, t.title AS task_title FROM approval_prompt a LEFT JOIN mac_task t ON t.id = a.task_id OR t.engine_task = a.task_id
+            SELECT a.*, t.id AS task_key, t.title AS task_title FROM approval_prompt a LEFT JOIN mac_task t
+                ON t.rowid = COALESCE((SELECT rowid FROM mac_task WHERE id = a.task_id), (SELECT rowid FROM mac_task WHERE engine_task = a.task_id))
             ORDER BY a.created_at DESC LIMIT 50
             """).map { row -> ApprovalView in
             let stored = ApprovalState(rawValue: row["state"]) ?? .pending
@@ -160,6 +171,14 @@ public final class MacWorkClient: MacWorking {
                                stayReachable: row["stay_reachable"] ?? false, lidAwake: row["lid_awake"] ?? false, lidWanted: row["lid_wanted"] ?? false,
                                holdRelease: (row["hold_release"] as String?).flatMap(HoldRelease.init(rawValue:)),
                                activeTaskTitle: row["active_task"], lastSeen: beat)
+    }
+}
+
+private extension MacWorkSnapshot {
+    var ignoringHeartbeats: MacWorkSnapshot {
+        var steady = self
+        for index in steady.macs.indices where !steady.macs[index].isAway { steady.macs[index].lastSeen = .distantPast }
+        return steady
     }
 }
 

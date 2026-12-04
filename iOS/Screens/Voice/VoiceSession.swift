@@ -127,6 +127,7 @@ final class VoiceSession {
     func start() {
         guard !began else { return }
         ReadAloud.shared.stop()
+        ReplySpeaker.shared.stop()
         phase = .preparing(nil)
         problem = nil
         began = true

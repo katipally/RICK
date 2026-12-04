@@ -7,9 +7,10 @@ public enum SyncCodecs {
     public static func all(database: RickDatabase, home: RickHome, settings: ConfigFile<RickSettings>, memory: MemoryStore,
                            onScheduleChanged: @escaping @Sendable () async -> Void,
                            onRunRequested: @escaping @Sendable (_ routineID: String) async -> Void,
+                           onProposal: @escaping @Sendable (_ routineID: String) async -> Void = { _ in },
                            cookies: CookieHooks = .none) -> [any RecordCodec] {
         [SegmentCodec(), MessageCodec(), MemoryItemCodec(root: home.root, memory: memory), SettingsCodec(database: database, settings: settings),
-         RoutineCodec(database: database, onScheduleChanged: onScheduleChanged, onRunRequested: onRunRequested), RoutineRunCodec(), GoalCodec(),
+         RoutineCodec(database: database, onScheduleChanged: onScheduleChanged, onRunRequested: onRunRequested, onProposal: onProposal), RoutineRunCodec(), GoalCodec(),
          BookmarkCodec(), HistoryCodec(), CookieSetCodec(database: database, hooks: cookies)]
     }
 

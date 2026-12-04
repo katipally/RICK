@@ -39,6 +39,12 @@ struct TranscriptScroll: UIViewRepresentable {
         }
     }
 
+    @MainActor private final class FrameTarget: NSObject {
+        var onFrame: (() -> Void)?
+
+        @objc func tick() { onFrame?() }
+    }
+
     /// Everything here is guarded: with no collection view found it does nothing.
     @MainActor final class Bridge {
         var clearance: CGFloat = 0 { didSet { if clearance != oldValue { apply() } } }
@@ -60,6 +66,11 @@ struct TranscriptScroll: UIViewRepresentable {
         var missed = 0
         private static let missLimit = 16
         private var settleUntil = Date.distantPast
+        private struct Concealed { weak var cell: UICollectionViewCell? }
+        private var concealed: [UUID: Concealed] = [:]
+        private var frameLink: CADisplayLink?
+        private var frameWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+        private let frameTarget = FrameTarget()
 
         init() {
             swipe.onArm = { [weak self] in self?.handle?.crossed() }
@@ -76,6 +87,11 @@ struct TranscriptScroll: UIViewRepresentable {
         func stopListening() {
             keyboardObserver.map(NotificationCenter.default.removeObserver)
             keyboardObserver = nil
+            frameLink?.invalidate()
+            frameLink = nil
+            let waiting = frameWaiters
+            frameWaiters = [:]
+            waiting.values.forEach { $0.resume() }
         }
 
         /// The transcript is the collection view that covers the anchor the most. A sidebar list beside it covers none of it.
@@ -202,6 +218,90 @@ struct TranscriptScroll: UIViewRepresentable {
         }
 
         func jumpToLatest() { scrollToBottom(animated: true) }
+
+        // MARK: send flight
+
+        /// Where a sent message's bubble lands, in window coordinates: its bottom edge and the readable column's trailing edge.
+        struct Landing: Equatable {
+            var bottom: CGFloat
+            var trailing: CGFloat
+        }
+
+        /// Once the row `id` is drawn its mark, which sits just under the bubble, gives the edge; until then it is where the newest row will rest, less a line for the status under it.
+        func landing(of id: String?) -> Landing? {
+            guard let scroll, let window = scroll.window else { return nil }
+            let frame = scroll.convert(scroll.bounds, to: window)
+            let resting = frame.maxY - scroll.adjustedContentInset.bottom
+            // Rows are drawn in the centered readable column, so a wide pane's bubbles end at its edge and not the pane's.
+            let trailing = frame.midX + min(frame.width, ChatTheme.readableWidth) / 2
+            guard let id, let shown = drawn(id) else {
+                return Landing(bottom: resting - UIFont.preferredFont(forTextStyle: .caption2).lineHeight, trailing: trailing)
+            }
+            let mark = shown.mark
+            return Landing(bottom: min(mark.convert(mark.bounds, to: window).minY, resting), trailing: trailing)
+        }
+
+        /// Hides the drawn row `id` while the bubble of `flight` stands in for it. Returns whether the row is drawn yet. The cell's own alpha belongs to the collection view, so its content is hidden instead.
+        func conceal(_ id: String?, for flight: UUID) -> Bool {
+            guard let id, let cell = drawn(id)?.cell else { return false }
+            if let old = concealed[flight]?.cell, old !== cell { old.contentView.alpha = 1 }
+            concealed[flight] = Concealed(cell: cell)
+            if cell.contentView.alpha != 0 { cell.contentView.alpha = 0 }
+            return true
+        }
+
+        /// The cell on screen that draws row `id`, and the mark inside it. O(1) for the mark and O(depth of the cell's views) for the cell, so a flight can ask every frame.
+        private func drawn(_ id: String) -> (cell: UICollectionViewCell, mark: RowMark.Marker)? {
+            guard let scroll, let mark = RowMark.Marker.mark(for: id) else { return nil }
+            var view: UIView? = mark
+            while let current = view, !(current is UICollectionViewCell) { view = current.superview }
+            guard let cell = view as? UICollectionViewCell, scroll.indexPath(for: cell) != nil else { return nil }
+            return (cell, mark)
+        }
+
+        // MARK: frames
+
+        /// Returns at the next display frame, or after about one frame with no screen to follow. One link serves every flight, runs only while one waits, and ticks at most 60 times a second, which a bubble's landing needs.
+        func nextFrame() async {
+            guard frameLink != nil || makeFrameLink() else {
+                try? await Task.sleep(for: .milliseconds(16))
+                return
+            }
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (waiting: CheckedContinuation<Void, Never>) in
+                    frameWaiters[id] = waiting
+                    frameLink?.isPaused = false
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.frameWaiters.removeValue(forKey: id)?.resume() }
+            }
+        }
+
+        private func makeFrameLink() -> Bool {
+            guard let scene = scroll?.window?.windowScene else { return false }
+            frameTarget.onFrame = { [weak self] in self?.frameFired() }
+            guard let link = scene.displayLink(target: frameTarget, selector: #selector(FrameTarget.tick)) else { return false }
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.isPaused = true
+            link.add(to: .main, forMode: .common)
+            frameLink = link
+            return true
+        }
+
+        /// A frame with nobody waiting pauses the link; the next wait wakes it.
+        private func frameFired() {
+            let ready = frameWaiters
+            frameWaiters = [:]
+            if ready.isEmpty { frameLink?.isPaused = true }
+            ready.values.forEach { $0.resume() }
+        }
+
+        /// Held by the cell itself, not looked up among the visible ones: a cell scrolled away mid-flight goes back to the pool and would show its next row hidden.
+        func unconceal(_ flight: UUID) {
+            guard let cell = concealed.removeValue(forKey: flight)?.cell else { return }
+            UIView.animate(withDuration: RickMotion.reducedFade) { cell.contentView.alpha = 1 }
+        }
 
         /// The cells on screen with the message each shows, top to bottom. O(cells on screen).
         private func shownRows() -> [(cell: UICollectionViewCell, path: IndexPath, id: String)] {

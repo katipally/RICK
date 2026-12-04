@@ -16,7 +16,7 @@ struct LinkViewTests {
         try roundTrip(ViewKind.renew, ViewRenew())
         try roundTrip(ViewKind.stop, ViewStop())
         try roundTrip(ViewKind.frame, ViewFrame(seq: 3, width: 1600, height: 900, format: "heic", data: Data(repeating: 9, count: 5000), app: "Safari", title: nil))
-        for status in [ViewStatus.streaming, .sensitive, .noPermission, .locked, .noTask, .stopped, .videoUnavailable] {
+        for status in [ViewStatus.streaming, .noPermission, .locked, .noTask, .stopped, .videoUnavailable] {
             try roundTrip(ViewKind.state, ViewState(status: status, reason: status == .stopped ? "done" : nil))
         }
     }
@@ -25,6 +25,11 @@ struct LinkViewTests {
         let frame = ViewFrame(seq: 1, width: 1600, height: 1600, format: "jpeg", data: Data(repeating: 1, count: 1 << 20))
         let wire = try LinkMessage.control(LinkControl(kind: ViewKind.frame, frame)).wire()
         #expect(wire.count < Frame.limit)
+    }
+
+    @Test func aStatusFromAnOlderMacThatThisBuildDoesNotKnowReadsAsLocked() throws {
+        let old = Data(#"{"status":"sensitive"}"#.utf8)
+        #expect(try Wire.decode(ViewState.self, from: old).status == .locked)
     }
 
     @Test func aStartWithoutAModeIsASnapshotStart() throws {

@@ -45,7 +45,7 @@ final class DemoSession {
         guard phase == .idle else { return }
         self.core = core
         error = nil
-        let recorder = DemoRecorder(extraSensitiveApps: core.settingsFile.value.sensitiveApps)
+        let recorder = DemoRecorder()
         recorder.onChange = { [weak self] in self?.follow() }
         do { try recorder.start() } catch {
             self.error = error.localizedDescription
@@ -106,7 +106,8 @@ final class DemoSession {
             let calendar = Calendar.current
             let days = schedule.weekdaysOnly ? [2, 3, 4, 5, 6] : []
             let routine = RoutineDraft(name: String(localized: "Demo: \(installed.name)"), prompt: "$\(installed.name) Do this task now.",
-                                       schedule: .daily(hour: calendar.component(.hour, from: schedule.time), minute: calendar.component(.minute, from: schedule.time), weekdays: days))
+                                       schedule: .daily(hour: calendar.component(.hour, from: schedule.time), minute: calendar.component(.minute, from: schedule.time), weekdays: days),
+                                       options: RoutineOptions(managed: true))
             do { _ = try await RoutineStore(database: core.database).add(routine) } catch {
                 self.error = String(localized: "The skill is saved, but the routine was not: \(error.localizedDescription)")
                 self.schedule = nil

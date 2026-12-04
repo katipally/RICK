@@ -70,8 +70,8 @@ final class VoiceController {
 
     var isActive: Bool { phase != .idle }
 
-    /// What the pill shows: preparing only while the speech model downloads, listening only once audio is arriving. Until then the pill keeps its resting look.
-    var pillPhase: Phase { phase == .preparing && modelProgress == nil ? .idle : phase }
+    /// What the pill shows: listening only once audio is arriving. Preparing shows at once after a click, which has no key held to answer it, and after a hold only while the speech model downloads; otherwise the pill keeps its resting look.
+    var pillPhase: Phase { phase == .preparing && modelProgress == nil && source == .hold ? .idle : phase }
     var transcript: String { finalized + partial }
 
     /// The loudest per band among the band values due by `now`, or nil when none is. A tap buffer brings several at once; they are

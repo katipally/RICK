@@ -18,19 +18,22 @@ extension SyncCoordinator: CKSyncEngineDelegate {
         guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let update):
-            // One row upsert.
-            do {
-                let data = try JSONEncoder().encode(update.stateSerialization)
-                try await database.writer.write { try SyncStore.set(SyncStateKey.engine, data, in: $0) }
-            } catch {
-                RickLog.error("Could not save the iCloud engine state: \(RickLog.kind(error), privacy: .public)")
+            heldState = update.stateSerialization
+            // The engine reports a new state after almost every event, and each one encodes the whole pending list. The newest is kept and written at most once per interval; a lost one only repeats work, like a crash.
+            if stateTimer == nil {
+                stateTimer = Task {
+                    guard (try? await Task.sleep(for: self.options.stateInterval)) != nil else { return }
+                    await self.writeState()
+                }
             }
         case .accountChange(let change):
             await accountChanged(change.changeType)
         case .fetchedDatabaseChanges(let changes):
             await zonesChanged(changes.deletions)
         case .fetchedRecordZoneChanges(let changes):
-            await apply(modifications: changes.modifications.map(\.record), deletions: changes.deletions.map(\.recordID))
+            // Records that arrive from iCloud are background work. The database queues stay at user-initiated, so this lowers the priority of the decoding around the writes, not of the SQL.
+            let modifications = changes.modifications.map(\.record), deletions = changes.deletions.map(\.recordID)
+            await Task(priority: .utility) { await self.apply(modifications: modifications, deletions: deletions) }.value
         case .sentDatabaseChanges(let sent):
             await zonesSent(sent)
         case .sentRecordZoneChanges(let sent):
@@ -53,6 +56,25 @@ extension SyncCoordinator: CKSyncEngineDelegate {
             await pushPending()
         @unknown default:
             break
+        }
+    }
+
+    /// Writes the newest engine state now. Called when sync stops and by the apps when they go to the background, since the engine state is otherwise written on a timer. One row upsert.
+    public func saveState() async {
+        stateTimer?.cancel()
+        await writeState()
+    }
+
+    /// Called by the timer itself, which a cancel of its own task would stop from writing.
+    private func writeState() async {
+        stateTimer = nil
+        guard let state = heldState else { return }
+        heldState = nil
+        do {
+            let data = try JSONEncoder().encode(state)
+            try await database.writer.write { try SyncStore.set(SyncStateKey.engine, data, in: $0) }
+        } catch {
+            RickLog.error("Could not save the iCloud engine state: \(RickLog.kind(error), privacy: .public)")
         }
     }
 
@@ -155,8 +177,10 @@ extension SyncCoordinator: CKSyncEngineDelegate {
             quotaBlocked = []
         }
         // A message waiting for its conversation can go now that a conversation was saved.
+        var released: [CKRecord.ID] = []
         if sent.savedRecords.contains(where: { $0.recordType == SyncType.segment.rawValue }), !waitingOnParent.isEmpty {
-            again += waitingOnParent.map { .saveRecord($0) }
+            released = Array(waitingOnParent)
+            again += released.map { .saveRecord($0) }
             waitingOnParent = []
         }
         var halved = false
@@ -213,6 +237,7 @@ extension SyncCoordinator: CKSyncEngineDelegate {
             }
         }
         if !again.isEmpty { engine.state.add(pendingRecordZoneChanges: again) }
+        sendNow(released, via: engine)
     }
 
     /// A record the engine dropped is queued again, at most three times in a row, so one that CloudKit always refuses cannot make a send loop.
@@ -297,11 +322,13 @@ extension SyncCoordinator: CKSyncEngineDelegate {
     func accountChanged(_ change: CKSyncEngine.Event.AccountChange.ChangeType) async {
         switch change {
         case .signOut:
+            await saveState()
             dropEngine()
             publish(.unavailable(.noAccount))
         case .signIn, .switchAccounts:
             // A fresh engine announces the account it was made for; rebuilding on that would make an engine per event, without end.
             if let user = try? await account.userRecordName(), SyncAccountID.hash(user) == engineAccount { return }
+            await saveState()
             dropEngine()
             quotaBlocked = []
             await evaluate()

@@ -44,11 +44,9 @@ final class RickScreens: XCTestCase {
         XCTAssertTrue(app.staticTexts["Meet Rick"].exists)
         shot("first-run")
         next.tap()
-        for _ in 0..<2 {
-            let skip = app.buttons["Skip for now"]
-            XCTAssertTrue(skip.waitForExistence(timeout: 5))
-            skip.tap()
-        }
+        let skip = app.buttons["Skip for now"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
         XCTAssertTrue(app.staticTexts["Your Mac"].waitForExistence(timeout: 5))
         next.tap()
         let done = app.buttons["Done"]

@@ -1,6 +1,147 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Broken" : {
+      "comment" : "Routine state: its file cannot be read, so it does not run."
+    },
+    "Waiting for your Mac" : {
+      "comment" : "Routine state: a change made here waits for the Mac to save it to the file."
+    },
+    "New file, switch on to start" : {
+      "comment" : "Routine state: a routine file that is switched off until the person switches it on."
+    },
+    "Managed by Rick" : {
+      "comment" : "Routine state: Rick made this routine itself, so it is shown and not edited."
+    },
+    "Change my routine \"%@\" (id %@): " : {
+      "comment" : "Starts a message to Rick asking for a change to a routine; the person finishes it. The arguments are the routine's name and id"
+    },
+    "Remove my routine \"%@\" (id %@)." : {
+      "comment" : "A message to Rick asking to remove a routine. The arguments are the routine's name and id"
+    },
+    "Make me a routine that " : {
+      "comment" : "Starts a message to Rick asking for a new routine; the person finishes it"
+    },
+    "What to remind you of" : {
+      "comment" : "Field in the reminder editor."
+    },
+    "Note (optional)" : {
+      "comment" : "Field in the reminder editor."
+    },
+    "New reminder" : {
+      "comment" : "Title of the reminder editor for a new reminder."
+    },
+    "Edit reminder" : {
+      "comment" : "Title of the reminder editor for an existing reminder."
+    },
+    "Not approved yet. Approve this version on your Mac, where it can show you what it will run." : {
+      "comment" : "A routine file's shell steps or allow list wait for approval on the Mac."
+    },
+    "Waiting for your Mac to save your change." : {
+      "comment" : "Shown when a change made here has not reached the Mac's file yet."
+    },
+    "Runs" : {
+      "comment" : "Label over how often a routine runs."
+    },
+    "Cron" : {
+      "comment" : "Label over a routine's cron expression."
+    },
+    "Trigger" : {
+      "comment" : "Label over what a routine waits for before it runs."
+    },
+    "If Rick was off" : {
+      "comment" : "Label over what a routine does when Rick missed its time."
+    },
+    "Runs only %@" : {
+      "comment" : "A routine's quiet check; the argument is a phrase such as when mail changes"
+    },
+    "Runs once when it is back" : {
+      "comment" : "What a routine does for a time Rick missed."
+    },
+    "Skips the missed runs" : {
+      "comment" : "What a routine does for a time Rick missed."
+    },
+    "Next times" : {
+      "comment" : "Label over the next times a routine runs."
+    },
+    "Line %lld: %@" : {
+      "comment" : "A problem in a routine file; the arguments are the line number and what is wrong"
+    },
+    "What is wrong" : {
+      "comment" : "Section title over the problems found in a routine file."
+    },
+    "It does not run until the file is fixed. Fix it on your Mac, or ask Rick to fix it." : {
+      "comment" : "Shown under the problems of a broken routine file."
+    },
+    "What it does" : {
+      "comment" : "Section title over a routine's prompt and steps."
+    },
+    "It runs on your Mac and may wake it from sleep." : {
+      "comment" : "Shown on the heartbeat routine."
+    },
+    "Not approved yet" : {
+      "comment" : "Shell steps of a routine file nobody approved"
+    },
+    "Shell commands approved for this version: %lld" : {
+      "comment" : "A routine file's shell steps were approved; the argument is how many"
+    },
+    "Limits" : {
+      "comment" : "Section title over a routine's limits."
+    },
+    "No limits set." : {
+      "comment" : "Shown when a routine has no limits."
+    },
+    "Runs on your Mac or iPhone" : {
+      "comment" : "Where a routine runs."
+    },
+    "Runs on your Mac" : {
+      "comment" : "Where a routine runs."
+    },
+    "Up to %lld min a run" : {
+      "comment" : "A routine's time limit"
+    },
+    "Up to %@ tokens a run" : {
+      "comment" : "A routine's token limit; the argument is a number."
+    },
+    "Model: %@" : {
+      "comment" : "The model a routine runs on; the argument is its name."
+    },
+    "Allowed while you’re away" : {
+      "comment" : "Section title over what a routine may do on its own."
+    },
+    "File" : {
+      "comment" : "Section title over a routine file's location."
+    },
+    "Version %@" : {
+      "comment" : "The first characters of a routine file's hash"
+    },
+    "The file is on your Mac." : {
+      "comment" : "Shown under a routine file's path on the iPhone."
+    },
+    "Ask Rick to change" : {
+      "comment" : "Button that starts a message to Rick about changing a routine."
+    },
+    "Ask Rick to remove" : {
+      "comment" : "Button that starts a message to Rick asking to remove a routine."
+    },
+    "New" : {
+      "comment" : "Menu button that adds a reminder or asks Rick for a routine."
+    },
+    "Ask Rick for a routine" : {
+      "comment" : "Menu item that starts a message to Rick asking for a routine."
+    },
+    "%u more from Rick" : {
+      "comment" : "Summary line of a collapsed stack of Rick's notifications; %u is how many are hidden",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u more from Rick"
+          }
+        }
+      }
+    },
     "" : {
 
     },
@@ -278,9 +419,6 @@
     "+%lld more waiting" : {
 
     },
-    "A file changes, set on the Mac" : {
-
-    },
     "A name you mention is looked up here. For the people that match, at most five: name, organization, up to two numbers and up to two email addresses." : {
       "comment" : "A description of the contacts that can be seen by Rick.",
       "isCommentAutoGenerated" : true
@@ -296,9 +434,6 @@
           }
         }
       }
-    },
-    "A task of Rick's finishes" : {
-
     },
     "About" : {
       "comment" : "Settings section",
@@ -356,6 +491,10 @@
     },
     "Add a fact" : {
 
+    },
+    "Add Ask Rick to your Home Screen or Lock Screen, or Talk and New chat to Control Center." : {
+      "comment" : "Text describing the functionality of Rick on the iPhone.",
+      "isCommentAutoGenerated" : true
     },
     "Add key" : {
       "comment" : "Button",
@@ -434,6 +573,10 @@
           }
         }
       }
+    },
+    "Allow microphone and speech" : {
+      "comment" : "A button that opens the settings to allow the app to use the microphone and speech recognition.",
+      "isCommentAutoGenerated" : true
     },
     "Allow Microphone and Speech Recognition for Rick in Settings to dictate." : {
       "comment" : "Message bar: shown when dictation was tapped without microphone or speech permission",
@@ -514,12 +657,6 @@
     "Always" : {
 
     },
-    "An action that needs you waits on your Mac and here, then is declined and skipped. With no model named, it runs the model you selected." : {
-
-    },
-    "An event is about to start" : {
-
-    },
     "Answer" : {
 
     },
@@ -554,6 +691,10 @@
     "Approvals" : {
 
     },
+    "Approvals, questions and finished work from your Mac, and Rick's replies while the app is closed." : {
+      "comment" : "Text describing the purpose of the app.",
+      "isCommentAutoGenerated" : true
+    },
     "Approve" : {
 
     },
@@ -583,6 +724,10 @@
           }
         }
       }
+    },
+    "Ask anything, or start with one of these." : {
+      "comment" : "A description of the starter chips.",
+      "isCommentAutoGenerated" : true
     },
     "Ask me anything." : {
       "comment" : "Empty home thread: the line under Rick's mark",
@@ -702,6 +847,10 @@
     "Automatic" : {
 
     },
+    "Back" : {
+      "comment" : "A button that goes back.",
+      "isCommentAutoGenerated" : true
+    },
     "Belongings" : {
       "comment" : "Kind of memory",
       "extractionState" : "manual",
@@ -731,6 +880,10 @@
     },
     "Bookmarks" : {
 
+    },
+    "Both are optional, and you can change them any time in Settings." : {
+      "comment" : "Text describing the setup of voice and mac settings.",
+      "isCommentAutoGenerated" : true
     },
     "Browser" : {
       "comment" : "Name of the /browser command in the list that `/` opens"
@@ -851,6 +1004,10 @@
         }
       }
     },
+    "Chats, memory and routines sync through your own iCloud. Rick sends your messages to the model you pick, and only with your OK." : {
+      "comment" : "A description of how user data is managed by Rick.",
+      "isCommentAutoGenerated" : true
+    },
     "Check again" : {
       "comment" : "A button title that triggers a second attempt to check the Mac.",
       "isCommentAutoGenerated" : true
@@ -875,6 +1032,10 @@
         }
       }
     },
+    "Checking that %@ answers…" : {
+      "comment" : "A caption that appears when the app is checking if the model answers.",
+      "isCommentAutoGenerated" : true
+    },
     "Choose" : {
       "comment" : "Model menu when none is picked",
       "extractionState" : "manual",
@@ -886,6 +1047,14 @@
           }
         }
       }
+    },
+    "Choose Rick in the Share sheet to send a link, photo, file or text to a chat, or hand it to your Mac." : {
+      "comment" : "Text describing how to share content using Rick's Share sheet.",
+      "isCommentAutoGenerated" : true
+    },
+    "Choose where Rick thinks" : {
+      "comment" : "Title of a step in the first-run setup.",
+      "isCommentAutoGenerated" : true
     },
     "Clear reply" : {
       "comment" : "Name of the /clear command in the list that `/` opens"
@@ -1029,6 +1198,10 @@
         }
       }
     },
+    "Continue opens once your model answers a short test. A failed test says why, such as a rejected key, no network or a rate limit." : {
+      "comment" : "A description of the test that the user must pass to continue.",
+      "isCommentAutoGenerated" : true
+    },
     "Control" : {
       "comment" : "Accessibility label of the Control key on the key bar",
       "extractionState" : "manual",
@@ -1037,6 +1210,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Control"
+          }
+        }
+      }
+    },
+    "Control mode" : {
+      "comment" : "Accessibility label of the Trackpad and Keyboard switch on the Mac screen viewer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Control mode"
           }
         }
       }
@@ -1149,8 +1334,24 @@
         }
       }
     },
+    "Delete forward" : {
+      "comment" : "Accessibility label of the forward delete key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete forward"
+          }
+        }
+      }
+    },
     "Delete from here" : {
 
+    },
+    "Delete goal" : {
+      "comment" : "The text of a button that deletes a goal.",
+      "isCommentAutoGenerated" : true
     },
     "Delete routine" : {
       "comment" : "Confirmation button",
@@ -1166,6 +1367,10 @@
     },
     "Delete this chat?" : {
 
+    },
+    "Delete this goal?" : {
+      "comment" : "The title of a confirmation dialog that deletes a goal.",
+      "isCommentAutoGenerated" : true
     },
     "Delete this message and everything after it?" : {
 
@@ -1296,6 +1501,10 @@
         }
       }
     },
+    "Dismiss" : {
+      "comment" : "A button to dismiss a notice.",
+      "isCommentAutoGenerated" : true
+    },
     "done" : {
       "comment" : "Spoken with Rick's name in the header right after a turn or task finishes",
       "extractionState" : "manual",
@@ -1379,9 +1588,6 @@
           }
         }
       }
-    },
-    "Edit routine" : {
-
     },
     "Edit this line" : {
       "comment" : "VoiceOver hint on a profile line",
@@ -1558,8 +1764,9 @@
     "Finished and failed tasks" : {
 
     },
-    "First retry after %lld minutes" : {
-
+    "Finishes setup and opens Settings" : {
+      "comment" : "A hint for the user to open Rick settings.",
+      "isCommentAutoGenerated" : true
     },
     "Fix iCloud on this iPhone, then check again." : {
       "comment" : "A step to take after the Mac's iCloud is fixed.",
@@ -1631,6 +1838,10 @@
     "Getting ready %lld percent" : {
 
     },
+    "Getting speech ready for your language…" : {
+      "comment" : "A message that appears when the app is waiting for speech recognition to prepare for the user's language.",
+      "isCommentAutoGenerated" : true
+    },
     "Give back" : {
       "comment" : "Button on the Mac screen viewer: hand control of the Mac back",
       "extractionState" : "manual",
@@ -1657,6 +1868,22 @@
     },
     "Goals" : {
       "comment" : "Name of the /goals command in the list that `/` opens"
+    },
+    "Good afternoon." : {
+      "comment" : "A greeting for the time of day when the hour is between 12 and 17.",
+      "isCommentAutoGenerated" : true
+    },
+    "Good evening." : {
+      "comment" : "A greeting for the time of day when the time is between 17 and 24 hours.",
+      "isCommentAutoGenerated" : true
+    },
+    "Good morning." : {
+      "comment" : "A greeting for the time of day when it's between 5 and 12 o'clock.",
+      "isCommentAutoGenerated" : true
+    },
+    "Good night." : {
+      "comment" : "A greeting for the time of day when it's between 0 and 5 AM.",
+      "isCommentAutoGenerated" : true
     },
     "Green" : {
       "comment" : "Settings > Accent: a color name",
@@ -1692,18 +1919,6 @@
       "comment" : "Text spoken by Rick when the user taps the \"Hear it\" button in the Voice settings section.",
       "isCommentAutoGenerated" : true
     },
-    "Hide keyboard" : {
-      "comment" : "Key bar button: hide the on-screen keyboard",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hide keyboard"
-          }
-        }
-      }
-    },
     "Hide text" : {
       "comment" : "Text box button: hide the text, for passwords",
       "extractionState" : "manual",
@@ -1733,6 +1948,10 @@
     },
     "History" : {
 
+    },
+    "Hold a conversation by voice, or dictate a message. What you say is turned into text on this iPhone and sent as a message." : {
+      "comment" : "Description of the voice and notifications feature.",
+      "isCommentAutoGenerated" : true
     },
     "Hold to allow" : {
 
@@ -1764,15 +1983,23 @@
         }
       }
     },
+    "Home" : {
+      "comment" : "Accessibility label of the Home key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Home"
+          }
+        }
+      }
+    },
     "hours" : {
 
     },
     "Hours asleep per day, for up to 14 days, when you ask about your sleep. Rick never writes to Health." : {
 
-    },
-    "How it runs" : {
-      "comment" : "Section header for the \"How it runs\" section of the routine editor.",
-      "isCommentAutoGenerated" : true
     },
     "iCloud" : {
       "comment" : "First run row",
@@ -1846,6 +2073,10 @@
         }
       }
     },
+    "iCloud is working here, but no Mac answered. Check that Take work from my iPhone is on and that both use the same iCloud account." : {
+      "comment" : "A description of the error that occurs when the user's Mac is not available.",
+      "isCommentAutoGenerated" : true
+    },
     "iCloud isn't available" : {
       "comment" : "Your Mac sheet: heading of the iCloud problem card",
       "extractionState" : "manual",
@@ -1857,9 +2088,6 @@
           }
         }
       }
-    },
-    "If Rick was off at that time, run once when it is back" : {
-
     },
     "If you touch the Mac's keyboard or trackpad, Rick pauses and hands control back." : {
       "comment" : "Mac work sheet: note",
@@ -1955,6 +2183,10 @@
     },
     "iOS was asked. You can change which Health data Rick reads in Settings, Health, Data Access." : {
       "comment" : "Text describing the status when the user has already been asked about the context source.",
+      "isCommentAutoGenerated" : true
+    },
+    "It answered." : {
+      "comment" : "A label that appears when the model answers a test.",
       "isCommentAutoGenerated" : true
     },
     "It had nothing to say." : {
@@ -2108,6 +2340,10 @@
         }
       }
     },
+    "Keyboard" : {
+      "comment" : "Label for the keyboard tile.",
+      "isCommentAutoGenerated" : true
+    },
     "Last Active" : {
 
     },
@@ -2238,12 +2474,6 @@
         }
       }
     },
-    "Limit how long a run takes" : {
-
-    },
-    "Limit the tokens a run uses" : {
-
-    },
     "Limited access in iOS" : {
       "comment" : "Status of a context source when it has limited access in iOS.",
       "isCommentAutoGenerated" : true
@@ -2279,6 +2509,10 @@
         }
       }
     },
+    "Live Activity" : {
+      "comment" : "Text describing the Live Activity feature.",
+      "isCommentAutoGenerated" : true
+    },
     "Live, low quality" : {
       "comment" : "Viewer status: frames arrive, but the Mac is sending its lowest video quality",
       "extractionState" : "manual",
@@ -2305,9 +2539,6 @@
         }
       }
     },
-    "Looks %lld hours ahead" : {
-
-    },
     "Mac asleep" : {
 
     },
@@ -2323,6 +2554,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac in use"
+          }
+        }
+      }
+    },
+    "Mac is locked. Type your password to unlock." : {
+      "comment" : "Viewer hint: the Mac is locked, so the keyboard types its password",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac is locked. Type your password to unlock."
           }
         }
       }
@@ -2361,9 +2604,6 @@
     "Mac working: %@" : {
 
     },
-    "Mail changes" : {
-
-    },
     "Main chat" : {
       "comment" : "Sidebar: the main chat's row",
       "extractionState" : "manual",
@@ -2379,6 +2619,10 @@
     "Maximum" : {
 
     },
+    "Meet Rick" : {
+      "comment" : "Title of the first step of first-run setup.",
+      "isCommentAutoGenerated" : true
+    },
     "Memory" : {
       "comment" : "Header menu row",
       "extractionState" : "manual",
@@ -2390,6 +2634,10 @@
           }
         }
       }
+    },
+    "Message" : {
+      "comment" : "The placeholder text for the text field in the Rick composer.",
+      "isCommentAutoGenerated" : true
     },
     "Message Rick" : {
       "comment" : "Placeholder in the message field",
@@ -2403,8 +2651,9 @@
         }
       }
     },
-    "Messages change" : {
-
+    "Microphone is off" : {
+      "comment" : "A message displayed when the user has not allowed the app to access the microphone.",
+      "isCommentAutoGenerated" : true
     },
     "Minimum" : {
 
@@ -2460,9 +2709,6 @@
         }
       }
     },
-    "Model for this routine (optional)" : {
-
-    },
     "Model key" : {
       "comment" : "First run row",
       "extractionState" : "manual",
@@ -2490,9 +2736,6 @@
     "Muted" : {
       "comment" : "The text that appears when the user has muted the voice.",
       "isCommentAutoGenerated" : true
-    },
-    "My calendar changes" : {
-
     },
     "Name" : {
       "comment" : "Name of a routine.",
@@ -2727,9 +2970,6 @@
 
     },
     "No pictures" : {
-
-    },
-    "No retries" : {
 
     },
     "No side chats yet." : {
@@ -3051,6 +3291,18 @@
         }
       }
     },
+    "notice.reply.title" : {
+      "comment" : "Title of the alert when the Mac finishes a reply",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick"
+          }
+        }
+      }
+    },
     "Notifications" : {
       "comment" : "First run row",
       "extractionState" : "manual",
@@ -3192,6 +3444,10 @@
         }
       }
     },
+    "On-device speech is not available for your language on this iPhone." : {
+      "comment" : "A message displayed when the user's language is not supported by on-device speech.",
+      "isCommentAutoGenerated" : true
+    },
     "On-device speech recognition is not available on this iPhone." : {
 
     },
@@ -3294,12 +3550,6 @@
         }
       }
     },
-    "Only about (optional)" : {
-
-    },
-    "Only events about (optional)" : {
-
-    },
     "Only when" : {
 
     },
@@ -3322,6 +3572,10 @@
     "Open chats" : {
 
     },
+    "Open iOS Settings" : {
+      "comment" : "A button that opens the iOS settings app.",
+      "isCommentAutoGenerated" : true
+    },
     "Open Rick" : {
 
     },
@@ -3331,6 +3585,10 @@
     },
     "Open Rick on your Mac and turn on Take work from my iPhone. This iPhone uses the Development environment, so your Mac must be a Debug build too." : {
       "comment" : "A description of the next step to take to fix the Mac.",
+      "isCommentAutoGenerated" : true
+    },
+    "Open Rick settings" : {
+      "comment" : "A button that opens Rick settings.",
       "isCommentAutoGenerated" : true
     },
     "Open settings" : {
@@ -3503,6 +3761,10 @@
         }
       }
     },
+    "Optional. Rick can do work on your Mac while you ask from here." : {
+      "comment" : "Text describing how to configure Rick to do work on the user's Mac.",
+      "isCommentAutoGenerated" : true
+    },
     "Orange" : {
       "comment" : "Settings > Accent: a color name",
       "extractionState" : "manual",
@@ -3514,6 +3776,34 @@
           }
         }
       }
+    },
+    "Page down" : {
+      "comment" : "Accessibility label of the Page Down key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Page down"
+          }
+        }
+      }
+    },
+    "Page up" : {
+      "comment" : "Accessibility label of the Page Up key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Page up"
+          }
+        }
+      }
+    },
+    "Paste" : {
+      "comment" : "A label for pasting.",
+      "isCommentAutoGenerated" : true
     },
     "Pause" : {
 
@@ -3626,6 +3916,10 @@
         }
       }
     },
+    "Pick the one model Rick uses, add its key and check that it answers. Rick never picks one for you or switches on its own." : {
+      "comment" : "Text describing the setup step where the user selects the model of their phone that Rick uses.",
+      "isCommentAutoGenerated" : true
+    },
     "Picks up where Rick stopped" : {
       "comment" : "VoiceOver hint of the Continue button under a reply that stopped at its limit",
       "extractionState" : "manual",
@@ -3637,6 +3931,10 @@
           }
         }
       }
+    },
+    "Picture didn't load" : {
+      "comment" : "A description of a button that tries to load a picture again.",
+      "isCommentAutoGenerated" : true
     },
     "Pin" : {
 
@@ -3915,6 +4213,10 @@
     "Repeats" : {
 
     },
+    "Replace" : {
+      "comment" : "A button that replaces the API key.",
+      "isCommentAutoGenerated" : true
+    },
     "Replace key" : {
       "comment" : "Button",
       "extractionState" : "manual",
@@ -3935,6 +4237,18 @@
     },
     "Reply" : {
 
+    },
+    "Reply to Rick" : {
+      "comment" : "Placeholder in a notification's reply field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reply to Rick"
+          }
+        }
+      }
     },
     "Replying to Rick" : {
       "comment" : "A label for a reply to Rick.",
@@ -3975,6 +4289,18 @@
     "Retry" : {
 
     },
+    "Return" : {
+      "comment" : "Accessibility label of the Return key on the key bar",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Return"
+          }
+        }
+      }
+    },
     "Review" : {
       "comment" : "Approval card: opens the request to read it and allow it",
       "extractionState" : "manual",
@@ -3998,6 +4324,10 @@
           }
         }
       }
+    },
+    "Rick can use it for desktop work while you ask from here. If it stops answering, check that Take work from my iPhone is still on, in Rick on your Mac under Settings, Connections, iPhone." : {
+      "comment" : "A description of the Mac.",
+      "isCommentAutoGenerated" : true
     },
     "Rick closed on Mac" : {
 
@@ -4069,17 +4399,9 @@
         }
       }
     },
-    "Rick hides this app's window. It shows again when you switch away." : {
-      "comment" : "Viewer: explains the sensitive app state",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rick hides this app's window. It shows again when you switch away."
-          }
-        }
-      }
+    "Rick is an assistant on your iPhone and your Mac. Ask here, and Rick hands desktop work to your Mac." : {
+      "comment" : "Summary of the first-run setup step where Rick is an assistant on the user's iPhone and Mac.",
+      "isCommentAutoGenerated" : true
     },
     "Rick is answering another message." : {
       "comment" : "Error message when Rick is busy with another message.",
@@ -4178,6 +4500,10 @@
     "Rick replied" : {
 
     },
+    "Rick still chats, remembers and plans here without one." : {
+      "comment" : "A description of the functionality of Rick without a Mac.",
+      "isCommentAutoGenerated" : true
+    },
     "Rick suggests a change" : {
 
     },
@@ -4201,6 +4527,10 @@
           }
         }
       }
+    },
+    "Right click" : {
+      "comment" : "Label for a control bar tile that toggles right-click mode.",
+      "isCommentAutoGenerated" : true
     },
     "Right now" : {
       "comment" : "Your Mac sheet: card with the task the Mac is working on",
@@ -4246,9 +4576,6 @@
       }
     },
     "Run Routine" : {
-
-    },
-    "Run when" : {
 
     },
     "Runs on" : {
@@ -4302,6 +4629,10 @@
         }
       }
     },
+    "Save key" : {
+      "comment" : "A button that saves a key.",
+      "isCommentAutoGenerated" : true
+    },
     "Saved from chat" : {
       "comment" : "Where a fact came from",
       "extractionState" : "manual",
@@ -4352,6 +4683,10 @@
           }
         }
       }
+    },
+    "Say “Ask Rick” or “Give Rick a task”, or use Rick's actions in Shortcuts." : {
+      "comment" : "Text describing how to use Rick's actions in Shortcuts.",
+      "isCommentAutoGenerated" : true
     },
     "Schedule" : {
       "comment" : "Routine sheet row",
@@ -4429,18 +4764,6 @@
         }
       }
     },
-    "Sensitive app hidden" : {
-      "comment" : "Viewer status: the Mac is showing an app Rick hides",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sensitive app hidden"
-          }
-        }
-      }
-    },
     "Sent from Mac" : {
       "comment" : "Line under a message the person sent from their Mac",
       "extractionState" : "manual",
@@ -4477,23 +4800,15 @@
         }
       }
     },
+    "Shortcuts" : {
+      "comment" : "Label for the shortcuts section in the control bar.",
+      "isCommentAutoGenerated" : true
+    },
     "Show %lld more" : {
 
     },
     "Show fewer" : {
 
-    },
-    "Show keyboard" : {
-      "comment" : "Key bar button: show the on-screen keyboard",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Show keyboard"
-          }
-        }
-      }
     },
     "Show less" : {
 
@@ -4518,6 +4833,22 @@
           }
         }
       }
+    },
+    "Showing the newest %lld of %lld" : {
+      "comment" : "A note that says the list only shows the newest items. The argument is the number of items shown.",
+      "isCommentAutoGenerated" : true,
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Showing the newest %1$lld of %2$lld"
+          }
+        }
+      }
+    },
+    "Showing the newest %lld. Search to find older chats." : {
+      "comment" : "A note that appears when there are more than 100 side chats. The argument is the number of side chats.",
+      "isCommentAutoGenerated" : true
     },
     "Shows all the text" : {
       "comment" : "A hint for a button that shows all the text.",
@@ -4607,6 +4938,14 @@
         }
       }
     },
+    "Siri and Shortcuts" : {
+      "comment" : "Text describing Siri and Shortcuts integration with Rick.",
+      "isCommentAutoGenerated" : true
+    },
+    "Skip for now" : {
+      "comment" : "A button that skips a step in the first run.",
+      "isCommentAutoGenerated" : true
+    },
     "Sleep" : {
 
     },
@@ -4637,6 +4976,10 @@
     },
     "Speaking rate" : {
 
+    },
+    "Spotlight" : {
+      "comment" : "A button that opens Spotlight.",
+      "isCommentAutoGenerated" : true
     },
     "Start a chat beside this one" : {
       "comment" : "What the /chat command does"
@@ -4707,6 +5050,18 @@
         }
       }
     },
+    "Step %lld of %lld: %@" : {
+      "comment" : "The step number and title.",
+      "isCommentAutoGenerated" : true,
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Step %1$lld of %2$lld: %3$@"
+          }
+        }
+      }
+    },
     "Steps" : {
       "comment" : "Mac work sheet: heading of the step list",
       "extractionState" : "manual",
@@ -4767,6 +5122,18 @@
     },
     "Stop reading" : {
 
+    },
+    "Stop speaking" : {
+      "comment" : "Message bar: the button that cuts off Rick speaking a reply aloud",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop speaking"
+          }
+        }
+      }
     },
     "Stop task" : {
       "comment" : "Button in the stop confirmation",
@@ -4860,6 +5227,10 @@
     },
     "Suggested replies" : {
 
+    },
+    "Switch app" : {
+      "comment" : "A label for switching to a different app.",
+      "isCommentAutoGenerated" : true
     },
     "Sync is turned off." : {
       "comment" : "Why sync is unavailable: disabled",
@@ -4957,6 +5328,10 @@
         }
       }
     },
+    "Talk and get notified" : {
+      "comment" : "Title of a step in first-run setup.",
+      "isCommentAutoGenerated" : true
+    },
     "Talk to Rick" : {
 
     },
@@ -4987,11 +5362,19 @@
         }
       }
     },
+    "Teach me something interesting in two sentences." : {
+      "comment" : "One tappable line per prompt, full width so a long translation or large text wraps instead of being cut.",
+      "isCommentAutoGenerated" : true
+    },
     "Tell Rick “make this a goal”. Rick can then check in on it." : {
 
     },
     "Tells you" : {
 
+    },
+    "Test again" : {
+      "comment" : "A button that tests the model again.",
+      "isCommentAutoGenerated" : true
     },
     "Text" : {
       "comment" : "The text of the memory.",
@@ -5030,9 +5413,6 @@
         }
       }
     },
-    "The Mac checks this at each time, so a run happens only when something changed. A watched file is set on the Mac." : {
-
-    },
     "The Mac sent no details." : {
       "comment" : "Approval sheet: the details were empty",
       "extractionState" : "manual",
@@ -5047,6 +5427,10 @@
     },
     "The most is %@." : {
 
+    },
+    "The Share sheet" : {
+      "comment" : "Text describing the Share sheet feature.",
+      "isCommentAutoGenerated" : true
     },
     "The stream went quiet. Asking your Mac again." : {
       "comment" : "Viewer: explains the reconnecting state",
@@ -5209,6 +5593,18 @@
         }
       }
     },
+    "Trackpad" : {
+      "comment" : "Control bar mode: the phone steers the Mac's pointer like a trackpad",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trackpad"
+          }
+        }
+      }
+    },
     "Trackpad mode" : {
       "comment" : "Button label: the finger moves a pointer like a trackpad",
       "extractionState" : "manual",
@@ -5220,6 +5616,10 @@
           }
         }
       }
+    },
+    "Tries again" : {
+      "comment" : "A hint for the user to try again.",
+      "isCommentAutoGenerated" : true
     },
     "Try again" : {
       "comment" : "Message long-press menu item that asks Rick to answer again",
@@ -5311,21 +5711,13 @@
         }
       }
     },
+    "Undo" : {
+      "comment" : "A button that sends a key input to the pad.",
+      "isCommentAutoGenerated" : true
+    },
     "Unit" : {
       "comment" : "A label for the unit of time for a daily routine.",
       "isCommentAutoGenerated" : true
-    },
-    "Unlock your Mac to see it here." : {
-      "comment" : "Viewer: explains the locked state",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unlock your Mac to see it here."
-          }
-        }
-      }
     },
     "Unmute" : {
 
@@ -5389,6 +5781,10 @@
           }
         }
       }
+    },
+    "View only" : {
+      "comment" : "Label for the button that lets the user disable the viewer.",
+      "isCommentAutoGenerated" : true
     },
     "View screen" : {
       "comment" : "Button in Your Mac that opens a live view of the Mac's screen",
@@ -5470,9 +5866,6 @@
         }
       }
     },
-    "Waits %lld hours for your approval" : {
-
-    },
     "Watch live" : {
       "comment" : "Button on a Mac work card that opens a live view of the task's window",
       "extractionState" : "manual",
@@ -5490,6 +5883,14 @@
     },
     "What am I looking at?" : {
 
+    },
+    "What can you do on my Mac while I am away from it?" : {
+      "comment" : "Starter prompt for a Mac user.",
+      "isCommentAutoGenerated" : true
+    },
+    "What can you help me with on my iPhone?" : {
+      "comment" : "Starter prompt 1.",
+      "isCommentAutoGenerated" : true
     },
     "What do you want to ask Rick?" : {
 
@@ -5550,6 +5951,10 @@
       "comment" : "A description of what is sent when you choose Ask Rick in iPhone's visual search.",
       "isCommentAutoGenerated" : true
     },
+    "Where Rick lives" : {
+      "comment" : "Section header for the 'Where Rick lives' section.",
+      "isCommentAutoGenerated" : true
+    },
     "Which chat?" : {
 
     },
@@ -5561,6 +5966,14 @@
     },
     "Which routine?" : {
 
+    },
+    "While your Mac works on a task, its progress shows on the Lock Screen and in the Dynamic Island." : {
+      "comment" : "Text describing the Live Activity feature.",
+      "isCommentAutoGenerated" : true
+    },
+    "Widgets and controls" : {
+      "comment" : "Text describing the functionality of Rick on an iPhone.",
+      "isCommentAutoGenerated" : true
     },
     "Work you hand to Rick and the routines you set show up here." : {
       "comment" : "Routines page: empty state message",
@@ -5703,6 +6116,10 @@
           }
         }
       }
+    },
+    "Your data" : {
+      "comment" : "Section header for the section on your data.",
+      "isCommentAutoGenerated" : true
     },
     "Your Mac" : {
       "comment" : "Where a routine runs",

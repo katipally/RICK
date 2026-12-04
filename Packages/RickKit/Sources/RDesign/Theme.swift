@@ -36,6 +36,12 @@ public extension NSColor {
         }
     }
     private static let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
+
+    /// WCAG relative luminance of a color already in sRGB: 0 for black, 1 for white.
+    fileprivate var relativeLuminance: CGFloat {
+        func linear(_ channel: CGFloat) -> CGFloat { channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(redComponent) + 0.7152 * linear(greenComponent) + 0.0722 * linear(blueComponent)
+    }
 }
 #endif
 
@@ -86,6 +92,19 @@ public extension Color {
     #endif
     /// Content on an accent, status or other saturated fill. Already the most contrast white can give.
     static let rickOnAccent = Color.white
+    /// Content on the system accent itself. White, unless the person's accent is so light that white falls under 3:1 against it (Yellow, Orange, Green, a light Graphite), when it is black.
+    #if canImport(UIKit)
+    static let rickOnSystemAccent = rickOnAccent
+    #else
+    static let rickOnSystemAccent = Color(nsColor: NSColor(name: nil) { appearance in
+        var color = NSColor.white
+        appearance.performAsCurrentDrawingAppearance {
+            let luminance = NSColor.controlAccentColor.usingColorSpace(.sRGB)?.relativeLuminance ?? 0
+            color = 1.05 / (luminance + 0.05) < 3 ? .black : .white
+        }
+        return color
+    })
+    #endif
 
     // Surfaces. Each step is a little brighter (Dark) or darker (Light) than the one behind it, and further apart under Increased Contrast.
     /// Card / pill / row fill, bright enough to separate from the black body.

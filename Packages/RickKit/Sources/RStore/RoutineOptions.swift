@@ -38,11 +38,15 @@ public struct RoutineOptions: Codable, Sendable, Equatable {
     public var parkMinutes = RoutineOptions.defaultPark
     /// The goal this routine advances.
     public var goalID: String?
+    /// Whether this routine's next time may wake the Mac. Off keeps it from waking a sleeping Mac, and the run is skipped as missed.
+    public var wake = true
+    /// A prompt routine Rick made for itself, such as a habit's or a demo's, which stays a row and is never turned into a file.
+    public var managed = false
 
     public init(location: RoutineLocation = .needsMac, notify: RoutineNotify = .always, tokens: Int? = nil, minutes: Int? = nil, model: String? = nil, retries: Int = 0,
-                retryBackoff: Int = defaultBackoff, parkMinutes: Int = defaultPark, goalID: String? = nil) {
+                retryBackoff: Int = defaultBackoff, parkMinutes: Int = defaultPark, goalID: String? = nil, wake: Bool = true, managed: Bool = false) {
         self.location = location; self.notify = notify; self.tokens = tokens; self.minutes = minutes; self.model = model; self.retries = retries
-        self.retryBackoff = retryBackoff; self.parkMinutes = parkMinutes; self.goalID = goalID
+        self.retryBackoff = retryBackoff; self.parkMinutes = parkMinutes; self.goalID = goalID; self.wake = wake; self.managed = managed
     }
 
     public init(from decoder: any Decoder) throws {
@@ -56,6 +60,8 @@ public struct RoutineOptions: Codable, Sendable, Equatable {
         retryBackoff = try c.decodeIfPresent(Int.self, forKey: .retryBackoff) ?? Self.defaultBackoff
         parkMinutes = try c.decodeIfPresent(Int.self, forKey: .parkMinutes) ?? Self.defaultPark
         goalID = try c.decodeIfPresent(String.self, forKey: .goalID)
+        wake = try c.decodeIfPresent(Bool.self, forKey: .wake) ?? true
+        managed = try c.decodeIfPresent(Bool.self, forKey: .managed) ?? false
     }
 
     public var runsAsLongJob: Bool { (minutes ?? 0) > Self.longRunMinutes }
@@ -77,8 +83,19 @@ extension RoutineOptions {
     /// What the model is told at the end of a run's brief when the routine notifies only for what is worth it.
     public static let verdictInstruction = "End your final reply with one line, `VERDICT: notify` when the person should be told now or `VERDICT: quiet` when nothing needs their attention."
 
-    /// The verdict a reply ends with, and the reply without that line. A reply with no verdict line has none, and notifies.
+    /// The reply a run ends with when nothing needs the person: exactly this, or this with a short acknowledgement before or after it. The heartbeat's own token counts too.
+    public static let silentToken = "ROUTINE_OK", heartbeatToken = "HEARTBEAT_OK", maxAck = 300
+
+    public static func isSilent(_ reply: String) -> Bool {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [silentToken, heartbeatToken].contains { token in
+            (text.hasPrefix(token) && text.count - token.count <= maxAck) || (text.hasSuffix(token) && text.count - token.count <= maxAck)
+        }
+    }
+
+    /// The verdict a reply ends with, and the reply without that line. A reply with no verdict line has none, and notifies. A silent reply is quiet, with no text.
     public static func verdict(in reply: String) -> (verdict: RunVerdict?, text: String) {
+        if isSilent(reply) { return (.quiet, "") }
         var lines = reply.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard let at = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return (nil, reply) }
         let line = lines[at].trimmingCharacters(in: CharacterSet(charactersIn: " `*_\t")).lowercased()

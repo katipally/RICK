@@ -1,3 +1,4 @@
+import AppKit
 import RChat
 import RStore
 import SwiftUI
@@ -108,7 +109,7 @@ struct ActivityView: View {
     let onResumeTask: (TaskRecord) -> Void
     @State private var query = ""
     @State private var showAllDone = false
-    @State private var form = RoutineForm()
+    @State private var form = ReminderForm()
     @State private var expanded: String?
     @State private var edits: [String: RoutineEdit] = [:]
     @State private var removing: Routine?
@@ -169,7 +170,7 @@ struct ActivityView: View {
         }
         .heldConfirmationDialog("Remove “\(removing?.name ?? "")”?", item: $removing) { routine in
             Button("Remove", role: .destructive) { Task { await model.remove(routine) } }
-        } message: { _ in Text("Its run history goes with it.") }
+        } message: { routine in routine.file == nil ? Text("Its run history goes with it.") : Text("Its run history goes with it. The file moves to the .trash folder next to it.") }
     }
 
     @ViewBuilder private var content: some View {
@@ -195,16 +196,46 @@ struct ActivityView: View {
             Button(showAllDone ? "Show fewer" : "Show \(activity.doneCount - Self.doneShown) more") { showAllDone.toggle() }
                 .buttonStyle(.rick(.ghost, size: .compact))
         }
-        SettingsDisclosure("Add by hand") {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RickSpacing.sm) { fileButtons }
+            VStack(alignment: .leading, spacing: RickSpacing.sm) { fileButtons }
+        }
+        SettingsDisclosure("Add a reminder") {
             VStack(alignment: .leading, spacing: RickSpacing.sm) {
-                RoutineFormFields(form: $form)
+                ReminderFormFields(form: $form)
                 HStack {
                     Spacer(minLength: 0)
-                    Button("Add") { Task { if await model.add(form.draft()) { form = RoutineForm() } } }.buttonStyle(.rick(.primary)).disabled(form.problem != nil)
+                    Button("Add") { Task { if await model.add(form.draft()) { form = ReminderForm() } } }.buttonStyle(.rick(.primary)).disabled(!form.canSave)
                 }
             }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
         }
+        Text("A routine is a file in ~/.rick/routines. Edit it in any editor, or ask Rick to change it. A file you add yourself stays off until you switch it on.").settingsFootnote()
         Text("Routines run with nobody watching, so anything that needs your approval waits for your answer on this Mac or your iPhone, and is skipped if none comes.").settingsFootnote()
+    }
+
+    @ViewBuilder private var fileButtons: some View {
+        Button("New routine file", systemImage: "doc.badge.plus", action: newRoutineFile).buttonStyle(.rick(.secondary, size: .compact))
+        Button("Open routines folder", systemImage: "folder", action: openRoutinesFolder).buttonStyle(.rick(.ghost, size: .compact))
+    }
+
+    /// Writes a starter file, which starts switched off, then opens its row and shows it in Finder.
+    private func newRoutineFile() {
+        Task {
+            do {
+                let files = core.routineFiles
+                let plan = try await files.plan(RoutineFile.starter(name: String(localized: "New routine", comment: "The name of a routine file made from the New routine file button")).render(), replacing: nil)
+                let made = try await files.write(plan, recordingApproval: false)
+                await model.setEnabled(id: made.id, false)
+                expanded = made.id
+                scrollTarget = ActivityModel.Entry.routineID(made.id)
+                if let url = await files.url(of: made.id) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            } catch let failure as RoutineFileFailure { model.error = failure.message } catch { model.error = error.localizedDescription }
+        }
+    }
+
+    private func openRoutinesFolder() {
+        let folder = core.home.routines
+        NSWorkspace.shared.open(FileManager.default.fileExists(atPath: folder.path) ? folder : core.home.root)
     }
 
     /// A page of each part of the routines is fifty rows, and the next loads as the last one appears. A row being edited keeps its draft in `edits`, so a row that scrolls away and back is unharmed.
@@ -226,7 +257,7 @@ struct ActivityView: View {
             InboxRow(inbox: inbox, record: record, canResumeInChat: canResumeTask, onResumeInChat: onResumeTask, routineName: activity.routineNames[record.id], onOpenChat: openChat)
         case .routine(let routine):
             RoutineRow(routine: routine, model: model, expanded: expanded == routine.id, onToggle: { expanded = expanded == routine.id ? nil : routine.id },
-                       onOpenTask: { inbox.opened = $0 }, onOpenChat: openChat, onRemove: { removing = routine },
+                       onOpenTask: { inbox.opened = $0 }, onOpenChat: openChat, onRemove: { removing = routine }, home: core.home,
                        showsLastRun: !(routine.lastRun?.taskID.map(activity.shownTasks.contains) ?? false), offline: core.modelOffline,
                        edit: Binding(get: { edits[routine.id] }, set: { edits[routine.id] = $0 }))
         }

@@ -96,7 +96,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 
 @Test func thePromptNeverUsesAnEmDashAndHoldsNothingThatChangesFromTurnToTurn() {
     for text in [SystemPrompt.stable, SystemPrompt.chatOnly, SystemPrompt.voice] { #expect(!text.contains("\u{2014}")) }
-    #expect(SystemPrompt.stable.range(of: #"\d{4}|\bnow\b|today|\d:\d\d"#, options: [.regularExpression, .caseInsensitive]) == nil)
+    #expect(SystemPrompt.stable.range(of: #"\d{4}|(?<!Not )\bnow\b|today|\d:\d\d"#, options: [.regularExpression, .caseInsensitive]) == nil)
 }
 
 @Test func theReplyRulesTellTheModelNotToRepeatItselfAndNotToConstructIds() {

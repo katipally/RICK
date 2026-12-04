@@ -25,6 +25,22 @@ public final class LinkClient {
     /// The name the connected Mac gave itself.
     public private(set) var macName: String?
     public var localNetworkDenied: Bool { browser.localNetworkDenied }
+    /// Whether the Mac looks awake by its presence record, nil while that is unknown. A Mac known to be asleep is not worth an offer in iCloud; the attempt starts when it wakes.
+    @ObservationIgnored public var macAwake: Bool? {
+        didSet {
+            guard macAwake != oldValue else { return }
+            if macAwake == true { upgrade.routeChanged() }
+            reconcileUpgrade()
+        }
+    }
+    /// Whether anything needs the direct path: a viewer, remote control or a Mac task in flight. Everything else the link carries also goes through iCloud.
+    @ObservationIgnored public var wantsDirect = true {
+        didSet { if wantsDirect != oldValue { reconcileUpgrade() } }
+    }
+    /// Whether the person is looking at the Mac's screen or driving it. What they are watching is worth the direct link even in Low Power Mode; a hot phone still declines it.
+    @ObservationIgnored public var userWatching = false {
+        didSet { if userWatching != oldValue { reconcileUpgrade() } }
+    }
     /// A Mac to try for a direct link before one has been seen nearby. Without it the Mac last connected to is used.
     @ObservationIgnored public var preferredMac: String?
     /// A control message from the Mac, already authenticated.
@@ -46,6 +62,7 @@ public final class LinkClient {
     @ObservationIgnored private var online = true
     @ObservationIgnored private var route: String?
     @ObservationIgnored private var monitor: NWPathMonitor?
+    @ObservationIgnored private var constraints: [any NSObjectProtocol] = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var coalesced: [(key: String, control: LinkControl)] = []
@@ -74,6 +91,10 @@ public final class LinkClient {
         backoff.reset()
         browser.onChange = { [weak self] in self?.nearbyChanged() }
         if foreground { browser.start() }
+        let center = NotificationCenter.default
+        constraints = [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange].map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.reconcileUpgrade() } }
+        }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { @Sendable [weak self] path in
             let online = path.status == .satisfied
@@ -96,6 +117,8 @@ public final class LinkClient {
         active = false
         monitor?.cancel()
         monitor = nil
+        for observer in constraints { NotificationCenter.default.removeObserver(observer) }
+        constraints = []
         browser.stop()
         grace?.cancel()
         upgrade.stop()
@@ -184,12 +207,17 @@ public final class LinkClient {
 
     private func reconcileUpgrade() {
         grace?.cancel()
-        guard active, foreground, state == .offline, online else { return upgrade.stop() }
+        guard active, foreground, state == .offline, online, wantsDirect, macAwake != false, !constrained else { return upgrade.stop() }
         grace = Task {
-            try? await Task.sleep(for: Self.upgradeGrace)
+            try? await Task.sleep(for: Self.upgradeGrace, tolerance: .seconds(1))
             guard !Task.isCancelled, state == .offline else { return }
             upgrade.start()
         }
+    }
+
+    /// A hot or Low Power phone does not spend radio and battery on an attempt that may not be needed.
+    private var constrained: Bool {
+        ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue || (ProcessInfo.processInfo.isLowPowerModeEnabled && !userWatching)
     }
 
     private func pathChanged(_ now: Bool) {

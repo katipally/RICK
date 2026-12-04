@@ -163,7 +163,7 @@ private struct GeneralSettingsView: View {
             SettingsRow("Open ~/.rick in Finder", footnote: "Your settings and tool connections are plain files in this folder. You can edit them by hand, and changes apply while Rick is running.") {
                 Button("Open") { NSWorkspace.shared.open(core.home.root) }
             }
-            SettingsRow("Set up Rick", footnote: "Walks through the model, what Rick may use and a first message again.") {
+            SettingsRow("Set up Rick", footnote: "Walks through the model and what Rick may use again.") {
                 Button("Open") { OnboardingLauncher.shared.show() }
             }
         }
@@ -181,51 +181,6 @@ private struct GeneralSettingsView: View {
         .compactMap { $0 }.joined(separator: " · ")
 }
 
-private struct SensitiveAppsView: View {
-    @Bindable var core: RickCore
-    @Environment(\.settingsReport) private var report
-    @State private var entry = ""
-
-    var body: some View {
-        let added = core.settingsFile.value.sensitiveApps
-        SettingsSection("Sensitive apps") {
-            Text("Rick already treats password managers, banks, brokerages, crypto apps, terminals and Shortcuts as sensitive. It asks before acting in them and never captures them or reads their windows. Add more by bundle ID.").settingsFootnote()
-            ForEach(added, id: \.self) { id in
-                HStack(spacing: RickSpacing.md) {
-                    Text(id).font(.rickRow).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(id)
-                    Spacer(minLength: 0)
-                    Button("Remove", role: .destructive) { report.attempt { try core.setSensitiveApps(added.filter { $0 != id }) } }
-                        .accessibilityLabel("Remove \(id)")
-                }
-            }
-            HStack(spacing: RickSpacing.sm) {
-                RickTextField("com.example.app", text: $entry, autocorrects: false) { add(entry) }
-                Button("Add") { add(entry) }.disabled(entry.trimmingCharacters(in: .whitespaces).isEmpty)
-                let running = Self.running(excluding: added)
-                Menu("Running apps") {
-                    ForEach(running, id: \.id) { app in Button(app.name) { add(app.id) } }
-                }.fixedSize().disabled(running.isEmpty)
-            }
-        }
-    }
-
-    private static func running(excluding added: [String]) -> [(id: String, name: String)] {
-        let taken = Set(added.map { $0.lowercased() })
-        return NSWorkspace.shared.runningApplications.compactMap { app in
-            guard app.activationPolicy == .regular, let id = app.bundleIdentifier, !taken.contains(id.lowercased()), id != Bundle.main.bundleIdentifier else { return nil }
-            return (id, app.localizedName ?? id)
-        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    private func add(_ raw: String) {
-        let id = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let current = core.settingsFile.value.sensitiveApps
-        guard !id.isEmpty, !current.contains(id) else { entry = ""; return }
-        report.attempt { try core.setSensitiveApps(current + [id]) }
-        if report.message == nil { entry = "" }
-    }
-}
-
 private struct PrivacySettingsView: View {
     @Bindable var core: RickCore
     @Environment(\.settingsReport) private var report
@@ -241,7 +196,7 @@ private struct PrivacySettingsView: View {
             RememberedPermissionsView(core: core)
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 SystemAccessSection(title: "System access", includesSpeedUp: true)
-                Text("Rick never types into password fields. Unless you let Rick act freely until you quit, it asks before anything that looks destructive and before sensitive apps. Stop ends a task, and Command–Escape stops everything.")
+                Text("Rick never types into password fields. Unless you let Rick act freely until you quit, it asks before anything that looks destructive. Stop ends a task, and Command–Escape stops everything.")
                     .settingsFootnote()
                 SettingsToggle("Let Rick control apps",
                                footnote: "Rick works in apps in the background by default, so your pointer and the front app stay where they are. It brings an app forward only when an action cannot work otherwise. While this is off, Rick does not operate apps at all.",
@@ -252,10 +207,9 @@ private struct PrivacySettingsView: View {
             }
             SettingsSection("What Rick sees") {
                 SettingsToggle("Tell Rick what I am looking at",
-                               footnote: "Each message carries the front app, its window title, any text you have selected and, in a browser, the page address. A spoken message can also carry a screenshot of that window when the model reads images. Clipboard is never included. Sensitive apps, listed below, share only their name, and Rick never captures them. An eye beside Rick's status in the notch shows when a message carried this.",
+                               footnote: "Each message carries the front app, its window title, any text you have selected and, in a browser, the page address. A spoken message can also carry a screenshot of that window when the model reads images. Clipboard is never included. An eye beside Rick's status in the notch shows when a message carried this.",
                                isOn: Binding(get: { core.settingsFile.value.frontContext }, set: { value in report.attempt { try core.setFrontContext(value) } }))
             }
-            SensitiveAppsView(core: core)
             SettingsSection("Browser") {
                 SettingsRow("Rick browses with", footnote: "Rick's browser is a window Rick opens inside Rick, where you can watch and take over. Chrome is a separate Chrome window Rick starts. Your browser is your own signed-in browser, through Rick's extension.") {
                     SettingsMenu(selection: Binding(get: { core.settingsFile.value.browserEngine }, set: { value in report.attempt { try core.setBrowserEngine(value) } }), options: BrowserEngine.allCases, title: \.title)

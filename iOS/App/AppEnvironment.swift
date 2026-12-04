@@ -110,7 +110,10 @@ actor AppEnvironment {
             await graph.bridges?.activate()
             await graph.alerts?.ensure()
         case .background:
+            let assertion = await MainActor.run { UIApplication.shared.beginBackgroundTask(withName: "com.katipally.rick.save") }
+            defer { Task { @MainActor in UIApplication.shared.endBackgroundTask(assertion) } }
             await MainActor.run { graph.presence?.stop() }
+            await graph.sync.saveState()
             try? await graph.database.writer.writeWithoutTransaction { try $0.execute(sql: "PRAGMA wal_checkpoint(PASSIVE)") }
             await graph.blobs?.evictIfNeeded(keeping: shown)
         default: break
@@ -181,7 +184,7 @@ actor AppEnvironment {
             return PhoneBrowser(options: options)
         }
         let tools = PhoneTools.Services(
-            memory: memory, chats: sessions, scheduler: PhoneScheduler(routines: routines), events: EventKitStore.shared, fetcher: fetcher,
+            memory: memory, chats: sessions, scheduler: PhoneScheduler(routines: routines, files: PhoneRoutineFiles(routines: routines, database: database)), events: EventKitStore.shared, fetcher: fetcher,
             search: WebSearch(online: { ModelRouter.isOnline }),
             searchPath: { [settings] in
                 let model = await settings.value.model.flatMap(SelectedModel.init(setting:))
@@ -191,6 +194,7 @@ actor AppEnvironment {
             context: PhoneContext(location: LiveLocationReader(), contacts: LiveContactsReader(), health: LiveHealthReader()))
         let kit = PhoneTurnKit(database: database, home: home, settings: settings, tasks: tasks, approver: approver, services: tools, usage: usage)
         let runner = TurnRunner(store: tasks, waits: nil, sessions: sessions) { job in try await kit.prepare(job) }
+        await sessions.whenRemotelyChanged { segments in segments.forEach(runner.forgetIfIdle) }
         let (turns, presence) = await MainActor.run {
             let presence = blobs == nil ? nil : PresencePublisher(sync: base, database: database, device: device, platform: "ios",
                                                                  power: { PresenceInputs(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled) })
@@ -209,7 +213,7 @@ actor AppEnvironment {
         let services = AppServices(
             sessions: sessions, turns: turns, approvals: approvals, work: work, sync: observed, routines: routines, goals: goals, memory: memory, lessons: lessons,
             settings: settings, usage: usage, keysSynced: Keychain.syncsKeys && Keychain.sharedGroup != nil, link: link, browser: browser,
-            afterSyncStart: { await AppEnvironment.shared.startDeferred() })
+            afterSyncStart: { await AppEnvironment.shared.startDeferred() }, forgetIdle: runner.forgetIfIdle)
         return Graph(services: services, database: database, sync: base, attachments: attachments, blobs: blobs, bridges: bridges, presence: presence, alerts: alerts, routineRunner: routineRunner,
                      spotlight: SpotlightSync(sessions: sessions, memory: memory, routines: routines))
     }
@@ -240,25 +244,6 @@ enum LaunchSignpost {
     }
 }
 
-/// Tells `SessionManager` which conversations iCloud changed. A message key carries no conversation id, so its conversation is read from the row.
-private struct SessionSink: SyncChangeSink {
-    let sessions: SessionManager
-    let database: RickDatabase
-
-    func synced(_ keys: Set<SyncKey>) async {
-        func local(_ key: SyncKey) -> String { String(key.name.drop { $0 != "-" }.dropFirst()) }
-        var segments = Set(keys.filter { $0.type == .segment }.map(local))
-        let messages = keys.filter { $0.type == .message }.map(local)
-        if !messages.isEmpty {
-            let found = (try? await database.reader.read { db in
-                try String.fetchAll(db, sql: "SELECT DISTINCT segment_id FROM message WHERE id IN (\(databaseQuestionMarks(count: messages.count)))", arguments: StatementArguments(messages))
-            }) ?? []
-            segments.formUnion(found)
-        }
-        if !segments.isEmpty { await sessions.noteRemoteChange(segments) }
-    }
-}
-
 /// `Syncing.status` has one consumer (`SyncModel`), so the attachment drain rides on it: each idle status starts a drain, which ignores a second call while one runs.
 private struct IdleDrainingSync: Syncing {
     let base: any Syncing
@@ -286,4 +271,5 @@ private struct IdleDrainingSync: Syncing {
     func eraseRemote() async throws { try await base.eraseRemote() }
     func setLink(send: (@Sendable (Data) async -> Bool)?) async { await base.setLink(send: send) }
     func receiveLinked(_ payload: Data) async { await base.receiveLinked(payload) }
+    func saveState() async { await base.saveState() }
 }

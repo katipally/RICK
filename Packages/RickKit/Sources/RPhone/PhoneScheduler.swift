@@ -9,9 +9,12 @@ public struct PhoneScheduler: RoutineBackedScheduling {
     public let routines: RoutineStore
     public let now: @Sendable () -> Date
     public let zone: @Sendable () -> TimeZone
+    /// Routine files live on the Mac. Here they are read from the synced rows and changed only by proposals the Mac applies.
+    public let files: (any RoutineFileEditing)?
+    public var savesRoutineFiles: Bool { false }
 
-    public init(routines: RoutineStore, now: @escaping @Sendable () -> Date = { Date() }, zone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent }) {
-        self.routines = routines; self.now = now; self.zone = zone
+    public init(routines: RoutineStore, files: (any RoutineFileEditing)? = nil, now: @escaping @Sendable () -> Date = { Date() }, zone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent }) {
+        self.routines = routines; self.files = files; self.now = now; self.zone = zone
     }
 
     public func plan(_ request: ScheduleRequest) throws -> ScheduleEntry { try resolve(request).entry }

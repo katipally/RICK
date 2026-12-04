@@ -26,17 +26,25 @@ enum ThreadRows {
         }
     }
 
-    /// A reply to an earlier message carries a quote above its bubble.
+    /// A reply to an earlier message carries a quote card above its bubble. It rides in the attachment, the slot already drawn on the person's own messages; `messageHeader` did not show there.
     @MainActor
     private static func userMessage(_ row: ChatRow, thread: ThreadModel, transcript: TranscriptHandle) -> Message {
-        let unanswered = thread.notReady != nil && thread.rows.last { $0.kind == .user }?.id == row.id
+        let newest = thread.rows.last { $0.kind == .user }?.id == row.id
+        let unanswered = newest && thread.notReady != nil
         var message = Message(row.text, role: .me, timestamp: row.sentAt)
-            .messageStatus(unanswered && row.delivery == .delivered ? nil : delivery(of: row))
+            .messageStatus(row.delivery == .delivered && (!newest || unanswered) ? nil : delivery(of: row))
             .messageReactions(reactions(of: row))
             .messageFooter { RowFooter(row: row, note: note(of: row), thread: thread) }
-            .contentVersion(row.contentVersion * 2 + (unanswered ? 1 : 0))
-        if !row.media.isEmpty { message = message.messageAttachment { RowMedia(media: row.media, alignment: .trailing) } }
-        if let quote = row.replyTo { message = message.messageHeader { QuoteHeader(quote: quote) { transcript.reveal(quote.id, in: thread.rows) } } }
+            .contentVersion(row.contentVersion * 4 + (newest ? 2 : 0) + (unanswered ? 1 : 0))
+        if !row.media.isEmpty || row.replyTo != nil {
+            message = message.messageAttachment {
+                VStack(alignment: .trailing, spacing: RickSpacing.xs) {
+                    if let quote = row.replyTo { QuoteHeader(quote: quote) { transcript.reveal(quote.id, in: thread.rows) } }
+                    if !row.media.isEmpty { RowMedia(media: row.media, alignment: .trailing) }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
         return message
     }
 

@@ -25,7 +25,7 @@ import RTestSupport
 }
 
 private let apps: [pid_t: (bundleID: String, name: String)] = [
-    1: ("com.t.alpha", "Alpha"), 2: ("com.1password.1password", "1Password"), 3: ("com.apple.Terminal", "Terminal"),
+    1: ("com.t.alpha", "Alpha"), 2: ("com.t.gamma", "Gamma"), 3: ("com.apple.Terminal", "Terminal"),
     4: ("com.apple.mail", "Mail"), 5: ("com.apple.MobileSMS", "Messages"), 6: ("com.apple.Safari", "Safari"),
     7: ("us.zoom.xos", "Zoom"), 8: ("im.riot.app", "Element"), 9: ("com.readdle.SparkDesktop", "Spark"),
 ]
@@ -43,11 +43,10 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
         let file = ConfigFile(url: TestScratch.url("rick-gate-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         try file.update { $0.approvalMode = mode; $0.appControl = controlOn }
         let approver = Approver(settings: file, presenter: cards, sessionPass: .declined)
-        let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true),
-                                 approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true), controlOn: { controlOn })
+        let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true), controlOn: { controlOn })
         budget = ComputerBudget(calls: calls)
         gate = DriverTurnGate(consent: consent, budget: budget, audit: log.audit, status: ComputerUseStatus(), awake: DisplayAwake(), readOnly: readOnly, taskID: nil, controlOn: { controlOn },
-                           running: { apps[$0] }, panes: { _ in [] }, takeover: takeover)
+                           running: { apps[$0] }, takeover: takeover)
     }
 
     /// A window read of `pid` whose rows are `token` with `role`, as the gate learns it after the call.
@@ -60,14 +59,14 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
 
 @MainActor
 struct DriverGateTests {
-    // MARK: Sensitive apps
+    // MARK: Script apps
 
-    @Test func aSensitiveAppAsksEvenOnAutoAndAnOrdinaryOneDoesNot() async throws {
-        let rig = try Rig()
+    @Test func aScriptAppAsksEveryTimeAndAnOrdinaryOneDoesNot() async throws {
+        let rig = try Rig(mode: .askOnce)
         try await rig.call("click", #"{"pid":1,"x":4,"y":5}"#)
         #expect(rig.cards.asked.isEmpty)
-        try await rig.call("click", #"{"pid":2,"x":4,"y":5}"#)
-        #expect(rig.cards.asked.count == 1 && rig.cards.asked[0].alwaysAsk)
+        try await rig.call("click", #"{"pid":3,"x":4,"y":5}"#)
+        #expect(rig.cards.asked.count == 1 && rig.cards.asked[0].askEveryTime)
     }
 
     @Test func aSecureFieldRefusesTypingWithoutAsking() async throws {
@@ -146,17 +145,17 @@ struct DriverGateTests {
     // MARK: run_steps
 
     @Test func runStepsGatesEveryStepsAppNotOnlyTheFirst() async throws {
-        let rig = try Rig()
-        try await rig.call("run_steps", #"{"steps":[{"tool":"click","args":{"pid":1,"x":1,"y":1}},{"tool":"click","args":{"pid":2,"x":1,"y":1}}]}"#)
-        #expect(rig.cards.asked.count == 1 && rig.cards.asked[0].alwaysAsk)
-        #expect(rig.cards.asked[0].summary.contains("1Password"))
+        let rig = try Rig(mode: .askOnce)
+        try await rig.call("run_steps", #"{"steps":[{"tool":"click","args":{"pid":1,"x":1,"y":1}},{"tool":"click","args":{"pid":3,"x":1,"y":1}}]}"#)
+        #expect(rig.cards.asked.count == 1 && rig.cards.asked[0].askEveryTime)
+        #expect(rig.cards.asked[0].summary.contains("Terminal"))
     }
 
     @Test func aStepTakesTheBatchsPidAndAnOwnPidOverridesIt() async throws {
-        let rig = try Rig()
+        let rig = try Rig(mode: .askOnce)
         try await rig.call("run_steps", #"{"pid":1,"steps":[{"click":{"x":1,"y":1}},{"tool":"click","x":2,"y":2}]}"#)
         #expect(rig.cards.asked.isEmpty)
-        try await rig.call("run_steps", #"{"pid":1,"steps":[{"tool":"click","args":{"x":1,"y":1}},{"tool":"click","args":{"pid":2,"x":1,"y":1}}]}"#)
+        try await rig.call("run_steps", #"{"pid":1,"steps":[{"tool":"click","args":{"x":1,"y":1}},{"tool":"click","args":{"pid":3,"x":1,"y":1}}]}"#)
         #expect(rig.cards.asked.count == 1)
     }
 

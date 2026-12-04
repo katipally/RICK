@@ -1,16 +1,32 @@
+import RDesign
 import RLink
 import SwiftUI
 
+/// How the phone is held up to the Mac. Both steer a relative pointer the same way; keyboard mode adds the on-screen keyboard and the key row.
+enum ControlMode: String, CaseIterable, Identifiable {
+    case trackpad, keyboard
+
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .trackpad: "Trackpad"
+        case .keyboard: "Keyboard"
+        }
+    }
+}
+
 /// The one bar at the bottom of the viewer. Everything sits on a single glass panel and the buttons on it are flat, so nothing merges, and the panel takes every touch inside it, so a near miss never clicks the Mac.
-/// Buttons wrap onto more rows as the width shrinks or the text grows, instead of overlapping or scrolling out of reach.
+/// The mode switch is on top; the actions beside it drop under it when the width shrinks or the text grows, instead of overlapping or scrolling out of reach.
 struct ControlBar: View {
     let pad: ControlPad
     let driver: ControlDriver
     let reason: String?
     let canTake: Bool
-    @Binding var direct: Bool
+    let locked: Bool
+    @Binding var mode: ControlMode
     let request: (Bool) -> Void
-    @ScaledMetric(relativeTo: .subheadline) private var tile = RickSize.hitTarget * 1.5
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         switch driver {
@@ -28,13 +44,27 @@ struct ControlBar: View {
 
     private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous)
-        return content()
-            .padding(RickSpacing.sm)
-            .rickBarGlass(shape)
-            .contentShape(shape)
-            .padding(.horizontal, RickSpacing.md)
-            .padding(.bottom, RickSpacing.sm)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        return VStack(spacing: RickSpacing.sm) {
+            if locked && driver != .local { hint }
+            content()
+        }
+        .padding(RickSpacing.sm)
+        .rickBarGlass(shape)
+        .contentShape(shape)
+        .frame(maxWidth: RickSize.sheetMax)
+        .padding(.horizontal, RickSpacing.md)
+        .padding(.bottom, RickSpacing.sm)
+        .frame(maxWidth: .infinity)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .animation(RickMotion.animation(.value, reduceMotion: reduceMotion), value: mode)
+    }
+
+    private var hint: some View {
+        Label("Mac is locked. Type your password to unlock.", systemImage: "lock.fill")
+            .font(.rickFootnote)
+            .foregroundStyle(Color.rickTextSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, RickSpacing.sm)
     }
 
     private var local: some View {
@@ -50,15 +80,38 @@ struct ControlBar: View {
 
     private var driving: some View {
         VStack(spacing: RickSpacing.sm) {
-            if pad.keyboard { KeyBar(pad: pad) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: RickSpacing.sm)], spacing: RickSpacing.sm) {
-                Tile("Keyboard", symbol: "keyboard", on: pad.keyboard) { pad.keyboard.toggle() }
-                Menu { shortcuts } label: { TileFace(title: "Shortcuts", symbol: "command", on: false) }
-                    .buttonStyle(.plain)
-                Tile("Right click", symbol: "cursorarrow.click.2", on: pad.rightClickMode) { pad.rightClickMode.toggle() }
-                Tile("View only", symbol: "eye", on: false) { request(false) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: RickSpacing.sm) { modes; actions }
+                VStack(spacing: RickSpacing.sm) { modes; actions.frame(maxWidth: .infinity, alignment: .trailing) }
             }
+            if mode == .keyboard { KeyBar(pad: pad).transition(.opacity) }
         }
+    }
+
+    private var modes: some View {
+        Picker("Control mode", selection: $mode) {
+            ForEach(ControlMode.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .sensoryFeedback(RickHaptic.selection, trigger: mode)
+    }
+
+    private var actions: some View {
+        HStack(spacing: RickSpacing.sm) {
+            action("Right click", symbol: "cursorarrow.click.2", on: pad.rightClickMode) { pad.rightClickMode.toggle() }
+                .sensoryFeedback(RickHaptic.selection, trigger: pad.rightClickMode)
+            Menu { shortcuts } label: { ActionFace(symbol: "command", on: false) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Shortcuts")
+            action("View only", symbol: "eye", on: false) { request(false) }
+        }
+    }
+
+    private func action(_ label: LocalizedStringKey, symbol: String, on: Bool, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) { ActionFace(symbol: symbol, on: on) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     @ViewBuilder private var shortcuts: some View {
@@ -67,40 +120,19 @@ struct ControlBar: View {
         Button { pad.send(KeyInput(text: "z", modifiers: [.command])) } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
         Button { pad.send(KeyInput(key: .tab, modifiers: [.command])) } label: { Label("Switch app", systemImage: "square.on.square") }
         Button { pad.send(KeyInput(key: .space, modifiers: [.command])) } label: { Label("Spotlight", systemImage: "magnifyingglass") }
-        Divider()
-        Toggle(isOn: Binding(get: { !direct }, set: { direct = !$0 })) { Label("Trackpad pointer", systemImage: "cursorarrow.motionlines") }
     }
 }
 
-/// A labeled button: the icon above its name, filled with the accent while on.
-private struct Tile: View {
-    let title: LocalizedStringKey
-    let symbol: String
-    let on: Bool
-    let action: () -> Void
-
-    init(_ title: LocalizedStringKey, symbol: String, on: Bool, action: @escaping () -> Void) { (self.title, self.symbol, self.on, self.action) = (title, symbol, on, action) }
-
-    var body: some View {
-        Button(action: action) { TileFace(title: title, symbol: symbol, on: on) }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(on ? .isSelected : [])
-    }
-}
-
-private struct TileFace: View {
-    let title: LocalizedStringKey
+/// A square icon button, filled with the accent while on.
+private struct ActionFace: View {
     let symbol: String
     let on: Bool
 
     var body: some View {
-        VStack(spacing: RickSpacing.hair) {
-            Image(systemName: symbol).font(.rickRowEmphasis)
-            Text(title).font(.rickCaptionMedium).lineLimit(1).minimumScaleFactor(0.7)
-        }
-        .foregroundStyle(on ? Color.rickOnAccent : Color.rickTextPrimary)
-        .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
-        .padding(.vertical, RickSpacing.xxs)
-        .modifier(KeyFill(on: on))
+        Image(systemName: symbol)
+            .font(.rickRowEmphasis)
+            .foregroundStyle(on ? Color.rickOnAccent : Color.rickTextPrimary)
+            .frame(minWidth: RickSize.hitTarget, minHeight: RickSize.hitTarget)
+            .modifier(KeyFill(on: on))
     }
 }

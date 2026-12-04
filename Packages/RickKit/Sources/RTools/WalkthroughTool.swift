@@ -88,7 +88,7 @@ public struct WalkthroughTool: Tool {
 }
 
 extension RickTools {
-    /// `walkthrough`, built for one turn. Pointing only shows something and the tool cannot act, so a read-only turn keeps it and it never asks except for a sensitive app.
+    /// `walkthrough`, built for one turn. Pointing only shows something and the tool cannot act, so a read-only turn keeps it and it never asks except for a script app.
     /// `say` and `stopSpeech` are Rick's voice; without them the step is drawn and spoken only by the reply.
     public static func walkthrough(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, taskID: TaskID? = nil, caller: String = "chat",
                                    say: (@MainActor @Sendable (String) async -> Void)? = nil, stopSpeech: (@MainActor @Sendable () -> Void)? = nil) -> [any Tool] {

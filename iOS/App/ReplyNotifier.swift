@@ -9,8 +9,8 @@ import UserNotifications
 actor ReplyNotifier {
     static let shared = ReplyNotifier()
 
-    /// Read by the Notifications settings: false stops reply notifications, true is the default.
-    static let enabledKey = "rick.notify.replies"
+    /// Read by the Notifications settings: false stops reply notifications, true is the default. The alerts for the Mac's replies follow it too (`NoticeAlerts.repliesOn`).
+    static let enabledKey = NoticeAlerts.repliesKey
     /// The userInfo key the notification content extension reads; keep it in step with `NotificationViewController`.
     static let userInfoKey = "rick"
     private static let bodyMax = 300
@@ -43,9 +43,9 @@ actor ReplyNotifier {
             ReplyCategories.make(NoticeAlerts.quickCategory, [decision(NoticeAlerts.approveAction, String(localized: "Approve")), deny, review()]),
             // Face ID needs the app on screen, so Approve opens it; Deny never needs a face.
             ReplyCategories.make(NoticeAlerts.secureCategory, [decision(NoticeAlerts.approveAction, String(localized: "Approve with Face ID"), foreground: true), deny, review()]),
-            ReplyCategories.make(NoticeAlerts.replyCategory, [ReplyCategories.replyAction(), review()]),
+            ReplyCategories.make(NoticeAlerts.replyCategory, [ReplyCategories.replyAction(), review()], grouped: true),
             ReplyCategories.make(NoticeAlerts.plainCategory, []),
-            ReplyCategories.make(ReplyCategories.plainReply, [ReplyCategories.replyAction()]),
+            ReplyCategories.make(ReplyCategories.plainReply, [ReplyCategories.replyAction()], grouped: true),
         ]
     }
 
@@ -62,8 +62,8 @@ actor ReplyNotifier {
         ThreadPeek.write(peek, thread: thread)
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = String(text.prefix(Self.bodyMax))
-        content.threadIdentifier = thread
+        content.body = NoticePreview.line(text, limit: WorkLimits.titleMax)
+        ReplyCategories.arrange(content, thread: thread)
         content.sound = .default
         content.categoryIdentifier = await ReplyCategories.category(for: replies)
         content.userInfo = [Self.userInfoKey: ["thread": thread, "message": message, "replies": replies]]

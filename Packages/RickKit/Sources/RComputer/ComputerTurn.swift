@@ -68,8 +68,7 @@ public final class ComputerTurn {
                 status: ComputerUseStatus = ComputerUseStatus(), seesImages: @escaping @Sendable () async -> Bool = { true }) {
         self.backend = backend; self.trace = trace; self.status = status
         let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true, taskID: parentTaskID, caller: caller),
-                                 approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
-                                 controlOn: { approver.appControl }, sensitiveIDs: { approver.sensitiveApps })
+                                 controlOn: { approver.appControl })
         consent.claims = .shared
         self.consent = consent
         gate = DriverTurnGate(consent: consent, budget: budget, audit: { [parentTaskID] action, summary, risk in

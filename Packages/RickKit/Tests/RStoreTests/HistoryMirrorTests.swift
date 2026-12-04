@@ -702,3 +702,38 @@ private func fingerprint(_ home: RickHome) throws -> String? {
     #expect(content[1]["kind"] as? String == "app" && content[1]["name"] as? String == "Slack" && content[1]["text"] as? String == "Use the Slack app")
     #expect(plainText(encodeContent(blocks)) == "compare Use the Slack app now")
 }
+
+@Test func theFingerprintTheMirrorComputesMatchesTheOneSQLiteComputes() async throws {
+    let home = try makeHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    let database = try RickDatabase.inMemory()
+    let id = try await seed(database, id: fixtureID, [(.user, [.text("é one")]), (.assistant, [.text("two")]), (.user, [.text("three")])])
+    try await database.writer.write { db in
+        for (index, status) in [MessageRecord.Status.streaming, .aborted, .truncated, .interrupted, .error, .limited].enumerated() {
+            try MessageRecord(id: "extra\(index)", segmentId: id, seq: 10 + index * 3, role: .assistant, status: status, contentJson: encodeContent([.text(String(repeating: "x", count: index + 1))]), createdAt: origin + 20).insert(db)
+        }
+    }
+    await makeMirror(database, home).reconcile()
+    let expected = try await database.reader.read { try HistoryFile.fingerprints($0) }[id]
+    #expect(try fingerprint(home) == expected)
+}
+
+@Test func aQuietChatWithAnUpToDateFileIsNotReadBackFromItsMessages() async throws {
+    let home = try makeHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    let database = try RickDatabase.inMemory()
+    let id = try await seed(database, id: fixtureID, at: Date(timeIntervalSince1970: 1_500_000_000), chat("one"))
+    let mirror = makeMirror(database, home)
+    await mirror.reconcile()
+    let before = try fingerprint(home)
+    try await database.writer.write { db in
+        try db.execute(sql: "UPDATE message SET content_json = ? WHERE id = ?", arguments: [encodeContent([.text("one, and more")]), "\(id)#1"])
+    }
+    await mirror.reconcile()
+    #expect(try fingerprint(home) == before, "a chat idle for days whose file is newer than its last message is trusted")
+
+    let file = home.history.appendingPathComponent(try onlyFile(home))
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: file.path)
+    await mirror.reconcile()
+    #expect(try fingerprint(home) != before && (try read(home, try onlyFile(home))).contains("one, and more"))
+}

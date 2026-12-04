@@ -30,9 +30,9 @@ struct RickMark: View {
     var body: some View {
         let paused = hidden || activity.dormant
         if let live {
-            RickMarkDrawing(live: live, color: color, aspect: aspect, paused: paused, frameInterval: slowest(RickMotion.Mark.voiceFrameInterval))
+            RickMarkDrawing(live: live, color: color, aspect: aspect, paused: paused, frameInterval: slowest(RickMotion.Mark.voiceFrameInterval), rendersAsynchronously: true)
         } else if let state {
-            RickMarkDrawing(state: state, color: color, paused: paused, frameInterval: frameInterval(for: state.kind))
+            RickMarkDrawing(state: state, color: color, paused: paused, frameInterval: frameInterval(for: state.kind), rendersAsynchronously: true)
         }
     }
 

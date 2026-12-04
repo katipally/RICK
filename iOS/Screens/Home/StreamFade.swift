@@ -21,7 +21,7 @@ private struct StreamFade: ViewModifier {
     @MainActor private static let displayRate = Double(UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.screen.maximumFramesPerSecond }.first ?? 60)
     @MainActor private static var rate: Double {
         let steady = 1 / RickMotion.Mark.motionFrameInterval
-        return ProcessInfo.processInfo.isLowPowerModeEnabled ? steady : max(steady, displayRate)
+        return PerformanceMode.shared.lowPower ? steady : max(steady, displayRate)
     }
     private static var fadeSpan: TimeInterval { GlyphReveal.span + RickMotion.Mark.motionFrameInterval }
 
@@ -29,19 +29,24 @@ private struct StreamFade: ViewModifier {
         self.streaming = streaming
         self.text = text
         // Text this long is already on screen, so a view made for it shows it whole instead of sweeping it in.
-        _box = State(initialValue: streaming ? RevealBox(instant: text.count > GlyphReveal.maxAnimated) : nil)
+        _box = State(initialValue: streaming ? RevealBox(instant: text.prefix(GlyphReveal.maxAnimated + 1).count > GlyphReveal.maxAnimated) : nil)
         _fadeEnd = State(initialValue: streaming ? Date(timeIntervalSinceNow: Self.fadeSpan) : .distantPast)
     }
 
+    /// A settled reply is its plain content: no timeline and no text layout preference to collect, which is what a transcript of many replies would otherwise pay for on every pass.
+    @ViewBuilder
     func body(content: Content) -> some View {
-        TimelineView(FadeSchedule(rate: Self.rate, until: fadeEnd)) { context in
+        Group {
             if let box {
-                content.textRenderer(WordFadeRenderer(box: box, frame: Int(context.date.timeIntervalSinceReferenceDate * Self.rate), blur: reduceMotion ? 0 : RickMotion.wordFadeBlur))
+                let blur = reduceMotion || PerformanceMode.shared.hot ? 0 : RickMotion.wordFadeBlur
+                TimelineView(FadeSchedule(rate: Self.rate, until: fadeEnd)) { context in
+                    content.textRenderer(WordFadeRenderer(box: box, frame: Int(context.date.timeIntervalSinceReferenceDate * Self.rate), blur: blur))
+                }
+                .onPreferenceChange(Text.LayoutKey.self) { layouts in MainActor.assumeIsolated { measure(layouts) } }
             } else {
                 content
             }
         }
-        .onPreferenceChange(Text.LayoutKey.self) { layouts in MainActor.assumeIsolated { measure(layouts) } }
         .onChange(of: text) { if box != nil { fadeEnd = Date(timeIntervalSinceNow: Self.fadeSpan) } }
         .onChange(of: streaming) { _, now in
             guard now, box == nil else { return }

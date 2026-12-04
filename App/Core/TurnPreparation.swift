@@ -81,7 +81,7 @@ extension RickCore {
             await skillReviewer.schedule(turn, end: turn.end, backend: backend, corrected: corrected)
         }
         let learn: @Sendable (TurnEnding) async -> Void = { [routes = routes, plan = kit.plan, offered = kit.routes, lessons = lessons, skillReviewer = skillReviewer] ending in
-            routes.ended(ending.end, plan: plan, offered: offered, goal: ending.goal) { SensitiveApps.covers(bundleID: $0, name: $0) }
+            routes.ended(ending.end, plan: plan, offered: offered, goal: ending.goal)
             await skillReviewer.retrospect(ending, plan: plan, lessons: lessons)
         }
         let cleanup: @Sendable () async -> Void = { kit.rememberLoadedTools(); await kit.computer.finish() }

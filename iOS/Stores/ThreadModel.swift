@@ -80,6 +80,9 @@ final class ThreadModel {
     @ObservationIgnored private var settling: (segment: String?, clean: Bool) = (nil, false)
     @ObservationIgnored private var draftText = ""
     @ObservationIgnored private var draftSave: Task<Void, Never>?
+    @ObservationIgnored private var draftDue: ContinuousClock.Instant?
+    /// Set by `load` so the next `rowsChanged` rebuilds `visibleRows`: a fresh page restarts every row's `contentVersion`, so equal versions no longer mean equal rows.
+    @ObservationIgnored private var rebuildVisible = false
     @ObservationIgnored private var draftDirty = false
     @ObservationIgnored private var backing: Backing?
     @ObservationIgnored private var startWaiters: [CheckedContinuation<Void, Never>] = []
@@ -100,6 +103,8 @@ final class ThreadModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var consumer: Task<Void, Never>?
     @ObservationIgnored private var tailReload: Task<Void, Never>?
+    /// A newer main thread may have arrived while a turn ran.
+    @ObservationIgnored private var followPending = false
     @ObservationIgnored private var tasks: [String: MacTaskView] = [:]
     @ObservationIgnored private var approvals: [ApprovalView] = []
     @ObservationIgnored private var previewing: [String: Int] = [:]
@@ -110,6 +115,7 @@ final class ThreadModel {
     private static let draftLimit = 8_000
     /// Tokens arrive faster than frames, and each one re-reads the whole reply, so the row takes the newest at this pace.
     private static let replyInterval = Duration.milliseconds(33)
+    private static let lowPowerReplyInterval = Duration.milliseconds(66)
     private static let pendingPrefix = "pending-"
 
     // MARK: attaching
@@ -176,6 +182,7 @@ final class ThreadModel {
         seqs = page.seqs
         overlayCount = 0
         hasOlder = page.fetched == Self.firstPage
+        rebuildVisible = true
         rows = page.rows
         hasLoaded = true
         LaunchSignpost.endRows()
@@ -523,7 +530,7 @@ final class ThreadModel {
             replyPump = Task { [self] in
                 repeat {
                     showHeldReply()
-                    try? await Task.sleep(for: Self.replyInterval)
+                    try? await Task.sleep(for: PerformanceMode.shared.lowPower ? Self.lowPowerReplyInterval : Self.replyInterval, tolerance: .milliseconds(8))
                 } while heldReply != nil
                 replyPump = nil
             }
@@ -545,6 +552,7 @@ final class ThreadModel {
             }
         case .ended:
             await settleQueue()
+            if followPending { await followNewestMain() }
         }
     }
 
@@ -583,6 +591,17 @@ final class ThreadModel {
             guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
             await reloadTail(annotations: true)
         }
+    }
+
+    /// A newer main thread arrived from another device (a main thread made on both before they met settles on the newest), so the screen moves to it. It stays put while a turn runs, on a side chat, and
+    /// while the person has typed something; the turn's end looks again. One read, O(log S).
+    func followNewestMain() async {
+        guard let backing, hasLoaded else { return }
+        guard turnSegment == nil, !status.isRunning else { followPending = true; return }
+        followPending = false
+        let seen = generation
+        guard draftText.isEmpty, let newest = await backing.sessions.newerMainThread(than: segmentID), turnSegment == nil, draftText.isEmpty, generation == seen else { return }
+        await load(newest, backing)
     }
 
     /// Reads the newest six messages and merges them by id: O(log N + 6) in the database, O(6 x rows) here.
@@ -655,23 +674,51 @@ final class ThreadModel {
         }
     }
 
-    /// Runs on every change of `rows`. O(rows) for the visible list, O(1) for the newest reply (it sits at the end), and each value is stored only when it changed, so what reads it is not rebuilt for nothing.
+    /// Runs on every change of `rows`. O(rows) integer and id compares and no allocation while only a row's content changed (the streaming tail: one in-place patch, so the transcript is told once and nothing is rebuilt);
+    /// O(rows) to rebuild when rows came, went or changed visibility. Each value is stored only when it changed, so what reads it is not rebuilt for nothing.
     private func rowsChanged() {
-        visibleRows = rows.filter { !$0.drawsNothing }
+        syncVisible()
         let newest = rows.last { $0.kind == .rick }?.id
         if newest != newestReplyID { newestReplyID = newest }
         let pending = rows.last.map { $0.kind != .rick || ($0.text.isEmpty && $0.reply == nil) } ?? true
         if pending != lastIsPending { lastIsPending = pending }
+        recountUnseen()
+    }
+
+    /// Every edit of a row bumps its `contentVersion`, so same id, kind and version mean the row on screen is current.
+    private func syncVisible() {
+        var at = 0
+        var edited: (index: Int, row: ChatRow)?
+        var rebuild = rebuildVisible
+        if !rebuild {
+            for row in rows where !row.drawsNothing {
+                guard at < visibleRows.count, visibleRows[at].id == row.id, visibleRows[at].kind == row.kind else { rebuild = true; break }
+                if visibleRows[at].contentVersion != row.contentVersion {
+                    if edited != nil { rebuild = true; break }
+                    edited = (at, row)
+                }
+                at += 1
+            }
+        }
+        if rebuild || at != visibleRows.count {
+            rebuildVisible = false
+            visibleRows = rows.filter { !$0.drawsNothing }
+        } else if let edited {
+            visibleRows[edited.index] = edited.row
+        }
+    }
+
+    private func recountUnseen() {
         guard let since = unseenSince else { return }
         let count = visibleRows.count { $0.sentAt > since && $0.kind != .user && $0.kind != .system }
         if count != unseen { unseen = count }
     }
 
-    /// Counts the replies that arrive after `since`, for the jump button, or stops counting with nil.
+    /// Counts the replies that arrive after `since`, for the jump button, or stops counting with nil. Touches only `unseen`.
     func trackUnseen(since: Date?) {
         unseenSince = since
-        unseen = 0
-        if since != nil { rowsChanged() }
+        if unseen != 0 { unseen = 0 }
+        recountUnseen()
     }
 
     private func append(_ row: ChatRow) {
@@ -713,10 +760,13 @@ final class ThreadModel {
     // MARK: Mac work in the thread
 
     /// Approvals waiting on the person sit at the end of the thread. Answered ones stay where they were asked, for as long as the snapshot holds them (its newest 50, which pruning keeps 30 days). O(rows + A) for the A approvals in the snapshot.
+    /// A snapshot that holds the same tasks and approvals as the last one (a heartbeat moved only the Mac's `lastSeen`) does nothing.
     func applyWork(_ snapshot: MacWorkSnapshot) {
+        let incoming = Dictionary(snapshot.tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard incoming != tasks || snapshot.approvals != approvals else { return }
         let before = tasks
-        tasks = Dictionary(snapshot.tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for (id, task) in tasks where before[id] != task { cardChanged(id) }
+        tasks = incoming
+        for (id, task) in incoming where before[id] != task { cardChanged(id) }
         approvals = snapshot.approvals
         refreshOverlay()
     }
@@ -751,17 +801,26 @@ final class ThreadModel {
     /// Puts each answered approval of this thread among the loaded messages by the time it was asked. With older messages still unloaded, only those asked since the oldest loaded one belong.
     private func placeAnswered() {
         let end = rows.count - overlayCount
-        let known = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let messages = rows[..<end].filter { if case .approvalResolved = $0.kind { false } else { true } }
-        let since = hasOlder ? messages.first?.sentAt ?? .distantFuture : .distantPast
+        var known: [String: ChatRow] = [:]
+        var resolvedLoaded = false
+        for row in rows {
+            switch row.kind {
+            case .approval: if known[row.id] == nil { known[row.id] = row }
+            case .approvalResolved: resolvedLoaded = true; if known[row.id] == nil { known[row.id] = row }
+            default: break
+            }
+        }
+        let since = hasOlder ? rows[..<end].first { if case .approvalResolved = $0.kind { false } else { true } }?.sentAt ?? .distantFuture : .distantPast
         let answered = approvals.filter { $0.state != .pending && $0.createdAt >= since && belongs($0) }.sorted { $0.createdAt < $1.createdAt }
+        guard !answered.isEmpty || resolvedLoaded else { return }
+        let messages = rows[..<end].filter { if case .approvalResolved = $0.kind { false } else { true } }
         var merged: [ChatRow] = []
         var next = answered.makeIterator()
         var waiting = next.next()
         func flush(before date: Date?) {
             while let approval = waiting, date.map({ approval.createdAt <= $0 }) ?? true {
                 var row = ChatRow(id: "approval-" + approval.id, kind: .approvalResolved(approval.id), text: approval.summary, sentAt: approval.createdAt)
-                if let old = known[row.id] { row.contentVersion = old.contentVersion + (old.kind == row.kind ? 0 : 1) }
+                if let old = known[row.id] { row.contentVersion = old.contentVersion + (old.kind == row.kind && old.text == row.text ? 0 : 1) }
                 merged.append(row)
                 waiting = next.next()
             }
@@ -771,7 +830,7 @@ final class ThreadModel {
             merged.append(message)
         }
         flush(before: nil)
-        guard merged != Array(rows[..<end]) else { return }
+        guard !rows[..<end].elementsEqual(merged, by: { $0.id == $1.id && $0.contentVersion == $1.contentVersion && $0.kind == $1.kind }) else { return }
         rows.replaceSubrange(..<end, with: merged)
     }
 
@@ -783,12 +842,16 @@ final class ThreadModel {
         UserDefaults.standard.string(forKey: draftKey(id)) ?? ""
     }
 
+    /// One task serves every key: a key only moves the deadline, so typing makes no task per key.
     private func saveDraftSoon() {
-        draftSave?.cancel()
         draftDirty = true
+        draftDue = .now + .milliseconds(400)
+        guard draftSave == nil else { return }
         draftSave = Task { [self] in
-            guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
-            flushDraft()
+            while let due = draftDue {
+                guard (try? await Task.sleep(until: due, tolerance: .milliseconds(100), clock: .continuous)) != nil else { return }
+                if draftDue == due { flushDraft() }
+            }
         }
     }
 
@@ -797,6 +860,7 @@ final class ThreadModel {
         guard draftDirty else { return }
         draftDirty = false
         draftSave?.cancel()
+        (draftSave, draftDue) = (nil, nil)
         Self.store(String(draftText.prefix(Self.draftLimit)), for: Self.draftKey(segmentID))
     }
 

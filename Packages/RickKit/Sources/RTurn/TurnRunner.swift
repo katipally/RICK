@@ -141,6 +141,8 @@ public final class TurnRunner: Sendable {
         var transcript: [NeutralMessage] = []
         let folds: FoldMemory
         var busy = false
+        /// Another device changed the conversation while a reply was writing into it.
+        var stale = false
     }
 
     private struct State {
@@ -277,7 +279,12 @@ public final class TurnRunner: Sendable {
     }
 
     /// Lets go of a conversation `open` claimed, when its turn never reached `run`.
-    public func release(_ segment: String) { state.withLock { $0.conversations[segment]?.busy = false } }
+    public func release(_ segment: String) {
+        state.withLock {
+            $0.conversations[segment]?.busy = false
+            if $0.conversations[segment]?.stale == true { $0.conversations[segment] = nil; $0.order.removeAll { $0 == segment } }
+        }
+    }
 
     /// Puts `content` in place of the newest reply a conversation holds, for a reply the person cut short after it had ended, so the next turn reads what was kept.
     public func amendLastReply(in segment: String, content: [ContentBlock], status: MessageRecord.Status) {
@@ -291,6 +298,23 @@ public final class TurnRunner: Sendable {
 
     /// Drops what is held for a conversation, so the next message reads it again from the store.
     public func forget(_ segment: String) { state.withLock { $0.conversations[segment] = nil; $0.order.removeAll { $0 == segment } } }
+
+    /// `forget` for a conversation another device changed: one a turn is writing into keeps what it holds until the turn ends, since dropping it mid-turn would lose the turn's history.
+    public func forgetIfIdle(_ segment: String) {
+        state.withLock {
+            guard $0.conversations[segment]?.busy != true else { $0.conversations[segment]?.stale = true; return }
+            $0.conversations[segment] = nil
+            $0.order.removeAll { $0 == segment }
+        }
+    }
+
+    /// Drops every conversation no reply is writing into, for a memory warning; the next turn in one reads it from the store again. O(kept).
+    public func trim() {
+        state.withLock { state in
+            state.conversations = state.conversations.filter { $0.value.busy }
+            state.order = state.order.filter { state.conversations[$0] != nil }
+        }
+    }
 
     /// A conversation that keeps its fold with `segment` as it changes.
     private func conversation(for segment: String, in sessions: SessionManager, transcript: [NeutralMessage] = [], restoring fold: FoldSnapshot? = nil) -> Conversation {
@@ -456,6 +480,7 @@ public final class TurnRunner: Sendable {
         // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
         if let running, !(await running.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after the turn ended; continuing without it.") }
         await prepared?.cleanup()
+        await recorder?.flush()
         if let beforeEnd, !(await beforeEnd(failure != nil, limit, billed)) { return TurnResult(end: .interrupted, failure: nil, saveError: nil, replyStored: live != nil) }
 
         // Stop cancels the caller's task, so cancellation is read once, here.
@@ -517,6 +542,7 @@ public final class TurnRunner: Sendable {
         let progress = BackgroundSummary.askedMarker + question.text
         await recorder.record(.textSnapshot(text: text))
         await recorder.record(.notice(text: progress))
+        await recorder.flush()
         do {
             let parked = try await store.update(id) { record in
                 guard record.status == .running else { return [] }
@@ -540,6 +566,7 @@ extension WaitStore {
         let progress = "Waiting for " + pending.joined(separator: ", and ")
         await recorder.record(.textSnapshot(text: text))
         await recorder.record(.notice(text: progress))
+        await recorder.flush()
         do {
             _ = try await store.update(id) { record in
                 guard record.status == .running else { return [] }

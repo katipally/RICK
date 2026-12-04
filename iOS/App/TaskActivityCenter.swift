@@ -64,11 +64,21 @@ enum TaskActivityCenter {
     private static var wake: Task<Void, Never>?
     private static var lastPush: ContinuousClock.Instant?
 
+    /// Whether the streaming reply's words reach the activity at all: only when the app is not in front or an activity is already showing, so a reply read on screen costs the observer nothing per token.
+    @MainActor @Observable fileprivate final class TailInterest { var on = false }
+    private static let interest = TailInterest()
+
+    private static func refreshInterest() {
+        let wanted = UIApplication.shared.applicationState != .active || !Activity<RickTaskAttributes>.activities.isEmpty
+        if wanted != interest.on { interest.on = wanted }
+    }
+
     // MARK: sources
 
     static func follow(_ app: AppModel) {
         guard !following else { return }
         following = true
+        refreshInterest()
         let work = app.work, thread = app.thread
         Task {
             for await snapshot in Observations({ work.snapshot }) {
@@ -79,7 +89,7 @@ enum TaskActivityCenter {
         Task {
             var before: String?
             var running = false
-            for await look in Observations({ TurnLook(thread) }) {
+            for await look in Observations({ TurnLook(thread, tail: interest.on) }) {
                 guard voiceSource == nil else { running = false; continue }
                 if look.running {
                     if !running { before = look.replyID }
@@ -167,7 +177,10 @@ enum TaskActivityCenter {
     }
 
     /// The app moved between front and back: a reply that streamed while the person watched may now need to show on the lock screen.
-    static func sceneChanged() { schedule(immediately: true) }
+    static func sceneChanged() {
+        refreshInterest()
+        schedule(immediately: true)
+    }
 
     private static func streaming(chat: String?, text: String) {
         replySource = Source(state: State(phase: .running, detail: "", stepsDone: 0, stepsTotal: 0, stopping: false, kind: .reply, ref: chat ?? "", title: "Rick", tail: tail(text)),
@@ -200,12 +213,13 @@ enum TaskActivityCenter {
         var replyID: String?
         var text: String
 
-        @MainActor init(_ thread: ThreadModel) {
+        /// Reads the reply's words, and so is woken by each token, only with `tail`.
+        @MainActor init(_ thread: ThreadModel, tail: Bool) {
             let id = thread.newestReplyID
             running = thread.status.isRunning
             segment = thread.segmentID
             replyID = id
-            text = thread.status.isRunning ? thread.rows.last { $0.id == id }.map { String($0.text.suffix(RickTaskAttributes.maxTail * TurnLook.window)) } ?? "" : ""
+            text = tail && thread.status.isRunning ? thread.rows.last { $0.id == id }.map { String($0.text.suffix(RickTaskAttributes.maxTail * TurnLook.window)) } ?? "" : ""
         }
     }
 
@@ -294,7 +308,10 @@ enum TaskActivityCenter {
 
     /// Pushes what `choose` wants to the one activity: starts it, updates it, rotates it to another source, or ends it. True when it changed what the system holds.
     private static func render() async -> Bool {
-        defer { rearm() }
+        defer {
+            refreshInterest()
+            rearm()
+        }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
         let want = choose()
         let all = Activity<RickTaskAttributes>.activities

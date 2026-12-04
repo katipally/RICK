@@ -65,6 +65,24 @@ enum HistoryFile {
         return result
     }
 
+    /// The weight `fingerprints` gives a status in SQL; `HistoryMirror` computes the same fingerprint from rows it already read, so the two must agree.
+    static func statusWeight(_ status: String) -> Int {
+        switch status {
+        case "streaming": 1
+        case "complete": 2
+        case "aborted": 3
+        case "interrupted": 4
+        case "truncated": 5
+        case "error": 6
+        default: 7
+        }
+    }
+
+    /// The fingerprint a file's header line carries, nil when the line is not a header.
+    static func fingerprint(inHeader line: String) -> String? {
+        (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["fingerprint"] as? String
+    }
+
     static func header(_ segment: Segment, fingerprint: String, timeZone: TimeZone) -> Data {
         line([
             "type": "chat", "version": version, "id": segment.id,

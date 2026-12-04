@@ -320,11 +320,11 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat, a 200K one where the computer and board rules live in the prompt.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
-    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 452bc6e9e8a6"),
-    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 038aaacaa09a"),
-    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 9d6a1dd32db2"),
-    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 35e05df165d6")
+    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
+    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 08e66784ace0"),
+    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 6f163954cfd4"),
+    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
+    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 2e6e92a0a1f4")
 ]
 
 // MARK: Models

@@ -132,7 +132,7 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
 
 @Test func theMigrationsRunInTheOrderTheBranchAddedThem() {
     let names = RickDatabase.migrator().migrations
-    let tail = ["chat_v2_segment_pinned", "phone_surfaces_quick_replies", "routines_v2_options", "review_fix_ask_every_time", "sync_outbox_delete_then_insert", "presence_is_a_rowid_table"]
+    let tail = ["chat_v2_segment_pinned", "phone_surfaces_quick_replies", "routines_v2_options", "review_fix_ask_every_time", "sync_outbox_delete_then_insert", "presence_is_a_rowid_table", "message_active_indexes", "message_search_insert_settled", "sync_blob_pending_index", "work_snapshot_indexes", "routine_files_v1"]
     #expect(Array(names.suffix(tail.count)) == tail)
 }
 
@@ -152,4 +152,22 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
     }
     #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sync_outbox WHERE record_name = 'goal-g'") } == 1)
     #expect(try queue.read { try String.fetchOne($0, sql: "SELECT sql FROM sqlite_master WHERE name = 'sync_goal_upd'") }?.contains("INSERT OR REPLACE") == false)
+}
+
+@Test func theNewIndexesExistAndASettledReplyIsStillSearchable() throws {
+    let queue = try DatabaseQueue()
+    try RickDatabase.migrator().migrate(queue)
+    let indexes = Set(try queue.read { try String.fetchAll($0, sql: "SELECT name FROM sqlite_master WHERE type = 'index'") })
+    #expect(indexes.isSuperset(of: ["message_active_seq", "message_segment_created", "sync_blob_pending", "mac_task_engine", "approval_prompt_created"]))
+    try queue.write { db in
+        try db.execute(sql: "INSERT INTO session (id, created_at) VALUES ('s', 0)")
+        try db.execute(sql: "INSERT INTO segment (id, session_id, started_at) VALUES ('g', 's', 0)")
+        let json = #"[{"text":{"_0":"zebra crossing"}}]"#
+        try db.execute(sql: "INSERT INTO message (id, segment_id, seq, role, status, content_json, created_at) VALUES ('m', 'g', 0, 'assistant', 'streaming', ?, 0)", arguments: [json])
+        #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_fts WHERE message_fts MATCH 'zebra'") == 0, "a reply is indexed when it settles")
+        try db.execute(sql: "UPDATE message SET status = 'complete' WHERE id = 'm'")
+        #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_fts WHERE message_fts MATCH 'zebra'") == 1)
+        try db.execute(sql: "INSERT INTO message (id, segment_id, seq, role, status, content_json, created_at) VALUES ('n', 'g', 1, 'user', 'complete', ?, 0)", arguments: [#"[{"text":{"_0":"giraffe"}}]"#])
+        #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_fts WHERE message_fts MATCH 'giraffe'") == 1)
+    }
 }

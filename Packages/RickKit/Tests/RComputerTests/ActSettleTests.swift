@@ -117,7 +117,7 @@ private func quick(fresh: Duration = .seconds(60)) -> ActSettle.Timing {
     let clock = SettleClock()
     return ActSettle.Timing(interval: .milliseconds(1), limit: .milliseconds(60), fresh: fresh, now: { clock.now }, pause: { clock.advance($0) })
 }
-private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: false)
+private let aim = ActSettle.Target(pid: 1, window: 3, pixelAct: false)
 
 @MainActor @Suite struct ActSettleTests {
     @Test func aChangedTreeSettlesAsChangedWithoutAGlance() async {
@@ -154,19 +154,19 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
     }
 
     @Test func aPixelActNeedsAGlanceToSayItChangedNothing() async {
-        let target = ActSettle.Target(pid: 1, window: 3, glances: false, pixelAct: true)
+        let target = ActSettle.Target(pid: 1, window: nil, pixelAct: true)
         let settle = ActSettle(sources: Script().sources, timing: quick())
         await settle.prepare(target)
         #expect(await settle.settle(target) == nil)
-        let seen = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: true)
+        let seen = ActSettle.Target(pid: 1, window: 3, pixelAct: true)
         let glancing = ActSettle(sources: Script().sources, timing: quick())
         await glancing.prepare(seen)
         #expect(await glancing.settle(seen)?.hasSuffix("the act may have missed.") == true)
     }
 
-    @Test func aSensitiveAppIsNeverGlancedAt() async {
+    @Test func aTargetWithoutAWindowIsNeverGlancedAt() async {
         let script = Script()
-        let target = ActSettle.Target(pid: 1, window: 3, glances: false, pixelAct: false)
+        let target = ActSettle.Target(pid: 1, window: nil, pixelAct: false)
         let settle = ActSettle(sources: script.sources, timing: quick())
         await settle.prepare(target)
         _ = await settle.settle(target)
@@ -211,7 +211,7 @@ private let aim = ActSettle.Target(pid: 1, window: 3, glances: true, pixelAct: f
     var audit: DriverTurnGate.Audit { { [self] action, _, _ in verbs.append(action); return { _ in } } }
 }
 
-private let apps: [pid_t: (bundleID: String, name: String)] = [1: ("com.t.alpha", "Alpha"), 2: ("com.1password.1password", "1Password")]
+private let apps: [pid_t: (bundleID: String, name: String)] = [1: ("com.t.alpha", "Alpha")]
 
 private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) }
 
@@ -225,10 +225,9 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
         let file = ConfigFile(url: TestScratch.url("rick-settle-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         try file.update { $0.approvalMode = .auto; $0.appControl = controlOn }
         let approver = Approver(settings: file, presenter: Asked(), sessionPass: .declined)
-        let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true),
-                                 approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true), controlOn: { controlOn })
+        let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true), controlOn: { controlOn })
         gate = DriverTurnGate(consent: consent, budget: ComputerBudget(calls: calls), audit: rows.audit, status: ComputerUseStatus(), awake: DisplayAwake(), readOnly: readOnly, taskID: nil, controlOn: { controlOn },
-                              running: { apps[$0] }, panes: { _ in [] }, seesImages: { sees }, settle: ActSettle(sources: script.sources, timing: quick()),
+                              running: { apps[$0] }, seesImages: { sees }, settle: ActSettle(sources: script.sources, timing: quick()),
                               takeover: Takeover(control: TaskControl(), host: DriverHost(), listens: { false }))
     }
 
@@ -280,13 +279,10 @@ struct DriverSettleTests {
         #expect(lines(refused.result).isEmpty && polled == 1, "only the baseline before the call, no polling after")
     }
 
-    @Test func aReadAndASensitiveAppAreNeverSettled() async throws {
+    @Test func aReadIsNeverSettled() async throws {
         let rig = try Rig()
         let (_, read) = try await rig.run("get_window_state", #"{"pid":1,"window_id":3}"#)
         #expect(lines(read).isEmpty && rig.script.treeReads == 0)
-        let vault = try Rig()
-        let (_, result) = try await vault.run("click", #"{"pid":2,"window_id":4,"element_token":"s1:1"}"#)
-        #expect(vault.script.pixelReads == 0 && lines(result).last?.contains("Settled after") == true)
     }
 
     // MARK: Lean reads
@@ -332,13 +328,6 @@ struct DriverSettleTests {
         rig.script.set(pixels: [6])
         let (changed, again) = try await rig.run("get_window_state", #"{"pid":1,"window_id":7}"#, reply: windowRead(rows: 3))
         #expect(changed["include_screenshot"] == nil && !lines(again).contains { $0.hasPrefix("Screenshot omitted") })
-    }
-
-    @Test func aSensitiveAppsWindowIsNeverGlancedAt() async throws {
-        let rig = try Rig()
-        _ = try await rig.run("get_window_state", #"{"pid":2,"window_id":9}"#, reply: windowRead(rows: 3, window: 9, pid: 2))
-        let (sent, _) = try await rig.run("get_window_state", #"{"pid":2,"window_id":9}"#, reply: windowRead(rows: 3, window: 9, pid: 2))
-        #expect(rig.script.pixelReads == 0 && sent["include_screenshot"] == nil)
     }
 }
 

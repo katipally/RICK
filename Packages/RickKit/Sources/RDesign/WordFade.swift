@@ -77,7 +77,7 @@ public struct GlyphReveal: Equatable, Sendable {
     /// A swept glyph takes its turn from its line, so every line below the last in view lands with it.
     public func look(of glyph: Int, line: Int, at time: Double) -> Look {
         if glyph < settled { return Look(progress: 1, sharp: true) }
-        guard glyph < total, let chunk = chunks.last(where: { $0.start <= glyph }) else { return Look(progress: 0, sharp: true) }
+        guard glyph < total, let chunk = chunk(holding: glyph) else { return Look(progress: 0, sharp: true) }
         let linear = if let sweep = chunk.sweep {
             ((time - chunk.born) * sweep.speed - Double(min(max(line, sweep.lines.lowerBound), sweep.lines.upperBound) - sweep.lines.lowerBound)) / Self.feather
         } else {
@@ -85,6 +85,16 @@ public struct GlyphReveal: Equatable, Sendable {
         }
         let clamped = min(max(linear, 0), 1)
         return Look(progress: ((1 - (1 - clamped) * (1 - clamped)) * Self.steps).rounded() / Self.steps, sharp: chunk.sweep != nil)
+    }
+
+    /// The last chunk starting at or before `glyph`. Chunks are in order of start, so this is a binary search, O(log chunks), where a scan per glyph cost O(chunks).
+    private func chunk(holding glyph: Int) -> Chunk? {
+        var low = 0, high = chunks.count
+        while low < high {
+            let mid = (low + high) / 2
+            if chunks[mid].start <= glyph { low = mid + 1 } else { high = mid }
+        }
+        return low > 0 ? chunks[low - 1] : nil
     }
 
     private mutating func truncate(to count: Int) {
@@ -189,6 +199,8 @@ public struct WordFadeRenderer: TextRenderer {
             for line in layout { context.draw(line) }
             return
         }
+        // Blurred looks collect here and draw as one layer per look, so a frame costs one blur pass per step on screen, not one per stretch of glyphs.
+        var blurred: [Blurred] = []
         for (index, line) in layout.enumerated() {
             for run in line where !run.isEmpty {
                 let characters = run.characterIndices
@@ -203,25 +215,47 @@ public struct WordFadeRenderer: TextRenderer {
                         if next != current { break }
                         end += 1
                     }
-                    draw(run[i..<end], current, in: &context)
+                    draw(run[i..<end], current, in: &context, collecting: &blurred)
                     (i, current) = (end, next)
                 }
             }
         }
+        for group in blurred {
+            var faded = context
+            faded.opacity = group.look.progress
+            faded.clip(to: group.clip)
+            faded.addFilter(.blur(radius: group.radius))
+            faded.drawLayer { layer in for glyphs in group.glyphs { layer.draw(glyphs) } }
+        }
     }
 
-    private func draw(_ glyphs: Text.Layout.RunSlice, _ look: GlyphReveal.Look, in context: inout GraphicsContext) {
+    private struct Blurred {
+        let look: GlyphReveal.Look
+        let radius: CGFloat
+        /// A filter draws through a layer as big as the clip, so the clip is kept to the glyphs and the spread of their blur.
+        var clip = Path()
+        var glyphs: [Text.Layout.RunSlice] = []
+    }
+
+    /// O(1) for a glyph that is shown, hidden or only fading; a blurred one joins its look's layer in O(looks on screen), which the fade's steps bound.
+    private func draw(_ glyphs: Text.Layout.RunSlice, _ look: GlyphReveal.Look, in context: inout GraphicsContext, collecting blurred: inout [Blurred]) {
         guard look.progress < 1 else { return context.draw(glyphs) }
         guard look.progress > 0 else { return }
-        var faded = context
-        faded.opacity = look.progress
         let radius = look.sharp ? 0 : blur * (1 - look.progress)
-        if radius > 0 {
-            // A filter draws through a layer as big as the clip, so the clip is kept to the glyphs and the spread of their blur.
-            faded.clip(to: Path(glyphs.typographicBounds.rect.insetBy(dx: -2 * radius, dy: -2 * radius)))
-            faded.addFilter(.blur(radius: radius))
+        guard radius > 0 else {
+            var faded = context
+            faded.opacity = look.progress
+            return faded.draw(glyphs)
         }
-        faded.draw(glyphs)
+        let at: Int
+        if let found = blurred.firstIndex(where: { $0.look == look }) {
+            at = found
+        } else {
+            blurred.append(Blurred(look: look, radius: radius))
+            at = blurred.count - 1
+        }
+        blurred[at].clip.addRect(glyphs.typographicBounds.rect.insetBy(dx: -2 * radius, dy: -2 * radius))
+        blurred[at].glyphs.append(glyphs)
     }
 }
 

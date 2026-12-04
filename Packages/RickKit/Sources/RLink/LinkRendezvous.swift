@@ -41,7 +41,7 @@ actor LinkRendezvous {
         try await save(record(named: names[0], mac: mac, device: device, info: offer))
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
-            try await Task.sleep(for: pollEvery)
+            try await Task.sleep(for: pollEvery, tolerance: .milliseconds(500))
             if let found = try? await database.record(for: CKRecord.ID(recordName: names[1], zoneID: zone)), let answer = Self.info(of: found), answer.nonce == offer.nonce,
                found["macID"] as? String == mac { return answer }
         }

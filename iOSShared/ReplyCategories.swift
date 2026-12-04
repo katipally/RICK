@@ -20,11 +20,20 @@ enum ReplyCategories {
 
     static func replyAction() -> UNTextInputNotificationAction {
         UNTextInputNotificationAction(identifier: replyField, title: String(localized: "Reply"), options: [.authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
-                                      textInputButtonTitle: String(localized: "Send"), textInputPlaceholder: String(localized: "Message Rick"))
+                                      textInputButtonTitle: String(localized: "Send"), textInputPlaceholder: String(localized: "Reply to Rick"))
     }
 
-    static func make(_ id: String, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
-        UNNotificationCategory(identifier: id, actions: actions, intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: String(localized: "Rick replied"), options: [])
+    /// `grouped` categories stack per thread, and the collapsed stack says how many more there are.
+    static func make(_ id: String, _ actions: [UNNotificationAction], grouped: Bool = false) -> UNNotificationCategory {
+        UNNotificationCategory(identifier: id, actions: actions, intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: String(localized: "Rick replied"),
+                               categorySummaryFormat: grouped ? String(localized: "%u more from Rick") : nil, options: [])
+    }
+
+    /// What every alert that carries Rick's words shares: one stack per thread and a normal interruption, since the person asked for the answer. Not time sensitive.
+    static func arrange(_ content: UNMutableNotificationContent, thread: String) {
+        content.threadIdentifier = thread
+        content.interruptionLevel = .active
+        content.relevanceScore = 1
     }
 
     /// The words of the suggestion a tapped button stands for.
@@ -60,7 +69,7 @@ enum ReplyCategories {
         let answers = entry.replies.enumerated().map { index, text in
             UNNotificationAction(identifier: quickPrefix + String(index), title: text, options: [.authenticationRequired])
         }
-        return make(id(slot: entry.slot), answers + [replyAction()])
+        return make(id(slot: entry.slot), answers + [replyAction()], grouped: true)
     }
 
     /// Finds or gives out the slot of `replies`, and which slot it took from another set. The read and the write happen under one lock; two processes can still race, which costs a button set at worst.

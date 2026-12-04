@@ -150,7 +150,7 @@ final class HabitSuggester {
         let minute = min((habit.minute + 2) / 5 * 5, 23 * 60 + 55)
         let prompt = "Open \(habit.label) in the browser and tell me briefly what is new."
         do {
-            let routine = try await routines.add(RoutineDraft(name: String(localized: "Open \(habit.label)"), prompt: prompt, schedule: .daily(hour: minute / 60, minute: minute % 60, weekdays: [2, 3, 4, 5, 6])))
+            let routine = try await routines.add(RoutineDraft(name: String(localized: "Open \(habit.label)"), prompt: prompt, schedule: .daily(hour: minute / 60, minute: minute % 60, weekdays: [2, 3, 4, 5, 6]), options: RoutineOptions(managed: true)))
             try await routines.setEnabled(routine.id, false)
             await sources.markHabit(habit.key, "accepted")
         } catch { RickLog.error("Could not draft a routine for \(habit.label): \(error.localizedDescription)") }

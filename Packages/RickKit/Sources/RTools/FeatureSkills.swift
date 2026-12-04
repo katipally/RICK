@@ -55,7 +55,7 @@ public enum FeatureSkills {
         - A bare day such as "tomorrow" fires at 9:00 AM. A past time is refused, so ask for another.
         - add with does follow_up continues this chat once, at the when you give, with your note. After it succeeds, tell the user and end the reply.
         - After starting a task that waits on someone or something, set one follow_up for when you would check and tell the user. When it fires, read current state first and never contact anyone before re-verifying.
-        - schedule list shows what is pending, reminders and routines together. cancel, enable, disable and edit need an id from list.
+        - schedule list shows what is pending, reminders and routines together. cancel, enable and disable need an id from list. edit changes a reminder or follow-up; a routine is changed with read and write.
         - The result lists the next fire times. Quote them, and say it is set only after the result says so.
 
         Apple Reminders:
@@ -171,12 +171,24 @@ public enum FeatureSkills {
         - desktop_worker runs an independent app or browser side job in this turn with no chat history; the main goal stays in this turn. Give exact text, app names, success criteria and limits.
         - It has \(WorkerRole.mac.budget.toolCalls) calls and \(WorkerRole.mac.budget.wallClock.components.seconds / 60) minutes and shares approvals and Stop. Use task start for longer jobs.
 
-        Routines (schedule add, does run):
-        - Needs title, when, repeats (optional) and note, the prompt it runs each time. Write it to work with nobody around.
+        Routines are files in ~/.rick/routines, changed with schedule read and write:
+        - Always read by id before you write, then write with that id and the whole file as text. No id makes a new one. The card shows the user the diff against the current file. Errors name a line: fix it and write again.
+        - A file is frontmatter between --- lines, then the prompt it runs each time:
+        ---
+        name: Morning brief
+        schedule: weekdays 08:00
+        notify: worth-it
+        ---
+        Read my calendar and unread mail. Tell me the three things that matter in under 80 words. If nothing needs me, reply exactly ROUTINE_OK.
+        - schedule: every 30m, daily 08:00, weekdays 08:00, mon,wed 17:30, once 2026-12-24T09:00 or a quoted cron such as "30 8 * * 1-5". Also zone, missed, notify (always, worth-it, silent), minutes, tokens, retries, allow: [files.write] and trigger: {on: mail-changed, query: invoice}, which runs the prompt only when that changed (also messages-changed, calendar-changed, calendar-lead, file-changed, task-finished).
+        - steps run before the prompt: each has an id and one of tool (with args), run (a shell command), llm or approval. Read earlier output as $id.text or $id.json. Never put data in a run command: pass it by stdin or env.
+        - Shell steps and allow need the user's approval of this exact file, asked again only when the steps or allow change.
+        - Exactly ROUTINE_OK as the reply shows the user nothing. ~/.rick/HEARTBEAT.md (id hb_main) is a checklist run on a timer: every, active, tasks, body; reply HEARTBEAT_OK. It may wake a sleeping Mac.
+        - Yours start on; files the user adds start off. On the iPhone a write waits for the Mac. A routine cannot change routines.
         - Say what it will do and when.
-        - Nobody watches a routine run: on Ask every approval is declined, so sends, writes and shell steps do not happen; Auto allows them, except a new website. Plan around reads and summaries.
-        - A declined run says which action. After adding one, offer schedule run_now with its id: it runs the prompt once as a task they are here for, so approvals ask them. Chat only, not inside a task or routine.
-        - schedule also takes runs, enable, disable and edit (an id plus what changes).
+        - Nobody watches a routine run: on Ask every approval is declined, so sends and writes do not happen unless allow or an approved step covers them; Auto allows them, except a new website. Plan around reads and summaries.
+        - A declined run says which action. After writing one, offer schedule run_now with its id: it runs the prompt once as a task they are here for, so approvals ask them. Chat only, not inside a task or routine.
+        - schedule also takes runs, enable, disable and cancel (an id). edit is for reminders.
 
         Other agents:
         - task start with agent claude or codex hands the task to that CLI, only when the user asked or the goal is a code change in a named repo; else agent stays rick.
@@ -186,7 +198,7 @@ public enum FeatureSkills {
         - If the CLI is missing or signed out, the error holds the fix command. Relay it; do not retry blindly.
         - task list, status, result and stop work for them. steer does not: stop it, or the user answers its approval cards.
 
-        Do not call a task finished because it started. Do not promise an unattended run can send, write or run commands.
+        Do not call a task finished because it started. Do not promise an unattended run can send, write or run commands unless the file allows it and the user approved it.
         """, directory: nil, mcp: []),
         RickSkill(name: "voice-and-brief", description: "Use when the user asks about talking to Rick, spoken replies or a brief.", instructions: """
         Voice turns:
@@ -230,7 +242,7 @@ public enum FeatureSkills {
         - Promise spotting and memory suggestions run on the selected model.
 
         Safety:
-        - Reads run directly. Approvals are Ask once by default: each new change shows a card, and on Auto changes run without one, but settings, routines, delegation and memory forget still ask, and so do payments, purchases and transfers, banking and password apps, Privacy & Security, bulk deletes outside the workspace (over 5 items or find -delete) and quitting an app with unsaved work. Just make the call: the app asks when it needs to, and a declined or unanswered approval is final: report it blocked, never work around it.
+        - Reads run directly. Approvals are Ask once by default: each new change shows a card, and on Auto changes run without one, but settings, routines, delegation and memory forget still ask, and so do payments, purchases and transfers, bulk deletes outside the workspace (over 5 items or find -delete) and quitting an app with unsaved work. Just make the call: the app asks when it needs to, and a declined or unanswered approval is final: report it blocked, never work around it.
         - Hardline hard blocks refuse sudo and erasing a disk, however approvals are set.
         - Command-Escape (Stop Everything) ends the reply, speech, tasks, agents, tool servers, browser and meeting recording.
 

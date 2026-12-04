@@ -262,8 +262,8 @@ public final class WebKitBrowser: BrowserDriving {
 
     // MARK: Pages
 
-    /// Runs `work` on the main actor with a hard timeout. Returns nil when `held` turns true first: a page waiting on a dialog never answers its script.
-    private static func race<T: Sendable>(_ limit: Duration, held: @escaping @MainActor () -> Bool, _ work: @escaping @MainActor () async throws -> T) async throws -> T? {
+    /// Runs `work` on the main actor with a hard timeout. Returns nil when `tab` opens a dialog first: a page waiting on a dialog never answers its script.
+    private static func race<T: Sendable>(_ limit: Duration, held tab: WebKitTab, _ work: @escaping @MainActor () async throws -> T) async throws -> T? {
         let race = Race<T>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -275,14 +275,10 @@ public final class WebKitBrowser: BrowserDriving {
                     Task { @MainActor in
                         try? await Task.sleep(for: limit)
                         if !Task.isCancelled { race.finish(.failure(WebKitError.timedOut(seconds: Int(limit.components.seconds)))) }
-                    },
-                    Task { @MainActor in
-                        while !Task.isCancelled {
-                            try? await Task.sleep(for: .milliseconds(25))
-                            if held() { race.finish(.success(nil)) }
-                        }
                     }
                 ]
+                // Last, since it answers at once when a dialog is already open and `finish` must then find the tasks to cancel.
+                race.unwatch = tab.whenHeld { race.finish(.success(nil)) }
             }
         } onCancel: {
             Task { @MainActor in race.finish(.failure(CancellationError())) }
@@ -292,11 +288,14 @@ public final class WebKitBrowser: BrowserDriving {
     @MainActor private final class Race<T: Sendable> {
         var continuation: CheckedContinuation<T?, any Error>?
         var tasks: [Task<Void, Never>] = []
+        var unwatch: (@MainActor () -> Void)?
 
         func finish(_ result: Result<T?, any Error>) {
             guard let continuation else { return }
             self.continuation = nil
             tasks.forEach { $0.cancel() }
+            unwatch?()
+            unwatch = nil
             continuation.resume(with: result)
         }
     }
@@ -310,7 +309,7 @@ public final class WebKitBrowser: BrowserDriving {
         let frame: WKFrameInfo?
         if slot == 0 { frame = nil } else if let known = tab.frame(slot) { frame = known.info } else { throw Self.stale }
         do {
-            let raw = try await Self.race(Self.callLimit, held: { tab.held != nil }) {
+            let raw = try await Self.race(Self.callLimit, held: tab) {
                 (try await web.callAsyncJavaScript(body, arguments: arguments, in: frame, contentWorld: Self.world) as? String) ?? "null"
             }
             return try raw.map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
@@ -590,7 +589,7 @@ public final class WebKitBrowser: BrowserDriving {
         let area = snapshot.rect.isNull ? web.bounds.size : snapshot.rect.size
         let longEdge = max(area.width, area.height) * Self.pixelScale(of: web)
         if longEdge > Self.snapshotLongEdge { snapshot.snapshotWidth = NSNumber(value: Double(area.width * Self.snapshotLongEdge / longEdge)) }
-        let image = try await Self.race(Self.callLimit, held: { tab.held != nil }) { Self.cgImage(try await web.takeSnapshot(configuration: snapshot)) }
+        let image = try await Self.race(Self.callLimit, held: tab) { Self.cgImage(try await web.takeSnapshot(configuration: snapshot)) }
         guard let image = image.flatMap({ $0 }), let data = await Self.png(image), !data.isEmpty else { throw ChatError.invalidRequest("The page could not be captured. Read the page for its text instead.") }
         return data
     }

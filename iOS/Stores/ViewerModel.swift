@@ -10,7 +10,18 @@ import SwiftUI
 /// A still for a task card is one frame of the same stream: asked for, kept, and stopped.
 @MainActor @Observable
 final class ViewerModel {
-    enum Condition { case connecting, reconnecting, live, lowQuality, paused, locked, sensitive, noPermission, noTask, unreachable }
+    enum Condition {
+        case connecting, reconnecting, live, lowQuality, paused, locked, noPermission, noTask, unreachable
+
+        /// The phone may take the Mac over. A locked Mac is the one it is taken over for, to type the password.
+        var allowsControl: Bool { self == .live || self == .lowQuality || self == .locked }
+    }
+
+    /// Sent one at a time, in the order made. Typed text stays a `KeyInput` until it leaves, so neighbors can still merge.
+    private enum Outgoing {
+        case control(LinkControl)
+        case key(KeyInput)
+    }
 
     struct Still {
         let task: TaskID
@@ -27,6 +38,10 @@ final class ViewerModel {
     private static let stillTimeout = Duration.seconds(10)
     /// The Mac repeats its last frame every 5 s, so this long without a frame or a state means the stream is gone.
     private static let silence = Duration.seconds(12)
+    /// Text waits this long at the head of the outbox so keystrokes made in a burst leave as one request.
+    private static let typingBurst = Duration.milliseconds(30)
+    /// A held key's repeats are dropped while this many sends or more are still waiting, so a slow link never queues seconds of them.
+    private static let repeatBacklog = 2
     /// A stream the Mac ends with no reason, such as an expired lease, is asked for once more after this.
     private static let restartAfter = Duration.seconds(2)
 
@@ -54,7 +69,7 @@ final class ViewerModel {
 
     @ObservationIgnored let renderer = VideoRenderer()
     @ObservationIgnored private var link: LinkClient?
-    @ObservationIgnored private var outbox: AsyncStream<LinkControl>.Continuation?
+    @ObservationIgnored private var outbox: [Outgoing] = []
     @ObservationIgnored private var sender: Task<Void, Never>?
     @ObservationIgnored private var renew: Task<Void, Never>?
     @ObservationIgnored private var decoding: Task<Void, Never>?
@@ -89,26 +104,22 @@ final class ViewerModel {
     var condition: Condition {
         guard linkUp else { return .unreachable }
         switch state?.status {
-        case .sensitive: return .sensitive
         case .locked: return .locked
         case .noPermission: return .noPermission
         case .noTask: return .noTask
         case .stopped: return .paused
-        case .streaming, .videoUnavailable, nil: return stale ? .reconnecting : pixelSize == nil ? .connecting : lowQuality ? .lowQuality : .live
+        // A status this build does not know is a stream too, so a Mac that is newer than the phone never blanks it.
+        default: return stale ? .reconnecting : pixelSize == nil ? .connecting : lowQuality ? .lowQuality : .live
         }
     }
 
     func attach(link: LinkClient?) {
         self.link = link
-        outbox?.finish()
         sender?.cancel()
-        (outbox, sender) = (nil, nil)
+        (outbox, sender) = ([], nil)
         guard let link else { return }
         link.onControl = { [weak self] in self?.receive($0) }
         link.onMedia = { [weak self] in self?.play($0) }
-        let (stream, outbox) = AsyncStream.makeStream(of: LinkControl.self)
-        self.outbox = outbox
-        sender = Task { for await control in stream { try? await link.send(control) } }
     }
 
     // MARK: viewer
@@ -243,7 +254,11 @@ final class ViewerModel {
 
     func requestControl(take: Bool) { send(InputKind.controlRequest, ControlRequest(take: take)) }
 
-    func sendKey(_ input: KeyInput) { send(InputKind.key, input) }
+    /// A repeat of a held key is dropped while earlier sends are still waiting. Plain text joins the text before it. O(1).
+    func sendKey(_ input: KeyInput, repeating: Bool = false) {
+        guard !repeating || outbox.count <= Self.repeatBacklog else { return }
+        queue(.key(input))
+    }
 
     /// Only a move is newest-wins. Every other action keeps its order, and carries the position the Mac acts on.
     func sendPointer(_ input: PointerInput) {
@@ -252,7 +267,34 @@ final class ViewerModel {
     }
 
     private func send(_ kind: String, _ body: some Encodable) {
-        if let control = try? LinkControl(kind: kind, body) { outbox?.yield(control) }
+        if let control = try? LinkControl(kind: kind, body) { queue(.control(control)) }
+    }
+
+    private func queue(_ item: Outgoing) {
+        guard link != nil else { return }
+        if case .key(let more) = item, case .key(let last)? = outbox.last, let text = last.text, let extra = more.text, last.modifiers.isEmpty, more.modifiers.isEmpty {
+            outbox[outbox.count - 1] = .key(KeyInput(text: text + extra))
+        } else {
+            outbox.append(item)
+        }
+        guard sender == nil else { return }
+        sender = Task { await drain() }
+    }
+
+    private func drain() async {
+        while !Task.isCancelled, !outbox.isEmpty {
+            if case .key(let head) = outbox[0], head.text != nil {
+                try? await Task.sleep(for: Self.typingBurst)
+                guard !Task.isCancelled, !outbox.isEmpty else { break }
+            }
+            let item = outbox.removeFirst()
+            guard let link else { break }
+            switch item {
+            case .control(let control): try? await link.send(control)
+            case .key(let input): if let control = try? LinkControl(kind: InputKind.key, input) { try? await link.send(control) }
+            }
+        }
+        if !Task.isCancelled { sender = nil }
     }
 
     // MARK: receive
@@ -263,7 +305,7 @@ final class ViewerModel {
         switch control.kind {
         case ViewKind.frame:
             incoming = control
-            if decoding == nil { decoding = Task { await drain() } }
+            if decoding == nil { decoding = Task { await decodeFrames() } }
         case ViewKind.state:
             if let next = try? control.decode(ViewState.self) { apply(next) }
         case InputKind.controlState:
@@ -284,7 +326,7 @@ final class ViewerModel {
         guard next.status != .streaming else { return }
         clearPicture()
         finishStill()
-        if [.sensitive, .locked, .noPermission].contains(next.status) { still = nil }
+        if [.locked, .noPermission].contains(next.status) { still = nil }
         if next.status == .noTask {
             renew?.cancel()
             started = false
@@ -302,7 +344,7 @@ final class ViewerModel {
     }
 
     /// Decodes only the newest waiting frame, so a slow phone skips frames instead of falling behind. O(frames received).
-    private func drain() async {
+    private func decodeFrames() async {
         while let control = incoming {
             incoming = nil
             if let frame = await Task.detached(priority: .userInitiated, operation: { Decoded(control) }).value { show(frame) }
@@ -313,10 +355,10 @@ final class ViewerModel {
     private func play(_ frame: MediaFrame) {
         heard = .now
         if stale { stale = false }
-        guard stillOf == nil, target != nil, videoAvailable, state.map({ $0.status == .streaming }) ?? true else { return }
+        guard stillOf == nil, target != nil, videoAvailable, showsFrames else { return }
         if renderer.show(frame) {
             restarted = false
-            state = nil
+            clearState()
             image = nil
             if videoSize != renderer.size { videoSize = renderer.size }
             if frame.keyframe { keyframeAsked = nil }
@@ -327,7 +369,7 @@ final class ViewerModel {
     }
 
     private func show(_ frame: Decoded) {
-        guard frame.seq > lastSeq, state.map({ $0.status == .streaming }) ?? true else { return }
+        guard frame.seq > lastSeq, showsFrames else { return }
         lastSeq = frame.seq
         if let task = stillOf {
             still = Still(task: task, image: frame.image)
@@ -335,7 +377,16 @@ final class ViewerModel {
         }
         guard target != nil else { return }
         restarted = false
-        (image, appName, windowTitle, state) = (frame.image, frame.app, frame.title, nil)
+        (image, appName, windowTitle) = (frame.image, frame.app, frame.title)
+        clearState()
+    }
+
+    /// A locked Mac may keep streaming its lock screen, so a password can be typed where it is seen.
+    private var showsFrames: Bool { state.map { $0.status == .streaming || $0.status == .locked } ?? true }
+
+    /// A frame ends whatever the last state said, except that the Mac is locked: only the Mac's next state ends that.
+    private func clearState() {
+        if state?.status != .locked { state = nil }
     }
 
     private struct Decoded: @unchecked Sendable {

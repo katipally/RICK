@@ -1,8 +1,7 @@
 import AppKit
-import Carbon.HIToolbox
 import RChat
 
-/// The iPhone's hand on this Mac. Every call runs through the driver after the checks that keep it out of a locked screen, a secure field, a sensitive app and Rick's own windows,
+/// The iPhone's hand on this Mac. Every call runs through the driver after the check that keeps it out of Rick's own windows,
 /// and marks the screen changed, so a turn that read it earlier reads it again before it acts. Points are global, in points, from the top left of the main display.
 @MainActor
 public enum RemoteHand {
@@ -14,13 +13,11 @@ public enum RemoteHand {
     }
 
     public enum Refusal: Error, Sendable {
-        case locked, secureInput, sensitive, gone, outside, failed
+        case own, gone, outside, failed
 
         public var reason: String {
             switch self {
-            case .locked: String(localized: "The Mac is locked.", bundle: .module)
-            case .secureInput: String(localized: "A password field has the keyboard, so Rick will not type.", bundle: .module)
-            case .sensitive: String(localized: "That app is private, so Rick will not touch it.", bundle: .module)
+            case .own: String(localized: "That is Rick's own window, so Rick will not touch it.", bundle: .module)
             case .gone: String(localized: "That window is gone.", bundle: .module)
             case .outside: String(localized: "That point is outside the window.", bundle: .module)
             case .failed: String(localized: "That did not land.", bundle: .module)
@@ -42,8 +39,6 @@ public enum RemoteHand {
     }
 
     private static var primed: Frame?
-
-    public static var isLocked: Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
 
     /// While the iPhone holds control, the person's own keyboard or mouse calls `onHand`. False without Input Monitoring, when nothing can watch.
     @discardableResult
@@ -69,6 +64,12 @@ public enum RemoteHand {
 
     public static func drag(from start: CGPoint, to end: CGPoint, modifiers: [String], in target: Target) async throws {
         try await call("drag", target, [("from_x", "from_y", start), ("to_x", "to_y", end)], foreground: !modifiers.isEmpty, ["modifier": .array(modifiers.map(JSONValue.string))])
+    }
+
+    /// Moves the real pointer so hover follows the phone. A task window's input leaves the pointer alone, so it moves nothing there.
+    public static func hover(at point: CGPoint, in target: Target) async throws {
+        guard case .display = target else { return }
+        try await call("move_cursor", target, [("x", "y", point)], [:])
     }
 
     /// `direction` is up, down, left or right; `amount` is wheel notches.
@@ -158,9 +159,9 @@ public enum RemoteHand {
     }
 
     /// Throws unless input may go to `target` at `point`, or to its keyboard focus when nil. Returns a window target's live bounds. O(windows).
+    /// The lock screen and a password field are not refused: the phone is how the person unlocks the Mac. Only the phone reaches this, never a model's call.
+    /// macOS may still drop HID-tap events at loginwindow; then the phone keeps showing the lock screen and the person unlocks at the Mac.
     private static func vet(_ target: Target, at point: CGPoint?) throws -> CGRect? {
-        guard !isLocked else { throw Refusal.locked }
-        if point == nil, IsSecureEventInputEnabled() { throw Refusal.secureInput }
         let record: WindowRecord?
         switch target {
         case .window(let task):
@@ -170,16 +171,8 @@ public enum RemoteHand {
         case .display:
             record = point.flatMap { point in WindowCatalog.all(onScreenOnly: true).filter { $0.layer == 0 && $0.bounds.contains(point) }.max { $0.zIndex < $1.zIndex } }
         }
-        let owner: (pid: pid_t, name: String, title: String?)? = if let record {
-            (record.pid, record.appName, record.title.isEmpty ? nil : record.title)
-        } else if point == nil {
-            NSWorkspace.shared.frontmostApplication.map { ($0.processIdentifier, $0.localizedName ?? "", nil) }
-        } else {
-            nil
-        }
-        if let owner, LiveWindow.refusal(pid: owner.pid, ownPID: ProcessInfo.processInfo.processIdentifier, bundleID: NSRunningApplication(processIdentifier: owner.pid)?.bundleIdentifier ?? "", name: owner.name, title: owner.title) != nil {
-            throw Refusal.sensitive
-        }
+        let owner = record?.pid ?? (point == nil ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil)
+        if owner == ProcessInfo.processInfo.processIdentifier { throw Refusal.own }
         return record?.bounds
     }
 

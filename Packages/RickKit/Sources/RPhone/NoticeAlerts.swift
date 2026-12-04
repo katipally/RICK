@@ -21,14 +21,14 @@ public enum NoticeAlerts {
     public static let reviewAction = "rick.notice.review.action", approveAction = "rick.notice.approve.action", denyAction = "rick.notice.deny.action"
     static let idPrefix = "rick-notice-"
     /// Bump on any change to what `subscriptions()` builds, so installs that saved the old definition save the new one.
-    static let revision = 5
+    static let revision = 6
 
     private static let bodyKey = "notice.body"
     private static let desiredKeys = ["kind", "taskId", "approvalId", "title", "replies"]
 
     private static let alerts: [(kind: WorkNotice.Kind, category: String)] = [
         (.needsYou, reviewCategory), (.needsYouQuick, quickCategory), (.needsYouSecure, secureCategory),
-        (.question, replyCategory), (.finished, replyCategory), (.failed, replyCategory), (.nudge, plainCategory),
+        (.question, replyCategory), (.finished, replyCategory), (.failed, replyCategory), (.nudge, plainCategory), (.reply, replyCategory),
     ]
 
     /// The alerts as Settings groups them. A muted group has no subscription, so CloudKit sends nothing for it.
@@ -48,6 +48,12 @@ public enum NoticeAlerts {
     private static let mutedKey = "notice.muted"
     private static var defaults: UserDefaults { UserDefaults(suiteName: ContextConsent.suite) ?? .standard }
 
+    /// The Notifications setting "Rick's replies", which the phone's own reply notifications read as well. It lives in the standard defaults because the setting is an `@AppStorage`.
+    public static let repliesKey = "rick.notify.replies"
+    /// Off drops the subscription for the Mac's replies, so CloudKit sends nothing for them.
+    public static var repliesOn: Bool { UserDefaults.standard.object(forKey: repliesKey) as? Bool ?? true }
+    private static var off: Set<WorkNotice.Kind> { Set(muted.flatMap(\.kinds)).union(repliesOn ? [] : [.reply]) }
+
     public static var muted: Set<Group> {
         get { Set((defaults.stringArray(forKey: mutedKey) ?? []).compactMap(Group.init(rawValue:))) }
         set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: mutedKey) }
@@ -56,11 +62,11 @@ public enum NoticeAlerts {
     static func subscriptionID(_ kind: WorkNotice.Kind) -> String { idPrefix + kind.rawValue }
 
     /// The subscriptions of the kinds that are muted, for deleting.
-    static func mutedSubscriptionIDs() -> [String] { muted.flatMap(\.kinds).map(subscriptionID) }
+    static func mutedSubscriptionIDs() -> [String] { off.map(subscriptionID) }
     static func titleKey(_ kind: WorkNotice.Kind) -> String { "notice.\(kind.rawValue).title" }
 
     static func subscriptions() -> [CKQuerySubscription] {
-        let off = Set(muted.flatMap(\.kinds))
+        let off = Self.off
         return alerts.filter { !off.contains($0.kind) }.map { alert in
             let subscription = CKQuerySubscription(recordType: SyncType.notice.rawValue, predicate: NSPredicate(format: "kind == %@", alert.kind.rawValue),
                                                    subscriptionID: subscriptionID(alert.kind), options: [.firesOnRecordCreation])
@@ -108,7 +114,7 @@ public actor NoticeAlertSubscriber {
 
     private func subscribe() async {
         guard await account.status() == nil, let user = try? await account.userRecordName() else { return }
-        let marker = Data("\(SyncAccountID.hash(user)).\(NoticeAlerts.revision).\(NoticeAlerts.muted.map(\.rawValue).sorted().joined(separator: ","))".utf8)
+        let marker = Data("\(SyncAccountID.hash(user)).\(NoticeAlerts.revision).\(NoticeAlerts.muted.map(\.rawValue).sorted().joined(separator: ",")).\(NoticeAlerts.repliesOn)".utf8)
         let saved = try? await database.reader.read { try Data.fetchOne($0, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [Self.stateKey]) }
         guard saved != marker else { return }
         do {
@@ -138,6 +144,8 @@ public enum NoticeTarget: Equatable, Sendable {
     /// An alert from before notices named their request. The notice names the Mac's task, which need not match the request's own, so the app falls back to the newest pending one.
     case newestApproval(task: String?)
     case task(String)
+    /// A reply the Mac finished: the conversation it is in.
+    case thread(String)
 
     /// What the alert's notice suggested the person answer, and its title. The service extension turns them into the alert's buttons; the app also offers them in the Island.
     public static func suggestion(userInfo: [AnyHashable: Any]) -> (title: String, replies: [String])? {
@@ -154,7 +162,30 @@ public enum NoticeTarget: Equatable, Sendable {
         switch kind {
         case .needsYou, .needsYouQuick, .needsYouSecure: self = (note.recordFields?["approvalId"] as? String).map(NoticeTarget.approval) ?? .newestApproval(task: task)
         case .question, .finished, .failed: guard let task else { return nil }; self = .task(task)
+        case .reply: guard let task else { return nil }; self = .thread(task)
         case .nudge: return nil
         }
+    }
+}
+
+/// A reply as one notification line: markup gone, paragraphs joined, and cut at a word with an ellipsis when it runs past `limit`. O(length).
+public enum NoticePreview {
+    private static let steps: [(NSRegularExpression, String)] = [
+        (.constant(#"```[^\n`]*\n?"#), ""),
+        (.constant(#"!?\[([^\]]*)\]\([^)]*\)"#), "$1"),
+        (.constant(#"^[ \t]*(?:[-*_][ \t]*){3,}$"#, options: .anchorsMatchLines), ""),
+        (.constant(#"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+)"#, options: .anchorsMatchLines), ""),
+        (.constant(#"\s+"#), " "),
+        (.constant(#"(\*{1,3}|~~)(?=\S)(.+?)(?<=\S)\1"#), "$2"),
+        (.constant(#"(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)"#), "$2"),
+        (.constant("`"), ""),
+    ]
+
+    public static func line(_ text: String, limit: Int) -> String {
+        let flat = steps.reduce(text) { $1.0.stringByReplacingMatches(in: $0, range: NSRange($0.startIndex..., in: $0), withTemplate: $1.1) }.trimmingCharacters(in: .whitespaces)
+        guard flat.count > limit else { return flat }
+        let head = flat.prefix(limit - 1)
+        let whole = flat[head.endIndex].isWhitespace ? head : head[..<(head.lastIndex(where: \.isWhitespace) ?? head.endIndex)]
+        return whole.trimmingCharacters(in: .whitespaces) + "\u{2026}"
     }
 }

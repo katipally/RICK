@@ -5,7 +5,7 @@ import RCore
 import RStore
 import RSync
 
-/// Writes the "needs you" and "nudge" notices (D7). The finished and failed notice is staged by `MacWorkRelay` with the task's last write, so it is not written here.
+/// Writes the "needs you", "nudge" and reply notices (D7). The finished and failed notice is staged by `MacWorkRelay` with the task's last write, so it is not written here.
 /// A notice is written only when `enabled` says the person wants task updates, an iPhone has been seen lately, and they are away from the Mac or using the phone.
 @MainActor
 public final class NoticeWriter {
@@ -41,6 +41,16 @@ public final class NoticeWriter {
         guard await wanted() else { return }
         let shownTask = try? await database.reader.read { db in try String.fetchOne(db, sql: "SELECT id FROM mac_task WHERE id = ? OR engine_task = ? LIMIT 1", arguments: [task, task]) }
         await write(WorkNotice(kind: .question, title: Self.shown(title), taskID: shownTask ?? task, createdAt: now(), replies: replies))
+    }
+
+    /// Rick's finished answer in `thread`. The notice is named by `message`, so an answer settled twice alerts once. `text` is redacted, stripped of markup and clipped at a word.
+    public func reply(thread: String, message: String, text: String, replies: [String] = []) async {
+        guard await wanted() else { return }
+        let line = NoticePreview.line(Redaction.redact(text), limit: WorkLimits.titleMax)
+        guard !line.isEmpty else { return }
+        let notice = WorkNotice(kind: .reply, title: line, taskID: thread, createdAt: now(), replies: replies)
+        guard let key = try? await database.writer.mappedWrite({ db in try notice.stage(in: db, id: message) }) else { return }
+        await sync.enqueue([key])
     }
 
     /// At most `nudgesPerDay` a day. The caller has already passed the quiet-hours and Focus checks.

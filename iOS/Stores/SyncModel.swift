@@ -19,7 +19,7 @@ final class SyncModel {
     @ObservationIgnored private var lastFetch: ContinuousClock.Instant?
 
     /// A fetch on every foreground would cost a CloudKit request each time the person glances at the phone.
-    private static let activateGap = Duration.seconds(15)
+    private static let activateGap = Duration.seconds(3)
 
     func attach(_ sync: any Syncing, link: LinkClient?) {
         self.sync = sync
@@ -47,7 +47,14 @@ final class SyncModel {
     /// With none awake the link falls back to the Mac it last connected to.
     func preferMac(from macs: [MacPresenceView]) {
         let awake = macs.filter { if case .asleep = $0.state { false } else { $0.state != .notRunning } }
+        link?.macAwake = macs.isEmpty ? nil : !awake.isEmpty
         link?.preferredMac = awake.max { ($0.stayReachable ? 1 : 0, $0.lastSeen) < ($1.stayReachable ? 1 : 0, $1.lastSeen) }?.id
+    }
+
+    /// `watching`: the screen viewer is open, which includes remote control. `busy`: a Mac task or request is live. Either one wants the direct link.
+    func directLink(watching: Bool, busy: Bool) {
+        link?.userWatching = watching
+        link?.wantsDirect = watching || busy
     }
 
     func foregrounded(_ front: Bool) { link?.foregrounded(front) }
@@ -92,7 +99,7 @@ final class SyncModel {
         await sync?.fetchNow(.user)
     }
 
-    /// A fetch for the app's own reasons (launch, activation), skipped when one ran in the last 15 seconds.
+    /// A fetch for the app's own reasons (launch, activation), skipped when one ran in the last 3 seconds.
     func fetch(_ reason: SyncFetchReason) async {
         if let lastFetch, lastFetch.duration(to: .now) < Self.activateGap { return }
         lastFetch = .now

@@ -14,6 +14,10 @@ struct RunContext: Sendable, Equatable {
 struct RunDetails: Sendable, Equatable {
     var context: RunContext?
     var attempt = 0
+    /// The claimed run row, which a run with steps keeps its progress under.
+    var run: Int64?
+    /// What a due heartbeat slot runs, in place of the routine's own prompt.
+    var heartbeat: HeartbeatRun?
 }
 
 /// Fires routines and ends waits, in code. A routine is a reminder, a prompt to run or a follow-up to continue, by its action. A tick that finds nothing due is a few indexed reads and no model call.
@@ -49,12 +53,16 @@ actor Scheduler {
     /// Why a due routine has not run yet, so a skip after a long wait names the wait and not the Mac being off.
     private var deferral: [String: RunSkip] = [:]
     private var wakeAt: Date?
+    private let heartbeat: Heartbeat?
     private static let wakeLead: TimeInterval = 45
     private static let wakeMoves: TimeInterval = 60
     private static let maxCaughtUp = 50
 
     init(host: EngineHost, launch: @escaping @Sendable (Routine, RunDetails) async throws -> TaskID, resume: @escaping @Sendable (TaskID, String) async -> Void, hasRoom: @escaping @Sendable () async -> Bool = { true }) {
         self.host = host; self.launch = launch; self.resume = resume; self.hasRoom = hasRoom
+        heartbeat = host.routineFiles.flatMap { files in host.heartbeatStore.map { store in
+            Heartbeat(load: { try await files.load(RoutineFiles.heartbeatID) }, lastRun: { try await store.lastRun(of: $0) }, quiet: host.goalGate)
+        } }
     }
 
     /// Leftovers of a process that quit mid-claim: runs that never got a task, and waits whose task ended.
@@ -75,10 +83,10 @@ actor Scheduler {
         }
     }
 
-    /// Asks the system to wake the Mac just before the next routine that needs it, so one due while it sleeps runs on time. Only a time more than a minute away from the last one asked is sent. O(log n) amortized on `routines_due`.
+    /// Asks the system to wake the Mac just before the next routine that needs it, so one due while it sleeps runs on time. Only a time more than a minute away from the last one asked is sent. O(log n) amortized on `routines_due`, plus the heartbeat's own O(tasks).
     private func planWake() async {
         let now = host.now()
-        let next = try? await host.routines?.nextWake(after: now)
+        let next = [try? await host.routines?.nextWake(after: now), await heartbeatWake(after: now)].compactMap { $0 }.min()
         let target = next.map { max($0.addingTimeInterval(-Self.wakeLead), now.addingTimeInterval(Self.wakeLead)) }
         switch (target, wakeAt) {
         case (nil, nil): return
@@ -87,6 +95,12 @@ actor Scheduler {
         }
         wakeAt = target
         await host.scheduleWake(target)
+    }
+
+    /// The slot at which a due heartbeat should wake the Mac, nil when it is off, may not wake the Mac (`wake: false`), is empty or has nothing due soon.
+    private func heartbeatWake(after now: Date) async -> Date? {
+        guard let heartbeat, let row = try? await host.routines?.routine(RoutineFiles.heartbeatID), row.enabled, row.status == .open, row.options.wake, let at = row.nextAt, case .every(let seconds) = row.schedule else { return nil }
+        return await heartbeat.wake(after: now, nextAt: at, every: seconds, zone: row.timeZone(system: host.systemZone()))
     }
 
     /// Ends the current nap, or skips the next one, so the loop plans again. Safe to call at any time.
@@ -180,7 +194,8 @@ actor Scheduler {
         if !held { held = try await store.isHeldOffline(routine.id) }
         let late = now.timeIntervalSince(slot) > Routine.grace
         let clock = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: zone))
-        if late, !held, routine.missed == .skip {
+        let beat = routine.id == RoutineFiles.heartbeatID
+        if late, !held, routine.missed == .skip, !beat {
             let why = deferral[routine.id] ?? .macAsleep
             _ = try await claim(.skipped, why == .capacity ? "Skipped: every slot for background work stayed busy past \(slot.formatted(clock))." : "Skipped: Rick was off or asleep at \(slot.formatted(clock)).", skip: why)
             return false
@@ -188,6 +203,14 @@ actor Scheduler {
         if routine.action == .remind { return try await claim(.ran, late ? "Late: Rick was off or asleep at \(slot.formatted(clock))." : "") != nil }
         if let task = routine.taskID { try await continueFollowUp(routine, task: task, claim: { kind, note, state in try await claim(kind, note, checkState: state) }); return false }
         if try await store.isRunning(routine.id) { _ = try await claim(.skipped, "Skipped: the previous run was still going.", skip: .previousRunning); return false }
+        var pulse: HeartbeatRun?
+        if beat, let heartbeat {
+            switch await heartbeat.decide(now: now, in: routine.timeZone(system: zone)) {
+            case .skip(let why, let note): _ = try await claim(.skipped, note, skip: why); return false
+            case .quiet(let note): _ = try await claim(.quiet, note); return false
+            case .run(let due): pulse = due
+            }
+        }
         if routine.options.goalID != nil, let why = await host.goalGate() {
             _ = try await claim(.skipped, why == .quietHours ? "Skipped: it is quiet hours, so goal work waits." : "Skipped: you are busy, so goal work waits.", skip: why)
             return false
@@ -225,7 +248,7 @@ actor Scheduler {
             return false
         }
         let task: TaskID
-        do { task = try await launch(routine, RunDetails(context: context, attempt: routine.retryAttempt)) } catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)"); return false }
+        do { task = try await launch(routine, RunDetails(context: context, attempt: routine.retryAttempt, run: run, heartbeat: pulse)) } catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)"); return false }
         try await store.attach(run, task: task)
         return false
     }

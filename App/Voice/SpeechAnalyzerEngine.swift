@@ -199,7 +199,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         if let context { try await analyzer.setContext(context) }
 
         // The microphone may already be open from `listenAhead`; otherwise it starts now, while the analyzer loads its model. What it hears waits in `preRoll` until the analyzer takes it.
-        let microphone = openMicrophone(echo: .always)
+        let microphone = openMicrophone(echo: .whileSpeaking)
         if formats.withLock({ $0 }) > 1 { throw VoiceError.deviceChanged }
         preRoll.attach(Self.feed(converter: converter, into: builder, out: out))
         try await analyzer.start(inputSequence: inputs)

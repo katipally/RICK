@@ -48,7 +48,9 @@ struct MacWorkCard: View {
                 if running { app.viewer.requestStill(of: task.id, longSide: width, scale: displayScale) }
             }
             .task(id: task.updatedAt) {
-                steps = Steps(await app.work.steps(of: task.id))
+                let loaded = Steps(await app.work.steps(of: task.id))
+                guard loaded != steps else { return }
+                steps = loaded
                 app.thread.cardChanged(task.id)
             }
         }

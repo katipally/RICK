@@ -53,8 +53,16 @@ public struct ViewFrame: Codable, Equatable, Sendable {
     }
 }
 
-/// `videoUnavailable` is not terminal: the Mac sends snapshots instead and keeps the session.
-public enum ViewStatus: String, Codable, Sendable { case streaming, sensitive, noPermission, locked, noTask, stopped, videoUnavailable }
+/// `videoUnavailable` is not terminal: the Mac sends snapshots instead and keeps the session. `locked` means nothing could be captured and the Mac keeps taking input,
+/// so the phone can still unlock it.
+public enum ViewStatus: String, Codable, Sendable {
+    case streaming, noPermission, locked, noTask, stopped, videoUnavailable
+
+    /// A status this build does not know, such as the `sensitive` an older Mac sends, reads as `locked`: no picture, and the phone stays connected.
+    public init(from decoder: any Decoder) throws {
+        self = ViewStatus(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .locked
+    }
+}
 
 public struct ViewState: Codable, Equatable, Sendable {
     public var status: ViewStatus

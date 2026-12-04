@@ -180,7 +180,7 @@ final class PunchSockets: @unchecked Sendable {
         var targets: [(UDPSocket, HostPort)] = []
         for socket in sockets { for server in servers { if let found = await Self.resolve(server, ipv6: socket.isIPv6) { targets.append((socket, found)) } } }
         while !Task.isCancelled {
-            guard (try? await Task.sleep(for: interval)) != nil else { return }
+            guard (try? await Task.sleep(for: interval, tolerance: .seconds(2))) != nil else { return }
             for (socket, server) in targets { socket.send(Stun.request(transaction: Stun.newTransaction()), to: server) }
         }
     }

@@ -1,4 +1,3 @@
-import AppKit
 import RChat
 import REngine
 import RStore
@@ -44,8 +43,6 @@ final class RoutinesModel {
     /// Results of runs nobody has looked at yet, on any device.
     private(set) var unread = 0
     var error: String?
-    /// The routine just saved, until the person answers the offer to run it once with them.
-    var added: Routine?
     /// The routine last started with the person here, for the pane to say so.
     private(set) var started: String?
     static let historyLimit = 10
@@ -56,11 +53,13 @@ final class RoutinesModel {
     private let delegate: () -> (any TaskDelegating)?
     /// Ends the chat or task a removed follow-up was holding, so it does not wait for good.
     private let release: (TaskID) async -> Void
+    /// Asks the engine to approve a routine file's shell steps and allowances as they are now.
+    private let approveFile: (String) async throws -> Void
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var loading: Set<RoutineStore.Scope> = []
 
-    init(store: RoutineStore?, delegate: @escaping () -> (any TaskDelegating)? = { nil }, release: @escaping (TaskID) async -> Void = { _ in }, now: @escaping () -> Date = { Date() }) {
-        self.store = store; self.delegate = delegate; self.release = release; self.now = now
+    init(store: RoutineStore?, delegate: @escaping () -> (any TaskDelegating)? = { nil }, release: @escaping (TaskID) async -> Void = { _ in }, approveFile: @escaping (String) async throws -> Void = { _ in }, now: @escaping () -> Date = { Date() }) {
+        self.store = store; self.delegate = delegate; self.release = release; self.approveFile = approveFile; self.now = now
     }
 
     /// Every routine on screen, due first.
@@ -116,7 +115,7 @@ final class RoutinesModel {
     /// Whether the routine was saved. A refusal says why in `error`.
     func add(_ draft: RoutineDraft) async -> Bool {
         defer { Task { await load() } }
-        do { let saved = try await store?.add(draft); added = saved?.action == .prompt ? saved : nil; started = nil; error = nil; return true } catch { self.error = error.localizedDescription; return false }
+        do { _ = try await store?.add(draft); started = nil; error = nil; return true } catch { self.error = error.localizedDescription; return false }
     }
 
     /// Whether a routine's fields were replaced. A refusal says why in `error`.
@@ -141,10 +140,13 @@ final class RoutinesModel {
     func markRead(_ routine: Routine) async { try? await store?.markRead(routine: routine.id) }
     /// The person opened a routine run's task, which shows its result.
     func markRead(task: TaskID) async { try? await store?.markRead(task: task) }
-    func setEnabled(_ routine: Routine, _ enabled: Bool) async { await change { try await $0.setEnabled(routine.id, enabled) } }
+    func setEnabled(_ routine: Routine, _ enabled: Bool) async { await setEnabled(id: routine.id, enabled) }
+    func setEnabled(id: String, _ enabled: Bool) async { await change { try await $0.setEnabled(id, enabled) } }
     /// A reminder comes up now. A routine runs its prompt now as a task the person is here for, so what needs an approval asks them, whatever its check would find and whether or not it is switched on.
+    /// A routine file with steps, and the heartbeat, run through the scheduler instead, since only its launch runs the steps and builds the heartbeat's prompt. It must be switched on.
     func runNow(_ routine: Routine) async {
-        guard routine.action == .prompt else { return await change { try await $0.runNow(routine.id, now: self.now()) } }
+        let launchedByScheduler = routine.file.map { $0.summary.kind == .heartbeat || !$0.summary.steps.isEmpty } ?? false
+        guard routine.action == .prompt, !launchedByScheduler else { return await change { try await $0.runNow(routine.id, now: self.now()) } }
         guard let delegate = delegate() else { error = String(localized: "Rick cannot start a task right now."); return }
         await change { _ = try await $0.startNow(routine.id, via: delegate, now: self.now()); self.started = routine.name; self.expireNotices() }
     }
@@ -154,11 +156,15 @@ final class RoutinesModel {
         await change { try await $0.remove(routine.id, stopping: self.delegate()) }
         if error == nil, routine.isFollowUp, let task = routine.taskID { await release(task) }
     }
+    /// Approves a routine file's shell steps and allowances, which the engine shows as one card to answer.
+    func approve(_ routine: Routine) async { await change { _ in try await self.approveFile(routine.id) } }
+    /// The shell commands of a routine file exactly as written, for showing them whole. Empty for a row with no file or a file that does not parse. O(file bytes).
+    func shellCommands(of routine: Routine) async -> [String] {
+        guard routine.file != nil, let text = try? await store?.fileText(of: routine.id), case .success(let file) = RoutineFile.parse(text, fileName: routine.file?.summary.fileName ?? "", kind: routine.file?.summary.kind ?? .routine) else { return [] }
+        return file.shellCommands
+    }
     /// Takes one grant back from the routine, or all of them when none is named.
     func revoke(_ routine: Routine, grant: ApprovalGrant? = nil) async { await change { try await $0.revoke(routine.id, grants: grant.map { [$0.id] }) } }
-
-    /// The same as `runNow`: a run is always with the person.
-    func runWithMe(_ routine: Routine) async { await runNow(routine) }
 
     private func change(_ body: (RoutineStore) async throws -> Void) async {
         guard let store else { return }
@@ -287,8 +293,9 @@ extension RoutineNotify {
     }
 }
 
-/// What the Add form holds. Kept apart from the view so the draft it makes can be checked without one.
-struct RoutineForm: Equatable {
+/// What the reminder form holds. Kept apart from the view so the draft it makes can be checked without one.
+/// A follow-up is edited here too, and what the form has no field for (its zone, missed-run rule and options) is kept as it was.
+struct ReminderForm: Equatable {
     enum Kind: String, CaseIterable, Identifiable {
         case every = "Every", daily = "Daily", once = "Once"
         var id: String { rawValue }
@@ -297,20 +304,6 @@ struct RoutineForm: Equatable {
             case .every: String(localized: "Every", comment: "Routine schedule: repeats at an interval")
             case .daily: String(localized: "Daily", comment: "Routine schedule: at a time of day")
             case .once: String(localized: "Once", comment: "Routine schedule: one time")
-            }
-        }
-    }
-    enum Watch: String, CaseIterable, Identifiable {
-        case file = "A file changes", calendar = "My calendar changes", calendarLead = "An event is about to start", mail = "Mail changes", messages = "Messages change", tasks = "A task of Rick's finishes"
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .file: String(localized: "A file changes")
-            case .calendar: String(localized: "My calendar changes")
-            case .calendarLead: String(localized: "An event is about to start")
-            case .mail: String(localized: "Mail changes")
-            case .messages: String(localized: "Messages change")
-            case .tasks: String(localized: "A task of Rick's finishes")
             }
         }
     }
@@ -326,49 +319,22 @@ struct RoutineForm: Equatable {
             }
         }
     }
-    enum Does: String, CaseIterable, Identifiable {
-        case remind, prompt
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .remind: String(localized: "Remind me", comment: "Routine action: a notice at the time")
-            case .prompt: String(localized: "Ask Rick", comment: "Routine action: Rick does a task at the time")
-            }
-        }
-        var action: RoutineAction { self == .remind ? .remind : .prompt }
-    }
-    var does = Does.prompt
     var name = ""
-    var prompt = ""
-    var kind = Kind.daily
+    var note = ""
+    var kind = Kind.once
     var amount = 1
     var unit = Unit.hours
     var time = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: .now) ?? .now
     var days: Set<Int> = []
     var moment = Date.now.addingTimeInterval(3600)
-    var pinZone = false
-    /// The zone a routine already pinned, kept when it is edited somewhere else.
-    var pinnedZone: String?
-    var runWhenMissed = true
-    var watching = false
-    var watch = Watch.file
-    var path = ""
-    var lookAheadHours = RoutineCheck.defaultLookAhead
-    var leadMinutes = 15
-    /// Words a mail or messages check, or an event's title or place, must hold. Empty matches everything the source holds.
-    var query = ""
-    /// Where it runs, its limits, who it tells and how it retries. Kept whole, so what the form has no field for (a goal's link) survives an edit.
-    var options = RoutineOptions()
+    private var action = RoutineAction.remind
+    private var zone: String?
+    private var missed = MissedPolicy.run
+    private var options = RoutineOptions()
 
-    /// Why the routine cannot be saved yet.
-    var problem: String? {
-        guard does == .prompt else { return nil }
-        do { try options.validate() } catch let error as RoutineError { return error.message } catch { return error.localizedDescription }
-        guard watching, watch == .file else { return nil }
-        let file = (path as NSString).expandingTildeInPath
-        if file.isEmpty { return String(localized: "Choose the file to watch.") }
-        return FileManager.default.fileExists(atPath: file) ? nil : String(localized: "Rick can’t find that file.")
-    }
+    /// A follow-up runs a prompt when the time comes, once.
+    var isFollowUp: Bool { action == .prompt }
+    var canSave: Bool { !name.allSatisfy(\.isWhitespace) }
 
     func draft(calendar: Calendar = .current) -> RoutineDraft {
         let schedule: RoutineSchedule
@@ -377,29 +343,16 @@ struct RoutineForm: Equatable {
         case .daily: schedule = .daily(hour: calendar.component(.hour, from: time), minute: calendar.component(.minute, from: time), weekdays: days.sorted())
         case .once: schedule = .once(moment)
         }
-        let file = (path as NSString).expandingTildeInPath
-        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let check: RoutineCheck? = switch watch {
-        case .file: file.isEmpty ? nil : .fileChanged(path: file)
-        case .calendar: .calendarChanged(hours: lookAheadHours)
-        case .calendarLead: .calendarLead(minutes: leadMinutes, query: words.isEmpty ? nil : words)
-        case .mail: .mailChanged(query: words.isEmpty ? nil : words)
-        case .messages: .messagesChanged(query: words.isEmpty ? nil : words)
-        case .tasks: .taskFinished
-        }
-        return RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: pinZone ? pinnedZone ?? calendar.timeZone.identifier : nil, missed: runWhenMissed ? .run : .skip, check: does == .prompt && watching ? check : nil, action: does.action, options: does == .prompt ? options : RoutineOptions())
+        return RoutineDraft(name: name, prompt: note, schedule: schedule, zone: zone, missed: missed, action: action, options: options)
     }
 }
 
-extension RoutineForm {
-    /// The form of a saved routine, so editing it starts from what it does now.
+extension ReminderForm {
+    /// The form of a saved reminder or follow-up, so editing it starts from what it does now.
     init(_ routine: Routine, calendar: Calendar = .current) {
         self.init()
-        does = routine.action == .remind ? .remind : .prompt
-        name = routine.name; prompt = routine.prompt
-        runWhenMissed = routine.missed == .run
-        options = routine.options
-        pinZone = routine.zone != nil; pinnedZone = routine.zone
+        action = routine.action; zone = routine.zone; missed = routine.missed; options = routine.options
+        name = routine.name; note = routine.prompt
         switch routine.schedule {
         case .every(let seconds):
             kind = .every
@@ -411,84 +364,28 @@ extension RoutineForm {
             time = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: .now) ?? time
         case .once(let date):
             kind = .once; moment = date
-        }
-        guard let check = routine.check else { return }
-        watching = true
-        switch check {
-        case .fileChanged(let file): watch = .file; path = file
-        case .calendarChanged(let hours): watch = .calendar; lookAheadHours = hours
-        case .calendarLead(let minutes, let words): watch = .calendarLead; leadMinutes = minutes; query = words ?? ""
-        case .mailChanged(let words): watch = .mail; query = words ?? ""
-        case .messagesChanged(let words): watch = .messages; query = words ?? ""
-        case .taskFinished: watch = .tasks
+        default: break
         }
     }
 }
 
-/// Every field a routine takes, for the Add form and for editing one in place.
-struct RoutineFormFields: View {
-    @Binding var form: RoutineForm
-    @Environment(\.notchHost) private var host
+/// Every field a reminder takes, for the Add form and for editing one in place.
+struct ReminderFormFields: View {
+    @Binding var form: ReminderForm
 
     var body: some View {
         let draft = form.draft()
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            RickSegmented(label: "What happens", options: RoutineForm.Does.allCases, selection: $form.does, title: \.title)
-            if form.does == .remind {
-                RickTextField("What to remind you of", text: $form.name, lines: 1...3)
-                RickTextField("Note (optional)", text: $form.prompt, lines: 1...4, returnInsertsNewline: true, writingTools: true)
-            } else {
+            if form.isFollowUp {
                 RickTextField("Name", text: $form.name)
-                RickTextField("What should Rick do?", text: $form.prompt, lines: 2...6, returnInsertsNewline: true, writingTools: true)
+                RickTextField("What should Rick do?", text: $form.note, lines: 2...6, returnInsertsNewline: true, writingTools: true)
+            } else {
+                RickTextField("What to remind you of", text: $form.name, lines: 1...3)
+                RickTextField("Note (optional)", text: $form.note, lines: 1...4, returnInsertsNewline: true, writingTools: true)
+                RickSegmented(label: "Schedule", options: ReminderForm.Kind.allCases, selection: $form.kind, title: \.title)
             }
-            RickSegmented(label: "Schedule", options: RoutineForm.Kind.allCases, selection: $form.kind, title: \.title)
             schedule
             if let line = RoutinesModel.preview(draft.schedule, in: draft.zone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent) { Text(line).settingsFootnote(.rickTextSecondary) }
-            Toggle("Keep \(form.pinnedZone ?? TimeZone.autoupdatingCurrent.identifier) when I travel", isOn: $form.pinZone)
-            if form.does == .remind {
-                Toggle("If Rick was off at that time, remind me once when it is back", isOn: $form.runWhenMissed)
-            } else {
-                Toggle("If Rick was off at that time, run once when it is back", isOn: $form.runWhenMissed)
-                Toggle("Quiet check: only run when something changes", isOn: $form.watching)
-                if form.watching { check }
-                runOptions
-            }
-        }
-    }
-
-    private var minutes: Binding<Int> { Binding(get: { form.options.minutes ?? 30 }, set: { form.options.minutes = $0 }) }
-    private var tokens: Binding<Int> { Binding(get: { form.options.tokens ?? 100_000 }, set: { form.options.tokens = $0 }) }
-    private var model: Binding<String> { Binding(get: { form.options.model ?? "" }, set: { form.options.model = $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }) }
-    private var parkHours: Binding<Int> { Binding(get: { max(form.options.parkMinutes / 60, 1) }, set: { form.options.parkMinutes = $0 * 60 }) }
-    private var retryMinutes: Binding<Int> { Binding(get: { max(form.options.retryBackoff / 60, 1) }, set: { form.options.retryBackoff = $0 * 60 }) }
-
-    /// How a prompt routine runs besides its words: where, for how long, with which model, who it tells, what it does when it fails and when it waits for an approval.
-    @ViewBuilder private var runOptions: some View {
-        DisclosureGroup("How it runs") {
-            VStack(alignment: .leading, spacing: RickSpacing.sm) {
-                SettingsRow("Runs on", footnote: form.options.location == .needsMac ? LocalizedStringKey("Waits for this Mac, and wakes it from sleep when the helper is approved.") : LocalizedStringKey("This Mac when it is awake, otherwise an iPhone, for a routine with no check.")) {
-                    SettingsMenu(selection: $form.options.location, options: RoutineLocation.allCases, title: \.title)
-                }
-                SettingsRow("Tells you") { SettingsMenu(selection: $form.options.notify, options: RoutineNotify.allCases, title: \.title) }
-                Toggle("Limit how long a run takes", isOn: Binding(get: { form.options.minutes != nil }, set: { form.options.minutes = $0 ? 30 : nil }))
-                if form.options.minutes != nil {
-                    SettingsRow("Time limit", footnote: form.options.runsAsLongJob ? LocalizedStringKey("Over 10 minutes it runs as a long job, in turns of up to 10 minutes.") : nil) { RickStepper(label: "Time limit", value: minutes, range: 1...RoutineOptions.maxMinutes, step: 5, format: { String(localized: "\($0) min", comment: "A routine's time limit") }) }
-                }
-                Toggle("Limit the tokens a run uses", isOn: Binding(get: { form.options.tokens != nil }, set: { form.options.tokens = $0 ? 100_000 : nil }))
-                if form.options.tokens != nil {
-                    SettingsRow("Token limit") { RickStepper(label: "Token limit", value: tokens, range: RoutineOptions.minTokens...RoutineOptions.maxTokens, step: 10_000, format: { $0.formatted() }) }
-                }
-                RickTextField("Model for this routine (optional, provider:id)", text: model)
-                Text("Empty runs the model you selected. A model named here is used for this routine alone.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                SettingsRow("Retry after a failure") { RickStepper(label: "Retries", value: $form.options.retries, range: 0...RoutineOptions.maxRetries, format: { $0 == 0 ? String(localized: "Never") : String(localized: "\($0) times") }) }
-                if form.options.retries > 0 {
-                    SettingsRow("Wait before the first retry") { RickStepper(label: "Retry delay", value: retryMinutes, range: 1...RoutineOptions.maxBackoff / 60, step: 5, format: { String(localized: "\($0) min") }) }
-                }
-                SettingsRow("Wait for your approval", footnote: "An action that needs you waits this long on your Mac and iPhone, then is declined and skipped.") {
-                    RickStepper(label: "Wait for approval", value: parkHours, range: 1...RoutineOptions.maxPark / 60, format: { String(localized: "\($0) hours") })
-                }
-            }
-            .padding(.top, RickSpacing.xs)
         }
     }
 
@@ -497,7 +394,7 @@ struct RoutineFormFields: View {
         case .every:
             HStack(spacing: RickSpacing.md) {
                 RickStepper(label: "Repeat every", value: $form.amount, range: 1...999)
-                SettingsMenu(selection: $form.unit, options: RoutineForm.Unit.allCases, title: \.title)
+                SettingsMenu(selection: $form.unit, options: ReminderForm.Unit.allCases, title: \.title)
             }
         case .daily:
             DatePicker("At", selection: $form.time, displayedComponents: .hourAndMinute)
@@ -518,55 +415,15 @@ struct RoutineFormFields: View {
             DatePicker("At", selection: $form.moment, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
         }
     }
-
-    @ViewBuilder private var check: some View {
-        SettingsRow("Run when") { SettingsMenu(selection: $form.watch, options: RoutineForm.Watch.allCases, title: \.title) }
-        switch form.watch {
-        case .file:
-            HStack {
-                RickTextField("File path", text: $form.path)
-                Button("Choose…") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseDirectories = false
-                    if panel.runModal(holding: host) == .OK, let url = panel.url { form.path = url.path }
-                }
-            }
-            if let problem = form.problem { Text(problem).font(.rickFootnote).foregroundStyle(Color.rickWarning) }
-        case .calendar:
-            SettingsRow("Look ahead") { RickStepper(label: "Look ahead", value: $form.lookAheadHours, range: 1...RoutineCheck.maxLookAhead, format: { String(localized: "\($0) hours", comment: "Look-ahead window of a calendar check") }) }
-            Text("Uses the Calendar access Rick already has. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-        case .calendarLead:
-            SettingsRow("Minutes before it starts") { RickStepper(label: "Minutes before", value: $form.leadMinutes, range: 1...RoutineCheck.maxLead, step: 5, format: { String(localized: "\($0) min") }) }
-            RickTextField("Only events about (optional)", text: $form.query)
-            Text("Runs once for each event that matches, with its title, place and guests. Uses the Calendar access Rick already has.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-        case .mail, .messages:
-            RickTextField("Only about (optional)", text: $form.query)
-            Text("Reads Rick's own index, so \(form.watch == .mail ? "Mail" : "Messages") must be on under Sources. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-        case .tasks:
-            Text("Routine runs do not count, so a routine cannot start itself.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-        }
-    }
 }
 
-/// What the last add, run or request says, above a list of routines.
+/// What the last run says, above a list of routines.
 struct RoutineNotices: View {
     let model: RoutinesModel
 
     var body: some View {
-        if let added = model.added { offer(added) }
         if let started = model.started {
             Text("Started “\(started)” with you here. Anything it needs approval for asks you.").settingsFootnote(.rickTextSecondary)
         }
-    }
-
-    private func offer(_ routine: Routine) -> some View {
-        VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            Text("“\(routine.name)” runs on its own with nobody watching, so anything that asks for your approval waits for your answer on this Mac or your iPhone, and is skipped if none comes. Run it once now to see what it needs.")
-                .font(.rickCaption).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Run once now") { Task { await model.runWithMe(routine); model.added = nil } }
-                Button("Not now") { model.added = nil }
-            }.controlSize(.small)
-        }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
     }
 }

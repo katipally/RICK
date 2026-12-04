@@ -4,6 +4,7 @@ import AppKit
 import CoreAudio
 import Observation
 import os
+import RHome
 import Speech
 
 /// The phrase that opens the notch, and how one transcriber result is read for it.
@@ -112,12 +113,13 @@ struct WakeTrigger {
 
 /// Why the wake word is not listening although it is on.
 enum WakePause: Equatable, Sendable {
-    case away, lowPower, meeting, talking, speaking, dormant, bluetoothInput
+    case away, lowPower, thermal, meeting, talking, speaking, dormant, bluetoothInput
 
     var label: String {
         switch self {
         case .away: String(localized: "Paused while the screen is locked or asleep.")
         case .lowPower: String(localized: "Paused in Low Power Mode.")
+        case .thermal: String(localized: "Paused while the Mac is running hot.")
         case .meeting: String(localized: "Paused while a meeting records.")
         case .talking: String(localized: "Paused while you talk to Rick.")
         case .speaking: String(localized: "Paused while Rick speaks.")
@@ -132,6 +134,7 @@ struct WakeConditions: Equatable, Sendable {
     var enabled = false
     var away = false
     var lowPower = false
+    var thermalHot = false
     var meeting = false
     var talking = false
     var speaking = false
@@ -146,6 +149,7 @@ struct WakeConditions: Equatable, Sendable {
     var pause: WakePause? {
         if away { return .away }
         if lowPower { return .lowPower }
+        if thermalHot { return .thermal }
         if meeting { return .meeting }
         if talking { return .talking }
         if speaking { return .speaking }
@@ -173,6 +177,7 @@ final class WakeWord {
     /// The screen is locked or asleep, the Mac is going to sleep, or another login session is in front. One entry per system notification pair.
     private var awayReasons: Set<Notification.Name> = []
     private var bluetoothInput = WakeWord.defaultInputIsBluetooth
+    private var thermalHot = WakeWord.isThermalHot
     /// Bumped to give a stopped or failed listener another try: the default microphone changed, Rick came to the front.
     private var attempt = 0
 
@@ -194,6 +199,7 @@ final class WakeWord {
         var current = conditions()
         current.away = !awayReasons.isEmpty
         current.bluetoothInput = bluetoothInput
+        current.thermalHot = thermalHot
         return current
     }
 
@@ -272,6 +278,9 @@ final class WakeWord {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.attempt += 1 }
         }
+        NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.thermalHot = Self.isThermalHot }
+        }
         var address = Self.defaultInput
         _ = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
             MainActor.assumeIsolated {
@@ -280,6 +289,9 @@ final class WakeWord {
             }
         }
     }
+
+    /// Serious and critical are where the system starts throttling, so an always-on microphone and analyzer should stand down.
+    private static var isThermalHot: Bool { ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue }
 
     private static let defaultInput = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
@@ -309,6 +321,8 @@ enum WakeListener {
     static let lead = 0.5
     /// Audio still passed on after the sound falls, so the transcriber hears the pause after the phrase and finishes it.
     static let hangover = 1.5
+    /// Time the loudness gate spends open shows as `wake.gateOpen` intervals in Instruments, to tune `quietLevel` from.
+    private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "wake")
 
     /// Listens until cancelled, calling `heard` with what each result holds, where its audio starts and when it came; the result's text is dropped as soon as it is read.
     /// Throws why it cannot listen, `deviceChanged` when the microphone's format changed, and a microphone error when access is taken away.
@@ -321,9 +335,11 @@ enum WakeListener {
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
         // The model downloads only when the person talks, so the wake word waits for that instead of downloading on its own.
         guard await AssetInventory.status(forModules: [transcriber]) == .installed else { throw VoiceError.modelMissing }
-        // SpeechDetector keeps the transcriber off noise that passes the loudness gate. The wake word never downloads, so it joins only when already installed.
+        // SpeechDetector keeps the transcriber off noise that passes the loudness gate. It joins only once installed; a missing one is fetched in the background and used from the next start.
         let detector = SpeechDetector()
-        let modules: [any SpeechModule] = await AssetInventory.status(forModules: [detector]) == .installed ? [detector, transcriber] : [transcriber]
+        let detectorStatus = await AssetInventory.status(forModules: [detector])
+        if detectorStatus == .supported { installDetectorOnce() }
+        let modules: [any SpeechModule] = detectorStatus == .installed ? [detector, transcriber] : [transcriber]
         guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else { throw VoiceError.speechUnavailable }
         let analyzer = SpeechAnalyzer(modules: modules)
         let (inputs, builder) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(backlog))
@@ -344,10 +360,18 @@ enum WakeListener {
                     guard relays.withLock({ $0.isEmpty }) else { formatChanged.yield(); return { _, _ in } }
                     let converter = AnalyzerInputConverter(analyzerFormat: analyzerFormat)
                     var gate = LoudnessGate<[AnalyzerInput]>()
+                    var openSpan: OSSignpostIntervalState?
                     guard let relay = AudioRelay(format: format, priority: .utility, process: { buffer, time in
                         let converted = (try? converter.convert(buffer, at: time)) ?? []
-                        for items in gate.pass(converted, seconds: Double(buffer.frameLength) / buffer.format.sampleRate, decibels: buffer.decibels) {
+                        let passed = gate.pass(converted, seconds: Double(buffer.frameLength) / buffer.format.sampleRate, decibels: buffer.decibels)
+                        for items in passed {
                             for item in items { builder.yield(item) }
+                        }
+                        if passed.isEmpty, let span = openSpan {
+                            signposter.endInterval("wake.gateOpen", span)
+                            openSpan = nil
+                        } else if !passed.isEmpty, openSpan == nil {
+                            openSpan = signposter.beginInterval("wake.gateOpen")
                         }
                     }) else { formatChanged.yield(); return { _, _ in } }
                     relays.withLock { $0.append(relay) }
@@ -389,6 +413,16 @@ enum WakeListener {
             for relay in relays.withLock({ $0 }) { await relay.close() }
             if analyzing { await analyzer.cancelAndFinishNow() }
             throw error
+        }
+    }
+
+    private static let detectorInstallTried = OSAllocatedUnfairLock(initialState: false)
+
+    /// One attempt per launch, never retried in a loop and never waited on. Skipped in Low Power Mode, where the next start tries again.
+    private static func installDetectorOnce() {
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !detectorInstallTried.withLock({ let tried = $0; $0 = true; return tried }) else { return }
+        Task.detached(priority: .utility) {
+            try? await AssetInventory.assetInstallationRequest(supporting: [SpeechDetector()])?.downloadAndInstall()
         }
     }
 

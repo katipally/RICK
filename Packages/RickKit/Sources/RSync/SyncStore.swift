@@ -45,7 +45,11 @@ enum SyncStore {
 
     static func set(_ key: String, text: String, in db: Database) throws { try set(key, Data(text.utf8), in: db) }
 
+    /// Set by `SyncApply.quiet` while a batch applies, so each record does not read it again.
+    @TaskLocal static var heldDevice: String?
+
     static func deviceID(in db: Database) throws -> String {
+        if let held = heldDevice { return held }
         guard let id = try text(SyncStateKey.device, in: db) else { throw DatabaseError(message: "sync_state has no device_id") }
         return id
     }

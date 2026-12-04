@@ -67,16 +67,18 @@ package final class Connection: @unchecked Sendable {
     package func start(onLine: @escaping @Sendable (Data) -> Void, onClose: @escaping @Sendable () -> Void) {
         Thread.detachNewThread { [self] in
             defer { retire(); onClose() }
-            var buffer = Data(), chunk = [UInt8](repeating: 0, count: 65536)
+            // `start` is where the next line begins and `scanned` how much of `buffer` is known to hold no newline, so a long line is searched once and the buffer is compacted once per read. O(bytes read).
+            var buffer = Data(), chunk = [UInt8](repeating: 0, count: 65536), start = 0, scanned = 0
             while true {
                 let n = read(fd, &chunk, chunk.count)
                 if n <= 0 { if n < 0, errno == EINTR { continue }; break }
                 buffer.append(contentsOf: chunk[..<n])
-                while let newline = buffer.firstIndex(of: 0x0A) {
-                    let line = buffer[buffer.startIndex..<newline]
-                    buffer.removeSubrange(buffer.startIndex...newline)
-                    if !line.isEmpty { onLine(Data(line)) }
+                while let newline = buffer[max(start, scanned)...].firstIndex(of: 0x0A) {
+                    if newline > start { onLine(buffer.subdata(in: start..<newline)) }
+                    start = newline + 1
                 }
+                if start > 0 { buffer.removeSubrange(0..<start) }
+                (start, scanned) = (0, buffer.count)
                 if buffer.count > Self.maxLine { break }
             }
             close()

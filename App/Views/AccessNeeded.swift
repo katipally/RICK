@@ -31,10 +31,18 @@ enum AccessNeeded: Hashable {
     /// The grant is the system's own preflight (`CGPreflightScreenCaptureAccess`); the failed step only says this reply needed it. The driver names no
     /// Screen Recording code of its own, so nothing reads the step's words.
     static func resolve(_ grants: ComputerPermissions, talkKey: Bool, latest: [ReplyPart]) -> AccessNeeded? {
+        resolve(grants, talkKey: talkKey, screenReadFailed: screenReadFailed(in: latest))
+    }
+
+    /// `screenReadFailed` is only read while Screen Recording is off.
+    static func resolve(_ grants: ComputerPermissions, talkKey: Bool, screenReadFailed: @autoclosure () -> Bool) -> AccessNeeded? {
         if talkKey, !grants.accessibility { return .accessibility }
         guard !grants.screenRecording else { return nil }
-        let needed = latest.contains { if case .tool(let step) = $0 { step.status == .failed && DriverToolNames.observation.contains(step.name) } else { false } }
-        return needed ? .screenRecording : nil
+        return screenReadFailed() ? .screenRecording : nil
+    }
+
+    static func screenReadFailed(in parts: [ReplyPart]) -> Bool {
+        parts.contains { if case .tool(let step) = $0 { step.status == .failed && DriverToolNames.observation.contains(step.name) } else { false } }
     }
 }
 
@@ -76,5 +84,9 @@ final class AccessWatch {
 
     func need(talkKey: Bool, latest: [ReplyPart]?) -> AccessNeeded? {
         AccessNeeded.resolve(grants, talkKey: talkKey, latest: latest ?? [])
+    }
+
+    func need(talkKey: Bool, screenReadFailed: Bool) -> AccessNeeded? {
+        AccessNeeded.resolve(grants, talkKey: talkKey, screenReadFailed: screenReadFailed)
     }
 }

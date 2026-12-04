@@ -24,6 +24,12 @@ enum SyncOutbox {
         try Row.fetchAll(db, sql: "SELECT seq, record_type, record_name, op FROM sync_outbox WHERE seq > ? ORDER BY seq LIMIT ?", arguments: [seq, limit]).compactMap { decode($0) }
     }
 
+    /// The next `limit` chat entries queued after `seq`, oldest first. The `(record_type, seq)` index, O(log Q + limit).
+    static func chat(after seq: Int64, limit: Int, in db: Database) throws -> [Entry] {
+        try Row.fetchAll(db, sql: "SELECT seq, record_type, record_name, op FROM sync_outbox WHERE seq > ? AND record_type IN (?, ?) ORDER BY seq LIMIT ?",
+                         arguments: [seq, SyncType.segment.rawValue, SyncType.message.rawValue, limit]).compactMap { decode($0) }
+    }
+
     /// The `UNIQUE (record_type, record_name)` index, O(log Q).
     static func entry(for key: SyncKey, in db: Database) throws -> Entry? {
         try Row.fetchOne(db, sql: "SELECT seq, record_type, record_name, op FROM sync_outbox WHERE record_type = ? AND record_name = ?", arguments: [key.type.rawValue, key.name]).flatMap { decode($0) }

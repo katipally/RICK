@@ -33,7 +33,7 @@ enum VoiceAudio {
         playbacks += 1
         guard conversations == 0 else { return }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio)
+        try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         _ = try await session.activate(options: [])
     }
 

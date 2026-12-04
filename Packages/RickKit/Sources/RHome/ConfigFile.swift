@@ -73,6 +73,65 @@ public final class ConfigFile<Value: Equatable & Sendable> {
         }
     }
 
+    /// `update` for a caller that can wait: the lock wait, the read and the write all run off the main actor, so another process holding the lock never stalls the interface. `change` runs under the lock too.
+    public func updateOffMain(_ change: @escaping @Sendable (inout Value) -> Void) async throws {
+        let rewritten: (current: Value, next: Value)
+        do { rewritten = try await Self.rewrite(url: url, base: value, timeout: lockTimeout, decode: decode, encode: encode, change: change) }
+        catch let invalid as InvalidFile {
+            if invalid.message != error { RickLog.error("\(url.lastPathComponent, privacy: .public) was not applied: \(invalid.detail). Rick is using the last valid version.") }
+            error = invalid.message
+            throw ConfigFileError(errorDescription: invalid.message)
+        }
+        // An edit made outside the app since the last look is adopted first, as `reload` would.
+        if rewritten.current != value { value = rewritten.current; announce(); onChange?(rewritten.current) }
+        error = nil
+        let changed = rewritten.next != value
+        value = rewritten.next
+        warning = nil
+        if changed { announce() }
+    }
+
+    private struct InvalidFile: Error {
+        let detail: String
+        let name: String
+        var message: String { "\(name) was not applied: \(detail). Rick is using the last valid version." }
+    }
+
+    @concurrent private static func rewrite(url: URL, base: Value, timeout: Duration, decode: @Sendable (Data) throws -> Value, encode: @Sendable (Value) throws -> Data,
+                                            change: @Sendable (inout Value) -> Void) async throws -> (current: Value, next: Value) {
+        let name = url.lastPathComponent
+        let fd = open(url.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        defer { if fd >= 0 { close(fd) } }
+        if fd < 0 {
+            RickLog.error("Could not open the lock for \(name): \(String(cString: strerror(errno)))")
+        } else {
+            let waiting = Perf.begin(.configLock)
+            let deadline = ContinuousClock.now + timeout
+            var poll = lockPollFloor
+            var gaveUp = false
+            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else { gaveUp = true; break }
+                try? await Task.sleep(for: .microseconds(Int(poll)))
+                poll = min(poll * 2, lockPollCeiling)
+            }
+            Perf.end(waiting, gaveUp ? "gave_up=1" : "")
+            if gaveUp { RickLog.error("Could not lock \(name); editing without the lock") }
+        }
+        let current: Value
+        if FileManager.default.fileExists(atPath: url.path) {
+            do { current = try IgnoredKeys.$current.withValue(IgnoredKeys()) { try decode(Data(contentsOf: url)) } }
+            catch { throw InvalidFile(detail: describe(error), name: name) }
+        } else { current = base }
+        var next = current
+        change(&next)
+        do {
+            try encode(next).write(to: url, options: .atomic)
+            // An atomic write replaces the file with a new one in the default mode, so owner-only is set again each time.
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch { throw DiskFull.mapped(error, saving: name) }
+        return (current, next)
+    }
+
     private func write(_ next: Value) throws {
         do {
             try encode(next).write(to: url, options: .atomic)
@@ -106,7 +165,7 @@ public final class ConfigFile<Value: Equatable & Sendable> {
         return try body()
     }
 
-    private static func describe(_ error: any Error) -> String {
+    private nonisolated static func describe(_ error: any Error) -> String {
         let context: DecodingError.Context
         switch error as? DecodingError {
         case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c): context = c

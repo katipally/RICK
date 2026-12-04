@@ -52,6 +52,8 @@ struct MessageActionPill: View {
     let onRate: (MessageRating.Value) -> Void
     let onReact: () -> Void
     let onReply: () -> Void
+    let onCopy: () -> Void
+    @State private var copied = false
     @ScaledMetric(relativeTo: .footnote) private var side = RickSize.iconAction
 
     var body: some View {
@@ -60,14 +62,23 @@ struct MessageActionPill: View {
             glyph(rating?.value == .down ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Bad response") { onRate(.down) }
             glyph(reacted ? "face.smiling.inverse" : "face.smiling", "React", action: onReact)
             glyph("arrowshape.turn.up.left", "Reply", action: onReply)
+            glyph(copied ? "checkmark" : "doc.on.doc", "Copy") { onCopy(); copied = true }
         }
         .padding(RickSpacing.hair)
         .modifier(FloatingSurface())
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
     }
 
     private func glyph(_ symbol: String, _ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.rickGlyph).frame(width: side, height: side)
+            Image(systemName: symbol).font(.rickGlyph)
+                .contentTransition(.symbolEffect(.replace))
+                .rickAnimation(RickMotion.micro, value: symbol)
+                .frame(width: side, height: side)
         }
         .buttonStyle(.rick(.ghost, size: .bare))
         .foregroundStyle(Color.rickTextSecondary)
@@ -113,22 +124,25 @@ struct ReplyQuoteHeader: View {
     let quote: ReplyQuote
     let onJump: ((String) -> Void)?
 
+    private var preview: String { QuotePreview.text(quote.text, lines: 3) }
+
     var body: some View {
         Button { onJump?(quote.id) } label: {
             HStack(spacing: RickSpacing.xs) {
-                Capsule().fill(Color.rickAccent).frame(width: RickSize.rule)
+                Capsule().fill(Color.rickOnSystemAccent).frame(width: RickSize.rule)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(quote.fromRick ? "Rick" : "You").font(.rickFootnote.weight(.semibold)).foregroundStyle(Color.rickAccent)
-                    Text(quote.text).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
+                    Text(quote.fromRick ? "Rick" : "You").font(.rickFootnote.weight(.semibold)).foregroundStyle(Color.rickOnSystemAccent)
+                    Text(preview).font(.rickFootnote).foregroundStyle(Color.rickOnSystemAccent.opacity(RickOpacity.outline)).lineLimit(3)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: NotchMetrics.readingWidth / 3, alignment: .leading)
             .padding(RickSpacing.xs)
-            .background(Color.rickAccent.opacity(RickOpacity.wash), in: RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
+            .background(Color.rickOnSystemAccent.opacity(RickOpacity.wash), in: RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
         }
         .buttonStyle(.rick(.ghost, size: .bare))
         .disabled(onJump == nil)
-        .accessibilityLabel(quote.fromRick ? Text("In reply to Rick: \(quote.text)") : Text("In reply to you: \(quote.text)"))
+        .accessibilityLabel(quote.fromRick ? Text("In reply to Rick: \(preview)") : Text("In reply to you: \(preview)"))
         .accessibilityHint("Scrolls to the original message")
     }
 }
@@ -143,7 +157,7 @@ struct ReplyChip: View {
             Capsule().fill(Color.rickAccent).frame(width: RickSize.rule)
             VStack(alignment: .leading, spacing: 0) {
                 Text("Replying to Rick").font(.rickFootnote.weight(.semibold)).foregroundStyle(Color.rickAccent)
-                Text(message.text).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
+                Text(QuotePreview.text(message.text)).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             RickCloseButton(Text("Cancel reply"), action: onCancel)

@@ -15,27 +15,14 @@ public struct ScheduleRequest: Sendable, Equatable {
     public var when: Date
     /// The model's words for a repeat, such as `daily` or `every 2h`. The service reads them, so every rule about repeats lives in one place.
     public var repeats: String?
-    /// A routine's proposed grants as `tool.action`, which the person approves with the routine. The service stores them on it.
-    public var allow: [String]
     /// A once reminder that is a timer: it is read aloud when it ends, and `system` lists it.
     public var timer: Bool
-    /// A routine's quiet check: each time it comes up the prompt runs only if this changed since the last time, at no model cost otherwise.
-    public var check: ScheduleCheck?
     /// A routine's place, budget, notify and retry choices. Which model runs it is not here: that is the person's own choice, made in the app.
     public var options: RoutineOptions
 
-    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, allow: [String] = [], timer: Bool = false, check: ScheduleCheck? = nil, options: RoutineOptions = RoutineOptions()) {
-        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.allow = allow; self.timer = timer; self.check = check; self.options = options
+    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, timer: Bool = false, options: RoutineOptions = RoutineOptions()) {
+        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.timer = timer; self.options = options
     }
-}
-
-/// What a routine watches, as the tool names it. `query` is a file's absolute path, or words to find in mail or messages, and is not used for the calendar.
-public struct ScheduleCheck: Sendable, Equatable {
-    public var watch: ScheduleWatch
-    public var query: String?
-    /// Calendar only: run this many minutes before an event with every word of `query` in its title or location, instead of when the calendar changes.
-    public var lead: Int?
-    public init(watch: ScheduleWatch, query: String? = nil, lead: Int? = nil) { self.watch = watch; self.query = query; self.lead = lead }
 }
 
 public struct ScheduleEntry: Sendable, Equatable {
@@ -50,9 +37,11 @@ public struct ScheduleEntry: Sendable, Equatable {
     /// The shape of its repeat, `once` or nil when it does not. Interval and custom day sets read as `interval` and `weekly`.
     public var repeats: ScheduleRepeat?
     public var enabled: Bool
+    /// The routine's file, relative to Rick's folder. Nil for a reminder, a follow-up and a routine Rick keeps for itself.
+    public var file: String?
 
-    public init(id: String, kind: ScheduleRequest.Kind, title: String, summary: String, next: [Date], isTimer: Bool = false, repeats: ScheduleRepeat? = nil, enabled: Bool = true) {
-        self.id = id; self.kind = kind; self.title = title; self.summary = summary; self.next = next; self.isTimer = isTimer; self.repeats = repeats; self.enabled = enabled
+    public init(id: String, kind: ScheduleRequest.Kind, title: String, summary: String, next: [Date], isTimer: Bool = false, repeats: ScheduleRepeat? = nil, enabled: Bool = true, file: String? = nil) {
+        self.id = id; self.kind = kind; self.title = title; self.summary = summary; self.next = next; self.isTimer = isTimer; self.repeats = repeats; self.enabled = enabled; self.file = file
     }
 }
 
@@ -97,52 +86,50 @@ public protocol Scheduling: Sendable {
     func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry?
     /// Starts a routine's prompt now as a background task the person is here for, so what needs an approval asks them. Nil when there is no routine by that id.
     func runNow(_ id: String) async throws -> BackgroundSummary?
+    /// A routine's file: its path, hash and text, and what is wrong with it. Nil when nothing has that id.
+    func readFile(_ id: String) async throws -> RoutineFileSnapshot?
+    /// Checks the text of a routine file, new or replacing `id`, and works out what it would change. Stores nothing. Throws what is wrong with it, with line numbers.
+    func planFile(_ text: String, replacing id: String?) async throws -> RoutineFilePlan
+    /// Stores a planned file. Where only a proposal can be made, as on the phone, the outcome says it is waiting for the Mac.
+    func writeFile(_ plan: RoutineFilePlan) async throws -> RoutineFileOutcome
+    /// False where routine files live on another device, as on the phone: a write is a proposal the Mac applies, and shell steps and allow entries are approved there.
+    var savesRoutineFiles: Bool { get }
 }
 
 extension Scheduling {
+    public var savesRoutineFiles: Bool { true }
     public func runNow(_ id: String) async throws -> BackgroundSummary? { throw ChatError.invalidRequest("Run now is not available here.") }
     public func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? { throw ChatError.invalidRequest("Edit is not available here.") }
+    public func readFile(_ id: String) async throws -> RoutineFileSnapshot? { throw ChatError.invalidRequest("Routine files are not available here.") }
+    public func planFile(_ text: String, replacing id: String?) async throws -> RoutineFilePlan { throw ChatError.invalidRequest("Routine files are not available here.") }
+    public func writeFile(_ plan: RoutineFilePlan) async throws -> RoutineFileOutcome { throw ChatError.invalidRequest("Routine files are not available here.") }
 }
 
-@Generable public enum ScheduleAction: String, Sendable { case add, list, cancel, runs, enable, disable, run_now, edit }
+@Generable public enum ScheduleAction: String, Sendable { case add, list, cancel, runs, enable, disable, run_now, edit, read, write }
 
-/// What an added item does when its time comes.
-@Generable public enum ScheduleDoes: String, Sendable { case remind, run, follow_up }
-
-@Generable public enum ScheduleWatch: String, Sendable { case mail, messages, calendar, file }
-
-@Generable public enum ScheduleWhere: String, Sendable { case mac, anywhere }
-
-@Generable public enum ScheduleNotify: String, Sendable { case always, worth_it, silent }
+/// What an added item does when its time comes. A routine is a file, so `write` makes one, not `add`.
+@Generable public enum ScheduleDoes: String, Sendable { case remind, follow_up }
 
 @Generable public enum ScheduleRepeat: String, Sendable { case once, daily, weekdays, weekly, interval }
 
 @Generable public struct ScheduleArguments: Sendable {
-    @Guide(description: "add for any new item, even in 10 minutes") public var action: ScheduleAction
-    @Guide(description: "default remind; run does note each time; follow_up continues chat") public var does: ScheduleDoes?
-    @Guide(description: "reminder text or run name") public var title: String?
+    @Guide(description: "add for a reminder or follow-up, even in 10 minutes. Routines: read, then write") public var action: ScheduleAction
+    @Guide(description: "default remind; follow_up continues chat") public var does: ScheduleDoes?
+    @Guide(description: "reminder text") public var title: String?
     @Guide(description: "in 10 minutes, tomorrow 9am or 2026-11-07T15:00") public var when: String?
     @Guide(description: "Omit for once. Mondays 9am: weekly, days mon, when Monday 9am. interval uses every") public var repeats: ScheduleRepeat?
     @Guide(description: "weekly: mon,wed,fri. Omit for when's day") public var days: String?
     @Guide(description: "30m, 2h or 1d") public var every: String?
-    @Guide(description: "remind: why. follow_up: your note. run, edit: what to do") public var note: String?
-    @Guide(description: "From list. edit: only what changes") public var id: String?
-    @Guide(description: "allowed while away, as files.write,web.search. Only needed ones") public var allow: String?
-    @Guide(description: "only when this changed, free otherwise. mail, messages need Settings sources on") public var watch: ScheduleWatch?
-    @Guide(description: "file: absolute path. mail, messages: match words, omit for any. calendar with lead: words in title or location") public var query: String?
-    @Guide(description: "calendar: minutes before the event, not on change") public var lead: Int?
-    @Guide(description: "mac waits for the Mac, waking it. anywhere: Mac if awake, else iPhone. Default mac") public var location: ScheduleWhere?
-    @Guide(description: "worth_it only when it matters. Default always") public var notify: ScheduleNotify?
-    @Guide(description: "max minutes; over 10 is long") public var minutes: Int?
-    @Guide(description: "max output tokens") public var tokens: Int?
-    @Guide(description: "retries after failure, up to 5") public var retries: Int?
+    @Guide(description: "remind: why. follow_up: your note. edit: what to do") public var note: String?
+    @Guide(description: "From list. read, write: the routine. write without it makes a new one") public var id: String?
+    @Guide(description: "write: the whole routine file, frontmatter then prompt. Read it first") public var text: String?
 }
 
 /// Rick's own reminders, follow-ups and routines, which are all one thing: something at a time. A reminder or follow-up is reversible and Rick's own, so it runs without a card when the user asked in their last message
-/// and can be undone; one that runs a prompt does so by itself later, so it shows its whole card every time.
+/// and can be undone. A routine is a file the model reads and writes whole; it runs a prompt, and maybe commands, by itself later, so a write shows its diff on a card every time.
 public struct ScheduleTool: Tool, ReadOnlyCall {
     public let name = "schedule"
-    public let description = "Notices, follow-ups and jobs at a time; 'remind me to X' is reminders, a timer is system. add makes one; others need an id."
+    public let description = "Notices, follow-ups and routine files at a time; 'remind me to X' is reminders, a timer is system. Routines: read, then write."
     /// What a person says when they ask for a reminder, matched as whole words: a message about their "reminders" or their "schedule" is not a request to set one.
     private static let asked = ["remind", "check back", "ping me", "nudge", "notify me", "alert me", "tell me when", "let me know when"].map(words)
 
@@ -157,6 +144,9 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
     static let defaultHour = 9
     package static let listLimit = 20
     static let allowLimit = 5
+    /// The most lines of a change a card shows.
+    static let diffLines = 80
+    static let byRoutine = "A routine cannot change routines. Tell the user instead."
     /// Tools whose actions a routine may be pre-allowed while the person is away. The rest either ask every time or never run low-risk, such as shell, mail and computer use.
     public static let allowable: Set<String> = ["files", "calendar", "reminders", "contacts", "clipboard", "notify", "apps", "web", "memory", "browse", "shortcuts", "card", "board", "brief", "task", "generate_image", "personal"]
 
@@ -181,13 +171,15 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
         self.service = service; self.calendar = calendar; self.now = now; self.userWords = userWords
     }
 
-    public func isReadOnly(_ a: ScheduleArguments) -> Bool { a.action == .list || a.action == .runs }
+    public func isReadOnly(_ a: ScheduleArguments) -> Bool { [.list, .runs, .read].contains(a.action) }
 
     public func call(arguments a: ScheduleArguments) async throws -> String {
-        let (made, edited) = (Planned<ScheduleRequest>(), Planned<ScheduleEdit>())
-        return try await gate.run(name, a.action.rawValue, Page.clip(a.title.nonEmpty ?? a.note.nonEmpty ?? a.id ?? "", 60), ask: { try await ask(a, made, edited) }) {
+        let (made, edited, filed) = (Planned<ScheduleRequest>(), Planned<ScheduleEdit>(), Planned<RoutineFilePlan>())
+        return try await gate.run(name, a.action.rawValue, Page.clip(a.title.nonEmpty ?? a.note.nonEmpty ?? a.id ?? "", 60), ask: { try await ask(a, made, edited, filed) }) {
             switch a.action {
             case .list: return try await list()
+            case .read: return try await read(a)
+            case .write: return try await write(try filed.take())
             case .cancel: return try await cancel(a)
             case .runs: return try await runs(a)
             case .enable, .disable: return try await switchRoutine(a)
@@ -196,7 +188,7 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
             case .add:
                 let added = try await service.add(try made.take())
                 await gate.keepUndo(name, "Schedule \(Page.clip(added.title.nonEmpty ?? added.kind.rawValue, 60))", .cancelScheduled(id: added.id))
-                show(added, added.kind == .routine ? String(localized: "Rick will run: \(Page.clip(added.title, 80))", comment: "Headline of a card for a routine that was just set up") : String(localized: "Reminder set: \(Page.clip(added.title, 80))", comment: "Headline of a card for a reminder that was just set"), undoable: true)
+                show(added, String(localized: "Reminder set: \(Page.clip(added.title, 80))", comment: "Headline of a card for a reminder that was just set"), undoable: true)
                 return confirmation(added)
             }
         }
@@ -204,9 +196,9 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
 
     // MARK: asking
 
-    private func ask(_ a: ScheduleArguments, _ planned: Planned<ScheduleRequest>, _ edited: Planned<ScheduleEdit>) async throws -> Ask? {
+    private func ask(_ a: ScheduleArguments, _ planned: Planned<ScheduleRequest>, _ edited: Planned<ScheduleEdit>, _ filed: Planned<RoutineFilePlan>) async throws -> Ask? {
         switch a.action {
-        case .list, .runs: return nil
+        case .list, .runs, .read: return nil
         case .enable, .disable:
             let found = try await item(a)
             guard a.action == .enable else { return Ask("Switch off \(noun(found)) “\(Page.clip(found.title, 120))”", .reversibleWrite, workspace: yours(found)) }
@@ -218,26 +210,29 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
             return Ask("Run routine “\(Page.clip(found.title, 120))” once now. Anything it needs approval for asks you.", .reversibleWrite)
         case .edit:
             let found = try await item(a)
+            guard found.kind != .routine else {
+                throw ChatError.invalidRequest(found.file != nil ? "That routine is a file. Use read, then write with its id." : "Rick keeps that routine for itself, so it cannot be edited. Cancel it, or leave it.")
+            }
             let change = edited.keep(try editRequest(a))
             var lines: [String] = []
             if let title = change.title { lines.append("Name: \(title)") }
             if let when = a.when.nonEmpty { lines.append("When: \(when)" + (a.repeats.map { " (\($0.rawValue))" } ?? "")) }
             else if let repeats = a.repeats { lines.append("Repeats: \(repeats.rawValue)") }
-            if let note = change.note { lines.append((found.kind == .routine ? "Prompt:\n" : "Note: ") + note) }
-            let head = "Edit \(noun(found)) “\(Page.clip(found.title, 120))”\n" + lines.joined(separator: "\n")
-            return found.kind == .routine ? Ask(head + "\n\n" + Self.unattended, .system, askEveryTime: true) : Ask(head, .reversibleWrite, workspace: yours(found))
+            if let note = change.note { lines.append("Note: " + note) }
+            return Ask("Edit \(noun(found)) “\(Page.clip(found.title, 120))”\n" + lines.joined(separator: "\n"), .reversibleWrite, workspace: yours(found))
         case .add:
             let made = planned.keep(try request(a))
             let entry = try service.plan(made)
-            guard made.kind == .routine else {
-                let wanted = SubAgentContext.tapped || (made.kind == .remind && Self.asksForReminder(userWords))
-                return Ask((made.kind == .remind ? "Remind you: \(Page.clip(entry.title, 120))" : "Follow up in this chat") + "\n" + whenText(entry), .reversibleWrite, workspace: wanted)
-            }
-            let away = made.allow.isEmpty ? "" : "\nAllowed while you are away: \(made.allow.joined(separator: ", ")). Only low-risk actions are covered.\n"
-            return Ask("Add routine “\(entry.title)”\n\(whenText(entry))\(optionLines(made.options))\nPrompt:\n\(made.note)\n\(away)\n\(Self.unattended)", .system, askEveryTime: true)
+            let wanted = SubAgentContext.tapped || (made.kind == .remind && Self.asksForReminder(userWords))
+            return Ask((made.kind == .remind ? "Remind you: \(Page.clip(entry.title, 120))" : "Follow up in this chat") + "\n" + whenText(entry), .reversibleWrite, workspace: wanted)
+        case .write:
+            return Ask(fileCard(filed.keep(try await filePlan(a))), .system, askEveryTime: true)
         case .cancel:
             let found = try await item(a)
-            return Ask("Cancel \(noun(found)) “\(Page.clip(found.title, 120))”", found.kind == .routine ? .destructive : .reversibleWrite, workspace: yours(found))
+            if found.kind == .routine, gate.caller == "routine" { throw ChatError.invalidRequest(Self.byRoutine) }
+            if found.kind == .routine, found.file != nil, !service.savesRoutineFiles { throw ChatError.invalidRequest("Removing a routine file happens on the Mac; ask from the Mac or delete the file there.") }
+            let trashed = found.file == nil ? "" : "\nIts file moves to ~/.rick/routines/.trash."
+            return Ask("Cancel \(noun(found)) “\(Page.clip(found.title, 120))”" + trashed, found.kind == .routine ? .destructive : .reversibleWrite, workspace: yours(found))
         }
     }
 
@@ -260,30 +255,11 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
     private func noun(_ entry: ScheduleEntry) -> String { entry.kind == .routine ? "routine" : entry.kind == .remind ? "reminder" : "follow-up" }
 
     private func request(_ a: ScheduleArguments) throws -> ScheduleRequest {
-        let kind: ScheduleRequest.Kind = switch a.does { case .follow_up?: .followUp; case .run?: .routine; default: .remind }
+        let kind: ScheduleRequest.Kind = a.does == .follow_up ? .followUp : .remind
         let note = a.note.nonEmpty ?? ""
-        switch kind {
-        case .remind: guard a.title.nonEmpty != nil else { throw ChatError.invalidRequest("Give title, the words of the reminder.") }
-        case .followUp: guard !note.isEmpty else { throw ChatError.invalidRequest("Give note, what to do when you continue.") }
-        case .routine: guard a.title.nonEmpty != nil, !note.isEmpty else { throw ChatError.invalidRequest("Give title and note: the name and what to do each time.") }
-        }
-        guard a.watch == nil || kind == .routine else { throw ChatError.invalidRequest("watch only applies to a run: it decides whether the prompt runs each time.") }
-        guard a.lead == nil || a.watch == .calendar else { throw ChatError.invalidRequest("lead goes with watch calendar.") }
-        guard kind == .routine || (a.location == nil && a.notify == nil && a.minutes == nil && a.tokens == nil && a.retries == nil) else { throw ChatError.invalidRequest("location, notify, minutes, tokens and retries only apply to a run.") }
-        let options = RoutineOptions(location: a.location == .anywhere ? .anyDevice : .needsMac, notify: a.notify.map { $0 == .worth_it ? .worthIt : RoutineNotify(rawValue: $0.rawValue) ?? .always } ?? .always,
-                                     tokens: a.tokens, minutes: a.minutes, retries: a.retries ?? 0)
-        return ScheduleRequest(kind: kind, title: a.title.nonEmpty ?? "", note: note, when: try moment(a.when), repeats: try a.repeats == .once ? nil : repetition(a), allow: kind == .routine ? try allowances(a) : [],
-                               check: a.watch.map { ScheduleCheck(watch: $0, query: a.query.nonEmpty, lead: a.lead) }, options: options)
-    }
-
-    /// The `tool.action` names the model proposed, checked so what the card shows is what is stored.
-    private func allowances(_ a: ScheduleArguments) throws -> [String] {
-        let names = (a.allow.nonEmpty ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
-        guard names.count <= Self.allowLimit, names.allSatisfy({ $0.wholeMatch(of: /[a-z0-9_]+\.[a-z0-9_]+/) != nil }) else {
-            throw ChatError.invalidRequest("allow takes up to \(Self.allowLimit) names like files.write, separated by commas.")
-        }
-        try Self.checkAllowed(names)
-        return names
+        if kind == .remind { guard a.title.nonEmpty != nil else { throw ChatError.invalidRequest("Give title, the words of the reminder.") } }
+        else { guard !note.isEmpty else { throw ChatError.invalidRequest("Give note, what to do when you continue.") } }
+        return ScheduleRequest(kind: kind, title: a.title.nonEmpty ?? "", note: note, when: try moment(a.when), repeats: try a.repeats == .once ? nil : repetition(a))
     }
 
     /// The words `RoutineBackedScheduling` reads for a repeat.
@@ -311,8 +287,13 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
     private func list() async throws -> String {
         let all = try await service.list()
         guard !all.isEmpty else { return "Nothing is scheduled." }
-        let rows = all.prefix(Self.listLimit).map { "\($0.id) | \($0.kind.rawValue) | \(Page.clip($0.title, 80)) | \(whenText($0))" }
+        let rows = all.prefix(Self.listLimit).map { "\($0.id) | \(label($0)) | \(Page.clip($0.title, 80)) | \(whenText($0))" }
         return rows.joined(separator: "\n") + (all.count > Self.listLimit ? "\n(+\(all.count - Self.listLimit) more)" : "")
+    }
+
+    /// A routine says whether it is a file the model can read and write, or one Rick keeps for itself.
+    private func label(_ entry: ScheduleEntry) -> String {
+        entry.kind == .routine ? "routine, " + (entry.file == nil ? "kept by Rick" : "file") : entry.kind.rawValue
     }
 
     private func cancel(_ a: ScheduleArguments) async throws -> String {
@@ -374,12 +355,158 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
     }
 
     private func confirmation(_ entry: ScheduleEntry) -> String {
-        let head = switch entry.kind {
-        case .remind: "Reminder \(entry.id) set: \(Page.clip(entry.title, 120))."
-        case .followUp: "Follow-up \(entry.id) set. This chat continues then. Tell the user, then end your reply."
-        case .routine: "Routine \(entry.id) added: \(Page.clip(entry.title, 80))."
+        (entry.kind == .followUp ? "Follow-up \(entry.id) set. This chat continues then. Tell the user, then end your reply." : "Reminder \(entry.id) set: \(Page.clip(entry.title, 120)).") + "\n" + whenText(entry)
+    }
+
+    // MARK: routine files
+
+    /// What `write` would store, checked before any card: the text is parsed, its problems come back with line numbers, and a new routine gets its id here so the bytes shown are the bytes saved.
+    private func filePlan(_ a: ScheduleArguments) async throws -> RoutineFilePlan {
+        guard gate.caller != "routine" else { throw ChatError.invalidRequest(Self.byRoutine) }
+        guard let text = a.text, text.nonEmpty != nil else { throw ChatError.invalidRequest("Give text, the whole routine file. Read it first with read and id.") }
+        guard text.utf8.count <= RoutineFile.maxBytes else { throw ChatError.invalidRequest("That file is \(text.utf8.count) bytes. A routine file is at most \(RoutineFile.maxBytes / 1024) KB.") }
+        let id = a.id.nonEmpty
+        // The heartbeat file has no id key, and any other id must name a routine that is a file: writing over a reminder or a routine Rick keeps would turn it into one.
+        let heartbeat = id == RoutineFiles.heartbeatID
+        if let id, !heartbeat {
+            let held = try await service.readFile(id)
+            guard held?.text != nil || held?.path != nil else { throw ChatError.invalidRequest("\(id) is not a routine file, so write cannot replace it. list shows which routines are files. Leave id out to make a new one.") }
         }
-        return head + "\n" + whenText(entry) + (entry.kind == .routine ? "\n" + Self.routineWarning : "")
+        let plan = try await service.planFile(heartbeat ? text : Self.settingID(id ?? "r_" + UUID().uuidString.prefix(8).lowercased(), in: text), replacing: id)
+        let allow = plan.file.allow
+        guard allow.count <= Self.allowLimit, allow.allSatisfy({ $0.wholeMatch(of: /[a-z0-9_]+\.[a-z0-9_]+/) != nil }) else {
+            throw ChatError.invalidRequest("allow takes up to \(Self.allowLimit) names like files.write.")
+        }
+        do { try Self.checkAllowed(allow) } catch ChatError.invalidRequest(let message, let user) {
+            let bad = allow.first { !Self.allowable.contains(String($0.prefix { $0 != "." })) }
+            let line = bad.flatMap { name in plan.file.text.split(separator: "\n", omittingEmptySubsequences: false).firstIndex { $0.contains(name) } }
+            throw ChatError.invalidRequest(line.map { "line \($0 + 1): " + message } ?? message, user: user)
+        }
+        return plan
+    }
+
+    /// Sets the `id:` line of the frontmatter, replacing the one there or adding it before the closing fence, so no line of the frontmatter moves and an error keeps its line number. Text without frontmatter is returned as it is.
+    package static func settingID(_ id: String, in text: String) -> String {
+        var lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
+        let fence: (String) -> Bool = { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "---" }
+        guard lines.first.map(fence) == true, let close = lines.dropFirst().firstIndex(where: fence) else { return text }
+        if let existing = lines[1..<close].firstIndex(where: { $0.hasPrefix("id:") }) { lines[existing] = "id: " + id } else { lines.insert("id: " + id, at: close) }
+        return lines.joined(separator: "\n")
+    }
+
+    private func fileCard(_ plan: RoutineFilePlan) -> String {
+        let file = plan.file
+        let zone = file.zone.flatMap(TimeZone.init(identifier:)) ?? calendar.timeZone
+        var lines = [(plan.isNew ? "Create routine" : "Change routine") + " “\(Page.clip(file.name, 120))”",
+                     "When: " + file.schedule.summary(in: zone) + (file.check.map { ", only " + $0.summary } ?? "") + optionLines(file.options),
+                     "\nChanges:", Self.visible(Self.capped(plan.diff))]
+        let commands = file.steps.compactMap { step -> [String]? in
+            guard case .run(let command, let cwd, let env, let stdin, _) = step.action else { return nil }
+            return [(cwd.map { "in \($0): " } ?? "") + Self.visible(command)]
+                + env.sorted { $0.key < $1.key }.map { Self.visible("env \($0.key)=\($0.value.source)") }
+                + (stdin.map { [Self.visible("stdin: " + $0.source)] } ?? [])
+        }
+        if !commands.isEmpty || !file.allow.isEmpty {
+            let here = service.savesRoutineFiles
+            lines.append(here ? "\nNeeds your approval to run unattended:" : "\nNeeds your approval on the Mac before it runs unattended:")
+            lines += commands.enumerated().flatMap { ["\($0.offset + 1). \($0.element[0])"] + $0.element.dropFirst().map { "   " + $0 } }
+            if !file.allow.isEmpty { lines.append("Allowed while you are away: \(file.allow.joined(separator: ", ")). Only low-risk actions are covered.") }
+            lines.append(here ? "Allowing this card approves exactly these commands and actions. Rick asks again only if the steps or the allow list change, not for a new schedule or prompt."
+                              : "Allowing this card saves the file. The shell steps and allow entries are approved on the Mac, which asks before they run.")
+        }
+        return lines.joined(separator: "\n") + "\n\n" + Self.unattended
+    }
+
+    /// The first `diffLines` lines of a change, and how many more there were.
+    package static func capped(_ diff: String) -> String {
+        let lines = diff.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.count > diffLines ? lines.prefix(diffLines).joined(separator: "\n") + "\n... and \(lines.count - diffLines) more lines" : diff
+    }
+
+    /// Shows characters that draw nothing, such as zero-width and right-to-left controls, as `\u{...}`, so a card cannot disguise what runs.
+    package static func visible(_ text: String) -> String {
+        text.unicodeScalars.reduce(into: "") { shown, scalar in
+            let hidden = scalar != "\n" && scalar != "\t" && [.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
+            shown += hidden ? "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}" : String(scalar)
+        }
+    }
+
+    /// The lines that differ between two texts, marked - and +, each change with `context` lines around it and `...` for what is left out. O(N*D) for N lines and D changed ones.
+    package static func lineDiff(from old: String, to new: String, context: Int = 2) -> String {
+        func lines(_ text: String) -> [Substring] { text.isEmpty ? [] : text.split(separator: "\n", omittingEmptySubsequences: false) }
+        let (before, after) = (lines(old), lines(new))
+        let change = after.difference(from: before)
+        var (gone, added) = (Set<Int>(), Set<Int>())
+        for step in change {
+            switch step {
+            case .remove(let offset, _, _): gone.insert(offset)
+            case .insert(let offset, _, _): added.insert(offset)
+            }
+        }
+        var rows: [(mark: String, text: Substring)] = []
+        var (o, n) = (0, 0)
+        while o < before.count || n < after.count {
+            if o < before.count, gone.contains(o) { rows.append(("-", before[o])); o += 1 }
+            else if n < after.count, added.contains(n) { rows.append(("+", after[n])); n += 1 }
+            else if n < after.count { rows.append((" ", after[n])); o += 1; n += 1 }
+            else { break }
+        }
+        var near = [Bool](repeating: false, count: rows.count)
+        for (index, row) in rows.enumerated() where row.mark != " " { for neighbour in max(index - context, 0)...min(index + context, rows.count - 1) { near[neighbour] = true } }
+        guard near.contains(true) else { return "(no changes)" }
+        var shown: [String] = [], gap = false
+        for (index, row) in rows.enumerated() {
+            if near[index] { shown.append("\(row.mark) \(row.text)"); gap = false } else if !gap { shown.append("..."); gap = true }
+        }
+        return shown.joined(separator: "\n")
+    }
+
+    /// A path from a snapshot or an outcome as the person would type it: relative to Rick's folder, or already absolute.
+    private static func shown(_ path: String) -> String { path.hasPrefix("/") || path.hasPrefix("~") ? path : "~/.rick/" + path }
+
+    private func read(_ a: ScheduleArguments) async throws -> String {
+        guard let id = a.id.nonEmpty else { throw ChatError.invalidRequest("Give id from list.") }
+        guard let snapshot = try await service.readFile(id), let text = snapshot.text else {
+            throw ChatError.invalidRequest("\(id) has no routine file. A reminder, a follow-up, and a routine marked kept by Rick are not files. list shows which routines are.")
+        }
+        let summary = snapshot.summary
+        var parts = [id]
+        if let path = snapshot.path { parts.append(Self.shown(path)) }
+        if let hash = snapshot.hash { parts.append("hash " + String(hash.prefix(8))) }
+        if summary?.isBroken == true { parts.append("broken") }
+        if summary?.needsApproval == true { parts.append("needs approval") }
+        let problems = (summary?.issues ?? []).map { "\nline \($0.line.map(String.init) ?? "-"): \($0.message)" }.joined()
+        let head = parts.joined(separator: " | ") + problems + "\n---\n"
+        let room = gate.window(after: head)
+        return head + (text.count <= room ? text : String(text.prefix(room)) + "\n[cut: this file is \(text.count) characters and does not fit here. Do not rewrite it from this. Tell the user to edit the file.]")
+    }
+
+    private func write(_ plan: RoutineFilePlan) async throws -> String {
+        let before = plan.isNew ? nil : try await service.readFile(plan.id ?? plan.file.id ?? "")?.text
+        let outcome = try await service.writeFile(plan)
+        await keepUndo(plan, outcome, before: before)
+        let entry = try? await service.entry(outcome.id)
+        let name = Page.clip(plan.file.name, 80)
+        guard outcome.applied else { return "\(outcome.id) is waiting for the Mac to save it. \(outcome.note)" }
+        if let tree = try? WidgetTree.notice(String(localized: "Routine saved: \(name)", comment: "Card line after a routine file was written"), tone: .success) { gate.attach(tree, fallback: "Routine saved: \(name)") }
+        let saved = "Saved \(outcome.id) at \(outcome.path.map(Self.shown) ?? "~/.rick/routines")." + (entry.map { "\n" + whenText($0) } ?? "")
+        let off = entry?.enabled == false ? "\nIt is switched off, so it will not run until the user switches it on (schedule enable)." : ""
+        let approved = plan.needsApproval ? "\nIts commands and allowed actions were approved with the card. They ask again only if the steps or the allow list change." : ""
+        return saved + off + approved + "\n" + Self.routineWarning
+    }
+
+    /// A new routine is undone by cancelling it, which moves its file to the trash. A changed one is undone by putting its old text back, which asks for approval again if it has commands.
+    private func keepUndo(_ plan: RoutineFilePlan, _ outcome: RoutineFileOutcome, before: String?) async {
+        let summary = "Write routine \(Page.clip(plan.file.name, 60))"
+        guard !plan.isNew else { return await gate.keepUndo(name, summary, .cancelScheduled(id: outcome.id)) }
+        guard outcome.applied, let before, let path = outcome.path else { return }
+        let url = path.hasPrefix("/") || path.hasPrefix("~") ? URL(fileURLWithPath: (path as NSString).expandingTildeInPath) : RickHome.resolved().root.appendingPathComponent(path)
+        let saved = FileManager.default.temporaryDirectory.appendingPathComponent("routine-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        do {
+            try Data(before.utf8).write(to: saved)
+            try await gate.journal(name, summary, .restoreFile(path: url.path, backup: true), backup: saved)
+        } catch { RickLog.error("Could not keep an undo for a routine file: \(error.localizedDescription)") }
     }
 
     /// "Next: Fri 2026-11-06 09:00, Sat 2026-11-07 09:00, Sun 2026-11-08 09:00 (every day at 9:00 AM)".
@@ -433,7 +560,7 @@ public struct ScheduleTool: Tool, ReadOnlyCall {
             undo.to = WidgetDates.string(from: now().addingTimeInterval(WidgetTree.undoWindow))
             buttons.append(undo)
         }
-        card.children = [when, repeats, WidgetNode(.row, children: buttons)]
+        card.children = [when] + (entry.kind == .routine ? [] : [repeats]) + [WidgetNode(.row, children: buttons)]
         return try WidgetTree(root: card)
     }
 }

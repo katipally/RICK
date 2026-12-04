@@ -1,14 +1,13 @@
 import Foundation
 
-/// The five pages of first-run setup, in order. Kept by case name, so adding a step never shifts a saved one.
+/// The four pages of first-run setup, in order. Kept by case name, so adding a step never shifts a saved one.
 enum SetupStep: String, CaseIterable {
-    case welcome, brain, tryIt, mac, voice
+    case welcome, brain, mac, voice
 
     var title: String {
         switch self {
         case .welcome: String(localized: "Meet Rick")
         case .brain: String(localized: "Choose where Rick thinks")
-        case .tryIt: String(localized: "Try it")
         case .mac: String(localized: "Your Mac")
         case .voice: String(localized: "Talk and get notified")
         }
@@ -18,7 +17,6 @@ enum SetupStep: String, CaseIterable {
         switch self {
         case .welcome: String(localized: "Rick is an assistant on your iPhone and your Mac. Ask here, and Rick hands desktop work to your Mac.")
         case .brain: String(localized: "Pick the one model Rick uses, add its key and check that it answers. Rick never picks one for you or switches on its own.")
-        case .tryIt: String(localized: "Send one message to see Rick work. It goes to your main chat.")
         case .mac: String(localized: "Optional. Rick can do work on your Mac while you ask from here.")
         case .voice: String(localized: "Both are optional, and you can change them any time in Settings.")
         }

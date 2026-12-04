@@ -4,7 +4,7 @@ import RChat
 import RHome
 
 /// What a driver call passes before it runs, and the audit rows around it. Every acting call, and every step of a `run_steps`, spends the turn's budget, claims its app for the task,
-/// asks where the app, a pane, a control or a typed line needs the person, and goes on the audit log. A read, alone or as a step, goes on the log and asks nothing.
+/// asks where the app, a control or a typed line needs the person, and goes on the audit log. A read, alone or as a step, goes on the log and asks nothing.
 @MainActor
 final class DriverTurnGate {
     typealias Audit = @MainActor @Sendable (_ action: String, _ summary: String, _ risk: Risk) async throws -> @MainActor @Sendable (_ result: String) async -> Void
@@ -56,7 +56,6 @@ final class DriverTurnGate {
     private let controlOn: @MainActor () -> Bool
     private let taskID: TaskID?
     private let running: Running
-    private let panes: @Sendable (pid_t) async -> [String]
     private let seesImages: @Sendable () async -> Bool
     private let settle: ActSettle
     private var owners: [String: pid_t] = [:]
@@ -82,10 +81,10 @@ final class DriverTurnGate {
     private var looked: Int
 
     init(consent: AppConsent, budget: ComputerBudget, audit: @escaping Audit, status: ComputerUseStatus, awake: DisplayAwake, readOnly: Bool, taskID: TaskID?, controlOn: @escaping @MainActor () -> Bool,
-         running: @escaping Running = DriverTurnGate.runningApp, panes: @escaping @Sendable (pid_t) async -> [String] = DriverTurnGate.sidebarPanes,
+         running: @escaping Running = DriverTurnGate.runningApp,
          seesImages: @escaping @Sendable () async -> Bool = { true }, settle: ActSettle = ActSettle(), takeover: Takeover = .shared) {
         self.consent = consent; self.budget = budget; self.audit = audit; self.status = status; self.awake = awake; self.readOnly = readOnly; self.taskID = taskID
-        self.controlOn = controlOn; self.running = running; self.panes = panes; self.seesImages = seesImages; self.settle = settle
+        self.controlOn = controlOn; self.running = running; self.seesImages = seesImages; self.settle = settle
         self.takeover = takeover; looked = takeover.generation
     }
 
@@ -161,9 +160,8 @@ final class DriverTurnGate {
     /// `arguments` as they go to the driver. A window read the model did not ask a picture of may go without one; an act is first measured, so it can be judged by what it changed.
     private func prepared(_ tool: String, _ arguments: JSONValue) async -> JSONValue {
         if tool == "get_window_state", var fields = arguments.object {
-            let window = fields["window_id"]?.int, pid = fields["pid"]?.int.map(pid_t.init)
-            let sensitive = pid.map(isSensitive) ?? true
-            guard let reason = await lean.reason(for: fields, window: window, sees: seesImages, glance: { sensitive ? nil : await settle.glance(window) }) else { return arguments }
+            let window = fields["window_id"]?.int
+            guard let reason = await lean.reason(for: fields, window: window, sees: seesImages, glance: { await settle.glance(window) }) else { return arguments }
             fields["include_screenshot"] = .bool(false)
             if leaned.count >= 8 { leaned = [:] }
             leaned[.object(fields)] = reason
@@ -300,9 +298,6 @@ final class DriverTurnGate {
         let label = call.arguments["element_token"]?.string.flatMap { known($0) }
         let intent = Self.intent(call, label: label?.label, app: app.name)
         try await consent.authorizeApp(bundleID: app.bundleID, appName: app.name, action: intent)
-        if SensitiveAppList.isSettings(app.bundleID), let pid = app.pid {
-            try await consent.authorizePane(bundleID: app.bundleID, appName: app.name, windowTitle: "", sidebarIDs: await panes(pid), action: intent)
-        }
         var facts = try Self.risk(call, label: label, bundleID: app.bundleID)
         if facts.risk == nil, focusMoved, Self.pressesFocus(call) { facts.risk = "Return or Space on a control a Tab or arrow key focused, which may be a Send or Delete button" }
         let typed = app.pid.map(typedIn.contains) == true
@@ -317,11 +312,7 @@ final class DriverTurnGate {
     private func settleTarget(_ calls: [(tool: String, arguments: [String: JSONValue])]) -> ActSettle.Target? {
         guard let call = calls.first(where: { Self.settling.contains($0.tool) }), let pid = pid(of: call) else { return nil }
         let window = call.arguments["window_id"]?.int ?? call.arguments["element_token"]?.string.flatMap { windows[String($0.prefix { $0 != ":" })] }
-        return ActSettle.Target(pid: pid, window: window, glances: window != nil && !isSensitive(pid), pixelAct: call.arguments["element_token"] == nil)
-    }
-
-    private func isSensitive(_ pid: pid_t) -> Bool {
-        running(pid).map { consent.isSensitive(bundleID: $0.bundleID, appName: $0.name) } ?? true
+        return ActSettle.Target(pid: pid, window: window, pixelAct: call.arguments["element_token"] == nil)
     }
 
     // MARK: After
@@ -357,8 +348,7 @@ final class DriverTurnGate {
         let omitted = leaned.removeValue(forKey: arguments)
         guard let structured = result["structuredContent"], let window = structured["window_id"]?.int ?? arguments["window_id"]?.int else { return result }
         let pictured = (result["content"]?.array ?? []).contains { $0["type"]?.string == "image" }
-        let sensitive = (structured["pid"]?.int ?? arguments["pid"]?.int).map { isSensitive(pid_t($0)) } ?? true
-        lean.record(window: window, labelled: Self.labelled(structured), query: arguments["query"]?.string?.isEmpty == false, image: pictured && !sensitive ? await settle.glance(window) : nil)
+        lean.record(window: window, labelled: Self.labelled(structured), query: arguments["query"]?.string?.isEmpty == false, image: pictured ? await settle.glance(window) : nil)
         return omitted.map { DriverRender.noting($0.line, in: result) } ?? result
     }
 
@@ -567,10 +557,6 @@ final class DriverTurnGate {
 
     static let runningApp: Running = { pid in
         NSRunningApplication(processIdentifier: pid).map { ($0.bundleIdentifier ?? "pid\(pid)", $0.localizedName ?? "pid \(pid)") }
-    }
-
-    static let sidebarPanes: @Sendable (pid_t) async -> [String] = { pid in
-        (try? await bounded(1.5) { SettingsPane.selectedSidebarIDs(in: SystemComputerAX().application(pid: pid)) }) ?? []
     }
 
     private static func pid(named name: String) -> pid_t? {

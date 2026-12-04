@@ -87,7 +87,7 @@ private struct RickButtonBody: View {
     /// A ghost button keeps the color its caller set, so a link stays a link.
     @ViewBuilder private func tinted(_ content: some View) -> some View {
         switch role {
-        case .primary: content.foregroundStyle(Color.rickOnAccent)
+        case .primary: content.foregroundStyle(Color.rickOnSystemAccent)
         case .secondary: content.foregroundStyle(Color.rickTextPrimary)
         case .destructive: content.foregroundStyle(Color.rickError)
         case .ghost: content
@@ -96,7 +96,7 @@ private struct RickButtonBody: View {
 
     private var fill: Color {
         switch role {
-        case .primary: lit ? Color.rickAccent.mix(with: Color.rickOnAccent, by: Self.lift) : Color.rickAccent
+        case .primary: lit ? Color.rickAccent.mix(with: Color.rickOnSystemAccent, by: Self.lift) : Color.rickAccent
         case .secondary: lit ? Color.rickSurfaceActive : Color.rickSurfaceHover
         case .destructive: Color.rickError.opacity(lit ? RickOpacity.tint : RickOpacity.wash)
         case .ghost: lit ? Color.rickSurfaceHover : Color.clear

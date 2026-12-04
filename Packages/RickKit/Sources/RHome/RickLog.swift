@@ -2,7 +2,7 @@ import Foundation
 import os
 
 /// `os.Logger` plus an append-only file at `logs/rick.log`, rotated to `rick.log.1` past 5 MB. Interpolated text is private unless marked public (see `Message`).
-/// File lines are batched and written every 200 ms; an error or fault, `flush()` and a normal exit write at once, so a hard crash loses at most 200 ms of lower levels (os.Logger still has them).
+/// File lines are batched and written every 200 ms; an error is queued to write at once and a fault, `flush()` and a normal exit wait for the write, so a hard crash loses at most 200 ms of lower levels (os.Logger still has them).
 /// Each message is filed under the module that logged it (`RChat`, `REngine`, ...) as its os category.
 public enum RickLog {
     /// The one subsystem for every logger and signposter in the app.
@@ -118,7 +118,7 @@ public enum RickLog {
         let file = sink.withLock { $0 }
         let now = Date.now
         guard level == .error || level == .fault else { file?.append(level.rawValue, message, at: now); return }
-        file?.appendNow(level.rawValue, message, at: now)
+        file?.appendNow(level.rawValue, message, at: now, waiting: level == .fault)
         recentErrors.withLock { state in
             state.logged += 1
             state.lines.append(Sink.line(level.rawValue, message, at: now).trimmingCharacters(in: .newlines))
@@ -156,12 +156,13 @@ public enum RickLog {
             }
         }
 
-        /// Writes the line and everything queued before it.
-        func appendNow(_ level: String, _ message: String, at date: Date) {
-            queue.sync {
+        /// Writes the line and everything queued before it. A fault waits for it, since the process may be about to die; an error is written behind the caller in order.
+        func appendNow(_ level: String, _ message: String, at date: Date, waiting: Bool = true) {
+            let write: @Sendable () -> Void = { [self] in
                 pending.append(contentsOf: (Self.line(level, message, at: date) + "\n").utf8)
                 flushPending()
             }
+            if waiting { queue.sync(execute: write) } else { queue.async(execute: write) }
         }
 
         func flush() { queue.sync { flushPending() } }

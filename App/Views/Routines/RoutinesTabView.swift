@@ -13,7 +13,7 @@ enum RoutinesSection: String, CaseIterable, Identifiable {
 
 private struct DueWatch: Equatable { let hidden: Bool; let next: Date? }
 
-/// The Routines tab: Activity shows everything Rick does or will do, delegated tasks and what happens at a set time, as a reminder, a routine or a follow-up, and builds a routine by hand.
+/// The Routines tab: Activity shows everything Rick does or will do, delegated tasks and what happens at a set time, as a reminder, a routine file or a follow-up, and adds a reminder or a routine file by hand.
 /// Meetings holds what Rick recorded, Memory what Rick remembers, and Goals what the person is working toward.
 struct RoutinesTabView: View {
     private static let quietRunRefresh = Duration.seconds(60)
@@ -45,7 +45,8 @@ struct RoutinesTabView: View {
     private var model: RoutinesModel {
         keep.model {
             RoutinesModel(store: core.routineStore, delegate: { [weak core] in core?.delegate },
-                          release: { [weak core] task in if let core { await core.waitStore.releaseIfIdle(task, tasks: core.taskStore, reason: "The follow-up was removed.") } })
+                          release: { [weak core] task in if let core { await core.waitStore.releaseIfIdle(task, tasks: core.taskStore, reason: "The follow-up was removed.") } },
+                          approveFile: { [weak core] id in try await core?.approveRoutineFile(id) })
         }
     }
 

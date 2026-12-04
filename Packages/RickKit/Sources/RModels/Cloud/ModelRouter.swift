@@ -105,6 +105,8 @@ public struct ModelRouter: Sendable {
     public var machinePaced = false
     /// A spoken turn: it asks for the quickest level the model has, whatever Settings holds, since someone is waiting on the first word.
     public var quickReasoning = false
+    /// Lists every tool in full on Anthropic instead of behind its search. Set by a turn whose tool set is small and has no `find`.
+    public var listsEveryTool = false
     /// Thinking level per provider rawValue, as Settings stores it.
     public var efforts: [String: String] = [:]
     /// Server address per provider; only `custom` reads it.
@@ -228,12 +230,12 @@ public struct ModelRouter: Sendable {
             let wire = profile.wire == .openAIChat && ModelCatalog.traits(provider, id).responsesOnlyWithTools ? CloudWire.openAIResponses : profile.wire
             let ttl: CacheTTL = profile.longCache && contextSize >= SystemPrompt.largeFrom && !machinePaced ? .hour : .fiveMinutes
             let model: any LanguageModel = switch wire {
-            case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: profile.dialect, effort: effort(provider), ttl: ttl), label)
+            case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: profile.dialect, effort: effort(provider), ttl: ttl, defers: !listsEveryTool), label)
             case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider), learned: learned), label)
             case .openAIResponses: Self.recording(OpenAIResponsesModel(transport: transport, modelID: id, baseURL: base, effort: effort(provider), vision: seesImages(provider)), label)
             case .openAIChat: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: quirks, learned: learned, effort: effort(provider), ttl: ttl, vision: seesImages(provider)), label)
             }
-            var backend = Self.overNetwork(LocalBackend(model: model, contextSize: contextSize, generationOptions: GenerationOptions(), tokenCount: { [estimate = TranscriptTokens(deferring: provider.searchesToolsItself)] in estimate.estimate($0, $1) }))
+            var backend = Self.overNetwork(LocalBackend(model: model, contextSize: contextSize, generationOptions: GenerationOptions(), tokenCount: { [estimate = TranscriptTokens(deferring: provider.searchesToolsItself && !listsEveryTool)] in estimate.estimate($0, $1) }))
             backend.replyCeiling = RickLimits.Context.replyCeiling(window: backend.contextSize)
             if firstLineTimeout(provider) == CloudTransport.firstLineTimeout { backend.modelStall = Self.cloudKeepAliveStall }
             backend.provider = profile.company

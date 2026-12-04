@@ -38,7 +38,16 @@ final class WebKitTab: NSObject {
     var failure: NSError?
     var stopped: [String] = []
     var notes: [String] = []
-    var held: HeldDialog?
+    var held: HeldDialog? {
+        didSet {
+            guard held != nil else { return }
+            let wakes = heldWaiters.values
+            heldWaiters = [:]
+            wakes.forEach { $0() }
+        }
+    }
+    private var heldWaiters: [Int: @MainActor () -> Void] = [:]
+    private var waiterSerial = 0
     var refusedDownload = false
     var crashed = false
     var crashes: [ContinuousClock.Instant] = []
@@ -46,6 +55,15 @@ final class WebKitTab: NSObject {
     var frames: [Frame] = []
     private var heldSerial = 0
     private var downloads: [ObjectIdentifier: WKDownload] = [:]
+
+    /// Runs `wake` when a dialog opens, or at once when one is open. The closure it returns drops the wait.
+    func whenHeld(_ wake: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        if held != nil { wake(); return {} }
+        waiterSerial += 1
+        let id = waiterSerial
+        heldWaiters[id] = wake
+        return { [weak self] in self?.heldWaiters[id] = nil }
+    }
 
     var label: String { "t\(id)" }
     var isSettled: Bool { settled && !webView.isLoading && downloads.isEmpty }
@@ -92,6 +110,8 @@ final class WebKitTab: NSObject {
         heldSerial += 1
         let serial = heldSerial
         return await withCheckedContinuation { continuation in
+            // A second dialog while one waits would drop the first's continuation unanswered.
+            answer(false, nil)
             held = HeldDialog(kind: kind, message: message, defaultText: defaultText, serial: serial) { continuation.resume(returning: ($0, $1)) }
             Task { [weak self] in
                 try? await Task.sleep(for: Self.heldDialogLimit)

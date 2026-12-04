@@ -50,7 +50,7 @@ public final class RickDatabase: Sendable {
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue(configuration: configuration)) }
     /// Lets SQLite refresh the planner's statistics for tables that changed a lot; it does nothing when none did. The app runs it daily.
-    public func optimize() async { try? await writer.writeWithoutTransaction { try $0.execute(sql: "PRAGMA optimize") } }
+    public func optimize() async { await Task(priority: .utility) { try? await writer.writeWithoutTransaction { try $0.execute(sql: "PRAGMA optimize") } }.value }
     /// After this every store call throws instead of writing, so nothing can recreate files once the data folder is erased.
     public func close() async throws { try await Self.offCooperativePool { [writer] in try writer.close() } }
     /// Runs blocking work on a dispatch thread, because GRDB's synchronous API called on a cooperative-pool thread blocks it and forces a sync hop.
@@ -357,6 +357,23 @@ public final class RickDatabase: Sendable {
         }
         migrator.registerMigration("sync_outbox_delete_then_insert") { try SyncSchema.installDeleteThenInsertEnqueue(in: $0) }
         migrator.registerMigration("presence_is_a_rowid_table") { try WorkSchema.rebuildPresence(in: $0) }
+        migrator.registerMigration("message_active_indexes") { db in
+            // The count of a chat's active messages reads only this index, and the newest message time reads the second.
+            try db.execute(sql: "CREATE INDEX message_active_seq ON message (segment_id, seq) WHERE active = 1")
+            try db.execute(sql: "CREATE INDEX message_segment_created ON message (segment_id, created_at)")
+        }
+        migrator.registerMigration("message_search_insert_settled") { db in try MessageSearch.indexInsertOnceSettled(in: db) }
+        migrator.registerMigration("sync_blob_pending_index") { db in
+            try db.execute(sql: "CREATE INDEX sync_blob_pending ON sync_blob (file) WHERE state = 'pending'")
+        }
+        migrator.registerMigration("work_snapshot_indexes") { db in
+            try db.execute(sql: "CREATE INDEX mac_task_engine ON mac_task (engine_task) WHERE engine_task IS NOT NULL")
+            try db.execute(sql: "CREATE INDEX approval_prompt_created ON approval_prompt (created_at)")
+        }
+        migrator.registerMigration("routine_files_v1") { db in
+            try RoutineStore.addFileColumns(in: db)
+            try SyncSchema.installRoutineFileTriggers(in: db)
+        }
         return migrator
     }
 }

@@ -43,6 +43,7 @@ public actor BlobTransfer: AttachmentFetching {
     private let limit: CacheLimit?
     private var lane = Task<Void, Never> {}
     private var draining = false
+    private var accountReadyUntil = ContinuousClock.now
     private var lastEviction = Date.distantPast
     private var thumbs: [String: AttachmentThumb] = [:]
     private var thumbOrder: [String] = []
@@ -89,7 +90,9 @@ public actor BlobTransfer: AttachmentFetching {
         guard !draining else { return }
         draining = true
         defer { draining = false }
-        guard await account.status() == nil else { return }
+        // Two local reads decide whether there is anything to do, so an idle sync never asks iCloud about the account.
+        guard (try? await database.reader.read({ try !Self.sentPending(in: $0).isEmpty || !SyncStore.names(Self.deletesKey, in: $0).isEmpty })) == true else { return }
+        guard await accountStatus() == nil else { return }
         do {
             try await removeQueuedRemote()
             while !Task.isCancelled {
@@ -152,7 +155,7 @@ public actor BlobTransfer: AttachmentFetching {
             try await touch(file)
             return url
         }
-        guard await account.status() == nil else { throw BlobError.iCloudUnavailable }
+        guard await accountStatus() == nil else { throw BlobError.iCloudUnavailable }
         let known = try await database.reader.read { try Int64.fetchOne($0, sql: "SELECT bytes FROM sync_blob WHERE file = ?", arguments: [file]) } ?? 0
         var bytes = known
         if bytes == 0 { bytes = try await metadata(of: file).bytes }
@@ -166,7 +169,7 @@ public actor BlobTransfer: AttachmentFetching {
     }
 
     private func metadata(of file: String) async throws -> AttachmentThumb {
-        guard await account.status() == nil else { throw BlobError.iCloudUnavailable }
+        guard await accountStatus() == nil else { throw BlobError.iCloudUnavailable }
         let found = try await retryingOnce {
             try await self.fetch(file, keys: ["thumb", "width", "height", "bytes"], into: nil, cellular: true, qos: .utility, progress: nil)
         }
@@ -290,6 +293,14 @@ public actor BlobTransfer: AttachmentFetching {
         }
         lane = Task { _ = await turn.result }
         return try await withTaskCancellationHandler { try await turn.value } onCancel: { turn.cancel() }
+    }
+
+    /// A ready account is remembered for 30 seconds: a drain runs after every sync settles and the answer costs a CloudKit call.
+    private func accountStatus() async -> SyncUnavailable? {
+        if ContinuousClock.now < accountReadyUntil { return nil }
+        let status = await account.status()
+        if status == nil { accountReadyUntil = .now + .seconds(30) }
+        return status
     }
 
     /// One more try after the wait iCloud asked for, then the error goes to the caller.

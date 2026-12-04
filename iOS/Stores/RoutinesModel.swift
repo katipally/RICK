@@ -73,6 +73,12 @@ final class RoutinesModel {
     func update(_ id: String, _ draft: RoutineDraft) async -> Bool { await change { _ = try await $0.update(id, draft) } }
     func markRead(_ id: String) async { try? await store?.markRead(routine: id) }
 
+    /// The shell commands of a routine file exactly as written, for showing them whole. Empty for a row with no file or a file that does not parse. O(file bytes).
+    func shellCommands(of routine: Routine) async -> [String] {
+        guard let file = routine.file, let text = try? await store?.fileText(of: routine.id), case .success(let parsed) = RoutineFile.parse(text, fileName: file.summary.fileName, kind: file.summary.kind) else { return [] }
+        return parsed.shellCommands
+    }
+
     func runs(of id: String) async -> [RoutineRun] { (try? await store?.runs(of: id)) ?? [] }
     func routine(_ id: String) async -> Routine? { try? await store?.routine(id) }
 

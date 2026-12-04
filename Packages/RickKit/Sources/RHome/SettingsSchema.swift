@@ -167,7 +167,6 @@ public enum SettingsSchema {
         SettingSpec("custom_instructions", .text(maxLength: textLimit), "Standing instructions added to every chat.", gate: .confirm),
         SettingSpec("disabled_skills", .list(maxCount: 200), "Skills switched off.", gate: .tool("connections")),
         SettingSpec("always_allow", .list(maxCount: 500), "Actions never asked about again.", gate: .locked),
-        SettingSpec("sensitive_apps", .list(maxCount: 500), "Apps Rick asks about on every action.", gate: .locked),
         SettingSpec("approval_mode", .choice(["askOnce", "auto"]), "Whether approvals are asked or skipped.", gate: .locked),
         SettingSpec("voice_enabled", .bool, "Hold-to-talk voice.", route: .voice),
         SettingSpec("voice_key", .text(maxLength: 16), "Push-to-talk key: option, rightOption, control or fn.", route: .voice),

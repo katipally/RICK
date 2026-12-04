@@ -6,7 +6,6 @@ import Foundation
 /// Once a gesture commits it never changes into another one, and everything is ignored until all fingers lift. A finger count that changes before a commit begins again with the new set.
 struct GestureInterpreter {
     struct Motion: Equatable {
-        var at: CGPoint
         var delta: CGPoint
         /// Finger speed in points per second over the last `velocityWindow`.
         var speed: CGFloat
@@ -15,14 +14,14 @@ struct GestureInterpreter {
     enum Intent: Equatable {
         /// A finger landed.
         case touched
-        case tap(CGPoint), doubleTap(CGPoint), twoFingerTap(CGPoint)
-        case holdStart(CGPoint), holdMove(Motion), holdEnd
+        case tap, doubleTap, twoFingerTap
+        case holdStart, holdMove(Motion), holdEnd
         case move(Motion)
         case scroll(Motion)
         /// Finger velocity at the lift, in points per second.
         case scrollEnd(CGPoint)
-        /// `factor` is relative to the last intent, so a consumer applies it as it comes.
-        case pinch(factor: CGFloat, anchor: CGPoint)
+        /// Relative to the last intent, so a consumer applies it as it comes.
+        case pinch(CGFloat)
         case pan(CGPoint)
     }
 
@@ -95,7 +94,7 @@ struct GestureInterpreter {
             if count != before {
                 phase = .done
             } else if spread > 0, lastSpan > 0, spread != lastSpan {
-                out.append(.pinch(factor: spread / lastSpan, anchor: center))
+                out.append(.pinch(spread / lastSpan))
                 lastSpan = spread
             }
         }
@@ -107,7 +106,7 @@ struct GestureInterpreter {
         guard phase == .pending, !releasing, count == 1, now - started >= Self.holdDelay else { return [] }
         phase = .held
         last = current
-        return [.holdStart(current)]
+        return [.holdStart]
     }
 
     /// UIKit took the touches away: a held button is released.
@@ -132,15 +131,15 @@ struct GestureInterpreter {
         switch count {
         case 1 where (center - origin).length > Self.tapSlop:
             phase = .moving
-            out.append(.move(Motion(at: center, delta: center - origin, speed: speed(at: now))))
+            out.append(.move(Motion(delta: center - origin, speed: speed(at: now))))
         case 2:
             if span > 0, spread > 0, abs(log(spread / span)) > Self.pinchSlop {
                 phase = .pinching
-                out.append(.pinch(factor: spread / span, anchor: center))
+                out.append(.pinch(spread / span))
                 lastSpan = spread
             } else if (center - origin).length > Self.scrollSlop {
                 phase = .scrolling
-                out.append(.scroll(Motion(at: center, delta: center - origin, speed: speed(at: now))))
+                out.append(.scroll(Motion(delta: center - origin, speed: speed(at: now))))
             }
         case 3 where (center - origin).length > Self.scrollSlop:
             phase = .panning
@@ -157,12 +156,12 @@ struct GestureInterpreter {
         case .pending where peak == 1 && now - started <= Self.tapWindow:
             if let previous = lastTap, now - previous.time <= Self.doubleTapWindow, (current - previous.point).length <= Self.doubleTapSlop {
                 lastTap = nil
-                out.append(.doubleTap(current))
+                out.append(.doubleTap)
             } else {
                 lastTap = (now, current)
-                out.append(.tap(current))
+                out.append(.tap)
             }
-        case .pending where peak == 2 && now - started <= Self.twoFingerTapWindow: out.append(.twoFingerTap(current))
+        case .pending where peak == 2 && now - started <= Self.twoFingerTapWindow: out.append(.twoFingerTap)
         case .held: out.append(.holdEnd)
         case .scrolling: out.append(.scrollEnd(velocity(at: now)))
         default: break
@@ -172,7 +171,7 @@ struct GestureInterpreter {
     private mutating func follow(_ center: CGPoint, at now: TimeInterval) -> Motion? {
         guard center != last else { return nil }
         defer { last = center }
-        return Motion(at: center, delta: center - last, speed: speed(at: now))
+        return Motion(delta: center - last, speed: speed(at: now))
     }
 
     private mutating func sample(_ point: CGPoint, at now: TimeInterval) {

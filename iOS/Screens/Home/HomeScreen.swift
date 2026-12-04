@@ -13,6 +13,7 @@ struct HomeScreen: View {
     @FocusState private var composing: Bool
     @State private var composerHeight: CGFloat = 0
     @State private var sends = 0
+    @State private var flights: [SendFlight] = []
     @State private var transcript = TranscriptHandle()
     /// The message the next send answers.
     @State private var replying: ReplyQuote?
@@ -90,15 +91,26 @@ struct HomeScreen: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: RickSpacing.xs) {
                 ConnectionStrip()
-                RickComposer(thread: thread, focused: $composing, reply: replying, clearReply: { replying = nil }) { sends += 1 }
+                RickComposer(thread: thread, focused: $composing, reply: replying, clearReply: { replying = nil }) { sent in
+                    sends += 1
+                    if let sent { flights.append(flights.last.map { SendFlight(text: sent.text, from: sent.from, after: $0.after, skipping: $0.skipping + 1) } ?? sent) }
+                }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs($0 - composerHeight) >= 0.5 { composerHeight = $0 } }
         }
         .background { TranscriptScroll(clearance: composerHeight, sends: sends, handle: transcript, onReply: startReply(to:)) }
         .overlay(alignment: .bottomTrailing) { JumpLayer(transcript: transcript, thread: thread, clearance: composerHeight) }
+        .overlay {
+            ForEach(flights) { sent in
+                SendFlightView(flight: sent, thread: thread, transcript: transcript, clearance: composerHeight) { flights.removeAll { $0.id == sent.id } }
+            }
+        }
         .sensoryFeedback(RickHaptic.snap, trigger: transcript.armed)
         .sensoryFeedback(RickHaptic.push, trigger: reactions)
-        .onChange(of: thread.segmentID) { replying = nil }
+        .onChange(of: thread.segmentID) {
+            replying = nil
+            flights = []
+        }
         .background { LiveWorkInterest() }
         .background { shortcuts }
         .rickToast($toast)
@@ -112,6 +124,7 @@ struct HomeScreen: View {
         } message: {
             Text("They are removed from your other devices too.")
         }
+        .modifier(MarksCovered())
     }
 
     /// New chat and Search on a keyboard. Invisible, and out of the accessibility tree, since the header's menu already offers both.
@@ -133,6 +146,23 @@ struct HomeScreen: View {
         guard let row = app.thread.rows.first(where: { $0.id == id }), !app.thread.isStreaming(id) else { return }
         replying = row.quote
         composing = true
+    }
+}
+
+/// Stops the clocks of the marks this screen draws while a sheet, a pushed page or the viewer covers it. Its own view, so a cover opening rebuilds this and not the screen.
+private struct MarksCovered: ViewModifier {
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content.environment(\.rickMarkCovered, sheetCovers || !app.route.isEmpty || app.viewer.isOpen)
+    }
+
+    /// `RickSheet` opens as tall as its content, so the header and its mark stay on screen above it; every other sheet is large.
+    private var sheetCovers: Bool {
+        switch app.sheet {
+        case nil, .yourMac, .macWork, .approval: false
+        case .routine, .firstRun, .rickPanel, .browser, .voice: true
+        }
     }
 }
 

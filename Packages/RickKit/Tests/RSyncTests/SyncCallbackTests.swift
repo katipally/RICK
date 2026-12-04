@@ -52,4 +52,13 @@ private enum Lineage { @TaskLocal static var insideDelegate = false }
         await coordinator.note(CKError(.networkFailure))
         #expect(await coordinator.current != .unavailable(.disabled))
     }
+
+    @Test func theChatQueueSkipsOtherTypesAndRowsAlreadyHanded() async throws {
+        let database = try RickDatabase.inMemory()
+        try await database.writer.write { try SyncOutbox.enqueue([SyncKey(.goal, "goal-1"), SyncKey(.message, "msg-1"), SyncKey(.memoryItem, "mem-a"), SyncKey(.segment, "seg-1")], in: $0) }
+        let all = try await database.reader.read { try SyncOutbox.chat(after: 0, limit: 10, in: $0) }
+        #expect(all.map(\.key.name) == ["msg-1", "seg-1"])
+        let later = try await database.reader.read { try SyncOutbox.chat(after: all[0].seq, limit: 10, in: $0) }
+        #expect(later.map(\.key.name) == ["seg-1"])
+    }
 }

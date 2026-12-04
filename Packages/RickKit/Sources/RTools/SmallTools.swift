@@ -146,10 +146,7 @@ public struct AppsTool: Tool, ReadOnlyCall {
         try await gate.run(name, a.action.rawValue, a.target ?? "", ask: {
             guard a.action != .list else { return nil }
             let target = try requireTarget(a)
-            if a.action == .open {
-                let sensitive = SensitiveApps.covers(bundleID: workspace.bundleID(of: target) ?? "", name: target)
-                return gate.readOnly || sensitive ? Ask("Open \(target)", .reversibleWrite, askEveryTime: sensitive) : nil
-            }
+            if a.action == .open { return gate.readOnly ? Ask("Open \(target)", .reversibleWrite) : nil }
             guard a.action == .openURL else { return Ask(a.action == .quit ? "Quit \(target)" : "Open \(target)", .reversibleWrite) }
             let url = try openable(target)
             return Ask("Open \(url.absoluteString) in its default app", url.isFileURL && runsCode(url) ? .system : .reversibleWrite)

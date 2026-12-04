@@ -18,9 +18,11 @@ public struct ScheduleService: RoutineBackedScheduling {
     let attended: (any TaskDelegating)?
     public let now: @Sendable () -> Date
     public let zone: @Sendable () -> TimeZone
+    /// The folder of routine files, for the `read` and `write` actions. Nil where none is kept, as for the timers `system` sets.
+    public let files: (any RoutineFileEditing)?
 
-    public init(waits: WaitStore, routines: RoutineStore, tasks: TaskStore, taskID: TaskID?, attended: (any TaskDelegating)? = nil, now: @escaping @Sendable () -> Date = { Date() }, zone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent }) {
-        self.waits = waits; self.routines = routines; self.tasks = tasks; self.taskID = taskID; self.attended = attended; self.now = now; self.zone = zone
+    public init(waits: WaitStore, routines: RoutineStore, tasks: TaskStore, taskID: TaskID?, attended: (any TaskDelegating)? = nil, files: (any RoutineFileEditing)? = nil, now: @escaping @Sendable () -> Date = { Date() }, zone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent }) {
+        self.waits = waits; self.routines = routines; self.tasks = tasks; self.taskID = taskID; self.attended = attended; self.files = files; self.now = now; self.zone = zone
     }
 
     // MARK: planning

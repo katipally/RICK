@@ -1,6 +1,7 @@
 @testable import Rick
 import AppKit
 import Observation
+import RChat
 import XCTest
 
 private final class Flag: @unchecked Sendable {
@@ -50,36 +51,27 @@ final class HomeStateTests: XCTestCase {
         XCTAssertEqual(vm.homeHistoryExtra, 500)
     }
 
-    func testThePanelShrinksOnlyOnceTheGestureEndedAtTheBottomWithNoResizeInFlight() async throws {
+    func testReturningToTheBottomNeverGivesTheHistoryBack() throws {
         let vm = try makeVM()
         let home = vm.home
-        home.restDwell = .milliseconds(30)
-        home.measured(above: 100)
-        home.browsedAway()
-        home.settle(userScrolling: true, resizing: false, atBottom: true)
-        home.settle(userScrolling: false, resizing: true, atBottom: true)
-        home.settle(userScrolling: false, resizing: false, atBottom: false)
-        XCTAssertEqual(vm.homeHistoryExtra, 100)
-        home.settle(userScrolling: false, resizing: false, atBottom: true)
-        XCTAssertEqual(vm.homeHistoryExtra, 100, "the panel waits for the reader to rest")
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(vm.homeHistoryExtra, 0)
-    }
-
-    func testScrollingAgainBeforeTheRestCancelsTheShrinkAndLaterGesturesNeverResize() async throws {
-        let vm = try makeVM()
-        let home = vm.home
-        home.restDwell = .milliseconds(30)
         home.measured(above: 100)
         home.setBrowsing(true)
         home.browsedAway()
-        home.settle(userScrolling: false, resizing: false, atBottom: true)
-        home.setBrowsing(true)
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(vm.homeHistoryExtra, 100)
+        home.setBrowsing(false)
+        XCTAssertFalse(home.scrolledUp, "the Latest pill goes away at the bottom")
+        XCTAssertEqual(vm.homeHistoryExtra, 100, "the panel stays as tall as the reader made it")
         home.measured(above: 140)
         home.browsedAway()
         XCTAssertEqual(vm.homeHistoryExtra, 140, "a gesture while grown leaves the size to measurement")
+    }
+
+    func testAHeldTurnLastsUntilTheReaderFollowsTheLatestAgain() throws {
+        let vm = try makeVM()
+        let home = vm.home
+        home.hold(turn: "m1")
+        XCTAssertEqual(home.heldTurn, "m1")
+        home.followLatest()
+        XCTAssertNil(home.heldTurn)
     }
 
     func testAnUnattachedStateReadsAsFollowing() {
@@ -142,6 +134,18 @@ final class HomeStateTests: XCTestCase {
         vm.fitHomeBody(CGSize(width: 500, height: 301), scale: 2, animated: false)
         XCTAssertEqual(vm.homeBodyHeight, 302, "rounded up to four device pixels")
         XCTAssertEqual(vm.homeBodyWidth, 500)
+    }
+
+    func testABubbleTailReachesExactlyItsReachPastTheTrailingEdgeAtEverySize() {
+        for size in [CGSize(width: 12, height: 8), CGSize(width: 30, height: 30), CGSize(width: 240, height: 32), CGSize(width: 320, height: 400)] {
+            let rect = CGRect(origin: .zero, size: size)
+            let plain = ChatBubbleShape(tail: false).path(in: rect).boundingRect
+            let tailed = ChatBubbleShape(tail: true).path(in: rect).boundingRect
+            XCTAssertEqual(plain.maxX, rect.maxX, accuracy: 0.01, "\(size)")
+            XCTAssertEqual(tailed.maxX, rect.maxX + ChatBubbleShape.reach, accuracy: 0.01, "\(size)")
+            XCTAssertEqual(tailed.minX, rect.minX, accuracy: 0.01, "\(size)")
+            XCTAssertLessThan(tailed.maxY - rect.maxY, 2, "the curl never drops below the bubble by more than a point or so: \(size)")
+        }
     }
 
     func testAModelBoxBuildsItsModelOnceAndOnlyWhenRead() {

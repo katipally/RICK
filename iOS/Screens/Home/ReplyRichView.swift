@@ -105,7 +105,8 @@ private struct ReplyMarkdown: View {
         let blocks = Self.blocks(of: text)
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
             ForEach(blocks.indices, id: \.self) { index in
-                Block(source: blocks[index], bodySize: bodySize, plain: streaming && index == blocks.count - 1 && blocks[index].utf8.count > Self.liveLimit)
+                let live = streaming && index == blocks.count - 1
+                Block(source: blocks[index], bodySize: bodySize, live: live, plain: live && blocks[index].utf8.count > Self.liveLimit)
             }
         }
     }
@@ -132,7 +133,31 @@ private struct ReplyMarkdown: View {
     private struct Block: View {
         let source: String
         let bodySize: CGFloat
+        /// The block still growing: parsed each time and never cached, since each token makes a new source.
+        let live: Bool
         let plain: Bool
+
+        /// Parsed blocks by source, so a cell made again (a scroll back, a reload) does not parse a finished block again. Bounded by count and by bytes of source.
+        private static let parsed: NSCache<NSString, Parsed> = {
+            let cache = NSCache<NSString, Parsed>()
+            cache.countLimit = 400
+            cache.totalCostLimit = 1_000_000
+            return cache
+        }()
+
+        private final class Parsed {
+            let content: MarkdownContent
+            init(_ content: MarkdownContent) { self.content = content }
+        }
+
+        private var content: MarkdownContent {
+            guard !live else { return MarkdownContent(source) }
+            let key = source as NSString
+            if let hit = Self.parsed.object(forKey: key) { return hit.content }
+            let content = MarkdownContent(source)
+            Self.parsed.setObject(Parsed(content), forKey: key, cost: source.utf8.count)
+            return content
+        }
 
         var body: some View {
             if plain {
@@ -142,7 +167,7 @@ private struct ReplyMarkdown: View {
                     .lineSpacing(bodySize * 0.2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Markdown(source).markdownTheme(.reply(bodySize: bodySize))
+                Markdown(content).markdownTheme(.reply(bodySize: bodySize)).markdownSoftBreakMode(.lineBreak)
             }
         }
     }

@@ -11,6 +11,18 @@ import RToolsCore
     @Guide(description: "Seconds before it is killed, default 30, max 300") public var timeout: Int?
 }
 
+/// What a shell line is before it runs: why it can never run, what it risks, and whether it asks even on Auto.
+public struct ShellVet: Sendable, Equatable {
+    /// Why Rick never runs it, whatever anyone approves.
+    public var hardline: String?
+    /// Set for a line that drives the screen, which only the driver tools may do.
+    public var refused: String?
+    public var risk: Risk
+    /// Why it asks every time and can never be approved ahead of time: a payment, a bulk delete outside the workspace, quitting an app with unsaved work, a write into a routine file.
+    public var alwaysAsk: String?
+    public var line: String
+}
+
 public struct ShellTool: Tool, ReadOnlyCall {
     public let name = "shell"
     public let description = "Run a zsh command when its output is needed. Not for app UI (use the driver tools) or file ops (use files). A refusal is final; never rephrase around it. Output is truncated. osascript: name its app, only read (documents go through the driver tools), 10 s limit."
@@ -50,6 +62,17 @@ public struct ShellTool: Tool, ReadOnlyCall {
         }
     }
 
+    /// The checks `call` makes before it asks, for a caller that approves ahead of time. O(command).
+    package static func vet(_ command: String, directory: URL, paths: FilePaths) -> ShellVet {
+        let verdict = ShellClassifier(paths: paths, directory: directory).classify(command)
+        let drives = UIDriving.shell(command) || UIDriving.documents(inShell: command) != nil
+        let unsaved = verdict.quitTargets.contains { UnsavedWork.openEdits(matching: $0) > 0 } ? "Quits an app with unsaved changes" : nil
+        return ShellVet(hardline: Hardline.violation(tool: "shell", text: command), refused: drives ? UIDriving.marker : nil, risk: verdict.risk, alwaysAsk: verdict.alwaysAsk ?? unsaved, line: verdict.line)
+    }
+
+    /// Runs the `run:` steps of routine files with this tool's process settings and folders.
+    public func routineRunner() -> RoutineShellRunner { RoutineShellRunner(paths: paths, process: process, window: gate.window) }
+
     /// Where the head ends in a window: a build prints its cause first and its verdict last, so the tail gets the larger share.
     static let headShare = 0.4
 
@@ -75,7 +98,7 @@ public struct ShellTool: Tool, ReadOnlyCall {
     private struct Plan { var directory: URL; var verdict: ShellVerdict }
 
     /// Shows characters that draw nothing, such as zero-width and right-to-left controls, as `\u{...}`, so the card cannot disguise what runs.
-    static func visible(_ command: String) -> String {
+    public static func visible(_ command: String) -> String {
         command.unicodeScalars.reduce(into: "") { text, scalar in
             let hidden = scalar != "\n" && scalar != "\t" && [.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
             text += hidden ? "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}" : String(scalar)

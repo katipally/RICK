@@ -111,49 +111,6 @@ enum ScreenTarget {
     }
 }
 
-/// Apps whose windows Rick never captures or offers.
-public enum SensitiveApps {
-    private static let extra = OSAllocatedUnfairLock<@Sendable () -> [String]>(initialState: { [] })
-
-    /// Where the user's own additions come from, read at each use so every capture path honors a change in Settings.
-    public static func useExtra(_ read: @escaping @Sendable () -> [String]) { extra.withLock { $0 = read } }
-
-    public static func contains(bundleID: String) -> Bool {
-        let id = bundleID.lowercased()
-        return SensitiveAppList.builtIn.contains(id) || extra.withLock { $0 }().contains { $0.lowercased() == id }
-    }
-
-    /// The built-in list, its name markers and the user's additions.
-    public static func covers(bundleID: String, name: String) -> Bool { covers(bundleID: bundleID, name: name, extra: extra.withLock { $0 }()) }
-
-    /// The built-in list, its name markers (banks, brokerages, crypto) and `extra` bundle IDs the user added.
-    public static func covers(bundleID: String, name: String, extra: [String]) -> Bool {
-        SensitiveAppList(extra: extra).covers(bundleID: bundleID, name: name)
-    }
-
-    public static func coversHost(_ host: String) -> Bool { SensitiveAppList(extra: extra.withLock { $0 }()).coversHost(host) }
-
-    /// A System Settings window to cut out of a capture even when unfocused: a privacy pane, or any window whose title cannot be read.
-    public static func hidesWindow(bundleID: String, title: String?) -> Bool {
-        SensitiveAppList().hidesWindow(bundleID: bundleID, title: title)
-    }
-
-    /// Apps a display capture must leave out: Rick, every covered app, and any app with a window `hidesWindow` flags. Rick's own windows, the agent cursor among them, are never in
-    /// one of Rick's captures. O(apps + windows).
-    static func hiddenApps(in content: SCShareableContent, ownPID: pid_t) -> [SCRunningApplication] {
-        let windows = content.windows.compactMap { window in window.owningApplication.map { (pid: $0.processID, bundleID: $0.bundleIdentifier, title: window.title) } }
-        let hidden = hiddenPIDs(apps: content.applications.map { (pid: $0.processID, bundleID: $0.bundleIdentifier, name: $0.applicationName) }, windows: windows, ownPID: ownPID)
-        return content.applications.filter { hidden.contains($0.processID) }
-    }
-
-    static func hiddenPIDs(apps: [(pid: pid_t, bundleID: String, name: String)], windows: [(pid: pid_t, bundleID: String, title: String?)], ownPID: pid_t) -> Set<pid_t> {
-        var hidden: Set<pid_t> = [ownPID]
-        for window in windows where hidesWindow(bundleID: window.bundleID, title: window.title) { hidden.insert(window.pid) }
-        for app in apps where covers(bundleID: app.bundleID, name: app.name) { hidden.insert(app.pid) }
-        return hidden
-    }
-}
-
 /// Off the main actor throughout, so a capture never holds a frame: only the few reads of the main-actor monitor and of the screen list hop there.
 nonisolated struct MacScreenContextReader {
     @concurrent func capture(bundleID: String, maxPixels: Int, limit: ImageBudget.Limit) async throws -> ScreenContextCapture {
@@ -171,12 +128,9 @@ nonisolated struct MacScreenContextReader {
             }
         }
         let leading = named ?? recent.first
-        guard !(leading.map { SensitiveApps.covers(bundleID: $0.bundleIdentifier ?? "", name: $0.localizedName ?? "") } ?? false) else {
-            throw SoftFailure("Rick does not capture sensitive apps such as password managers, banks or the sign-in screen.")
-        }
         let content = try await ScreenshotTimeout.content(excludingDesktopWindows: true, onScreenWindowsOnly: true)
         try Task.checkCancellation()
-        let hidden = SensitiveApps.hiddenApps(in: content, ownPID: ownPID)
+        let hidden = content.applications.filter { $0.processID == ownPID }
         let windows = content.windows.compactMap { window in
             window.owningApplication.map { ScreenWindow(id: Int(window.windowID), pid: $0.processID, layer: window.windowLayer, width: window.frame.width, height: window.frame.height, origin: window.frame.origin) }
         }
@@ -217,7 +171,7 @@ nonisolated struct MacScreenContextReader {
         return content.displays.first { $0.frame.contains(middle) }
     }
 
-    /// Last resort when no app window qualifies: the display under the pointer, without Rick or password managers.
+    /// Last resort when no app window qualifies: the display under the pointer, without Rick.
     private func display(of content: SCShareableContent, excluding hidden: [SCRunningApplication], watching app: NSRunningApplication?, maxPixels: Int, limit: ImageBudget.Limit) async throws -> ScreenContextCapture {
         let screenID = await MainActor.run {
             let pointer = NSEvent.mouseLocation

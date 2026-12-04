@@ -8,8 +8,8 @@ import XCTest
 
 @MainActor
 final class OnboardingStepTests: XCTestCase {
-    func testTryItComesRightAfterTheModelAndSystemChangesComeLast() {
-        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .tryIt, .context, .access, .voice, .meetings, .system])
+    func testSystemChangesComeLast() {
+        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .context, .access, .voice, .meetings, .system])
         XCTAssertEqual(OnboardingStep.meetings.title, "Let Rick record your meetings?")
     }
 

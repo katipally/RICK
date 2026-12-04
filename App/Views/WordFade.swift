@@ -17,14 +17,14 @@ struct ReplyMarkdown: View, Equatable {
     var body: some View {
         let span = Perf.begin(.uiMarkdown)
         defer { Perf.end(span) }
-        return Markdown(text).markdownTheme(.rick)
+        return Markdown(text).markdownTheme(.rick).markdownSoftBreakMode(.lineBreak)
     }
 }
 
 /// What a reply part shows while it streams: the text `WordPacer` has released, cut into settled pieces and a live
 /// tail by `SettledPrefix`. One snapshot never reaches the screen directly; a clock that runs only while words are
 /// queued publishes each release, so the view changes once per release and not at all between them.
-/// The pieces stay put when the stream ends and merge into one after the last fade, so nothing is rebuilt at either end.
+/// The pieces stay put when the stream ends, so nothing is rebuilt at either end.
 @MainActor @Observable
 final class StreamFlow {
     struct Piece: Equatable {
@@ -45,6 +45,8 @@ final class StreamFlow {
 
     /// Period of the release clock. Each release reparses the live tail, so words arrive in batches by elapsed time, not one per frame.
     private static let tick = 1.0 / 20
+    /// Period of the release clock while the reply is out of sight: nothing draws it, so words come out in one batch per period.
+    private static let hiddenTick = 0.25
     /// Seconds the voice's limit may hold still before the text stops waiting for it.
     private static let stall = 4.0
     /// Words the text may lead the voice by, so a word is on screen as it begins to be said.
@@ -63,8 +65,9 @@ final class StreamFlow {
     @ObservationIgnored private var settled = SettledPrefix()
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var lastTick = 0.0
-    @ObservationIgnored private var fadeEndUptime = 0.0
-    @ObservationIgnored private var merged = false
+    @ObservationIgnored private var lastStep = 0.0
+    /// Out of sight, set by the view. Not observed: nothing redraws for it.
+    @ObservationIgnored private var hidden = false
     /// The text of each settled piece, so a release decodes only the live tail. Cuts only append, and a piece whose length stops matching is decoded again.
     @ObservationIgnored private var settledPieces: [Piece] = []
     @ObservationIgnored private var pace: @MainActor () -> Pace = { .own }
@@ -95,70 +98,77 @@ final class StreamFlow {
             return
         }
         if pacer.isDrained { lastTick = now }
-        merged = false
         pacer.update(text, final: !streaming)
         if let seed {
             (animated, self.seed) = (true, nil)
             pacer.release(through: seed)
             reveal(String(decoding: text.utf8.prefix(pacer.shown), as: UTF8.self))
         }
+        // A clock already waiting out of sight picks the new text up on its next tick, so a flush every frame costs one parse per `hiddenTick`.
+        if hidden, clock != nil { return }
+        restart(after: hidden ? max(0, lastStep + Self.hiddenTick - now) : 0)
+    }
+
+    /// The reply came into view or left it. Coming back, the clock runs at once so the reply is current before it is seen.
+    func setHidden(_ hidden: Bool) {
+        guard hidden != self.hidden else { return }
+        self.hidden = hidden
+        if !hidden, animated { restart(after: 0) }
+    }
+
+    private func restart(after delay: Double) {
         clock?.cancel()
-        if clocked { clock = Task { [weak self] in await self?.run() } }
+        guard clocked else { return }
+        clock = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            await self?.run()
+        }
     }
 
     private func run() async {
         while !Task.isCancelled, let wait = step(at: ProcessInfo.processInfo.systemUptime) {
             try? await Task.sleep(for: .seconds(wait))
         }
+        if !Task.isCancelled { clock = nil }
     }
 
     /// One tick of the clock: releases what is due and publishes it. Returns the seconds until the next tick, or nil when the clock can stop.
-    /// O(words released). Ticks every `tick` only while words are queued, otherwise at the next settle or merge.
+    /// O(words released). Ticks every `tick` only while words are queued, otherwise at the next settle.
     func step(at now: Double) -> Double? {
         let pace = pace()
         // What is shown is all the reply keeps, so the clock stops until the text changes.
         if pace == .frozen { return nil }
-        let released = release(by: min(0.1, now - lastTick), at: now, pace: pace)
-        lastTick = now
+        let released = release(by: min(hidden ? 1 : 0.1, now - lastTick), at: now, pace: pace)
+        (lastTick, lastStep) = (now, now)
         publish(at: now, released: released)
         return nextWake(after: now)
     }
 
     /// Follows the words the voice has said when it can tell, so a sentence is shown as it is heard and the text never runs ahead of it.
     /// A voice that cannot tell sets only a rate; one whose limit holds still for `stall`, or no voice, leaves the pacer its own pace.
+    /// Out of sight nothing fades, so the pacer's own pace gives way to releasing everything due at once, still never past the words the voice has said.
     private func release(by seconds: Double, at now: Double, pace: Pace) -> Bool {
         switch pace {
         case .waiting, .frozen: return false
-        case .own: return pacer.advance(by: seconds)
+        case .own: return hidden ? pacer.releaseAll() : pacer.advance(by: seconds)
         case .voice(let rate, nil): return pacer.advance(by: seconds, pace: rate)
         case .voice(_, let limit?):
             if limit != heard.limit { heard = (limit, now) }
-            guard now - heard.at < Self.stall else { return pacer.advance(by: seconds) }
-            return pacer.advance(by: seconds, upTo: limit > 0 ? limit + Self.lead : 0)
+            guard now - heard.at < Self.stall else { return hidden ? pacer.releaseAll() : pacer.advance(by: seconds) }
+            let allowed = limit > 0 ? limit + Self.lead : 0
+            return hidden ? pacer.releaseAll(upTo: allowed) : pacer.advance(by: seconds, upTo: allowed)
         }
     }
 
     private func nextWake(after now: Double) -> Double? {
-        if !pacer.isDrained { return Self.tick }
-        let due = [settled.due, pacer.isFinal && !merged ? fadeEndUptime : nil].compactMap { $0 }.min()
-        return due.map { max(Self.tick, $0 - now) }
+        if !pacer.isDrained { return hidden ? Self.hiddenTick : Self.tick }
+        return settled.due.map { max(Self.tick, $0 - now) }
     }
 
     private func publish(at now: Double, released: Bool) {
-        if released {
-            fadeEndUptime = now + Self.fadeSpan
-            fadeEnd = Date(timeIntervalSinceNow: Self.fadeSpan)
-        }
-        let finished = pacer.isFinal && pacer.isDrained && now >= fadeEndUptime
-        guard released || finished && !merged || settled.due.map({ $0 <= now }) == true else { return }
+        if released { fadeEnd = Date(timeIntervalSinceNow: Self.fadeSpan) }
+        guard released || settled.due.map({ $0 <= now }) == true else { return }
         let bytes = text.utf8.prefix(pacer.shown)
-        if finished {
-            merged = true
-            // The merged text can first draw before it is measured, hidden, with no fade left to draw it again; a few frames redraw it from the measured box.
-            fadeEnd = Date(timeIntervalSinceNow: Self.tick)
-            pieces = [Piece(text: String(decoding: bytes, as: UTF8.self), gap: 0)]
-            return
-        }
         let shown = String(decoding: bytes, as: UTF8.self)
         reveal(shown)
         if released { settled.update(shown, now: now) } else { settled.promote(now: now) }
@@ -208,6 +218,8 @@ struct FadingMarkdown: View {
     @State private var measured = MeasuredPieces()
     /// When the reply last came back into view, so frames run again and redraw it from the box as it stands.
     @State private var seenAt = Date.distantPast
+    /// The `fadeEnd` that has passed with the stream over. A custom text renderer turns off selection, so a finished piece draws without one until a new release moves `fadeEnd`.
+    @State private var settledAt = Date.distantPast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.replyPaceSource) private var paceSource
     @Environment(\.rickContentHidden) private var hidden
@@ -219,15 +231,19 @@ struct FadingMarkdown: View {
     var body: some View {
         let pieces = flow?.pieces ?? (streaming || live ? [StreamFlow.Piece(text: shownBefore, gap: 0)].filter { !$0.text.isEmpty } : [StreamFlow.Piece(text: text, gap: 0)])
         let fadeEnd = flow?.fadeEnd ?? sweepEnd
-        let blur = reduceMotion ? 0 : RickMotion.wordFadeBlur
+        let blur = reduceMotion || activity.throttled ? 0 : RickMotion.wordFadeBlur
         let stack = VStack(alignment: .leading, spacing: 0) {
             ForEach(pieces.indices, id: \.self) { piece in
                 let live = box != nil && piece == pieces.count - 1
                 // Out of sight nothing is drawn, so the frames stop; `measure` below keeps the reveal's bookkeeping going.
                 measuring(piece: piece, of: pieces.count) {
                     TimelineView(FadeSchedule(rate: 1 / activity.frameInterval, until: live && !hidden ? max(fadeEnd, seenAt) : .distantPast)) { context in
-                        ReplyMarkdown(text: pieces[piece].text).equatable()
-                            .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval) : 0, blur: blur))
+                        if box == nil || !streaming && settledAt == fadeEnd {
+                            ReplyMarkdown(text: pieces[piece].text).equatable()
+                        } else {
+                            ReplyMarkdown(text: pieces[piece].text).equatable()
+                                .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate / activity.frameInterval) : 0, blur: blur))
+                        }
                     }
                 }
                 .padding(.top, pieces[piece].gap)
@@ -249,6 +265,13 @@ struct FadingMarkdown: View {
         }
         .onChange(of: text, initial: true) { old, new in sync(appearing: old == new) }
         .onChange(of: streaming) { sync(appearing: false) }
+        .onChange(of: hidden) { flow?.setHidden(hidden) }
+        .task(id: [fadeEnd.timeIntervalSinceReferenceDate, streaming ? 1 : 0]) {
+            guard !streaming else { return }
+            let wait = fadeEnd.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if !Task.isCancelled { settledAt = fadeEnd }
+        }
     }
 
     /// The share of this view's height inside the scroll view it sits in, top to bottom. All of it outside one.
@@ -262,9 +285,13 @@ struct FadingMarkdown: View {
     }
 
     private func sync(appearing: Bool) {
-        let key = String(text.hashValue)
-        let firstSight = !streaming && !Self.seen.contains(key)
-        if !streaming { Self.seen.insert(key, limit: Self.seenLimit) }
+        var firstSight = false
+        if !streaming {
+            // Hashing is O(text), so it runs once a reply is whole and not on every streamed change.
+            let key = String(text.hashValue)
+            firstSight = !Self.seen.contains(key)
+            Self.seen.insert(key, limit: Self.seenLimit)
+        }
         let (source, message, part) = (paceSource, message, part)
         let flow: StreamFlow
         if let existing = self.flow {
@@ -282,6 +309,7 @@ struct FadingMarkdown: View {
             if let message { source?.reveal(text, part: part, of: message) }
             return
         }
+        flow.setHidden(hidden)
         flow.update(text, streaming: streaming, pace: { message.flatMap { source?.pace(part: part, of: $0) } ?? .own },
                     reveal: { shown in if let message { source?.reveal(shown, part: part, of: message) } })
     }

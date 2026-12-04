@@ -17,7 +17,7 @@ public enum RemoteApprovalPolicy {
         way(tool: approval.tool, summary: approval.summary, truncated: approval.truncated, risk: approval.shownRisk ?? approval.risk, askEveryTime: approval.askEveryTime)
     }
 
-    /// `askEveryTime` is the Mac's own flag for what a person must read first (a destructive shell command, a sensitive app); only the Mac knows it.
+    /// `askEveryTime` is the Mac's own flag for what a person must read first (a destructive shell command, a script app); only the Mac knows it.
     public static func way(tool: String, summary: String, truncated: Bool, risk: Risk, askEveryTime: Bool = false) -> Way {
         guard !truncated, !askEveryTime, summary.count <= glanceLimit, !summary.contains(where: \.isNewline), Hardline.violation(tool: tool, text: summary) == nil else { return .never }
         return risk.isHighStakes ? .faceID : .direct

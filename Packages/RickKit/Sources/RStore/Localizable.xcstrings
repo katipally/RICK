@@ -13,6 +13,9 @@
     "%@ is still running from its last run." : {
       "comment" : "Shown when a routine is asked to run while its previous run is going"
     },
+    "%@ to %@" : {
+      "comment" : "Heartbeat active hours after its interval; the arguments are two clock times"
+    },
     "%@s" : {
       "comment" : "Routine schedule label before the time: the plural of one weekday name, such as Mondays"
     },
@@ -57,11 +60,29 @@
     "An interval takes 1 minute to 366 days." : {
       "comment" : "Routine schedule error shown in Settings"
     },
+    "Ask Rick to remove it." : {
+      "comment" : "Shown when a routine defined by a file is removed from a device that has no files"
+    },
+    "Ask the model" : {
+      "comment" : "Routine step line"
+    },
+    "Ask the model for JSON" : {
+      "comment" : "Routine step line"
+    },
+    "Ask you to approve" : {
+      "comment" : "Routine step line"
+    },
     "Check in daily" : {
       "comment" : "Goal check-in choice"
     },
     "Check in weekly" : {
       "comment" : "Goal check-in choice"
+    },
+    "Cron %@" : {
+      "comment" : "Routine schedule summary; the argument is a five-field cron expression"
+    },
+    "Describe what Rick should do each time this runs." : {
+      "comment" : "Placeholder prompt in a new routine file"
     },
     "Due %@" : {
       "comment" : "Goal deadline chip; the argument is a date\nGoal deadline chip; the argument is a relative time such as in 2 days"
@@ -170,8 +191,23 @@
     "Goal check-in: %@" : {
       "comment" : "Title of the reminder that asks how a goal is going; the argument is the goal"
     },
+    "Goal: %@" : {
+      "comment" : "Routine limit line; the argument is a goal id"
+    },
     "How is “%@” going? Tell Rick what moved and it will update the goal." : {
       "comment" : "Body of a goal check-in reminder; the argument is the goal"
+    },
+    "If missed, runs once when Rick is back" : {
+      "comment" : "Routine missed-run line"
+    },
+    "If missed, waits for the next time" : {
+      "comment" : "Routine missed-run line"
+    },
+    "Model: %@" : {
+      "comment" : "Routine limit line; the argument is a model name"
+    },
+    "Never tells you" : {
+      "comment" : "Routine limit line"
     },
     "No check-ins" : {
       "comment" : "Goal check-in choice"
@@ -182,11 +218,29 @@
     "Overdue" : {
       "comment" : "Goal deadline chip"
     },
+    "Retries %lld times" : {
+      "comment" : "Routine limit line"
+    },
+    "Run shell: %@" : {
+      "comment" : "Routine step line; the argument is a shell command"
+    },
+    "Runs on any device" : {
+      "comment" : "Routine limit line"
+    },
+    "Runs on your Mac" : {
+      "comment" : "Routine limit line"
+    },
     "Steps: %@" : {
       "comment" : "A suggested goal change; the argument is the new list of steps"
     },
     "Target: %@" : {
       "comment" : "A suggested goal change; the argument is the new date"
+    },
+    "Tells you every time" : {
+      "comment" : "Routine limit line"
+    },
+    "Tells you only when it matters" : {
+      "comment" : "Routine limit line"
     },
     "That time has already passed." : {
       "comment" : "Routine editor error shown in Settings"
@@ -194,14 +248,38 @@
     "That time has passed. Remove the routine and add a new one." : {
       "comment" : "Routine editor error shown in Settings"
     },
+    "This routine is defined by its file." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "This routine's file has errors. Fix it first." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
     "Title: %@" : {
       "comment" : "A suggested goal change; the argument is the new title"
+    },
+    "Tool: %@" : {
+      "comment" : "Routine step line; the argument is a tool and its action"
+    },
+    "Up to %@ tokens" : {
+      "comment" : "Routine limit line"
+    },
+    "Up to %lld minutes" : {
+      "comment" : "Routine limit line"
+    },
+    "Waits %@ for an answer" : {
+      "comment" : "Routine limit line; the argument is a length of time"
     },
     "Weekdays" : {
       "comment" : "Routine schedule label before the time"
     },
     "Weekends" : {
       "comment" : "Routine schedule label before the time"
+    },
+    "Why: %@" : {
+      "comment" : "A suggested goal change; the argument is the new reason"
+    },
+    "Work on: %@" : {
+      "comment" : "Name of the routine that advances a goal; the argument is the goal"
     },
     "when %@ changes" : {
       "comment" : "Quiet check summary after: runs only; the argument is a file path"
@@ -243,12 +321,6 @@
           }
         }
       }
-    },
-    "Why: %@" : {
-      "comment" : "A suggested goal change; the argument is the new reason"
-    },
-    "Work on: %@" : {
-      "comment" : "Name of the routine that advances a goal; the argument is the goal"
     }
   },
   "version" : "1.0"

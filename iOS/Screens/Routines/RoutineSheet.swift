@@ -3,7 +3,8 @@ import RDesign
 import RStore
 import SwiftUI
 
-/// One routine: when it runs, whether it is on, how it went lately, and what to do with it: edit it, ask the Mac to run it now, or delete it.
+/// One routine: when it runs, whether it is on, how it went lately, and what to do with it. A routine that is a file or is managed by Rick is described, not edited:
+/// the person asks Rick to change or remove it, or asks the Mac to run it now. A reminder opens its editor.
 struct RoutineSheet: View {
     let routineID: String
     @Environment(AppModel.self) private var app
@@ -14,6 +15,8 @@ struct RoutineSheet: View {
     @State private var asked = false
     @State private var confirmingDelete = false
     @State private var editing = false
+    @State private var commands: [String] = []
+    @State private var commandsFor: String?
 
     var body: some View {
         NavigationStack {
@@ -26,9 +29,9 @@ struct RoutineSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Close", role: .close) { dismiss() } }
-                if let routine, routine.action == .prompt, !routine.isFollowUp { ToolbarItem(placement: .topBarLeading) { Button("Edit") { editing = true } } }
+                if let routine, routine.action == .remind { ToolbarItem(placement: .topBarLeading) { Button("Edit") { editing = true } } }
             }
-            .sheet(isPresented: $editing) { RoutineEditor(routine: routine).presentationBackground(Color.rickSolid) }
+            .sheet(isPresented: $editing) { ReminderEditor(routine: routine).presentationBackground(Color.rickSolid) }
         }
         .task(id: app.routines.groups) { await reload() }
     }
@@ -38,6 +41,10 @@ struct RoutineSheet: View {
         async let history = app.routines.runs(of: routineID)
         (routine, runs) = await (latest, history)
         loaded = true
+        if let found = routine, found.file?.hash != commandsFor {
+            commandsFor = found.file?.hash
+            commands = await app.routines.shellCommands(of: found)
+        }
         if runs.contains(where: \.isUnread) { await app.routines.markRead(routineID) }
     }
 
@@ -49,14 +56,18 @@ struct RoutineSheet: View {
                     .foregroundStyle(Color.rickError)
                     .listRowBackground(Color.rickError.opacity(RickOpacity.wash))
             }
-            Section {
-                LabeledContent("Schedule") { Text(verbatim: routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent))) }
-                Toggle("On", isOn: Binding(get: { routine.enabled }, set: { on in Task { await app.routines.setEnabled(routine.id, on); await reload() } }))
-                    .tint(Color.rickAccent)
-                LabeledContent("Runs on") { (routine.options.location == .anyDevice ? Text("Mac or iPhone") : Text("Your Mac")) }
-                LabeledContent("Next run") { next(routine) }
+            let enabled = Binding(get: { routine.enabled }, set: { on in Task { await app.routines.setEnabled(routine.id, on); await reload() } })
+            if described(routine) {
+                RoutineDefinitionSections(routine: routine, commands: commands, enabled: enabled)
+            } else {
+                Section {
+                    LabeledContent("Schedule") { Text(verbatim: routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent))) }
+                    Toggle("On", isOn: enabled).tint(Color.rickAccent)
+                    LabeledContent("Runs on") { (routine.options.location == .anyDevice ? Text("Mac or iPhone") : Text("Your Mac")) }
+                    LabeledContent("Next run") { next(routine) }
+                }
+                .listRowBackground(Color.rickSurface)
             }
-            .listRowBackground(Color.rickSurface)
             if let missed = missedRun {
                 Section {
                     Label { Text(verbatim: missed) } icon: { Image(systemName: RickTone.warning.symbol) }
@@ -73,6 +84,9 @@ struct RoutineSheet: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
     }
+
+    /// A routine that does something each time is a file or managed by Rick, so it is read here and changed by asking.
+    private func described(_ routine: Routine) -> Bool { routine.action == .prompt && !routine.isFollowUp }
 
     @ViewBuilder
     private func next(_ routine: Routine) -> some View {
@@ -121,18 +135,31 @@ struct RoutineSheet: View {
 
     private func actions(_ routine: Routine) -> some View {
         VStack(spacing: RickSpacing.sm) {
-            Button {
-                asked = true
-                Task { await app.routines.runNow(routine.id) }
-            } label: {
-                Text("Run now").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            if routine.action == .prompt, routine.file?.summary.isBroken != true {
+                Button {
+                    asked = true
+                    Task { await app.routines.runNow(routine.id) }
+                } label: {
+                    Text("Run now").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.primary))
+                if asked { Text("Asked your Mac. It runs once as soon as the Mac is awake and has the request.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).multilineTextAlignment(.center) }
             }
-            .buttonStyle(.rick(.primary))
-            if asked { Text("Asked your Mac. It runs once as soon as the Mac is awake and has the request.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).multilineTextAlignment(.center) }
-            Button(role: .destructive) { confirmingDelete = true } label: {
-                Text("Delete").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            if routine.file != nil {
+                Button { app.startChat(asking: RoutineAsk.change(routine)) } label: {
+                    Text("Ask Rick to change").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.secondary))
+                Button(role: .destructive) { app.startChat(asking: RoutineAsk.remove(routine)) } label: {
+                    Text("Ask Rick to remove").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.destructive))
+            } else if !routine.isManaged {
+                Button(role: .destructive) { confirmingDelete = true } label: {
+                    Text("Delete").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.destructive))
             }
-            .buttonStyle(.rick(.destructive))
         }
         .confirmationDialog("Delete this routine?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete routine", role: .destructive) {

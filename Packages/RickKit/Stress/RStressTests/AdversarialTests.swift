@@ -127,9 +127,9 @@ struct AdversarialTests {
         let tool = service.tool(approver: bench.approver, trace: ToolTrace(), system: ToolSystem(), userWords: "remind me to schedule it", readOnly: false, caller: "stress")
         let tally = Tally()
         let whens = ["tomorrow 9am", "in 2 hours", "2026-11-14T09:00", "NaN", "inf", "1e999", "9999999999999", "-99999999999", "0000-00-00", "2026-02-30T25:61", "in \(Int.max) hours", "in -5 minutes", "yesterday", "in 100000000 years", String(repeating: "9", count: 10_000)] + hostile.map(\.text)
-        for does in [ScheduleDoes.remind, .run, .follow_up] {
+        for does in [ScheduleDoes.remind, .follow_up] {
             for (label, text) in hostile {
-                await probe(tally, "add \(does) \(label)") { _ = try await tool.call(arguments: .init(action: .add, does: does, title: text, when: "in 2 hours", note: text, allow: text)) }
+                await probe(tally, "add \(does) \(label)") { _ = try await tool.call(arguments: .init(action: .add, does: does, title: text, when: "in 2 hours", note: text, text: text)) }
             }
             for when in whens {
                 for repeats in [ScheduleRepeat.once, .daily, .weekdays, .weekly, .interval] {
@@ -137,9 +137,9 @@ struct AdversarialTests {
                 }
             }
         }
-        for action in [ScheduleAction.list, .cancel, .runs, .enable, .disable, .run_now, .edit] {
+        for action in [ScheduleAction.list, .cancel, .runs, .enable, .disable, .run_now, .edit, .read, .write] {
             for (label, text) in hostile {
-                await probe(tally, "\(action) \(label)") { _ = try await tool.call(arguments: .init(action: action, title: text, when: text, repeats: .interval, days: text, every: text, note: text, id: text, allow: text)) }
+                await probe(tally, "\(action) \(label)") { _ = try await tool.call(arguments: .init(action: action, title: text, when: text, repeats: .interval, days: text, every: text, note: text, id: text, text: text)) }
             }
         }
         let stored = try await routines.list()

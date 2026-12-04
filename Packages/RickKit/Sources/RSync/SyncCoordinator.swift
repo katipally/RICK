@@ -9,7 +9,7 @@ import RStore
 /// and the apply path in `SyncApply.swift`.
 ///
 /// Local edits reach the engine through `sync_outbox`: a commit that touches it wakes a trailing debounce (2 s, 10 s at most), which hands new rows to the engine as
-/// pending changes. The engine then asks for batches, and the coordinator encodes each record from the latest local row.
+/// pending changes. Chat rows do not wait for it: a quarter second after the first one they are handed over and sent on their own. The engine then asks for batches, and the coordinator encodes each record from the latest local row.
 public actor SyncCoordinator: Syncing {
     public nonisolated let status: AsyncStream<SyncStatus>
     private let publisher: AsyncStream<SyncStatus>.Continuation
@@ -28,6 +28,9 @@ public actor SyncCoordinator: Syncing {
     var sinks: [any SyncChangeSink] = []
     var current = SyncStatus.unavailable(.disabled)
     var lastSynced: Date?
+    /// The newest engine state not yet written, and the timer that writes it.
+    var heldState: CKSyncEngine.State.Serialization?
+    var stateTimer: Task<Void, Never>?
 
     private var started = false
     private var evaluating = false
@@ -35,6 +38,7 @@ public actor SyncCoordinator: Syncing {
     private var watchers: [Task<Void, Never>] = []
     private var outboxWatcher: Task<Void, Never>?
     private var debounce: Task<Void, Never>?
+    private var chatDebounce: Task<Void, Never>?
     private var firstEdit: ContinuousClock.Instant?
     private var lastFetch: Date?
     /// Sends a batch of records to the peer over the direct link; nil while there is no link.
@@ -47,6 +51,9 @@ public actor SyncCoordinator: Syncing {
     var handedSeq: Int64 = 0
     /// Pending changes the engine holds at most; more are handed as it drains, so each batch walks a short list.
     private let handLimit = 1_000
+    private static let chatRows = 100
+    /// A foreground fetch this soon after the last one costs a request for nothing.
+    private static let activateGap: TimeInterval = 3
 
     var batchLimit: Int
     var notBefore: Date?
@@ -128,9 +135,10 @@ public actor SyncCoordinator: Syncing {
     public func stop() async {
         guard started else { return }
         started = false
-        for watcher in watchers + [outboxWatcher, debounce].compactMap({ $0 }) { watcher.cancel() }
+        for watcher in watchers + [outboxWatcher, debounce, chatDebounce].compactMap({ $0 }) { watcher.cancel() }
         watchers = []
         outboxWatcher = nil
+        await saveState()
         let old = dropEngine()
         publish(.unavailable(.disabled))
         await old?.cancelOperations()
@@ -146,6 +154,8 @@ public actor SyncCoordinator: Syncing {
         handedSeq = 0
         debounce?.cancel()
         debounce = nil
+        chatDebounce?.cancel()
+        chatDebounce = nil
         firstEdit = nil
         inFlight = [:]
         waitingOnParent = []
@@ -229,6 +239,12 @@ public actor SyncCoordinator: Syncing {
     func signal() {
         if linkOut != nil { Task { await self.sendLinked() } }
         guard ready else { return }
+        if chatDebounce == nil {
+            chatDebounce = Task {
+                guard (try? await Task.sleep(for: self.options.chatDebounce)) != nil else { return }
+                await self.drainChat()
+            }
+        }
         let first = firstEdit ?? ContinuousClock.now
         firstEdit = first
         let wait = min(options.debounce, max(.zero, options.maxWait - (ContinuousClock.now - first)))
@@ -243,6 +259,22 @@ public actor SyncCoordinator: Syncing {
         firstEdit = nil
         debounce = nil
         await pushPending()
+    }
+
+    /// Hands the chat rows queued since `handedSeq` to the engine and sends them at once, ahead of the bulk debounce. They stay in the queue, so `pushPending` hands them again
+    /// without harm if they are still pending. Reads at most `chatRows` rows, O(rows after `handedSeq` + chatRows).
+    private func drainChat() async {
+        chatDebounce = nil
+        guard ready, let engine else { return }
+        let from = handedSeq
+        do {
+            let entries = try await database.reader.read { try SyncOutbox.chat(after: from, limit: Self.chatRows, in: $0) }.filter { codecs[$0.key.type] != nil }
+            guard self.engine === engine, !entries.isEmpty else { return }
+            engine.state.add(pendingRecordZoneChanges: entries.map { $0.isDelete ? .deleteRecord($0.key.recordID) : .saveRecord($0.key.recordID) })
+            sendNow(entries.map(\.key.recordID), via: engine)
+        } catch {
+            RickLog.error("Could not read the chat outbox: \(RickLog.kind(error), privacy: .public)")
+        }
     }
 
     /// Hands outbox rows newer than `handedSeq` to the engine as pending changes, as many as fit under `handLimit`. A rowid range scan, O(log Q + rows handed).
@@ -273,7 +305,7 @@ public actor SyncCoordinator: Syncing {
     public func fetchNow(_ reason: SyncFetchReason) async {
         guard ready, let engine, notBefore.map({ $0 <= .now }) ?? true else { return }
         // Waking the app twice in a row costs no second request.
-        if reason == .activate, let lastFetch, Date.now.timeIntervalSince(lastFetch) < 15 { return }
+        if reason == .activate, let lastFetch, Date.now.timeIntervalSince(lastFetch) < Self.activateGap { return }
         lastFetch = .now
         do { try await Self.offDelegate { try await engine.fetchChanges() } } catch { note(error) }
     }
@@ -287,7 +319,12 @@ public actor SyncCoordinator: Syncing {
         let urgent = keys.filter(\.type.isPriority).map(\.recordID)
         guard !urgent.isEmpty, ready, let engine else { return }
         await pushPending()
-        let queued = held(urgent, by: engine)
+        sendNow(urgent, via: engine)
+    }
+
+    /// Sends exactly these records now without waiting for the engine to pick them up, skipping ids it does not hold. Does not wait for the send.
+    func sendNow(_ ids: [CKRecord.ID], via engine: CKSyncEngine) {
+        let queued = held(ids, by: engine)
         guard !queued.isEmpty else { return }
         Task { try? await Self.offDelegate { try await engine.sendChanges(CKSyncEngine.SendChangesOptions(scope: .recordIDs(queued))) } }
     }

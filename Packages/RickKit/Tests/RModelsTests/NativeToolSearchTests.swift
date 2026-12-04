@@ -111,6 +111,16 @@ private func searchedBodies(_ list: [any Tool]) async throws -> [[String: Any]] 
         }
     }
 
+    @Test func aModelThatDoesNotDeferSendsEveryToolInFullWithNoSearch() async throws {
+        let key = freshKey(), seen = Seen()
+        let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("done")) }
+        var model = claudeModel(session, key: key)
+        model.defers = false
+        _ = try await runCloud(cloudLoop(model, tools: tools("web", "chat_search", "mac")))
+        let body = try #require(seen.requests.first?.body)
+        #expect(names(body) == ["web", "chat_search", "mac"] && (body["tools"] as? [[String: Any]])?.allSatisfy { $0["defer_loading"] == nil } == true)
+    }
+
     @Test func theServerBlocksSurviveBeingSavedAndReplayedNextTurn() async throws {
         let key = freshKey(), seen = Seen()
         let script = [searchRound(), claudeText("Done."), claudeText("Again.")]

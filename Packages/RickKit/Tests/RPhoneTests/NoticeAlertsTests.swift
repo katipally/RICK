@@ -43,7 +43,7 @@ struct NoticeAlertsTests {
     }
 
     @Test func aMacTasksEndOrQuestionOffersAReplyField() throws {
-        for kind in [WorkNotice.Kind.question, .finished, .failed] { #expect(try subscription(kind).notificationInfo?.category == NoticeAlerts.replyCategory) }
+        for kind in [WorkNotice.Kind.question, .finished, .failed, .reply] { #expect(try subscription(kind).notificationInfo?.category == NoticeAlerts.replyCategory) }
         #expect(try subscription(.nudge).notificationInfo?.category == NoticeAlerts.plainCategory)
     }
 
@@ -71,6 +71,22 @@ struct NoticeAlertsTests {
         #expect(NoticeTarget(userInfo: payload(subscription: NoticeAlerts.subscriptionID(.question), fields: ["kind": "question"])) == nil)
     }
 
+    @Test func aReplyAlertRoutesToItsConversation() {
+        let info = payload(subscription: NoticeAlerts.subscriptionID(.reply), fields: ["kind": "reply", "taskId": "seg-1"])
+        #expect(NoticeTarget(userInfo: info) == .thread("seg-1"))
+        #expect(NoticeTarget(userInfo: payload(subscription: NoticeAlerts.subscriptionID(.reply), fields: ["kind": "reply"])) == nil)
+    }
+
+    @Test func aReplyNoticeStagedTwiceUnderOneMessageIsOneRecord() async throws {
+        let database = try RickDatabase.inMemory()
+        let notice = WorkNotice(kind: .reply, title: "Done", taskID: "seg-1")
+        let first = try await database.writer.write { try notice.stage(in: $0, id: "m-1") }
+        let second = try await database.writer.write { try notice.stage(in: $0, id: "m-1") }
+        #expect(first == second && first.name == SyncName.notice("m-1"))
+        let drafts = try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sync_state WHERE key LIKE 'notice.%'") }
+        #expect(drafts == 1)
+    }
+
     @Test func aNoticeDraftSendsItsRequestAndTaskAndReadsBackWithoutOne() async throws {
         let database = try RickDatabase.inMemory()
         let key = try await database.writer.write { try WorkNotice(kind: .needsYou, title: "Tidy downloads", taskID: "t-1", approvalID: "a-1").stage(in: $0) }
@@ -87,5 +103,12 @@ struct NoticeAlertsTests {
         #expect(NoticeTarget(userInfo: payload(subscription: NoticeAlerts.subscriptionID(.nudge), fields: ["kind": "nudge"])) == nil)
         #expect(NoticeTarget(userInfo: payload(subscription: "com.apple.coredata.cloudkit.zone", fields: ["kind": "needsYou", "taskId": "t"])) == nil)
         #expect(NoticeTarget(userInfo: ["aps": ["alert": "hi"]]) == nil)
+    }
+
+    @Test func aReplyPreviewLosesItsMarkupAndEndsAtAWord() {
+        #expect(NoticePreview.line("## Plan\n\n- **Call** Sam\n- Read `notes.md` and [this](https://example.com)", limit: 200) == "Plan Call Sam Read notes.md and this")
+        #expect(NoticePreview.line("one two three four", limit: 10) == "one two\u{2026}")
+        #expect(NoticePreview.line("one two three four", limit: 8) == "one two\u{2026}")
+        #expect(NoticePreview.line("abcdefghij", limit: 5) == "abcd\u{2026}")
     }
 }

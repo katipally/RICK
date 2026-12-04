@@ -149,6 +149,8 @@ public struct Routine: Codable, Sendable, Equatable, Identifiable {
     /// Set while a failed run waits for its retry: the time the schedule would have run next, restored when the retry is claimed.
     public var retryNext: Date?
     public var retryAttempt = 0
+    /// Set when the routine is defined by a file on the Mac. Its definition comes from that file, so only the file changes it.
+    public var file: RoutineFileRef?
 
     public func timeZone(system: TimeZone) -> TimeZone { zone.flatMap(TimeZone.init(identifier:)) ?? system }
     public var isLive: Bool { status == .open || status == .snoozed }
@@ -195,6 +197,7 @@ public actor RoutineStore {
     public enum Scope: Sendable { case due, upcoming, finished }
 
     private let writer: any DatabaseWriter
+    private var fileTrash: (@Sendable (_ id: String, _ path: String) async throws -> Void)?
     private static let active = "('queued', 'running', 'waiting', 'needsApproval', 'needsInput', 'paused')"
     private static let live = "r.status IN ('open', 'snoozed')"
     private static let followsZoneRows = "enabled = 1 AND status = 'open' AND zone IS NULL AND repeating = 1 AND CASE WHEN json_valid(schedule_json) THEN json_extract(schedule_json, '$.every') IS NULL ELSE 1 END"
@@ -263,6 +266,44 @@ public actor RoutineStore {
         try db.execute(sql: "CREATE INDEX routine_runs_unread ON routine_runs (routine_id) WHERE read = 0 AND summary IS NOT NULL")
         try db.execute(sql: "CREATE UNIQUE INDEX routine_runs_trigger ON routine_runs (routine_id, trigger_key) WHERE trigger_key IS NOT NULL")
         try db.execute(sql: "UPDATE routines SET grants_hash = NULL")
+    }
+
+    /// The file a routine is defined by and what the phone proposes for it, as columns of the row, and the local tables for a pinned approval, a run of steps that waits for an answer, and when each heartbeat task last ran. None of the tables syncs.
+    static func addFileColumns(in db: Database) throws {
+        for (name, definition) in [("file_path", "TEXT"), ("file_hash", "TEXT"), ("file_text", "TEXT"), ("file_summary", "TEXT"), ("proposed_text", "TEXT"), ("proposed_base", "TEXT"),
+                                   ("proposed_at", "DATETIME"), ("proposed_handled_at", "DATETIME"), ("proposal_error", "TEXT")] {
+            try db.execute(sql: "ALTER TABLE routines ADD COLUMN \(name) \(definition)")
+        }
+        try db.execute(sql: "CREATE UNIQUE INDEX routines_file_path ON routines (file_path) WHERE file_path IS NOT NULL")
+        try db.execute(sql: "ALTER TABLE routine_runs ADD COLUMN file_hash TEXT")
+        try db.execute(sql: """
+            CREATE TABLE routine_approvals (
+                routine_id TEXT PRIMARY KEY REFERENCES routines(id) ON DELETE CASCADE,
+                file_hash TEXT NOT NULL,
+                commands_json TEXT NOT NULL,
+                allow_json TEXT NOT NULL,
+                ceiling TEXT NOT NULL,
+                approved_at DATETIME NOT NULL,
+                surface TEXT NOT NULL
+            )
+            """)
+        try db.execute(sql: """
+            CREATE TABLE routine_step_runs (
+                run_id INTEGER PRIMARY KEY REFERENCES routine_runs(id) ON DELETE CASCADE,
+                routine_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                file_hash TEXT NOT NULL,
+                state TEXT NOT NULL,
+                cursor INTEGER NOT NULL DEFAULT 0,
+                outputs_json TEXT NOT NULL,
+                awaiting_step TEXT,
+                token TEXT UNIQUE,
+                expires_at DATETIME,
+                updated_at DATETIME NOT NULL
+            )
+            """)
+        try db.execute(sql: "CREATE INDEX routine_step_runs_awaiting ON routine_step_runs (expires_at) WHERE state = 'awaiting'")
+        try db.execute(sql: "CREATE TABLE heartbeat_tasks (name TEXT PRIMARY KEY, last_run_at DATETIME NOT NULL) WITHOUT ROWID")
     }
 
     /// Whether an id was made for a routine of Rick's own, as against an Apple Reminders identifier. Reminders and follow-ups made before routines took them in keep their `rm_` and `w_` ids.
@@ -338,6 +379,7 @@ public actor RoutineStore {
         let options = String(decoding: try Self.encoder.encode(draft.options), as: UTF8.self)
         let updated = try await writer.shieldedWrite { db in
             guard let old = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
+            if old.file != nil { throw RoutineError(String(localized: "This routine is defined by its file.", bundle: .module, comment: "Routine editor error shown in Settings")) }
             try Self.validate(draft, now: now, checkTime: draft.schedule != old.schedule)
             let on = enabled ?? old.enabled
             let moved = draft.schedule != old.schedule || draft.zone != old.zone || on != old.enabled
@@ -360,6 +402,7 @@ public actor RoutineStore {
     public func setEnabled(_ id: String, _ enabled: Bool, now: Date = .now, system: TimeZone = .autoupdatingCurrent) async throws {
         try await writer.shieldedWrite { db in
             guard let routine = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
+            if enabled, routine.file?.summary.isBroken == true { throw RoutineError(String(localized: "This routine's file has errors. Fix it first.", bundle: .module, comment: "Routine editor error shown in Settings")) }
             let next = enabled ? routine.schedule.next(after: now, in: routine.timeZone(system: system)) : nil
             if enabled, !routine.isLive || next == nil { throw RoutineError(String(localized: "That time has passed. Remove the routine and add a new one.", bundle: .module, comment: "Routine editor error shown in Settings")) }
             try db.execute(sql: "UPDATE routines SET enabled = ?, next_at = ?, computed_zone = ?, updated_at = ? WHERE id = ?",
@@ -373,7 +416,19 @@ public actor RoutineStore {
         try await remove(id, stopping: delegate.map { delegate in { @Sendable task in try await delegate.stop(task) } })
     }
 
+    /// A routine defined by a file is removed by moving the file to the trash folder, through the hook the Mac's `RoutineFiles` sets, so a removal can be taken back. Where there is no hook, as on the phone, it is refused.
     public func remove(_ id: String, stopping stop: (@Sendable (TaskID) async throws -> Void)?) async throws {
+        if let path = try await writer.shieldedRead({ db in try String.fetchOne(db, sql: "SELECT file_path FROM routines WHERE id = ?", arguments: [id]) }) {
+            guard let trash = fileTrash else { throw RoutineError(String(localized: "Ask Rick to remove it.", bundle: .module, comment: "Shown when a routine defined by a file is removed from a device that has no files")) }
+            try await trash(id, path)
+        }
+        try await delete(id, stopping: stop)
+    }
+
+    func useFileTrash(_ trash: (@Sendable (_ id: String, _ path: String) async throws -> Void)?) { fileTrash = trash }
+
+    /// The row and its runs, with nothing done to a file.
+    func delete(_ id: String, stopping stop: (@Sendable (TaskID) async throws -> Void)?) async throws {
         let live = try await writer.shieldedWrite { db -> [TaskID] in
             let live = try String.fetchAll(db, sql: "SELECT u.task_id FROM routine_runs u JOIN tasks t ON t.id = u.task_id WHERE u.routine_id = ? AND t.status IN \(Self.active)", arguments: [id])
             try db.execute(sql: "DELETE FROM routines WHERE id = ?", arguments: [id])
@@ -458,6 +513,7 @@ public actor RoutineStore {
         let (routine, run) = try await writer.shieldedWrite { db -> (Routine, Int64) in
             guard let routine = try Self.fetch(db, id: id), routine.isLive else { throw RoutineError("No routine \(id).") }
             guard routine.action == .prompt, !routine.isFollowUp else { throw RoutineError("Only a routine that does something each time can run now.") }
+            if routine.file?.summary.isBroken == true { throw RoutineError(String(localized: "This routine's file has errors. Fix it first.", bundle: .module, comment: "Routine editor error shown in Settings")) }
             guard try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM routine_runs u JOIN tasks t ON t.id = u.task_id WHERE u.routine_id = ? AND t.status IN \(Self.active))", arguments: [id])! else {
                 throw RoutineError(String(localized: "\(routine.name) is still running from its last run.", bundle: .module, comment: "Shown when a routine is asked to run while its previous run is going"))
             }
@@ -520,10 +576,11 @@ public actor RoutineStore {
         return run
     }
 
-    /// Whether the person is told that `task` ended, by its routine's notify policy and the verdict its run ended with. True for a task that is not a routine run. O(log n) on `routine_runs_task`.
+    /// Whether the person is told that `task` ended, by its routine's notify policy and the verdict its run ended with. A run already marked read, as a silent one is, tells no one. True for a task that is not a routine run. O(log n) on `routine_runs_task`.
     public func shouldNotify(task: TaskID) async throws -> Bool {
         try await writer.shieldedRead { db in
-            guard let row = try Row.fetchOne(db, sql: "SELECT r.options_json AS options, u.verdict AS verdict FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ?", arguments: [task]) else { return true }
+            guard let row = try Row.fetchOne(db, sql: "SELECT r.options_json AS options, u.verdict AS verdict, u.read AS seen FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ?", arguments: [task]) else { return true }
+            if (row["seen"] as Bool? ?? false) { return false }
             let options = (try? Self.decoder.decode(RoutineOptions.self, from: Data((row["options"] as String? ?? "{}").utf8))) ?? RoutineOptions()
             return options.notifies(verdict: (row["verdict"] as String?).flatMap(RunVerdict.init))
         }
@@ -678,12 +735,13 @@ public actor RoutineStore {
         return routines
     }
 
-    /// When the earliest enabled prompt routine that needs this Mac comes due after `now`, nil when none does. One that may run anywhere does not wake the Mac, since an iPhone can run it, and one already due needs no wake. O(k) on `routines_due`, stopping at the first match.
+    /// When the earliest enabled prompt routine that needs this Mac comes due after `now`, nil when none does. One that may run anywhere does not wake the Mac, since an iPhone can run it, and one already due needs no wake. The heartbeat is left out: the scheduler wakes the Mac for it only at a slot where a task is due. O(k) on `routines_due`, stopping at the first match.
     public func nextWake(after now: Date) async throws -> Date? {
         try await writer.shieldedRead { db in
             try Date.fetchOne(db, sql: """
                 SELECT MIN(next_at) FROM routines WHERE enabled = 1 AND next_at > ? AND action = 'prompt' AND task_id IS NULL AND COALESCE(json_extract(options_json, '$.location'), 'needsMac') <> 'anyDevice'
-                """, arguments: [now])
+                    AND COALESCE(json_extract(options_json, '$.wake'), 1) <> 0 AND id <> ?
+                """, arguments: [now, RoutineFiles.heartbeatID])
         }
     }
 
@@ -755,6 +813,11 @@ public actor RoutineStore {
             guard db.changesCount == 1 else { throw RoutineError("Run \(run) is gone, so it was not tied to its task.") }
             if failure != nil, skip == .launchFailed { try Self.reopenConsumedOnce(db, run: run, now: now) }
         }
+    }
+
+    /// Records which version of its file a run started from. Local: the column is not synced.
+    public func stamp(run: Int64, fileHash: String) async throws {
+        try await writer.shieldedWrite { db in try db.execute(sql: "UPDATE routine_runs SET file_hash = ? WHERE id = ?", arguments: [fileHash, run]) }
     }
 
     static let launchTries = 3
@@ -889,6 +952,110 @@ public actor RoutineStore {
                        notifiedAt: try row.decode(forColumn: "notified_at"), completedAt: try row.decode(forColumn: "completed_at"), chatID: try row.decode(forColumn: "chat_id"),
                        meetingID: try row.decode(forColumn: "meeting_id"), taskID: try row.decode(forColumn: "task_id"),
                        options: (try? decoder.decode(RoutineOptions.self, from: Data((row["options_json"] as String? ?? "{}").utf8))) ?? RoutineOptions(),
-                       retryNext: try row.decode(forColumn: "retry_next"), retryAttempt: try row.decode(forColumn: "retry_attempt"))
+                       retryNext: try row.decode(forColumn: "retry_next"), retryAttempt: try row.decode(forColumn: "retry_attempt"), file: try fileRef(row))
+    }
+
+    /// The file part of a row: its cached summary, and whether the phone's change to it still waits for the Mac. A routine the phone made that the Mac has not yet written has a pending proposal and no file yet.
+    private static func fileRef(_ row: Row) throws -> RoutineFileRef? {
+        let path: String? = try row.decode(forColumn: "file_path"), proposed: Date? = try row.decode(forColumn: "proposed_at"), handled: Date? = try row.decode(forColumn: "proposed_handled_at")
+        let pending = proposed.map { handled == nil || $0 > handled! } ?? false
+        guard path != nil || pending else { return nil }
+        let summary = (try row.decode(forColumn: "file_summary") as String?).flatMap { try? decoder.decode(RoutineFileSummary.self, from: Data($0.utf8)) }
+            ?? RoutineFileSummary(fileName: ((path ?? "") as NSString).lastPathComponent, displayPath: path ?? "")
+        return RoutineFileRef(path: path ?? "", hash: (try row.decode(forColumn: "file_hash") as String?) ?? "", summary: summary, proposalPending: pending, proposalError: try row.decode(forColumn: "proposal_error"))
+    }
+}
+
+// MARK: routines defined by files
+
+/// A routine file as `RoutineFiles` read it, ready to cache in its row.
+struct CachedRoutineFile: Sendable {
+    var path: String
+    var hash: String
+    var text: String
+    var summary: RoutineFileSummary
+    /// Nil when the file has problems, which `summary.issues` lists.
+    var file: RoutineFile?
+}
+
+extension RoutineStore {
+    /// The text of a routine's file as the Mac last read it, nil when the routine has no file.
+    public func fileText(of id: String) async throws -> String? {
+        try await writer.shieldedRead { db in try String.fetchOne(db, sql: "SELECT file_text FROM routines WHERE id = ?", arguments: [id]) }
+    }
+
+    /// How many live prompt routines count against `maxRoutines`. The heartbeat is not one of them.
+    func promptRoutineCount() async throws -> Int {
+        try await writer.shieldedRead { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM routines WHERE status IN ('open', 'snoozed') AND action = 'prompt' AND task_id IS NULL AND id <> ?", arguments: [RoutineFiles.heartbeatID])!
+        }
+    }
+
+    /// Makes a row match its file: inserts it, or updates the definition from the file. The switch is the person's: it changes only when `enabled` is given, and a new row from a file Rick did not write starts off.
+    /// The next time moves only when the schedule, the zone or the switch changed. A file with problems keeps its row, blanks the prompt and clears the next time, so nothing runs from it until it is fixed, and the switch it had comes back with the fix.
+    /// Grants that came from the allow list stay while the list still has them, and the others stay while the prompt is unchanged. O(grants) beyond the writes.
+    @discardableResult
+    func applyFile(_ id: String, _ cached: CachedRoutineFile, enabled: Bool?, now: Date, system: TimeZone) async throws -> Routine {
+        let applied = try await writer.shieldedWrite { db -> Routine in
+            let old = try Self.fetch(db, id: id)
+            var (summary, file) = (cached.summary, cached.file)
+            if file != nil, old == nil, id != RoutineFiles.heartbeatID,
+               try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM routines WHERE status IN ('open', 'snoozed') AND action = 'prompt' AND task_id IS NULL AND id <> ?", arguments: [RoutineFiles.heartbeatID])! >= Self.maxRoutines {
+                summary.issues.append(RoutineFileIssue(line: nil, message: "Too many routines: Rick keeps at most \(Self.maxRoutines). Remove one first."))
+                file = nil
+            }
+            let json = String(decoding: try Self.encoder.encode(summary), as: UTF8.self)
+            guard let old else {
+                let stem = (cached.path as NSString).lastPathComponent.replacingOccurrences(of: ".md", with: "")
+                let draft = file?.draft ?? RoutineDraft(name: stem.isEmpty ? "Routine" : stem, prompt: "", schedule: .every(seconds: 86_400))
+                let on = file != nil && enabled == true
+                let zone = draft.zone.flatMap(TimeZone.init(identifier:)) ?? system
+                try db.execute(sql: """
+                    INSERT INTO routines (id, name, prompt, schedule_json, zone, computed_zone, missed, check_json, check_state, enabled, next_at, created_at, updated_at, action, status, options_json, grants_hash,
+                                          file_path, file_hash, file_text, file_summary)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prompt', 'open', ?, ?, ?, ?, ?, ?)
+                    """, arguments: [id, draft.name, draft.prompt, String(decoding: try Self.encoder.encode(draft.schedule), as: UTF8.self), draft.zone, draft.zone == nil ? system.identifier : nil, draft.missed.rawValue,
+                                     try draft.check.map { String(decoding: try Self.encoder.encode($0), as: UTF8.self) }, draft.check?.fingerprint(), on, on ? draft.schedule.next(after: now, in: zone) : nil, now, now,
+                                     String(decoding: try Self.encoder.encode(draft.options), as: UTF8.self), PromptHash.of(draft.prompt), cached.path, cached.hash, cached.text, json])
+                return try Self.fetch(db, id: id)!
+            }
+            guard let file else {
+                try db.execute(sql: "UPDATE routines SET prompt = '', next_at = NULL, updated_at = ?, file_path = ?, file_hash = ?, file_text = ?, file_summary = ? WHERE id = ?", arguments: [now, cached.path, cached.hash, cached.text, json, id])
+                return try Self.fetch(db, id: id)!
+            }
+            let draft = file.draft
+            let on = enabled ?? old.enabled
+            let moved = draft.schedule != old.schedule || draft.zone != old.zone || on != old.enabled || (on && old.isLive && old.nextAt == nil)
+            let zone = draft.zone.flatMap(TimeZone.init(identifier:)) ?? system
+            let next = on ? (moved ? draft.schedule.next(after: now, in: zone) : old.nextAt) : nil
+            let storedGrants = try String.fetchOne(db, sql: "SELECT grants_json FROM routines WHERE id = ?", arguments: [id]) ?? "[]"
+            let storedHash = try String.fetchOne(db, sql: "SELECT grants_hash FROM routines WHERE id = ?", arguments: [id])
+            let grants = (try? Self.decoder.decode([ApprovalGrant].self, from: Data(storedGrants.utf8))) ?? []
+            let sameBody = (storedHash ?? PromptHash.of(old.prompt)) == PromptHash.of(draft.prompt)
+            let kept = grants.filter { $0.source == "file" ? file.allow.contains($0.key) : sameBody }
+            try db.execute(sql: """
+                UPDATE routines SET name = ?, prompt = ?, schedule_json = ?, zone = ?, computed_zone = ?, missed = ?, check_json = ?, action = 'prompt', options_json = ?,
+                    check_state = CASE WHEN ? THEN check_state ELSE ? END, enabled = ?, next_at = ?, updated_at = ?,
+                    status = CASE WHEN ? AND ? IS NOT NULL THEN 'open' ELSE status END, completed_at = CASE WHEN ? AND ? IS NOT NULL THEN NULL ELSE completed_at END,
+                    retry_attempt = CASE WHEN ? THEN 0 ELSE retry_attempt END, retry_next = CASE WHEN ? THEN NULL ELSE retry_next END,
+                    grants_json = ?, grants_hash = ?, file_path = ?, file_hash = ?, file_text = ?, file_summary = ? WHERE id = ?
+                """, arguments: [draft.name, draft.prompt, String(decoding: try Self.encoder.encode(draft.schedule), as: UTF8.self), draft.zone, draft.zone == nil ? system.identifier : nil, draft.missed.rawValue,
+                                 try draft.check.map { String(decoding: try Self.encoder.encode($0), as: UTF8.self) }, String(decoding: try Self.encoder.encode(draft.options), as: UTF8.self),
+                                 draft.check == old.check, draft.check?.fingerprint(), on, next, now, moved, next, moved, next, moved, moved,
+                                 String(decoding: try Self.encoder.encode(kept), as: UTF8.self), PromptHash.of(draft.prompt), cached.path, cached.hash, cached.text, json, id])
+            return try Self.fetch(db, id: id)!
+        }
+        announce()
+        return applied
+    }
+
+    /// Flips `needsApproval` in a row's cached summary, which syncs, after an approval is recorded or lapses. Nothing happens when it already says so.
+    func setNeedsApproval(_ id: String, _ needs: Bool) async throws {
+        try await writer.shieldedWrite { db in
+            guard let text = try String.fetchOne(db, sql: "SELECT file_summary FROM routines WHERE id = ?", arguments: [id]), var summary = try? Self.decoder.decode(RoutineFileSummary.self, from: Data(text.utf8)), summary.needsApproval != needs else { return }
+            summary.needsApproval = needs
+            try db.execute(sql: "UPDATE routines SET file_summary = ? WHERE id = ?", arguments: [String(decoding: try Self.encoder.encode(summary), as: UTF8.self), id])
+        }
+        NotificationCenter.default.post(name: .rickRoutinesChanged, object: nil)
     }
 }

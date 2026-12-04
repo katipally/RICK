@@ -85,6 +85,10 @@ public enum Op: Codable, Sendable, Equatable {
     /// Makes the routine due now; it runs by the same rules as a scheduled run.
     case routineRun(id: String)
     case routineRuns(id: String, limit: Int)
+    /// Shows the card for a routine file's shell commands and allowances as they are now, and records the answer. A file asks again after any change to its steps or allowances.
+    case routineApprove(id: String)
+    /// Reads the routine files again now, and answers with the routines.
+    case routineReload
     case waits
     case waitCancel(id: String)
     /// Adds an MCP server after a person allows a card showing its exact command. Nothing starts until then.

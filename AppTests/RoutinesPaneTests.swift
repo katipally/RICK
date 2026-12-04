@@ -73,7 +73,8 @@ final class RoutinesPaneTests: XCTestCase {
         let delegate = Delegate(), store = RoutineStore(database: try .inMemory())
         let model = RoutinesModel(store: store, delegate: { delegate })
         _ = await model.add(draft("Watch", prompt: "Say what changed", check: .fileChanged(path: "/tmp/rick-run-now-never-written")))
-        let routine = try XCTUnwrap(model.added)
+        await model.load()
+        let routine = try XCTUnwrap(model.routines.first)
         await model.runNow(routine)
         XCTAssertEqual(delegate.briefs.map(\.brief), ["Say what changed"], "the file did not change, and the prompt still ran")
         let runs = try await store.runs(of: routine.id)
@@ -214,22 +215,24 @@ final class RoutinesPaneTests: XCTestCase {
         func stop(_ id: TaskID) async throws {}
     }
 
-    func testRunNowWithMeStartsTheRoutinePromptAsATaskThePersonIsHereForAndGrantsNoWords() async throws {
+    func testRunNowStartsTheRoutinePromptAsATaskThePersonIsHereForAndGrantsNoWords() async throws {
         let delegate = Delegate()
         let model = RoutinesModel(store: RoutineStore(database: try .inMemory()), delegate: { delegate })
         _ = await model.add(draft("Mail", prompt: "Send the weekly report to Bob"))
-        let routine = try XCTUnwrap(model.added, "a saved routine is offered a run with the person")
-        await model.runWithMe(routine)
+        await model.load()
+        let routine = try XCTUnwrap(model.routines.first)
+        await model.runNow(routine)
         XCTAssertEqual(delegate.briefs.map(\.brief), ["Send the weekly report to Bob"], "the prompt as it runs at its time, so every Run now is the same run")
         XCTAssertEqual(delegate.briefs.map(\.userWords), [""], "a routine's prompt never counts as the person's words")
         XCTAssertEqual(model.started, "Mail")
         XCTAssertNil(model.error)
     }
 
-    func testRunNowWithMeSaysSoWhenNoTaskCanStart() async throws {
+    func testRunNowSaysSoWhenNoTaskCanStart() async throws {
         let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
         _ = await model.add(draft())
-        await model.runWithMe(try XCTUnwrap(model.added))
+        await model.load()
+        await model.runNow(try XCTUnwrap(model.routines.first))
         XCTAssertEqual(model.error, "Rick cannot start a task right now.")
         XCTAssertNil(model.started)
     }
@@ -279,36 +282,23 @@ final class RoutinesPaneTests: XCTestCase {
         XCTAssertEqual(model.routines.first?.prompt, long)
     }
 
-    func testTheFormMakesTheDraftItDescribes() {
-        var form = RoutineForm()
-        form.name = "  Walk  "; form.prompt = "Remind me"
+    func testTheFormMakesTheReminderItDescribes() {
+        var form = ReminderForm()
+        form.name = "  Walk  "; form.note = "Take the dog"
         form.kind = .every; form.amount = 3; form.unit = .hours
         XCTAssertEqual(form.draft().schedule, .every(seconds: 10_800))
+        XCTAssertEqual(form.draft().action, .remind)
+        XCTAssertEqual(form.draft().prompt, "Take the dog")
         form.kind = .daily; form.days = [6, 2]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
         form.time = calendar.date(from: DateComponents(year: 2026, month: 11, day: 2, hour: 17, minute: 30))!
-        form.pinZone = true
-        let daily = form.draft(calendar: calendar)
-        XCTAssertEqual(daily.schedule, .daily(hour: 17, minute: 30, weekdays: [2, 6]))
-        XCTAssertEqual(daily.zone, "Europe/Berlin")
-        form.runWhenMissed = false; form.watching = true; form.path = "~/Budget.csv"
-        let watched = form.draft(calendar: calendar)
-        XCTAssertEqual(watched.missed, .skip)
-        XCTAssertEqual(watched.check, .fileChanged(path: NSHomeDirectory() + "/Budget.csv"))
-        form.watching = false
+        XCTAssertEqual(form.draft(calendar: calendar).schedule, .daily(hour: 17, minute: 30, weekdays: [2, 6]))
+        XCTAssertNil(form.draft().zone)
         XCTAssertNil(form.draft().check)
-        XCTAssertNil(RoutineForm().draft().zone)
-    }
-
-    func testTheFormMakesCalendarAndTaskChecksOnlyWhileTheQuietCheckIsOn() {
-        var form = RoutineForm()
-        form.name = "Agenda"; form.prompt = "Read it"; form.watch = .calendar; form.lookAheadHours = 48
-        XCTAssertNil(form.draft().check)
-        form.watching = true
-        XCTAssertEqual(form.draft().check, .calendarChanged(hours: 48))
-        form.watch = .tasks
-        XCTAssertEqual(form.draft().check, .taskFinished)
+        XCTAssertTrue(form.canSave)
+        form.name = " \n "
+        XCTAssertFalse(form.canSave)
     }
 
     func testAQuietCheckThatCouldNotReadItsSourceSaysWhy() async throws {
@@ -340,23 +330,66 @@ final class RoutinesPaneTests: XCTestCase {
         XCTAssertEqual(RoutinesModel.outcome(latest.lastRun!, check: nil), "Interrupted")
     }
 
-    func testEditingASavedRoutineStartsFromWhatItDoesAndKeepsItsOwnZone() async throws {
+    func testEditingAReminderOrFollowUpStartsFromWhatItDoesAndKeepsWhatTheFormHasNoFieldFor() async throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = utc
-        let saved = RoutineDraft(name: "Agenda", prompt: "Read it", schedule: .daily(hour: 8, minute: 30, weekdays: [2, 4]), zone: "Europe/Berlin", missed: .skip, check: .calendarChanged(hours: 48))
+        let saved = RoutineDraft(name: "Water plants", prompt: "The ferns too", schedule: .daily(hour: 8, minute: 30, weekdays: [2, 4]), zone: "Europe/Berlin", missed: .skip, action: .remind)
         let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
         _ = await model.add(saved)
-        let routine = try XCTUnwrap(model.added)
-        var form = RoutineForm(routine, calendar: calendar)
-        XCTAssertEqual(form.draft(calendar: calendar), saved, "an untouched form describes the routine as it is, even in another zone")
-        form.name = "Agenda 2"
+        await model.load()
+        let routine = try XCTUnwrap(model.routines.first)
+        var form = ReminderForm(routine, calendar: calendar)
+        XCTAssertEqual(form.draft(calendar: calendar), saved, "an untouched form describes the reminder as it is, even in another zone")
+        form.name = "Water plants 2"
         let updated = await model.update(routine, form.draft(calendar: calendar))
         XCTAssertTrue(updated)
         await model.load()
-        XCTAssertEqual(model.routines.first?.name, "Agenda 2")
+        XCTAssertEqual(model.routines.first?.name, "Water plants 2")
         XCTAssertEqual(model.routines.first?.zone, "Europe/Berlin")
-        _ = await model.add(draft("Often", schedule: .every(seconds: 5_400)))
-        XCTAssertEqual(RoutineForm(try XCTUnwrap(model.added), calendar: calendar).draft(calendar: calendar).schedule, .every(seconds: 5_400), "an interval that is not whole hours is shown in minutes")
+        XCTAssertEqual(model.routines.first?.missed, .skip)
+        _ = await model.add(RoutineDraft(name: "Often", prompt: "", schedule: .every(seconds: 5_400), action: .remind))
+        await model.load()
+        let often = try XCTUnwrap(model.routines.first { $0.name == "Often" })
+        XCTAssertEqual(ReminderForm(often, calendar: calendar).draft(calendar: calendar).schedule, .every(seconds: 5_400), "an interval that is not whole hours is shown in minutes")
+    }
+
+    func testAFollowUpKeepsRunningAPromptWhenItsTimeIsEdited() async throws {
+        let store = RoutineStore(database: try .inMemory())
+        let followUp = try await store.add(RoutineDraft(name: "Check back", prompt: "Did it finish?", schedule: .once(.now.addingTimeInterval(3_600)), action: .prompt, taskID: "t1"))
+        let form = ReminderForm(followUp)
+        XCTAssertTrue(form.isFollowUp)
+        XCTAssertEqual(form.draft().action, .prompt)
+        XCTAssertEqual(form.draft().prompt, "Did it finish?")
+    }
+
+    func testARoutineThatIsNotAFileOrAReminderIsManagedAndAReminderNeedsNoLabel() async throws {
+        let store = RoutineStore(database: try .inMemory())
+        let managed = try await store.add(draft("Goal work", prompt: "Do the next step"))
+        XCTAssertEqual(RoutineAttention(managed), .managed)
+        let reminder = try await store.add(RoutineDraft(name: "Call mom", prompt: "", schedule: .once(.now.addingTimeInterval(60)), action: .remind))
+        XCTAssertNil(RoutineAttention(reminder))
+    }
+
+    func testApprovingAFileGoesToTheEngineAndARefusalSaysWhy() async throws {
+        struct Refused: LocalizedError { var errorDescription: String? { "Not now." } }
+        let store = RoutineStore(database: try .inMemory())
+        let routine = try await store.add(draft("Digest"))
+        let approved = Approved()
+        let model = RoutinesModel(store: store, approveFile: { id in
+            await approved.add(id)
+            if await approved.ids.count > 1 { throw Refused() }
+        })
+        await model.approve(routine)
+        let first = await approved.ids
+        XCTAssertEqual(first, [routine.id])
+        XCTAssertNil(model.error)
+        await model.approve(routine)
+        XCTAssertEqual(model.error, "Not now.")
+    }
+
+    private actor Approved {
+        private(set) var ids: [String] = []
+        func add(_ id: String) { ids.append(id) }
     }
 
     func testThePreviewListsTheNextRunsAndNothingForAPastMoment() {
@@ -370,22 +403,10 @@ final class RoutinesPaneTests: XCTestCase {
         let model = RoutinesModel(store: RoutineStore(database: try .inMemory()), delegate: { Delegate() })
         model.noticeLifetime = .milliseconds(30)
         _ = await model.add(draft("Mail"))
-        await model.runWithMe(try XCTUnwrap(model.added))
+        await model.load()
+        await model.runNow(try XCTUnwrap(model.routines.first))
         XCTAssertEqual(model.started, "Mail")
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertNil(model.started)
-    }
-
-    func testAFileWatchNeedsAnExistingFile() {
-        var form = RoutineForm()
-        XCTAssertNil(form.problem, "no check, nothing to validate")
-        form.watching = true; form.watch = .file
-        XCTAssertNotNil(form.problem)
-        form.path = "/no/such/file-\(UUID().uuidString)"
-        XCTAssertNotNil(form.problem)
-        form.path = NSTemporaryDirectory()
-        XCTAssertNil(form.problem)
-        form.watch = .calendar; form.path = ""
-        XCTAssertNil(form.problem)
     }
 }

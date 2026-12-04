@@ -7,7 +7,9 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Rick's message bar: a plus for photos, camera and files, a glass field that grows with the text, and one button that dictates, sends and, while a turn runs, stops it or queues what is typed.
+/// Rick's message bar: a plus for photos, camera and files, a glass field that grows with the text, and one button that dictates, sends and, while a turn runs or Rick speaks, stops it or queues what is typed.
+/// Rick's mark at the field's leading edge shows what the voice is doing, in the Mac pill's states: getting ready, listening to the level of the voice, a reply being spoken, a turn working.
+/// A message that was dictated gets its reply spoken, as on the Mac.
 /// A leading `/` lists commands and a trailing `@` lists what can be mentioned.
 /// It sits in the chat's bottom safe area, so the keyboard lifts it and the transcript scrolls behind its glass.
 struct RickComposer: View {
@@ -16,7 +18,8 @@ struct RickComposer: View {
     /// The message being answered, shown above the field and sent with the next message.
     let reply: ReplyQuote?
     let clearReply: () -> Void
-    let onSend: () -> Void
+    /// Called as a message leaves the field, with the flight of its bubble when it has words.
+    let onSend: (SendFlight?) -> Void
 
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
@@ -34,7 +37,11 @@ struct RickComposer: View {
     @State private var showsFiles = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var dictation = Dictation()
-    @State private var flight: SendFlight?
+    private let speaker = ReplySpeaker.shared
+    /// The field's text in screen coordinates, where a sent message's bubble leaves from. Read at send time only, so it is a box: it moves with every frame of the keyboard and must not rebuild the bar.
+    @State private var textFrame = FrameBox()
+    /// Some of the words in the field were dictated, so the reply is spoken.
+    @State private var dictated = false
     @State private var mentions: [Mention] = []
     @State private var highlighted = 0
     /// The text the person dismissed the suggestions for, so they come back when the text changes.
@@ -53,7 +60,7 @@ struct RickComposer: View {
     private nonisolated static let cameraLongEdge: CGFloat = 2048
     private nonisolated static let cameraQuality: CGFloat = 0.8
 
-    init(thread: ThreadModel, focused: FocusState<Bool>.Binding, reply: ReplyQuote?, clearReply: @escaping () -> Void, onSend: @escaping () -> Void) {
+    init(thread: ThreadModel, focused: FocusState<Bool>.Binding, reply: ReplyQuote?, clearReply: @escaping () -> Void, onSend: @escaping (SendFlight?) -> Void) {
         self.thread = thread
         self.focused = focused
         self.reply = reply
@@ -66,12 +73,25 @@ struct RickComposer: View {
 
     /// A tall field keeps the transcript in view: fewer lines in landscape and at accessibility sizes, where each line is large.
     private var maxLines: Int { verticalSizeClass == .compact ? 3 : typeSize.isAccessibilitySize ? 4 : 6 }
-    private var canSend: Bool { importing == 0 && (!attachments.isEmpty || text.contains { !$0.isWhitespace }) }
-    private var canQueue: Bool { text.contains { !$0.isWhitespace } }
+    private var hasWords: Bool { text.contains { !$0.isWhitespace } }
+    private var canSend: Bool { importing == 0 && (!attachments.isEmpty || hasWords) }
     private var showsChips: Bool { !attachments.isEmpty || importing > 0 }
 
-    private func slot(running: Bool) -> SendStopButton.Slot {
-        if running { canQueue ? .queue : .stop } else if canSend || !Dictation.isSupported { .send } else { .dictate(listening: dictation.isListening) }
+    private func slot(running: Bool, hasWords: Bool, canSend: Bool) -> SendStopButton.Slot {
+        if running { hasWords ? .queue : .stop }
+        else if canSend || !Dictation.isSupported { .send }
+        else if speaker.isSpeaking { .silence }
+        else { .dictate(listening: dictation.isListening) }
+    }
+
+    private func voicePill(running: Bool) -> VoicePill {
+        switch dictation.phase {
+        case .preparing: return .preparing
+        case .listening, .finishing: return .listening
+        case .idle: break
+        }
+        if speaker.isSpeaking { return .speaking }
+        return running ? .working : .idle
     }
 
     /// Fewer rows where height is short: landscape and accessibility sizes.
@@ -91,7 +111,11 @@ struct RickComposer: View {
         let rows = suggestions
         let queued = thread.queuedHere
         let alert = notice ?? dictation.failure
-        VStack(spacing: RickSpacing.sm) {
+        let pill = voicePill(running: running)
+        let typed = hasWords
+        let sendable = importing == 0 && (!attachments.isEmpty || typed)
+        let button = slot(running: running, hasWords: typed, canSend: sendable)
+        let stack = VStack(spacing: RickSpacing.sm) {
             if !rows.isEmpty {
                 SuggestionList(rows: rows, highlighted: min(highlighted, rows.count - 1), pick: accept)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .bottom)))
@@ -123,7 +147,7 @@ struct RickComposer: View {
             RickGlassGroup(spacing: RickSpacing.xxs) {
                 HStack(alignment: .bottom, spacing: RickSpacing.xs) {
                     attachMenu
-                    field(running: running)
+                    field(slot: button, sendable: sendable, pill: pill)
                 }
             }
         }
@@ -134,6 +158,8 @@ struct RickComposer: View {
         .rickAnimation(.morph, value: rows.map(\.id))
         .rickAnimation(.morph, value: queued.map(\.id))
         .rickAnimation(.morph, value: app.browser?.isOpen)
+        .rickAnimation(.morph, value: pill)
+        .onChange(of: pill) { _, new in announce(new) }
         .sensoryFeedback(RickHaptic.snap, trigger: queues)
         .sensoryFeedback(RickHaptic.snap, trigger: taps)
         .sensoryFeedback(RickHaptic.medium, trigger: stops)
@@ -141,13 +167,17 @@ struct RickComposer: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, RickSpacing.lg)
         .padding(.bottom, RickSpacing.xs)
+        let tracked = stack
         .onChange(of: text) { _, new in
             thread.draft = new
             highlighted = 0
             mentions.removeAll { !new.contains(MentionedText.token($0)) }
+            if new.isEmpty { dictated = false }
         }
         .onChange(of: thread.segmentID) {
             dictation.cancel()
+            speaker.stop()
+            dictated = false
             discardAttachments()
             text = thread.draft
             mentions = []
@@ -157,6 +187,7 @@ struct RickComposer: View {
             guard let request else { return }
             thread.editRequest = nil
             dictation.cancel()
+            dictated = false
             discardAttachments()
             text = request.text
             mentions = request.mentions
@@ -174,7 +205,11 @@ struct RickComposer: View {
         .onChange(of: app.cameraRequests) { if CameraCapture.isAvailable { showsCamera = true } }
         .onChange(of: app.photoRequests) { showsPhotos = true }
         .onChange(of: app.composerRequests) { focused.wrappedValue = true }
-        .onDisappear { dictation.cancel() }
+        .onDisappear {
+            dictation.cancel()
+            speaker.stop()
+        }
+        tracked
         .photosPicker(isPresented: $showsPhotos, selection: $photos, maxSelectionCount: max(Self.maxAttachments - attachments.count, 1), matching: .images)
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
@@ -216,15 +251,41 @@ struct RickComposer: View {
         .accessibilityIdentifier("composerAttach")
     }
 
-    private func field(running: Bool) -> some View {
-        let prompt: LocalizedStringKey = dictation.isListening ? "Listening…" : typeSize.isAccessibilitySize ? "Message" : "Message Rick"
+    private func field(slot: SendStopButton.Slot, sendable: Bool, pill: VoicePill) -> some View {
+        let label: LocalizedStringKey = typeSize.isAccessibilitySize ? "Message" : "Message Rick"
+        let prompt: LocalizedStringKey = switch dictation.phase {
+        case .preparing: "Getting ready"
+        case .listening: "Listening…"
+        case .idle, .finishing: label
+        }
         return HStack(alignment: .bottom, spacing: RickSpacing.xs) {
-            TextField(prompt, text: $text, axis: .vertical)
+            if pill != .idle {
+                ZStack { voiceMark(pill) }
+                    .padding(.leading, RickSpacing.sm)
+                    .frame(minHeight: side - 2 * RickSpacing.xxs)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: RickMotion.pressScale, anchor: .leading)))
+            }
+            TextField(text: $text, prompt: Text(verbatim: ""), axis: .vertical) { Text(label) }
                 .font(.rickBody)
                 .foregroundStyle(Color.rickTextPrimary)
                 .lineLimit(1...maxLines)
                 .focused(focused)
-                .padding(.leading, RickSpacing.md)
+                .accessibilityIdentifier("composerField")
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { textFrame.frame = $0 }
+                .overlay(alignment: .topLeading) {
+                    // Drawn here because a text field's own placeholder cannot crossfade between states.
+                    if text.isEmpty {
+                        Text(prompt)
+                            .font(.rickBody)
+                            .foregroundStyle(Color.rickPlaceholder)
+                            .lineLimit(1)
+                            .contentTransition(.opacity)
+                            .rickAnimation(RickMotion.content, value: dictation.phase)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.leading, pill == .idle ? RickSpacing.md : RickSpacing.xs)
                 .padding(.vertical, RickSpacing.xs)
                 .frame(minHeight: side - 2 * RickSpacing.xxs)
                 .pasteDestination(for: PickedPhoto.self) { land($0.map { .success($0.attachment) }) }
@@ -237,13 +298,41 @@ struct RickComposer: View {
                     dismissedFor = text
                     return .handled
                 }
-                .accessibilityIdentifier("composerField")
-            SendStopButton(slot: slot(running: running), dictation: dictation, enabled: canSend, send: send, queue: queue, stop: stop, dictate: toggleDictation, voice: openVoice)
+            SendStopButton(slot: slot, dictation: dictation, enabled: sendable, send: send, queue: queue, stop: stop, dictate: toggleDictation, voice: openVoice)
         }
         .padding(RickSpacing.xxs)
         .rickBarGlass(RoundedRectangle(cornerRadius: RickRadius.attach, style: .continuous))
-        .overlay(alignment: .bottomTrailing) {
-            if let flight { SendFlightView(flight: flight) { if self.flight?.id == flight.id { self.flight = nil } } }
+    }
+
+    /// Rick's mark for what the voice is doing. While dictating or speaking it is also the way to stop. A change of state blurs one mark into the next.
+    @ViewBuilder
+    private func voiceMark(_ pill: VoicePill) -> some View {
+        let mark = ComposerMark(pill: pill, dictation: dictation, speaker: speaker)
+        let swap = RickMotion.swap(reduceMotion: reduceMotion)
+        switch pill {
+        case .listening:
+            Button { if dictation.isListening { taps += 1; dictation.stop() } } label: { mark }
+                .buttonStyle(.plain)
+                .rickHitTarget(RickSize.hitTarget)
+                .accessibilityLabel(Text("Stop dictating"))
+                .transition(swap)
+        case .speaking:
+            Button { stops += 1; speaker.stop() } label: { mark }
+                .buttonStyle(.plain)
+                .rickHitTarget(RickSize.hitTarget)
+                .accessibilityLabel(Text("Stop speaking"))
+                .transition(swap)
+        case .idle, .preparing, .working:
+            mark.id(pill).transition(swap)
+        }
+    }
+
+    private func announce(_ pill: VoicePill) {
+        switch pill {
+        case .preparing: AccessibilityNotification.Announcement(String(localized: "Getting ready")).post()
+        case .listening: AccessibilityNotification.Announcement(String(localized: "Listening")).post()
+        case .speaking: AccessibilityNotification.Announcement(String(localized: "Speaking")).post()
+        case .idle, .working: break
         }
     }
 
@@ -255,16 +344,23 @@ struct RickComposer: View {
 
     private func send() {
         guard canSend else { return }
-        taps += 1
         dictation.cancel()
-        onSend()
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let flight = words.isEmpty || textFrame.frame.isEmpty ? nil : SendFlight(text: words, from: textFrame.frame, after: thread.rows.last { $0.kind == .user }?.id)
+        // A flight taps as it lands, so the press itself stays quiet.
+        if flight == nil { taps += 1 }
+        onSend(flight)
+        if dictated, app.settings.voiceEnabled, !words.isEmpty {
+            speaker.follow(thread, excluding: Set(thread.rows.lazy.filter { $0.kind == .rick }.map(\.id)))
+        } else {
+            speaker.stop()
+        }
+        dictated = false
         let sent = attachments
         let answering = reply?.id
         let chips = mentions
         let replacing = editing
         clearReply()
-        if !words.isEmpty, !reduceMotion { flight = SendFlight(text: words) }
         text = ""
         mentions = []
         attachments = []
@@ -286,6 +382,7 @@ struct RickComposer: View {
 
     private func stop() {
         stops += 1
+        speaker.stop()
         thread.stop()
     }
 
@@ -365,9 +462,14 @@ struct RickComposer: View {
         taps += 1
         if dictation.isListening { dictation.stop(); return }
         focused.wrappedValue = false
+        speaker.stop()
+        ReadAloud.shared.stop()
         let base = text.trimmingCharacters(in: .whitespacesAndNewlines)
         notice = nil
-        dictation.start { spoken in text = base.isEmpty ? spoken : base + " " + spoken }
+        dictation.start { spoken in
+            dictated = true
+            text = base.isEmpty ? spoken : base + " " + spoken
+        }
     }
 
     /// Long-pressing the mic opens the voice conversation.
@@ -450,39 +552,6 @@ struct RickComposer: View {
     }
 }
 
-/// What the message was as it left the field, rising out of it for a moment as the bubble lands in the transcript.
-private struct SendFlight: Identifiable {
-    let id = UUID()
-    let text: String
-}
-
-private struct SendFlightView: View {
-    let flight: SendFlight
-    let finish: () -> Void
-    @State private var risen = false
-    @ScaledMetric(relativeTo: .body) private var rise = RickSize.hitTarget + RickSpacing.lg
-
-    var body: some View {
-        Text(verbatim: flight.text)
-            .font(.rickBody)
-            .foregroundStyle(Color.rickOnAccent)
-            .lineLimit(2)
-            .padding(.horizontal, RickSpacing.md)
-            .padding(.vertical, RickSpacing.xs)
-            .background(Color.rickAccent, in: RoundedRectangle(cornerRadius: RickRadius.attach, style: .continuous))
-            .scaleEffect(risen ? RickMotion.pressScale : 1, anchor: .bottomTrailing)
-            .offset(y: risen ? -rise : 0)
-            .opacity(risen ? 0 : 1)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .task {
-                withAnimation(.spring(RickMotion.calm)) { risen = true }
-                try? await Task.sleep(for: .seconds(RickMotion.calm.settlingDuration))
-                finish()
-            }
-    }
-}
-
 /// What went wrong with the message or the microphone, with the way out where there is one: Settings for a permission, or the x.
 private struct ComposerNotice: View {
     let message: String
@@ -521,6 +590,8 @@ private struct SendStopButton: View {
         /// Rick is working and there is text: it waits for the reply to take it in.
         case queue
         case stop
+        /// Rick is saying a reply aloud and nothing is typed: the button cuts the voice off.
+        case silence
     }
 
     let slot: Slot
@@ -545,6 +616,7 @@ private struct SendStopButton: View {
                 .background { if case .dictate(listening: true) = slot { ListeningRing(dictation: dictation) } }
         }
         .buttonStyle(.rick(.ghost, size: .bare))
+        .rickHitTarget(RickSize.hitTarget)
         .disabled(slot == .send && !enabled)
         .keyboardShortcut(slot == .send || slot == .queue ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .rickAnimation(.morph, value: slot)
@@ -563,7 +635,7 @@ private struct SendStopButton: View {
         case .dictate: dictate()
         case .send: send()
         case .queue: queue()
-        case .stop: stop()
+        case .stop, .silence: stop()
         }
     }
 
@@ -571,15 +643,15 @@ private struct SendStopButton: View {
         switch slot {
         case .stop: Text("Stops Rick's reply")
         case .queue: Text("Rick reads it at his next step")
-        case .dictate, .send: Text(verbatim: "")
+        case .dictate, .send, .silence: Text(verbatim: "")
         }
     }
 
     private var symbol: String {
         switch slot {
-        case .dictate(let listening): listening ? "mic.fill" : "mic"
+        case .dictate(let listening): listening ? "stop.fill" : "mic"
         case .send, .queue: "arrow.up"
-        case .stop: "stop.fill"
+        case .stop, .silence: "stop.fill"
         }
     }
 
@@ -597,6 +669,7 @@ private struct SendStopButton: View {
         case .send: Text("Send")
         case .queue: Text("Queue message")
         case .stop: Text("Stop")
+        case .silence: Text("Stop speaking")
         }
     }
 
@@ -606,6 +679,7 @@ private struct SendStopButton: View {
         case .send: "composerSend"
         case .queue: "composerQueue"
         case .stop: "composerStop"
+        case .silence: "composerSilence"
         }
     }
 }
@@ -622,5 +696,36 @@ private struct ListeningRing: View {
             .scaleEffect(1 + 0.4 * level)
             .animation(RickMotion.micro, value: level)
             .accessibilityHidden(true)
+    }
+}
+
+private final class FrameBox { var frame = CGRect.zero }
+
+/// What the field's mark shows, named as the Mac's `PillState`: dictation getting ready or listening, Rick speaking a reply, a turn working.
+private enum VoicePill: Equatable {
+    case idle, preparing, listening, speaking, working
+}
+
+/// Rick's mark at the field's edge. Listening and speaking follow the voice's level every frame, from their own timeline, so the bar never redraws for it;
+/// the rest hold a state. Capped with the buttons beside it as text grows.
+private struct ComposerMark: View {
+    let pill: VoicePill
+    let dictation: Dictation
+    let speaker: ReplySpeaker
+
+    var body: some View {
+        Group {
+            switch pill {
+            case .listening:
+                RickMarkView(live: { .listening(bands: [dictation.level]) }, size: RickSize.voiceMark, aspect: RickSize.voiceMarkAspect)
+            case .speaking:
+                RickMarkView(live: { .speaking(level: speaker.speech.level) }, size: RickSize.voiceMark)
+            case .working:
+                RickMarkView(state: .working, size: RickSize.voiceMark)
+            case .idle, .preparing:
+                RickMarkView(state: .idle, size: RickSize.voiceMark)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }

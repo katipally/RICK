@@ -28,6 +28,9 @@ final class PageEvents: Sendable {
         var held: [String: Held] = [:]
         var drags: [String: JSONValue] = [:]
         var serial = 0
+        /// Callers of `waitHeld`, by session and then by ticket.
+        var waiters: [String: [Int: CheckedContinuation<Void, Never>]] = [:]
+        var tickets = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -39,6 +42,24 @@ final class PageEvents: Sendable {
     func clearCrash(_ session: String) { state.withLock { _ = $0.crashed.remove(session) } }
     func takeDialogs(_ session: String) -> [String] { state.withLock { $0.dialogs.removeValue(forKey: session) ?? [] } }
     func held(_ session: String) -> Held? { state.withLock { $0.held[session] } }
+
+    /// Returns once a dialog is held on `session`, at once if one is, or when the caller is cancelled. It waits on the event itself, so nothing polls.
+    func waitHeld(_ session: String) async {
+        let ticket = state.withLock { state -> Int in state.tickets += 1; return state.tickets }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                // The cancellation check and the registration share the lock with `onCancel`'s removal, so a cancel in between is seen by one of them.
+                let done = state.withLock { state -> Bool in
+                    if state.held[session] != nil || Task.isCancelled { return true }
+                    state.waiters[session, default: [:]][ticket] = continuation
+                    return false
+                }
+                if done { continuation.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.waiters[session]?.removeValue(forKey: ticket) }?.resume()
+        }
+    }
     func release(_ session: String) { state.withLock { $0.held[session] = nil } }
     /// The data of the native drag the page started, once.
     func takeDrag(_ session: String) -> JSONValue? { state.withLock { $0.drags.removeValue(forKey: session) } }
@@ -77,6 +98,7 @@ final class PageEvents: Sendable {
                 guard let session = event.session else { return .answer(false) }
                 state.serial += 1
                 state.held[session] = dialog
+                state.waiters.removeValue(forKey: session)?.values.forEach { $0.resume() }
                 return .held(dialog.serial)
             default: break
             }
@@ -438,10 +460,7 @@ public actor ChromiumBrowser: BrowserDriving {
             let reply = try await withThrowingTaskGroup(of: JSONValue?.self) { [events] group in
                 group.addTask { try await connection.send(method, params, session: session, timeout: timeout) }
                 group.addTask {
-                    while !Task.isCancelled {
-                        try await Task.sleep(for: .milliseconds(25))
-                        if events.held(session) != nil { return nil }
-                    }
+                    await events.waitHeld(session)
                     return nil
                 }
                 defer { group.cancelAll() }

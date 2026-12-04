@@ -148,18 +148,25 @@ public protocol Syncing: Sendable {
     func setLink(send: (@Sendable (Data) async -> Bool)?) async
     /// Applies records the other device sent over the direct link.
     func receiveLinked(_ payload: Data) async
+    /// Writes the engine state held in memory to disk. The engine state is saved on a short timer, so an app going to the background calls this to lose none of it.
+    func saveState() async
 }
 
 public extension Syncing {
     func setLink(send: (@Sendable (Data) async -> Bool)?) async {}
     func receiveLinked(_ payload: Data) async {}
+    func saveState() async {}
 }
 
 public struct SyncOptions: Sendable {
     public var debounce = Duration.seconds(2)
     public var maxWait = Duration.seconds(10)
+    /// How long a chat edit waits for others to ride along before it is sent on its own; the person is watching another device for it.
+    public var chatDebounce = Duration.milliseconds(250)
     public var batchRecords = 100
     public var batchBytes = 2_000_000
+    /// The longest the newest engine state waits in memory before it is written.
+    public var stateInterval = Duration.milliseconds(1500)
     public var applyRecords = 200
     public var applyBytes = 4_000_000
     public init() {}

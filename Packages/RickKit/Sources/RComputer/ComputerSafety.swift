@@ -114,8 +114,8 @@ public final class ComputerBudget {
 }
 
 /// What every action in an app asks, through `AppControlGate`: nothing while "Let Rick control apps" is on, which refuses every action when off.
-/// A destructive action or a script app asks every time, but the approver's Auto mode and session pass answer it. Four things ask even then, with the reason on the card:
-/// a payment step, a banking or password-manager app (or a privacy pane), and quitting an app that has unsaved work. Nothing about any of them is remembered.
+/// A destructive action or a script app asks every time, but the approver's Auto mode and session pass answer it. Two things ask even then, with the reason on the card:
+/// a payment step, and quitting an app that has unsaved work. Nothing about either is remembered.
 /// A refusal denies that action only.
 @MainActor
 public final class AppConsent {
@@ -124,11 +124,8 @@ public final class AppConsent {
     var claims: AppClaims?
 
     /// `controlOn` says whether "Let Rick control apps" is on; while it is off every action is refused.
-    /// `approveSensitive` must not remember its answer; without one the action approval stands in. `sensitiveIDs` is read at each call, so a change in Settings applies at once.
-    public init(approveAction: @escaping ApprovalPrompt, approveSensitive: ApprovalPrompt? = nil,
-                controlOn: @escaping @MainActor () -> Bool = { true }, sensitiveIDs: @escaping @MainActor @Sendable () -> [String] = { [] },
-                unsavedWindows: @escaping @Sendable (String) -> Int = UnsavedWork.windows) {
-        gate = AppControlGate(isOn: controlOn, approveAction: approveAction, approveSensitive: approveSensitive ?? approveAction, sensitiveIDs: sensitiveIDs, unsavedWindows: unsavedWindows)
+    public init(approveAction: @escaping ApprovalPrompt, controlOn: @escaping @MainActor () -> Bool = { true }, unsavedWindows: @escaping @Sendable (String) -> Int = UnsavedWork.windows) {
+        gate = AppControlGate(isOn: controlOn, approveAction: approveAction, unsavedWindows: unsavedWindows)
     }
 
     /// The task is over, so another may use its apps.
@@ -138,24 +135,13 @@ public final class AppConsent {
     func authorize(bundleID: String, appName: String, action: String, destructiveTarget: String? = nil, detail: String = "", payment: Bool = false, quits: Bool = false) async throws {
         try claims?.claim(bundleID, app: appName, by: self)
         let extra = detail.isEmpty ? "" : "\n\n" + detail
-        let summary = destructiveTarget.map { String(localized: "Rick wants to \(action) in \(appName).\n\nTarget: \($0)\n\nThis looks destructive or irreversible, or can run commands.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app") } ?? String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app")
+        let summary = destructiveTarget.map { String(localized: "Rick wants to \(action) in \(appName).\n\nTarget: \($0)\n\nThis looks destructive or irreversible, or can run commands.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app") } ?? String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in an app")
         try await gate.authorize(bundleID: bundleID, appName: appName, risk: destructiveTarget == nil ? .write : .destructive, summary: summary + extra, payment: payment, quits: quits)
     }
 
-    /// Whether the app is asked about every time, so no remembered or automatic answer covers it.
-    func isSensitive(bundleID: String, appName: String) -> Bool { gate.isSensitive(bundleID: bundleID, appName: appName) }
-
-    /// Returns when Rick may use the app at all, which a sensitive app asks every time and "Let Rick control apps" being off refuses.
+    /// Returns when Rick may use the app at all, which a script app asks every time and "Let Rick control apps" being off refuses.
     func authorizeApp(bundleID: String, appName: String, action: String) async throws {
         try claims?.claim(bundleID, app: appName, by: self)
-        try await gate.authorize(bundleID: bundleID, appName: appName, risk: .read, summary: String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app"))
-    }
-
-    /// System Settings is an ordinary app except while a window shows a pane that grants permissions.
-    func authorizePane(bundleID: String, appName: String, windowTitle: String, sidebarIDs: [String] = [], action: String) async throws {
-        let list = gate.sensitiveList
-        guard !list.covers(bundleID: bundleID, name: appName), list.coversPane(bundleID: bundleID, title: windowTitle, sidebarIDs: sidebarIDs) else { return }
-        try await gate.askSensitive("\(appName), \(windowTitle)", summary: String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app"), scope: bundleID + "/" + windowTitle,
-                                  always: String(localized: "Privacy & Security settings", bundle: .module, comment: "Why an approval card is shown even on Auto, before the app's name"))
+        try await gate.authorize(bundleID: bundleID, appName: appName, risk: .read, summary: String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in an app"))
     }
 }

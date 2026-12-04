@@ -66,7 +66,7 @@ Each write goes to a hidden temp file in the same folder and is renamed over the
 
 On every launch, in the background, Rick compares the folder with the database:
 
-- A chat with no file, or whose file header (version and fingerprint included) differs from the database, is rewritten, so a change to a message is noticed even when the title, count and times are unchanged. This is also how the first launch after upgrading fills the folder with your existing chats.
+- A chat with no file, or whose file header (version and fingerprint included) differs from the database, is rewritten, so a change to a message is noticed even when the title, count and times are unchanged. To keep a launch cheap, a chat that was last active more than three days ago and whose file is newer than its last message is checked against its own header only, without reading its messages again. This is also how the first launch after upgrading fills the folder with your existing chats.
 - A file whose chat no longer exists, or has no active messages, is deleted.
 - Two files for one chat (for example after a crash during a rename) collapse to one.
 - Only regular files named exactly like the pattern above (ASCII date, lowercase slug, uppercase UUID, `.jsonl`) are ever deleted, and only when their chat is gone. Anything else, including symlinks and folders, even ones named like the pattern, is never touched. Rick logs their names once per launch in `logs/rick.log`. Hidden files and temp files are ignored.

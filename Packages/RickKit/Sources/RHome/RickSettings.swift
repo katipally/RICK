@@ -24,8 +24,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var disabledSkills: [String] = []
     /// `tool.action` keys the user chose to stop being asked about.
     public var alwaysAllow: [String] = []
-    /// Bundle IDs of apps Rick asks about on every computer-use action, in addition to its built-in list of password managers, banks, brokerages and crypto apps. Never remembered.
-    public var sensitiveApps: [String] = []
     /// `askOnce` (the default) prompts for an action that is not remembered. `auto` never prompts in an attended turn, including for computer use, so Settings says plainly what it risks.
     public var approvalMode = ApprovalMode.askOnce
     /// Hold-to-talk. The microphone and speech prompts wait for the first use, and Accessibility is only needed for the key to work outside Rick.
@@ -84,7 +82,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var appControl = true
     /// Rick waits a few seconds before an outward action the person already allowed, such as a send, and shows a Cancel. Chat only; tasks and routines have no one to cancel.
     public var cancelWindow = true
-    /// Every chat turn carries a line naming the front app, its window, its selected text and a browser's page address, and a spoken turn may carry a screenshot of that window. Sensitive apps share their name only.
+    /// Every chat turn carries a line naming the front app, its window, its selected text and a browser's page address, and a spoken turn may carry a screenshot of that window.
     /// Off on a new install until the person allows it in setup or Settings.
     public var frontContext = false
     /// File search also finds words inside documents.
@@ -135,7 +133,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
+        case customInstructions, disabledSkills, alwaysAllow, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case fanOutLimit, longJobMinutes
@@ -158,7 +156,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&customInstructions, .customInstructions)
         try c.fill(&disabledSkills, .disabledSkills)
         try c.fill(&alwaysAllow, .alwaysAllow)
-        try c.fill(&sensitiveApps, .sensitiveApps)
         c.fillRaw(&approvalMode, .approvalMode)
         try c.fill(&voiceEnabled, .voiceEnabled)
         try c.fill(&voiceKey, .voiceKey)

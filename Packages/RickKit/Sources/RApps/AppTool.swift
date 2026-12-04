@@ -40,7 +40,7 @@ public struct AppTool: Tool, ReadOnlyCall {
     let readOnly: Bool
     /// The run-time check of the runner, so a command it would refuse never reaches a card.
     var vet: @Sendable (AppCommand, AppMap) async throws -> Void = { _, _ in }
-    /// The app-control gate: asks once to let Rick operate apps, and every time for a sensitive app or a destructive command.
+    /// The app-control gate: asks once to let Rick operate apps, and every time for a script app or a destructive command.
     let authorize: @Sendable (_ bundleID: String, _ appName: String, _ risk: AppControlRisk, _ summary: String, _ preview: String?, _ payment: Bool, _ quits: Bool) async throws -> Void
     static let outputLimit = 6_000, discoverLimit = 8, probeLimit = 40
 

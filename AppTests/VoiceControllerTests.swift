@@ -267,9 +267,18 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty)
     }
 
-    func testPillSaysGettingReadyOnlyWhileTheModelDownloads() async {
+    func testAClickShowsGettingReadyAtOnce() async {
         let (voice, engine) = makeVoice()
         voice.begin()
+        XCTAssertEqual(voice.phase, .preparing)
+        XCTAssertEqual(voice.pillPhase, .preparing, "a click has no held key to answer it")
+        engine.emit(.listening)
+        await eventually { voice.pillPhase == .listening && voice.phase == .listening }
+    }
+
+    func testAHoldSaysGettingReadyOnlyWhileTheModelDownloads() async {
+        let (voice, engine) = makeVoice()
+        voice.begin(source: .hold)
         XCTAssertEqual(voice.phase, .preparing)
         XCTAssertEqual(voice.pillPhase, .idle, "no audio has arrived yet, so the pill does not claim to listen")
         engine.emit(.preparing(0.4))

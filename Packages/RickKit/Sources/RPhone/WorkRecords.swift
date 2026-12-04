@@ -33,7 +33,8 @@ public enum WorkCodecs {
 /// A notice waiting to be sent. The Mac has no table for it, so the draft lives in `sync_state` until the record is sent.
 public struct WorkNotice: Codable, Sendable, Equatable {
     /// `needsYouQuick` and `needsYouSecure` are a request the phone may allow in place, and one that needs the person's face first. `needsYou` is one it may only review.
-    public enum Kind: String, Codable, Sendable, CaseIterable { case needsYou, needsYouQuick, needsYouSecure, question, finished, failed, nudge }
+    /// `reply` is Rick's answer in a conversation: its `taskID` names the conversation, which the alert opens.
+    public enum Kind: String, Codable, Sendable, CaseIterable { case needsYou, needsYouQuick, needsYouSecure, question, finished, failed, nudge, reply }
     public var kind: Kind
     public var title: String
     public var taskID: String?
@@ -49,9 +50,8 @@ public struct WorkNotice: Codable, Sendable, Equatable {
 
     static func stateKey(_ id: String) -> String { "notice." + id }
 
-    /// Stores the draft and returns the key to enqueue.
-    public func stage(in db: Database) throws -> SyncKey {
-        let id = UUID().uuidString
+    /// Stores the draft and returns the key to enqueue. A notice staged under the same `id` is the same record, so what happens once alerts once.
+    public func stage(in db: Database, id: String = UUID().uuidString) throws -> SyncKey {
         try db.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: [Self.stateKey(id), try JSONEncoder().encode(self)])
         return SyncKey(.notice, SyncName.notice(id))
     }

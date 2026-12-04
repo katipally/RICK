@@ -43,6 +43,24 @@ struct MessageSyncTests {
         #expect(arrived.last?.content.contains(.replay(try tricky().replay)) == true)
     }
 
+    private final class Heard: SyncChangeSink, @unchecked Sendable {
+        private let lock = NSLock()
+        private var keys = Set<SyncKey>()
+        var all: Set<SyncKey> { lock.withLock { keys } }
+        func synced(_ keys: Set<SyncKey>) async { lock.withLock { self.keys.formUnion(keys) } }
+    }
+
+    @Test func aMessageDeletedElsewhereStillTellsTheSinksWhichConversationChanged() async throws {
+        let source = try Device(), target = try Device()
+        let (segment, message, records) = try await sentConversation(on: source)
+        await target.coordinator.apply(modifications: records, deletions: [])
+        let heard = Heard()
+        await target.coordinator.addSink(heard)
+        await target.coordinator.apply(modifications: [], deletions: [SyncKey(.message, SyncName.message(message)).recordID])
+        #expect(heard.all.contains(SyncKey(.segment, SyncName.segment(segment))))
+        #expect(try await storedContent(message, on: target) == nil)
+    }
+
     @Test func aMessageWhoseChecksumDoesNotMatchIsLeftOut() async throws {
         let mac = try Device(), phone = try Device()
         let sent = try await sentConversation(on: mac)

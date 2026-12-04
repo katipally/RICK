@@ -141,7 +141,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     catch { RickLog.error("Could not move saved images out of the database: \(error.localizedDescription)") }
                     do { try await sessions.purgePastDayChats() }
                     catch { RickLog.error("Could not remove past day chats: \(error.localizedDescription)") }
-                    await history.reconcile()
                 }
                 core.chatSearch = sessions
                 SideModel.use({ await core.sideBackend() }, allowance: { await core.sideAllowance() })
@@ -153,6 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 afterLaunch.run {
                     Task { await Perf.measure(.launchPrefetchModels) { await core.prefetchModels() } }
                     core.watchNetwork()
+                    core.watchMemoryPressure()
+                    Task.detached(priority: .utility) { await history.reconcile() }
                     core.warmForTurn()
                     DesktopOCR.warm()
                     Task { OwnIdentities.trust(await LiveContacts.shared.myHandles()) }
@@ -410,11 +411,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         }
     }
     func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        core?.phone?.pushRegistration(succeeded: true)
+        PhoneService.pushRegistration(succeeded: true, to: core?.phone)
     }
     func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
         RickLog.error("This Mac could not register for iCloud pushes, so it reads iCloud on a timer: \(error.localizedDescription)")
-        core?.phone?.pushRegistration(succeeded: false)
+        PhoneService.pushRegistration(succeeded: false, to: core?.phone)
     }
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         Task { await core?.phone?.pushed() }
@@ -557,6 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let teardown: [(name: String, run: @Sendable () async -> Void)] = [
                     ("engine", { await engine?.stop() }),
                     ("meetings", { await meetingService?.stop() }),
+                    ("phone", { await chat.core.phone?.stop() }),
                     ("mcp", { await chat.core.mcp.closeAll() }),
                     ("browser", { await chat.core.toolSystem.closeBrowsers() }),
                     ("driver", { await DriverHost.shared.stop() }),

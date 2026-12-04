@@ -255,30 +255,14 @@ extension RickCore {
         if gathered == nil { noteDependencyStatus(read.dependencies) }
 
         let results = ResultBudget(contextTokens: memoryWindow, spill: ResultSpill(folder: home.results))
-        var system = SystemPrompt.text(customInstructions: customInstructions, chatOnly: chatOnly)
-        var tools: [any Tool] = []
-        var everything: [any Tool] = []
-        var blocked = "", skillIndex = "", skillToolsNote = ""
-        var rememberLoadedTools: @Sendable () -> Void = {}
+        // What the main actor holds is read here, once; `assemble` builds the prompt, the tools and the request from it off the main actor.
+        var visible = toolSystem
+        var wait: [any Tool] = []
+        var schedule: ScheduleService?
+        var computerTools: [any Tool] = []
         if !chatOnly {
-            let direct = plan?.directTools(registry: mcp, budget: budget, approve: approveMCP, trace: trace, results: results) ?? []
-            // Same bytes for every turn of a conversation, so it sits before the per-message skill note and the memory block.
-            skillIndex = RickSkill.index(of: available, contextTokens: memoryWindow, describing: true)
-            if !skillIndex.isEmpty { system += "\n" + skillIndex }
-            if role == nil { system += "\n" + AppMapText.promptSection(of: appMaps, contextTokens: memoryWindow) }
-            if !direct.isEmpty { skillToolsNote = "This skill's MCP tools are named mcp_*. " + (nativeSearch ? "Search for them, then call" : "They are listed; call") + " them directly with their fields." }
-            if !servers.isEmpty { system += "\nEnabled MCP servers: \(servers.map(\.name).joined(separator: ", ")). Search for their tools to see their real fields; find connects a server." }
-            var wait: [any Tool] = []
             if let waits, let taskID { wait = [waits.tool(system: toolSystem, approver: approver, trace: trace, taskID: taskID, caller: caller)] }
-            var scheduling: [any Tool] = []
-            if let waits, source.runsModel {
-                scheduling = [scheduleService(waits: waits, taskID: taskID, attended: tasks)
-                    .tool(approver: approver, trace: trace, system: toolSystem, userWords: userWords, readOnly: readOnly, caller: caller)]
-            }
-            var delegation: [any Tool] = []
-            if let tasks { delegation = [TaskTool(delegate: tasks, approver: approver, trace: trace, messages: messages, userWords: userWords, context: [chatNote, foldSummary.map { "Earlier in this chat: " + $0 }].compactMap { $0 }.joined(separator: "\n"), readOnly: readOnly, taskID: taskID, caller: caller), AgentsTool(approver: approver, trace: trace, readOnly: readOnly, taskID: taskID, caller: caller)] }
-            if let asksUser { delegation.append(AskUserTool(box: asksUser, approver: approver, trace: trace, taskID: taskID, caller: caller)) }
-            var visible = toolSystem
+            if let waits, source.runsModel { schedule = scheduleService(waits: waits, taskID: taskID, attended: tasks) }
             if leavesMac { (visible.meetings, visible.meetingAdmin) = (nil, nil) }
             visible.selfControl = RickSelfControl(core: self)
             let (here, away) = (personalAccess(leavesMac: false), personalAccess(leavesMac: true))
@@ -292,22 +276,115 @@ extension RickCore {
             visible.heldForBrief = { [proactive] in proactive.briefQueue }
             if source.isChat { visible.releaseHeldForBrief = { [proactive] in proactive.release($0) } }
             if leavesMac { (visible.brief, visible.briefWithheld) = (visible.brief?.withoutMeetings(), true) }
-            var sized = RickTools.make(visible, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller, askReads: source.asksReads, memoryNamespace: role?.memoryNamespace, agentFolder: role?.memoryNamespace.map { home.agents.appendingPathComponent(String($0.dropFirst(AgentProfiles.namespacePrefix.count)), isDirectory: true) }) + delegation
-                + RickTools.cards(sources: cardSources, approver: approver, trace: trace, results: results, userWords: userWords, taskID: taskID, caller: caller)
+            if role == nil { computerTools = computer.tools }
+        }
+        // A later turn replays this message without its app lines, so each message that needs them carries them.
+        let hint = readOnly && intent != .desktop ? "" : screenHint()
+        let built = await Self.assemble(TurnBuild(
+            source: source, chatOnly: chatOnly, readOnly: readOnly, nativeSearch: nativeSearch, boardOffered: boardOffered, core: core, taskID: taskID, caller: caller, conversation: conversation, messageID: messageID,
+            userWords: userWords, intentText: intentText, messages: messages, customInstructions: customInstructions, plan: plan, skill: skill, role: role, tasks: tasks, asksUser: asksUser, schedule: schedule,
+            toolSystem: toolSystem, visible: visible, wait: wait, approver: approver, trace: trace, planState: planState, computer: computer, computerTools: computerTools, appGate: appGate,
+            appHooks: AppToolHooks(connect: { [unowned self] in try await connectApp(at: $0) }), appStore: appConnector.store, attachments: home.attachments, agentFolders: home.agents, cardSources: cardSources, imageGenerator: imageGenerator,
+            sessions: !chatOnly && source.isChat ? runner.sessions : nil, say: speakStep, stopSpeech: stopSpeakingStep, skillLibrary: skillLibrary, mcp: mcp, budget: budget, approveMCP: approveMCP,
+            serverNames: serverNames, serverList: servers.map(\.name), results: results, available: available, appMaps: appMaps, states: states, snapshot: snapshot, memoryWindow: memoryWindow, restriction: restriction,
+            intent: intent, words: words, apps: apps, earlier: earlier, notes: notes, recall: recall, read: read, ledger: ledger, pinned: pinned, chatNote: chatNote, foldSummary: foldSummary, turnContext: turnContext,
+            hint: hint, skillNote: skillNote, maxTokens: Self.maxReplyTokens))
+        need.withLock { $0 = built.sizing }
+        return TurnKit(request: built.request, tools: built.tools, everything: built.everything, computer: computer, trace: trace, plan: planState, memory: notes, question: asksUser, remote: subAgents.remote, routes: read.routes.ids, rememberLoadedTools: built.rememberLoadedTools)
+    }
+
+    /// Everything `assemble` reads, taken on the main actor.
+    private struct TurnBuild: Sendable {
+        let source: TurnSource
+        let chatOnly: Bool, readOnly: Bool, nativeSearch: Bool, boardOffered: Bool
+        let core: [String]
+        let taskID: TaskID?, caller: String, conversation: String?, messageID: String?
+        let userWords: String, intentText: String
+        let messages: [NeutralMessage]
+        let customInstructions: String
+        let plan: SkillMCPPlan?, skill: RickSkill?, role: WorkerRole?
+        let tasks: (any TaskDelegating)?
+        let asksUser: QuestionBox?
+        let schedule: ScheduleService?
+        let toolSystem: ToolSystem, visible: ToolSystem
+        let wait: [any Tool]
+        let approver: Approver, trace: ToolTrace, planState: PlanState
+        let computer: ComputerTurn, computerTools: [any Tool], appGate: AppControlGate
+        let appHooks: AppToolHooks, appStore: AppMapStore
+        let attachments: URL, agentFolders: URL
+        let cardSources: CardSources?
+        let imageGenerator: (any ImageGenerating)?
+        let sessions: SessionManager?
+        let say: (@MainActor @Sendable (String) async -> Void)?, stopSpeech: (@MainActor @Sendable () -> Void)?
+        let skillLibrary: SkillLibrary, mcp: MCPRegistry, budget: MCPCallBudget, approveMCP: ApprovalPrompt
+        let serverNames: [String], serverList: [String]
+        let results: ResultBudget
+        let available: [RickSkill], appMaps: [AppMap]
+        let states: [String: MCPDependencyStatus], snapshot: ProbeSnapshot
+        let memoryWindow: Int
+        let restriction: ToolRestriction
+        let intent: TurnIntent, words: TurnIntent.Words, apps: TurnIntent.AppNames
+        let earlier: [String]
+        let notes: String, recall: String
+        let read: TurnRead
+        let ledger: String
+        let pinned: String?, chatNote: String?, foldSummary: String?
+        let turnContext: String, hint: String, skillNote: String
+        let maxTokens: Int
+    }
+
+    private struct TurnAssembly: Sendable {
+        let request: ModelRequest
+        let tools: [any Tool]
+        let everything: [any Tool]
+        let sizing: ModelRouter.Need
+        let rememberLoadedTools: @Sendable () -> Void
+    }
+
+    /// The system text, the tool lists and the request of one turn: about a hundred tools built, split and indexed, and the request sized. It reads nothing from the main actor, so the Notch keeps drawing meanwhile. O(tools log tools + request size).
+    @concurrent private static func assemble(_ b: TurnBuild) async -> TurnAssembly {
+        let (source, chatOnly, readOnly, nativeSearch, boardOffered, core) = (b.source, b.chatOnly, b.readOnly, b.nativeSearch, b.boardOffered, b.core)
+        let (taskID, caller, conversation, messageID, role, plan, skill, tasks) = (b.taskID, b.caller, b.conversation, b.messageID, b.role, b.plan, b.skill, b.tasks)
+        let (approver, trace, approveMCP, budget, mcp, results, serverNames) = (b.approver, b.trace, b.approveMCP, b.budget, b.mcp, b.results, b.serverNames)
+        let (available, appMaps, states, snapshot, restriction, read, earlier) = (b.available, b.appMaps, b.states, b.snapshot, b.restriction, b.read, b.earlier)
+        let (intentText, userWords, messages, intent, words, apps, memoryWindow) = (b.intentText, b.userWords, b.messages, b.intent, b.words, b.apps, b.memoryWindow)
+        let (visible, computer, appGate) = (b.visible, b.computer, b.appGate)
+        var system = SystemPrompt.text(customInstructions: b.customInstructions, chatOnly: chatOnly)
+        var tools: [any Tool] = []
+        var everything: [any Tool] = []
+        var blocked = "", skillIndex = "", skillToolsNote = ""
+        var rememberLoadedTools: @Sendable () -> Void = {}
+        if !chatOnly {
+            let direct = plan?.directTools(registry: mcp, budget: budget, approve: approveMCP, trace: trace, results: results) ?? []
+            // Same bytes for every turn of a conversation, so it sits before the per-message skill note and the memory block.
+            skillIndex = RickSkill.index(of: available, contextTokens: memoryWindow, describing: true)
+            if !skillIndex.isEmpty { system += "\n" + skillIndex }
+            if role == nil { system += "\n" + AppMapText.promptSection(of: appMaps, contextTokens: memoryWindow) }
+            if !direct.isEmpty { skillToolsNote = "This skill's MCP tools are named mcp_*. " + (nativeSearch ? "Search for them, then call" : "They are listed; call") + " them directly with their fields." }
+            if !b.serverList.isEmpty { system += "\nEnabled MCP servers: \(b.serverList.joined(separator: ", ")). Search for their tools to see their real fields; find connects a server." }
+            var scheduling: [any Tool] = []
+            if let schedule = b.schedule {
+                scheduling = [schedule.tool(approver: approver, trace: trace, system: b.toolSystem, userWords: userWords, readOnly: readOnly, caller: caller)]
+            }
+            var delegation: [any Tool] = []
+            if let tasks { delegation = [TaskTool(delegate: tasks, approver: approver, trace: trace, messages: messages, userWords: userWords, context: [b.chatNote, b.foldSummary.map { "Earlier in this chat: " + $0 }].compactMap { $0 }.joined(separator: "\n"), readOnly: readOnly, taskID: taskID, caller: caller), AgentsTool(approver: approver, trace: trace, readOnly: readOnly, taskID: taskID, caller: caller)] }
+            if let asksUser = b.asksUser { delegation.append(AskUserTool(box: asksUser, approver: approver, trace: trace, taskID: taskID, caller: caller)) }
+            var sized = RickTools.make(visible, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller, askReads: source.asksReads, memoryNamespace: role?.memoryNamespace, agentFolder: role?.memoryNamespace.map { b.agentFolders.appendingPathComponent(String($0.dropFirst(AgentProfiles.namespacePrefix.count)), isDirectory: true) }) + delegation
+                + RickTools.cards(sources: b.cardSources, approver: approver, trace: trace, results: results, userWords: userWords, taskID: taskID, caller: caller)
                 + RickTools.automation(visible, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller)
                 + RickTools.selfControl(visible, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller)
-                + RickTools.images(generator: imageGenerator, directory: home.attachments, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + wait + scheduling
-                + (source.isChat ? [ReactTool(approver: approver, trace: trace, taskID: taskID, caller: caller) { [sessions = runner.sessions] emoji in
+                + RickTools.images(generator: b.imageGenerator, directory: b.attachments, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + b.wait + scheduling
+                + (source.isChat ? [ReactTool(approver: approver, trace: trace, taskID: taskID, caller: caller) { [sessions = b.sessions] emoji in
                     guard let sessions, let messageID else { throw ChatError.invalidRequest("This turn answers no message to react to.") }
                     try await sessions.setReaction(emoji, by: .rick, on: messageID)
                 }] : [])
-                + [RickTools.plan(approver: approver, trace: trace, taskID: taskID, caller: caller, state: planState, checks: PlanChecks(home: visible.home, protectedFolders: visible.protectedFolders) { [computer] app, label, text in await computer.readElement(app: app, label: label, text: text) })]
+                + [RickTools.plan(approver: approver, trace: trace, taskID: taskID, caller: caller, state: b.planState, checks: PlanChecks(home: visible.home, protectedFolders: visible.protectedFolders) { [computer] app, label, text in await computer.readElement(app: app, label: label, text: text) })]
             if role == nil {
-                sized.append(AppTool(gate: ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, askReads: source.asksReads), store: appConnector.store, mapNames: appMaps.map(\.appName).sorted(), installed: Self.installedApps,
-                                     hooks: AppToolHooks(connect: { [unowned self] in try await connectApp(at: $0) }), readOnly: readOnly) { try await appGate.authorize(bundleID: $0, appName: $1, risk: $2, summary: $3, preview: $4, payment: $5, quits: $6) })
+                sized.append(AppTool(gate: ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, askReads: source.asksReads), store: b.appStore, mapNames: appMaps.map(\.appName).sorted(), installed: Self.installedApps,
+                                     hooks: b.appHooks, readOnly: readOnly) { try await appGate.authorize(bundleID: $0, appName: $1, risk: $2, summary: $3, preview: $4, payment: $5, quits: $6) })
             }
             if !available.isEmpty {
-                sized.append(SkillReadTool(library: skillLibrary, enabled: Set(available.map(\.name)), registry: readOnly ? nil : mcp,
+                sized.append(SkillReadTool(library: b.skillLibrary, enabled: Set(available.map(\.name)), registry: readOnly ? nil : mcp,
                                            dependencies: Dictionary(available.map { ($0.name, $0.mcp) }, uniquingKeysWith: { first, _ in first }), choosesName: true, trace: trace))
             }
             // A crew helper is built with its role's tools only, before the split, so `find` cannot reach the rest.
@@ -316,8 +393,8 @@ extension RickCore {
             sized = sized.filter { restriction.allows($0.name) }
             let appCLIs = role == nil && restriction.allows("app") ? appMaps.map(\.capability) : []
             if role == nil {
-                sized += computer.tools
-                if boardOffered { sized += RickTools.board(approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + RickTools.walkthrough(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, say: speakStep, stopSpeech: stopSpeakingStep) }
+                sized += b.computerTools
+                if boardOffered { sized += RickTools.board(approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + RickTools.walkthrough(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, say: b.say, stopSpeech: b.stopSpeech) }
             }
             let onDemand = SystemPrompt.onDemand(ToolDeferral.split(sized, core: core).deferred.map(\.name))
             if !onDemand.isEmpty { system += "\n" + onDemand }
@@ -366,11 +443,9 @@ extension RickCore {
             let ungranted = role == nil ? CapabilityCatalog.ungrantedApps(named: intentText, among: appMaps.map { ($0.appName, $0.bundleID) }, granted: AutomationConsent.isGranted) : []
             blocked = bridge.catalog.blockedLine(excluding: TurnIntent.desktopTools, accessibilityOff: !ComputerPermissions.cached.accessibility, ungranted: ungranted)
         }
-        if let chatNote { system += "\n" + chatNote }
+        if let chatNote = b.chatNote { system += "\n" + chatNote }
 
-        // A later turn replays this message without its app lines, so each message that needs them carries them.
-        let hint = readOnly && intent != .desktop ? "" : screenHint()
-        let context = [turnContext, hint].filter { !$0.isEmpty }.joined(separator: "\n")
+        let context = [b.turnContext, b.hint].filter { !$0.isEmpty }.joined(separator: "\n")
         var parts = [context]
         // A model that only chats reads nothing that names a tool, route or playbook.
         if !chatOnly {
@@ -379,21 +454,19 @@ extension RickCore {
             if readOnly { parts.append(DesktopRequestPolicy.guidance) }
             if role == nil, skill?.name != DesktopWorkflows.usingTheComputer.name { parts.append(Self.computerMethod(for: intent, launches: TurnIntent.launchesAnApp(words, apps: apps), since: earlier)) }
         }
-        parts.append(recall)
-        if !chatOnly { parts += [read.routes.text, skillNote, skillToolsNote, read.playbook] + (plan?.unavailableLine.map { [$0] } ?? []) }
+        parts.append(b.recall)
+        if !chatOnly { parts += [read.routes.text, b.skillNote, skillToolsNote, read.playbook] + (plan?.unavailableLine.map { [$0] } ?? []) }
         if let people = read.people { parts.append(people) }
         if source == .voice { parts.append(SystemPrompt.voice) }
         if !chatOnly, TurnIntent.launchesAnApp(words, apps: apps) { parts.append(TurnIntent.appNote) }
         parts.append(Self.changed(blocked, prefix: "Not working right now", gone: "Not working right now: nothing.", since: earlier))
-        parts.append(Self.changed(ledger, prefix: "In flight", gone: "In flight: nothing.", since: earlier))
-        var request = ModelRequest(system: system + notes + (pinned.map { "\n\n" + $0 } ?? ""), messages: messages, maxTokens: Self.maxReplyTokens, turnContext: parts.filter { !$0.isEmpty }.joined(separator: "\n"))
+        parts.append(Self.changed(b.ledger, prefix: "In flight", gone: "In flight: nothing.", since: earlier))
+        var request = ModelRequest(system: system + b.notes + (b.pinned.map { "\n\n" + $0 } ?? ""), messages: messages, maxTokens: b.maxTokens, turnContext: parts.filter { !$0.isEmpty }.joined(separator: "\n"))
         if !available.isEmpty, !chatOnly {
             let hint = CapabilityCatalog.skillHint(for: intentText, skills: available, servers: states, index: skillIndex)
             if !hint.isEmpty { request.turnContext += (request.turnContext.isEmpty ? "" : "\n") + hint }
         }
-        let sizing = ModelRouter.Need(request)
-        need.withLock { $0 = sizing }
-        return TurnKit(request: request, tools: tools, everything: everything, computer: computer, trace: trace, plan: planState, memory: notes, question: asksUser, remote: subAgents.remote, routes: read.routes.ids, rememberLoadedTools: rememberLoadedTools)
+        return TurnAssembly(request: request, tools: tools, everything: everything, sizing: ModelRouter.Need(request), rememberLoadedTools: rememberLoadedTools)
     }
 
     /// The window assumed for a caller from outside, whose model is not ours.
@@ -408,7 +481,7 @@ extension RickCore {
         return kit.everything.filter { !TurnSource.hiddenFromExternal.contains($0.name) }
     }
 
-    private static let catalogs = CatalogCache()
+    private nonisolated static let catalogs = CatalogCache()
     private nonisolated static let loadedTools = LoadedToolMemory()
 
     nonisolated static let installedApps = InstalledAppsCache()

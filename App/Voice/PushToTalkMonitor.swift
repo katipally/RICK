@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import RComputer
 
 /// Modifier keys that can be held to talk. `flagsChanged` reports which physical key moved through its key code,
@@ -44,7 +45,11 @@ final class PushToTalkMonitor {
     var onPress: (() -> Void)?
     /// A clean tap: the key went down and up before the hold was decided, and no other key, click or modifier came between.
     var onTap: (() -> Void)?
+    /// Modifier changes only; they are always heard.
     private var monitors: [Any] = []
+    /// Keys and clicks, heard only while a hold is open or a voice session runs, so typing and clicking elsewhere never wake the app.
+    private var detailMonitors: [Any] = []
+    private var following: Task<Void, Never>?
     private var holding = false
     private var listeningByHold = false
     private var holdTask: Task<Void, Never>?
@@ -97,6 +102,7 @@ final class PushToTalkMonitor {
     private func press() {
         guard canStart else { return }
         holding = true
+        syncDetailMonitors()
         let keyDowns = keyDownCount()
         holdTask = Task { [weak self, holdDelay, sleep] in
             try? await sleep(Self.listenAheadGrace)
@@ -132,6 +138,7 @@ final class PushToTalkMonitor {
         holdTask?.cancel(); watchdog?.cancel()
         let wasListening = listeningByHold
         (holding, listeningByHold) = (false, false)
+        syncDetailMonitors()
         guard wasListening else { return voice.discardAhead() }
         if send { voice.finish() } else { voice.cancel() }
     }
@@ -149,18 +156,38 @@ final class PushToTalkMonitor {
 
     private func install() {
         guard monitors.isEmpty else { return }
-        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+        monitors = addMonitors(for: .flagsChanged)
+        following = Task { [weak self] in
+            guard let voice = self?.voice else { return }
+            for await _ in Observations({ voice.isActive }) { self?.syncDetailMonitors() }
+        }
+    }
+
+    /// Both monitors of one kind: the global one hears other apps, the local one this app and can consume the key.
+    private func addMonitors(for mask: NSEvent.EventTypeMask) -> [Any] {
+        let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
             guard !RickInputTag.isOwn(event.cgEvent) else { return }
             let (type, code, flags) = (event.type, Self.keyCode(of: event), event.modifierFlags)
             _ = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) }
-        }) { monitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+        })
+        let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
             guard !RickInputTag.isOwn(event.cgEvent) else { return event }
             let (type, code, flags) = (event.type, Self.keyCode(of: event), event.modifierFlags)
             let consumed = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) ?? false }
             return consumed ? nil : event
-        }) { monitors.append(local) }
+        })
+        return [global, local].compactMap { $0 }
+    }
+
+    /// A key or click matters only to end a hold, or for Esc to cancel a running session.
+    private func syncDetailMonitors() {
+        let wanted = !monitors.isEmpty && (holding || voice.isActive)
+        if wanted, detailMonitors.isEmpty {
+            detailMonitors = addMonitors(for: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown])
+        } else if !wanted, !detailMonitors.isEmpty {
+            detailMonitors.forEach(NSEvent.removeMonitor)
+            detailMonitors = []
+        }
     }
 
     /// NSEvent.keyCode raises an Objective-C exception on mouse events, which AppKit logs and answers by dropping the click.
@@ -180,8 +207,10 @@ final class PushToTalkMonitor {
     }
 
     private func uninstall() {
-        monitors.forEach(NSEvent.removeMonitor)
-        monitors = []
+        following?.cancel()
+        following = nil
+        (monitors + detailMonitors).forEach(NSEvent.removeMonitor)
+        (monitors, detailMonitors) = ([], [])
     }
 
     @discardableResult

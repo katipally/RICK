@@ -30,7 +30,7 @@ public struct MacHandoffTool: Tool {
         return try await gate.run(name, "handoff", Page.clip(a.goal, 60), ask: {
             guard a.goal.nonEmpty != nil else { throw ChatError.invalidRequest("Give goal, a complete brief for the Mac.") }
             macs = await presence()
-            if let macs, macs.isEmpty { throw SoftFailure("No Mac is connected to this iCloud account yet, so this needs a Mac that has Rick open.") }
+            if let macs, macs.isEmpty { throw SoftFailure("No Mac is connected to this iCloud account yet, so this needs a Mac that has Rick open. Tell the user that, and that nothing was done.") }
             return Ask("Hand this to your Mac: " + Page.clip(a.goal, 200), .reversibleWrite, workspace: true)
         }) {
             let task = try await work.request(goal: a.goal, doneWhen: a.doneWhen.nonEmpty, conversation: conversation)

@@ -8,7 +8,7 @@ struct RickBadge: View {
         if count > 0 {
             Text(count > 99 ? "99+" : count.formatted())
                 .font(.rickFootnote.monospacedDigit())
-                .foregroundStyle(Color.rickOnAccent)
+                .foregroundStyle(Color.rickOnSystemAccent)
                 .padding(.horizontal, RickSpacing.xs)
                 .padding(.vertical, RickSpacing.hair)
                 .background(Capsule().fill(Color.rickAccent))

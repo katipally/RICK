@@ -147,7 +147,7 @@ struct SettingsToolTests {
 
     @Test func safetyKeysAndToolOwnedKeysAreRefusedWithoutACard() async throws {
         let r = Rig(); defer { r.h.cleanUp() }
-        for (key, value) in [("app_control", "off"), ("approval_mode", "auto"), ("always_allow", "shell.run"), ("cloud_consent", "openai"), ("sentinel_mode", "off"), ("sensitive_apps", "x"), ("scripts_may_answer_approvals", "on")] {
+        for (key, value) in [("app_control", "off"), ("approval_mode", "auto"), ("always_allow", "shell.run"), ("cloud_consent", "openai"), ("sentinel_mode", "off"), ("scripts_may_answer_approvals", "on")] {
             #expect(try await r.set(key, value).contains("only the person can change it"), "\(key)")
         }
         #expect(try await r.set("model", "apple").contains("models tool"))

@@ -30,6 +30,8 @@ struct AppServices: Sendable {
     let browser: PhoneBrowser
     /// Runs once after sync has started, for what must wait for it (the file scan, the notice subscription).
     let afterSyncStart: @Sendable () async -> Void
+    /// Drops what the turn runner holds in memory for a chat that is not running a turn. Nil leaves the runner's memory to its own limits.
+    var forgetIdle: (@Sendable (String) -> Void)?
 }
 
 /// The root of the screens' state: one model per concern, so a streaming token never invalidates the sidebar, the routines or settings.
@@ -94,6 +96,8 @@ final class AppModel {
     @ObservationIgnored private var focusesComposerAfterSheet = false
     /// A link that arrived before the services were built waits here for `bootstrap`.
     @ObservationIgnored private var pendingLink: DeepLink?
+    @ObservationIgnored private var repliesWatch: DefaultsKeyWatch?
+    @ObservationIgnored private var repliesShown = true
 
     /// How long after the first rows the sync and the other models start. Nothing here runs before the first frame.
     private static let deferral = Duration.seconds(1)
@@ -131,6 +135,9 @@ final class AppModel {
         settings.attach(settings: built.settings, usage: built.usage, keysSynced: built.keysSynced)
         sync.attach(built.sync, link: built.link)
         viewer.attach(link: built.link)
+        Task { [self] in
+            for await (watching, busy) in Observations({ (self.viewer.isOpen, self.work.hasLiveMacWork) }) { sync.directLink(watching: watching, busy: busy) }
+        }
         browser = built.browser
         built.browser.onNeedsYou { [weak self] in self?.showBrowser() }
         work.onChange = { [routines, thread, weak self] snapshot in
@@ -263,6 +270,7 @@ final class AppModel {
     func open(_ target: NoticeTarget) {
         switch target {
         case .task(let id): sheet = .macWork(id)
+        case .thread(let id): open(DeepLink.chat(id))
         case .approval, .newestApproval:
             awaiting = target
             openAwaitedApproval(in: work.snapshot)
@@ -313,6 +321,13 @@ final class AppModel {
     private func watch() {
         guard let sessions = services?.sessions else { return }
         Task { [weak self] in await sessions.whenChanged { id in Task { @MainActor in self?.sessionChanged(id) } } }
+        Task { [weak self] in await sessions.whenRemotelyChanged { _ in Task { @MainActor in await self?.thread.followNewestMain() } } }
+        repliesShown = NoticeAlerts.repliesOn
+        repliesWatch = DefaultsKeyWatch(key: NoticeAlerts.repliesKey) { [weak self] in
+            guard let self, NoticeAlerts.repliesOn != repliesShown else { return }
+            repliesShown = NoticeAlerts.repliesOn
+            Task { if let graph = try? await AppEnvironment.shared.resolve() { await graph.alerts?.ensure() } }
+        }
         watchers = [
             Task { [self] in for await _ in NotificationCenter.default.notifications(named: .rickScheduleChanged) { routines.scheduleChanged() } },
             Task { [self] in await goals.follow() },
@@ -320,6 +335,9 @@ final class AppModel {
                 for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
                     thread.trimForMemory()
                     memory.trim()
+                    if let forget = services?.forgetIdle {
+                        for chat in [chats.main].compactMap({ $0 }) + chats.pinned + chats.sideChats + chats.archived where chat.id != thread.segmentID { forget(chat.id) }
+                    }
                 }
             },
         ]
@@ -330,7 +348,7 @@ final class AppModel {
         chats.changed()
     }
 
-    /// Foreground resumes the thread and the Mac observation and fetches (at most every 15 s). Background stops the Mac observation and its polling, gives a running turn the system's grace and saves the draft.
+    /// Foreground resumes the thread and the Mac observation and fetches (at most every 3 s). Background stops the Mac observation and its polling, gives a running turn the system's grace and saves the draft.
     func scenePhaseChanged(_ phase: ScenePhase) {
         browser?.appIsActive(phase != .background)
         guard let turns = services?.turns else { return }
@@ -359,4 +377,24 @@ extension AppModel {
     static let shared = made()
 
     private static func made() -> AppModel { AppModel { try await AppEnvironment.shared.services() } }
+}
+
+/// Calls `changed` on the main actor when one defaults key is written, by key-value observing that key: the rest of the app's defaults writes (drafts, counters) wake nothing.
+private final class DefaultsKeyWatch: NSObject {
+    private let key: String
+    private let changed: @MainActor () -> Void
+
+    init(key: String, changed: @escaping @MainActor () -> Void) {
+        self.key = key
+        self.changed = changed
+        super.init()
+        UserDefaults.standard.addObserver(self, forKeyPath: key, options: [], context: nil)
+    }
+
+    deinit { UserDefaults.standard.removeObserver(self, forKeyPath: key) }
+
+    override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        let changed = changed
+        Task { @MainActor in changed() }
+    }
 }

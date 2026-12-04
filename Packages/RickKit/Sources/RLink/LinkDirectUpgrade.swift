@@ -18,6 +18,8 @@ public final class LinkDirectUpgrade {
 
     /// Waits after a failed attempt, the last one repeating. A Mac that sleeps or a network that drops UDP is not worth a write to iCloud every few seconds.
     static let delays: [TimeInterval] = [30, 120, 600]
+    /// Consecutive attempts the Mac never answered before the phone stops trying until the network, the Mac's presence or the person says otherwise: a Mac that sleeps does not wake for a fifth offer.
+    static let giveUpAfter = 4
     /// After a link opens, the earliest the next attempt may start if it drops, so a path that flaps does not loop. Also the longest the app coming forward waits on an earlier failure,
     /// since a long backoff was spent mostly with the app away.
     static let reopen: TimeInterval = 30
@@ -81,7 +83,7 @@ public final class LinkDirectUpgrade {
         let previous = task
         task = Task {
             await previous?.value
-            try? await Task.sleep(for: .seconds(delay))
+            try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(max(1, delay / 10)))
             guard !Task.isCancelled, wanted else { return }
             state = .trying
             let outcome = await attempt()
@@ -101,6 +103,10 @@ public final class LinkDirectUpgrade {
                 state = .blocked(reason)
                 let wait = Self.delays[min(failures, Self.delays.count - 1)]
                 failures += 1
+                if reason == .noAnswer, failures >= Self.giveUpAfter {
+                    blocked = true
+                    return
+                }
                 notBefore = Date().addingTimeInterval(wait)
                 schedule(after: wait)
             }
