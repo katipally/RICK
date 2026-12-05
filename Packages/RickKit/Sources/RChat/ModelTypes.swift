@@ -158,7 +158,7 @@ public extension ChatModel {
 /// An error that means the person said no, so the agent stops instead of retrying.
 public protocol PersonRefusal: Error { var refusedByPerson: Bool { get } }
 public extension Error {
-    var isRefusal: Bool { if case ChatError.declined = self { true } else { (self as? any PersonRefusal)?.refusedByPerson == true } }
+    var isRefusal: Bool { if case .declined? = self as? ChatError { true } else { (self as? any PersonRefusal)?.refusedByPerson == true } }
 }
 public enum ChatError: Error, LocalizedError, Equatable {
     case unavailable(String)
