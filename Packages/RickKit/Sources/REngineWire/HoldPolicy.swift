@@ -7,7 +7,7 @@ public enum HoldPolicy {
     public static let floor = 30, hysteresis = 5
     /// A closed lid on battery stays awake this long at most, counted from when it was both, because a laptop in a bag cannot be told apart from one on a desk.
     public static let lidBatteryCap: TimeInterval = 1_800
-    /// No hold runs longer than a day without every reason lapsing first.
+    /// No hold runs longer than a day without every reason lapsing first, except Always on while on power.
     public static let ceiling: TimeInterval = 86_400
     /// How long the last reasons outlive a dropped link to the app, so a reconnect does not release a closed lid and put it to sleep.
     public static let grace: TimeInterval = 120
@@ -29,6 +29,11 @@ public enum HoldPolicy {
         guard onBattery else { return .holdLid(top) }
         guard let task = longest(live.filter { $0.kind == .task }), now.timeIntervalSince(lidOnBatterySince ?? now) < lidBatteryCap else { return .release(.lidOnBattery) }
         return .holdLid(task)
+    }
+
+    /// When reasons became continuously live. Always on, on power, has no day limit, so its clock starts when the charger comes out.
+    public static func heldSince(_ previous: Date?, now: Date, reasons: [HoldReason], onBattery: Bool) -> Date? {
+        reasons.isEmpty || (!onBattery && reasons.contains { $0.kind == .alwaysOn }) ? nil : previous ?? now
     }
 
     private static func longest(_ reasons: [HoldReason]) -> HoldReason? { reasons.max { $0.until < $1.until } }

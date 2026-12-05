@@ -23,6 +23,7 @@ import RPower
     private var reasons: [HoldReason] = []
     private var reachable = true
     private var lidAllowed = true
+    private var alwaysOn = false
     private var heldSince: Date?
     private var lidOnBatterySince: Date?
     private var lidHeld = false
@@ -43,9 +44,9 @@ import RPower
         evaluate()
     }
 
-    /// `reachable` off drops the iPhone's reasons here too; `lid` off lets a closed lid sleep.
-    func configure(reachable: Bool, lid: Bool) {
-        (self.reachable, lidAllowed) = (reachable, lid)
+    /// `reachable` off drops the iPhone's reasons here too; `lid` off lets a closed lid sleep. `alwaysOn` is a reason of its own that never ends, and holds a closed lid whatever `lid` says.
+    func configure(reachable: Bool, lid: Bool, alwaysOn: Bool) {
+        (self.reachable, lidAllowed, self.alwaysOn) = (reachable, lid || alwaysOn, alwaysOn)
         evaluate()
     }
 
@@ -75,8 +76,9 @@ import RPower
         let closed = observer.closed, external = closed && LidObserver.externalDisplay
         if !closed { conflict = false }
         lidOnBatterySince = closed && !external && snapshot.onBattery ? lidOnBatterySince ?? now : nil
-        let wanted = reasons.filter { $0.until > now && ($0.kind != .phone || reachable) }
-        heldSince = wanted.isEmpty ? nil : heldSince ?? now
+        let wanted = (alwaysOn ? [HoldReason(id: "always_on", kind: .alwaysOn, label: String(localized: "always on"), until: .distantFuture)] : [])
+            + reasons.filter { $0.until > now && ($0.kind != .phone || reachable) }
+        heldSince = HoldPolicy.heldSince(heldSince, now: now, reasons: wanted, onBattery: snapshot.onBattery)
         var decision = HoldPolicy.decide(percent: snapshot.percent, onBattery: snapshot.onBattery, thermal: snapshot.thermal, reasons: wanted, lidClosed: closed, externalDisplay: external,
                                          lidAllowed: lidAllowed, now: now, holding: isHolding, lidOnBatterySince: lidOnBatterySince, heldSince: heldSince)
         if conflict, case .holdLid = decision { decision = .release(.conflict) }
@@ -102,9 +104,11 @@ import RPower
     }
 
     /// The power monitor and the lid speak only on a change, so reason ends and the time caps need their own wake-up. Only future times count, so a cap already passed cannot spin.
+    /// While holding, the assertion is made again every half of its longest span, since a reason with no end would otherwise outlive it.
     private func scheduleDeadline(_ wanted: [HoldReason], _ now: Date) {
         deadline?.cancel(); deadline = nil
-        let next = (wanted.map(\.until) + [heldSince?.addingTimeInterval(HoldPolicy.ceiling), lidOnBatterySince?.addingTimeInterval(HoldPolicy.lidBatteryCap)].compactMap { $0 })
+        let renewal = isHolding ? now.addingTimeInterval(Double(StayAwake.longest) / 2) : nil
+        let next = (wanted.map(\.until) + [heldSince?.addingTimeInterval(HoldPolicy.ceiling), lidOnBatterySince?.addingTimeInterval(HoldPolicy.lidBatteryCap), renewal].compactMap { $0 })
             .filter { $0 > now }.min()
         guard let next else { return }
         deadline = Task { [weak self] in

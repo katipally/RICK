@@ -55,7 +55,7 @@ enum KeeperControl {
     }
 
     /// Any stay-awake option is on, or a keep awake asked on the Mac or the iPhone has not ended, so a reason could need the keeper.
-    static func wanted(_ settings: RickSettings, manual: Date?) -> Bool { settings.stayReachable || settings.lidAwake || manual != nil }
+    static func wanted(_ settings: RickSettings, manual: Date?) -> Bool { settings.stayReachable || settings.lidAwake || settings.alwaysOn || manual != nil }
 
     /// Registers the keeper while `wanted`, else removes a registration left over from before.
     @concurrent static func reconcile(wanted: Bool) async {

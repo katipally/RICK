@@ -13,7 +13,7 @@ import Foundation
 /// What the root helper accepts and how it reads `pmset`. They live here, not in the helper's tool target, so tests can reach them.
 public enum LidHelperRules {
     public static let longestLease = 300
-    /// The keeper's own one day ceiling plus a margin, so the keeper always lets go first and the helper only catches a keeper that did not.
+    /// The keeper's own one day ceiling plus a margin. A lease that lapsed past it is not taken back; one still renewed starts another day, because the keeper decides when to let go.
     public static let ceiling: TimeInterval = 86_400 + 900
     /// The helper's copy of the keeper's cutoffs: a stuck keeper still cannot hold a closed lid through heat, a low battery, or a long stretch on battery.
     public static let batteryFloor = 30, batteryCap: TimeInterval = 1_800

@@ -113,6 +113,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var stayReachable = true
     /// With `stayReachable`, the awake hold also survives a closed lid. Needs the admin helper, which the person approves.
     public var lidAwake = true
+    /// Rick Keeper holds this Mac awake with no time limit on power, lid closed included, and brings Rick back if it quits. On battery the usual low charge and closed lid limits apply. Needs the admin helper for a closed lid.
+    public var alwaysOn = false
     /// When Sentinel asks before a request leaves for a domain you have not allowed.
     public var sentinelMode = SentinelMode.background
     /// Domains, and their subdomains, that Sentinel lets through without asking.
@@ -136,7 +138,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case customInstructions, disabledSkills, alwaysAllow, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, phoneEnabled, stayReachable, lidAwake
+        case customInstructions, disabledSkills, alwaysAllow, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, phoneEnabled, stayReachable, lidAwake, alwaysOn
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case fanOutLimit, longJobMinutes
@@ -217,6 +219,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&phoneEnabled, .phoneEnabled)
         try c.fill(&stayReachable, .stayReachable)
         try c.fill(&lidAwake, .lidAwake)
+        try c.fill(&alwaysOn, .alwaysOn)
         try c.fill(&backgroundModel, .backgroundModel)
         try c.fill(&spendMonthlyCap, .spendMonthlyCap)
         spendMonthlyCap = min(max(spendMonthlyCap, Self.spendCapRange.lowerBound), Self.spendCapRange.upperBound)

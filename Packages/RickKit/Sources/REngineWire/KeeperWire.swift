@@ -33,8 +33,9 @@ public enum KeeperReply: Codable, Sendable, Equatable {
 }
 
 /// One thing Rick is doing that needs the Mac awake, and when it stops needing it. Every reason ends: the keeper drops it at `until` whatever the app does.
+/// The keeper makes the `alwaysOn` reason itself from the setting, with no end; the other cutoffs still apply to it.
 public struct HoldReason: Codable, Sendable, Hashable {
-    public enum Kind: String, Codable, Sendable { case task, phone, scheduled, manual }
+    public enum Kind: String, Codable, Sendable { case task, phone, scheduled, manual, alwaysOn }
     public var id: String
     public var kind: Kind
     /// What the person reads, such as a task's title.

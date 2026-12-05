@@ -67,3 +67,37 @@ private func decide(percent: Int? = 80, onBattery: Bool = false, thermal: Proces
     #expect(decide(heldSince: now.addingTimeInterval(-HoldPolicy.ceiling)) == .release(.ceiling))
     #expect(decide(lidClosed: true, heldSince: now.addingTimeInterval(-HoldPolicy.ceiling)) == .release(.ceiling))
 }
+
+private let always = HoldReason(id: "always_on", kind: .alwaysOn, label: "always on", until: .distantFuture)
+
+@Test func alwaysOnOnPowerHoldsAClosedLidWithNoLimit() {
+    let since = HoldPolicy.heldSince(now.addingTimeInterval(-7 * 86_400), now: now, reasons: [always], onBattery: false)
+    #expect(since == nil)
+    #expect(decide(reasons: [always], lidClosed: true, heldSince: since) == .holdLid(always))
+    #expect(decide(reasons: [always, task], lidClosed: true, heldSince: since) == .holdLid(always))
+    #expect(decide(reasons: [always], heldSince: since) == .holdOpen(always))
+}
+
+@Test func alwaysOnStillHonorsHeatAndTheBatteryLimits() {
+    #expect(decide(percent: 30, onBattery: true, reasons: [always]) == .release(.battery))
+    #expect(decide(percent: 80, onBattery: true, reasons: [always]) == .holdOpen(always))
+    #expect(decide(percent: 80, onBattery: true, reasons: [always], lidClosed: true, lidOnBatterySince: now) == .release(.lidOnBattery))
+    #expect(decide(percent: 80, onBattery: true, reasons: [always, task], lidClosed: true, lidOnBatterySince: now) == .holdLid(task))
+    #expect(decide(thermal: .serious, reasons: [always], lidClosed: true) == .release(.thermal))
+    #expect(decide(thermal: .critical, reasons: [always]) == .release(.critical))
+}
+
+@Test func theDayLimitCountsFromTheChargerComingOutForAlwaysOn() {
+    #expect(HoldPolicy.heldSince(nil, now: now, reasons: [always], onBattery: true) == now)
+    let unplugged = now.addingTimeInterval(-3_600)
+    #expect(HoldPolicy.heldSince(unplugged, now: now, reasons: [always], onBattery: true) == unplugged)
+    #expect(decide(onBattery: true, reasons: [always], heldSince: now.addingTimeInterval(-HoldPolicy.ceiling)) == .release(.ceiling))
+}
+
+@Test func withoutAlwaysOnTheClockIsAsBefore() {
+    #expect(HoldPolicy.heldSince(nil, now: now, reasons: [task], onBattery: false) == now)
+    #expect(HoldPolicy.heldSince(nil, now: now, reasons: [task, phone], onBattery: true) == now)
+    #expect(HoldPolicy.heldSince(now.addingTimeInterval(-60), now: now, reasons: [task], onBattery: false) == now.addingTimeInterval(-60))
+    #expect(HoldPolicy.heldSince(now, now: now, reasons: [], onBattery: false) == nil)
+    #expect(decide(lidClosed: true, heldSince: now.addingTimeInterval(-HoldPolicy.ceiling)) == .release(.ceiling))
+}

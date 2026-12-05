@@ -2,7 +2,8 @@ import Foundation
 import os
 import RPower
 
-/// Whether a closed lid keeps the Mac awake. It stays on only while a caller keeps renewing it, never past the ceiling, and never through heat, a low battery or a long stretch on battery.
+/// Whether a closed lid keeps the Mac awake. It stays on only while a caller keeps renewing it, never through heat, a low battery or a long stretch on battery, and a lapsed lease past the ceiling ends it for good.
+/// A caller still renewing at the ceiling starts a new day: the keeper owns the day limit, and Always on has none on power.
 /// While on it reads the flag back 5 s after setting it and every 30 s after, because another keep-awake tool can turn sleep back on under it.
 final class Arm: @unchecked Sendable {
     private static let settle: TimeInterval = 5, recheck: TimeInterval = 30
@@ -79,7 +80,10 @@ final class Arm: @unchecked Sendable {
         lock.withLock {
             guard mine == generation, on, let armedAt, let leaseEnds, let nextCheck else { return }
             let now = Date.now
-            if now >= armedAt.addingTimeInterval(LidHelperRules.ceiling) { return end("The one day limit was reached. Turn it off first.") }
+            if now >= armedAt.addingTimeInterval(LidHelperRules.ceiling) {
+                guard now < leaseEnds else { return end("The one day limit was reached. Turn it off first.") }
+                self.armedAt = now
+            }
             if now >= leaseEnds { _ = reset(); return }
             if now >= nextCheck {
                 let power = PowerMonitor.read()

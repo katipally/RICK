@@ -3,7 +3,7 @@ import RHome
 
 /// Everything the keeper keeps on disk, and the few things it reads of Rick's. It never writes `settings.json`.
 struct KeeperStore: Sendable {
-    struct Flags: Equatable { var reachable = true, lid = true }
+    struct Flags: Equatable { var reachable = true, lid = true, alwaysOn = false }
     private let home = RickHome.resolved()
 
     /// The recorded endpoint, else where the engine would put its socket (`~/.rick/run/rick.sock`, or `rick-<uid>.sock` in the temp folder when that path is too long for `sun_path`).
@@ -15,7 +15,7 @@ struct KeeperStore: Sendable {
 
     func flags() -> Flags {
         let settings = (try? JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any]) ?? [:]
-        return Flags(reachable: settings["stay_reachable"] as? Bool ?? true, lid: settings["lid_awake"] as? Bool ?? true)
+        return Flags(reachable: settings["stay_reachable"] as? Bool ?? true, lid: settings["lid_awake"] as? Bool ?? true, alwaysOn: settings["always_on"] as? Bool ?? false)
     }
 
     var settingsURL: URL { home.settings }

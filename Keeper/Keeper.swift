@@ -24,6 +24,10 @@ import RPower
     private var lastReported: KeeperStatus?
     private var settingsWatcher: FileWatcher?
     private var settingsSeen: Date?
+    private var keepAppUp: Task<Void, Never>?
+    /// When the app link last went down, or this process began, and again each time Rick is reopened so it gets a full grace to connect.
+    private var downSince = Date.now
+    private var reopens = 0
 
     init() { (pushes, pushIn) = AsyncStream.makeStream() }
 
@@ -56,7 +60,13 @@ import RPower
 
     private func applySettings() {
         let flags = store.flags()
-        hold.configure(reachable: flags.reachable, lid: flags.lid)
+        let alwaysOn = flags.alwaysOn && appURL != nil
+        hold.configure(reachable: flags.reachable, lid: flags.lid, alwaysOn: alwaysOn)
+        guard alwaysOn != (keepAppUp != nil) else { return }
+        keepAppUp?.cancel()
+        keepAppUp = alwaysOn ? Task { [weak self] in
+            while (try? await Task.sleep(for: .seconds(HoldPolicy.grace))) != nil { self?.reopenAppIfGone() }
+        } : nil
     }
 
     private var status: KeeperStatus {
@@ -76,7 +86,28 @@ import RPower
         linked = up
         attached = false
         linkGeneration += 1
-        if up { Task { await attach(linkGeneration) } } else { hold.appGone() }
+        if up { Task { await attach(linkGeneration) } } else { downSince = .now; hold.appGone() }
+    }
+
+    /// The Rick.app this keeper lives in, while it still exists. A deleted or moved app is never held awake for.
+    private var appURL: URL? {
+        guard let app = Bundle.main.executableURL?.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent(),
+              app.pathExtension == "app", FileManager.default.fileExists(atPath: app.path) else { return nil }
+        return app
+    }
+
+    /// With Always on, a Rick that quit or crashed comes back once its link has been down for `HoldPolicy.grace`. It opens in the background, so it takes no focus.
+    /// After 3 reopens that never connected the wait doubles each time, up to 30 minutes, so a Rick that crashes on launch is not relaunched forever at full pace.
+    private func reopenAppIfGone() {
+        guard let app = appURL else { return applySettings() }
+        let wait = min(1_800, HoldPolicy.grace * Double(1 << min(max(reopens - 2, 0), 5)))
+        guard !linked, Date.now.timeIntervalSince(downSince) >= wait else { return }
+        downSince = .now
+        reopens += 1
+        let open = Process()
+        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        open.arguments = ["-g", app.path]
+        do { try open.run() } catch { RickLog.error("Could not reopen Rick: \(error.localizedDescription)") }
     }
 
     private func attach(_ generation: Int) async {
@@ -85,6 +116,7 @@ import RPower
                 guard generation == linkGeneration else { return }
                 if epoch != appEpoch { appEpoch = epoch; lastSeqDone = 0 }
                 attached = true
+                reopens = 0
                 lastReported = status
                 return
             }

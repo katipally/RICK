@@ -126,12 +126,17 @@ struct PhonePane: View {
 
     @ViewBuilder private func reachable(_ phone: PhoneService) -> some View {
         let settings = core.settingsFile.value, hub = phone.hub
+        SettingsToggle("Always on", footnote: "Keeps this Mac awake, lid closed included, and brings Rick back if it quits, so routines, goals and iPhone tasks keep running. Turn it off to quit Rick for good. On battery it lets go at 30%, and a closed lid sleeps.",
+                       isOn: Binding(get: { settings.alwaysOn }, set: { on in report.attempt { try core.settingsFile.update { $0.alwaysOn = on } } }))
         SettingsToggle("Keep this Mac awake for my iPhone", footnote: "For 10 minutes after your iPhone asks for something. Running tasks and scheduled work keep it awake too. On battery it lets go at 30%, and when the Mac gets too hot.",
                        isOn: Binding(get: { settings.stayReachable }, set: { on in report.perform { await phone.applyMacPreference(stayReachable: on, lidAwake: nil, awakeUntil: nil) } }))
         SettingsToggle("Keep awake with the lid closed", footnote: "On battery only a running task keeps a closed lid awake, for up to 30 minutes.",
                        isOn: Binding(get: { settings.lidAwake }, set: { on in report.perform { await phone.applyMacPreference(stayReachable: nil, lidAwake: on, awakeUntil: nil) } })).disabled(lid.state != .ready)
         LidHelperRow(lid: lid, keeperNeedsApproval: KeeperControl.needsApproval, remove: { report.perform { await lid.uninstall() } })
-        if let note = holdNote(hub.status, wanted: KeeperControl.wanted(settings, manual: hub.manualUntil)) { StatusLabel(text: "\(note)", tone: hub.status?.holdRelease == nil ? .neutral : .warning) }
+        let wanted = KeeperControl.wanted(settings, manual: hub.manualUntil), needsHelper = settings.alwaysOn && lid.state != .ready
+        if let note = settings.alwaysOn ? alwaysOnNote(hub.status, wanted: wanted) : holdNote(hub.status, wanted: wanted) {
+            StatusLabel(text: "\(note)", tone: hub.status?.holdRelease == nil && !needsHelper ? .neutral : .warning)
+        }
         SettingsRow(hub.manualUntil == nil ? "Keep awake for 1 hour" : "Kept awake until \((hub.manualUntil ?? .now).formatted(date: .omitted, time: .shortened))") {
             if hub.manualUntil == nil {
                 Button("Keep awake") { hub.keepAwake(until: .now.addingTimeInterval(3_600)) }
@@ -141,10 +146,36 @@ struct PhonePane: View {
         }
     }
 
+    /// Always on in one line: what it is doing, or what it needs.
+    private func alwaysOnNote(_ status: KeeperStatus?, wanted: Bool) -> String? {
+        switch status?.holdRelease {
+        case .batteryLow?: return String(localized: "Paused: on battery at 30% or lower")
+        case .lidOnBattery?: return String(localized: "Paused: lid closed on battery. Plug in to keep going.")
+        default: break
+        }
+        switch lid.state {
+        case .ready: break
+        case .needsApproval: return String(localized: "Needs lid helper approval below. Until then a closed lid sleeps.")
+        case .notInstalled: return String(localized: "Install the lid helper below. Until then a closed lid sleeps.")
+        case .missing: return String(localized: "This build has no admin helper. Until you install a full build of Rick, a closed lid sleeps.")
+        case .failed: return String(localized: "The lid helper failed. Try again below. Until then a closed lid sleeps.")
+        }
+        guard let status else { return holdNote(nil, wanted: wanted) }
+        if status.isHolding, status.holdRelease == nil {
+            return switch (status.lidAwake, status.onBattery) {
+            case (true, true): String(localized: "Holding awake: lid closed, on battery")
+            case (true, false): String(localized: "Holding awake: lid closed, on power")
+            case (false, true): String(localized: "Holding awake: on battery")
+            case (false, false): String(localized: "Holding awake: on power")
+            }
+        }
+        return holdNote(status, wanted: wanted)
+    }
+
     /// What the Mac is held awake for now, or why it is not.
     private func holdNote(_ status: KeeperStatus?, wanted: Bool) -> String? {
         guard let status else { return wanted || KeeperControl.isRegistered ? String(localized: "Rick Keeper is not running.") : nil }
-        if let reason = status.reason, status.isHolding {
+        if let reason = status.reason, reason.kind != .alwaysOn, status.isHolding {
             return String(localized: "Awake for \(reason.label) until \(reason.until.formatted(date: .omitted, time: .shortened))")
         }
         return switch status.holdRelease {

@@ -392,8 +392,8 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     private func presenceInputs() -> PresenceInputs {
         let settings = core.settingsFile.value, kept = hub.status
         return PresenceInputs(plugged: kept.map { !$0.onBattery }, holding: kept?.isHolding ?? false, lowPower: kept?.lowPower ?? ProcessInfo.processInfo.isLowPowerModeEnabled,
-                              lidHelperReady: LidHelperControl.service.status == .enabled, stayReachable: settings.stayReachable, lidAwake: kept?.lidAwake ?? false, lidWanted: settings.lidAwake, holdRelease: kept?.holdRelease,
-                              activeTask: core.backgroundTasks.items.first(where: \.isActive)?.title, holdReason: kept?.reason?.label, holdUntil: kept?.reason?.until, learnedThrough: core.memoryPass?.learnedThrough)
+                              lidHelperReady: LidHelperControl.service.status == .enabled, stayReachable: settings.stayReachable, lidAwake: kept?.lidAwake ?? false, lidWanted: settings.lidAwake || settings.alwaysOn, holdRelease: kept?.holdRelease,
+                              activeTask: core.backgroundTasks.items.first(where: \.isActive)?.title, holdReason: kept?.reason?.label, holdUntil: kept?.reason.flatMap { $0.kind == .alwaysOn ? nil : $0.until }, learnedThrough: core.memoryPass?.learnedThrough)
     }
 
     /// Whether an iPhone asked for this task, for the "From iPhone" label.
