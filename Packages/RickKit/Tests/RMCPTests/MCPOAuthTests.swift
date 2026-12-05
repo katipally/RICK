@@ -312,3 +312,27 @@ private final class Opened: @unchecked Sendable {
     #expect(throws: (any Error).self) { try MCPPinned.parse(Data("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nx".utf8)) }
     #expect(throws: (any Error).self) { try MCPPinned.parse(Data("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc".utf8)) }
 }
+
+@Test func oauthForgetsACredentialWhoseIssuerTheServerNoLongerNames() async throws {
+    let fixture = try await OAuthFixture()
+    let keychain = Keychain(service: "test")
+    try fixture.seed(keychain)
+    var credential = try JSONDecoder().decode(MCPCredential.self, from: Data(try #require(try keychain.read("mcp:oauth-fixture:Work")).utf8))
+    credential.issuer = "https://old-issuer.example"; credential.access = "revoked"; credential.expiresAt = .distantFuture
+    try keychain.save(String(decoding: try JSONEncoder().encode(credential), as: UTF8.self), for: "mcp:oauth-fixture:Work")
+    let connection = MCPConnection(config: fixture.config, groups: MCPGroups(), oauth: MCPOAuth(server: fixture.config, keychain: keychain, browser: fixture.browser))
+    defer { Task { await connection.close() } }
+    #expect(try await connection.listTools().count == 1)
+    let log = try await fixture.log()
+    #expect(log.allSatisfy { $0["grant"]?.string != "refresh_token" })
+    #expect(log.contains { $0["path"]?.string == "/register" })
+    let stored = try JSONDecoder().decode(MCPCredential.self, from: Data(try #require(try keychain.read("mcp:oauth-fixture:Work")).utf8))
+    #expect(stored.issuer == fixture.base && stored.access == "at1")
+}
+
+@Test func oauthClientMetadataNeedsAnHTTPSURLWithAPathAndALoopbackRedirect() {
+    #expect(MCPOAuth.metadataURL("https://example.com/rick/client-metadata.json")?.host == "example.com")
+    for bad: Any? in ["https://example.com", "http://example.com/a", "https://example.com/a#x", "", nil, 3] { #expect(MCPOAuth.metadataURL(bad) == nil) }
+    #expect(MCPOAuth.isLoopbackRedirect("http://127.0.0.1:5000/callback") && MCPOAuth.isLoopbackRedirect("http://[::1]:5000/callback"))
+    #expect(!MCPOAuth.isLoopbackRedirect("rick://oauth/callback") && !MCPOAuth.isLoopbackRedirect("http://example.com/callback"))
+}

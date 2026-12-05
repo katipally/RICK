@@ -12,6 +12,8 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
     public var url: String
     public var headers: [String: String]
     public var protocolVersion: String
+    /// False when the entry named no `protocolVersion`: Rick then tries 2026-07-28 and falls back to the initialize handshake.
+    public var pinsProtocol: Bool
     public var enabled: Bool
     /// Tells two entries for one service apart, such as Work and Personal. Part of the Keychain key for its OAuth tokens. Empty is the default account; importing "default" gives empty.
     public var account: String
@@ -24,11 +26,14 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
 
     public init(name: String, transport: Transport, command: String = "", args: [String] = [],
                 env: [String: String] = [:], url: String = "", headers: [String: String] = [:],
-                protocolVersion: String = "2025-11-25", enabled: Bool = true, account: String = "", clientID: String = "", clientSecret: String = "", ignoresHints: Bool = false) {
+                protocolVersion: String? = nil, enabled: Bool = true, account: String = "", clientID: String = "", clientSecret: String = "", ignoresHints: Bool = false) {
         self.name = name; self.transport = transport; self.command = command; self.args = args
-        self.env = env; self.url = url; self.headers = headers; self.protocolVersion = protocolVersion; self.enabled = enabled; self.account = account
+        self.env = env; self.url = url; self.headers = headers
+        self.protocolVersion = protocolVersion ?? "2025-11-25"; pinsProtocol = protocolVersion != nil; self.enabled = enabled; self.account = account
         self.clientID = clientID; self.clientSecret = clientSecret; self.ignoresHints = ignoresHints
     }
+
+    static let supportedVersions = ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]
 
     var credentialAccount: String { "mcp:\(name):\(account.isEmpty ? "default" : account)" }
 
@@ -38,7 +43,7 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
         guard clientID.range(of: "^[\\x21-\\x7E]{0,256}$", options: .regularExpression) != nil, clientSecret.isEmpty || (!clientID.isEmpty && clientSecret.range(of: "^keychain:[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil) else {
             throw ChatError.invalidRequest(String(localized: "An OAuth client ID is up to 256 characters with no spaces, and a client secret needs a client ID and must be written as keychain:NAME.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid"))
         }
-        guard ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"].contains(protocolVersion) else { throw ChatError.invalidRequest(String(localized: "Unsupported MCP protocol version.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
+        guard Self.supportedVersions.contains(protocolVersion) else { throw ChatError.invalidRequest(String(localized: "Unsupported MCP protocol version.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
         guard env.keys.allSatisfy({ $0.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil }) else { throw ChatError.invalidRequest(String(localized: "MCP environment variable names are invalid.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
         if transport == .stdio {
             guard !command.isEmpty, !command.contains("\n"), args.count <= 100 else { throw ChatError.invalidRequest(String(localized: "A stdio MCP needs a command and at most 100 arguments.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
@@ -71,7 +76,7 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
             guard rawArgs.allSatisfy({ $0.string != nil }) else { throw ChatError.invalidRequest(String(localized: "MCP arguments must be strings.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
             let server = MCPServerConfig(name: name, transport: command.isEmpty ? .http : .stdio,
                 command: command, args: rawArgs.map { $0.string! }, env: try strings("env"), url: url,
-                headers: try strings("headers"), protocolVersion: entry["protocolVersion"]?.string ?? "2025-11-25",
+                headers: try strings("headers"), protocolVersion: entry["protocolVersion"]?.string.flatMap { $0 == "2025-11-25" ? nil : $0 },
                 enabled: entry["enabled"] != .bool(false) && entry["disabled"] != .bool(true), account: entry["account"]?.string.flatMap { $0 == "default" ? "" : $0 } ?? "",
                 clientID: entry["clientId"]?.string ?? "", clientSecret: entry["clientSecret"]?.string ?? "", ignoresHints: entry["ignoreToolHints"] == .bool(true))
             try server.validate()
@@ -84,7 +89,7 @@ extension MCPServerConfig {
     /// The `mcp.json` document: the `mcpServers` shape that `importJSON` accepts.
     public static func fileData(_ servers: [MCPServerConfig]) throws -> Data {
         let entries = Dictionary(uniqueKeysWithValues: servers.map { server -> (String, JSONValue) in
-            var entry: [String: JSONValue] = ["protocolVersion": .string(server.protocolVersion)]
+            var entry: [String: JSONValue] = server.pinsProtocol ? ["protocolVersion": .string(server.protocolVersion)] : [:]
             if server.transport == .stdio {
                 entry["command"] = .string(server.command)
                 if !server.args.isEmpty { entry["args"] = .array(server.args.map { .string($0) }) }

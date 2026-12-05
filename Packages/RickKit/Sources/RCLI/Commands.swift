@@ -548,7 +548,7 @@ struct Commands {
             if words.first == "--" { words.removeFirst() }
             guard let target = words.first else { throw usage }
             var server = target.contains("://") ? MCPServerConfig(name: name, transport: .http, url: target) : MCPServerConfig(name: name, transport: .stdio, command: target, args: Array(words.dropFirst()))
-            if let version = args.values["protocol"] { server.protocolVersion = version }
+            if let version = args.values["protocol"] { server.protocolVersion = version; server.pinsProtocol = true }
             server.clientID = args.values["client-id"] ?? ""; server.clientSecret = args.values["client-secret"] ?? ""
             do { try server.validate() } catch let error as ChatError { throw Failure(exit: .usage, message: error.localizedDescription) }
             let client = try await connect()

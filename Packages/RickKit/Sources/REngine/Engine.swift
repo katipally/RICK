@@ -502,7 +502,7 @@ public actor Engine: EngineBackend {
         }
         let words = server.transport == .stdio ? [server.command] + server.args : [server.url]
         guard !words.contains(where: { $0.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F } }) else { throw EngineError(.usage, "An MCP command or address cannot contain control characters.") }
-        var card = "Add MCP server \"\(server.name)\" (MCP \(server.protocolVersion))\n"
+        var card = "Add MCP server \"\(server.name)\" (MCP \(MCPConnection.versionLabel(server)))\n"
         if !server.account.isEmpty { card += "Account: \(server.account)\n" }
         if server.transport == .stdio {
             card += "Rick will run this command when a chat uses the server or you test it:\n  " + words.map(shown).joined(separator: " ") + "\n"

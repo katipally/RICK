@@ -123,11 +123,23 @@ public actor MCPConnection {
     private var pending: [String: CheckedContinuation<JSONValue, Error>] = [:]
     private var timers: [String: Task<Void, Never>] = [:]
     private var sessionID: String?
+    /// The protocol revision in use: the pinned one, else what negotiation settled on.
+    private var version: String
     private var ready = false
     private var starting = false
     private var closed = false
     private var busy = false
     private let network: URLSession
+    private static let newest = "2026-07-28"
+    private static let negotiated = OSAllocatedUnfairLock(initialState: [String: String]())
+
+    /// Names the server, so a connection rebuilt after a failure skips the probe that already answered.
+    private static func negotiationKey(_ config: MCPServerConfig) -> String { "\(config.name)|\(config.url)|\(config.command)|\(config.args.joined(separator: " "))" }
+
+    /// The version in use for a pinned server, or the one an unpinned server settled on, else "auto" before its first connection.
+    public static func versionLabel(_ config: MCPServerConfig) -> String {
+        (config.pinsProtocol ? config.protocolVersion : negotiated.withLock { $0[negotiationKey(config)] }) ?? "auto"
+    }
 
     public init(config: MCPServerConfig, timeout: Duration = .seconds(30), launchEnvironment: [String: String]? = nil, responseLimit: Int = 1_048_576) {
         self.init(config: config, timeout: timeout, launchEnvironment: launchEnvironment, responseLimit: responseLimit, groups: MCPGroups(), oauth: nil)
@@ -138,6 +150,7 @@ public actor MCPConnection {
         let signsIn = config.transport == .http && !config.headers.keys.contains { $0.lowercased() == "authorization" }
         self.oauth = signsIn ? (oauth ?? MCPOAuth(server: config)) : nil
         self.groups = groups; self.config = config; self.timeout = timeout; self.elicit = elicit
+        version = config.pinsProtocol ? config.protocolVersion : Self.negotiated.withLock { $0[Self.negotiationKey(config)] } ?? Self.newest
         self.launchEnvironment = launchEnvironment
         self.responseLimit = min(max(responseLimit, 1_048_576), 16_777_216)
         let settings = URLSessionConfiguration.ephemeral
@@ -254,17 +267,33 @@ public actor MCPConnection {
         do {
             try config.validate()
             if config.transport == .stdio { try launch() }
-            if config.protocolVersion != "2026-07-28" {
-                let result = try await request("initialize", params: ["protocolVersion": .string(config.protocolVersion),
-                    "capabilities": capabilities, "clientInfo": .object(["name": .string("Rick"), "version": .string("0.3.0")])])
-                guard result["protocolVersion"]?.string == config.protocolVersion else {
-                    throw ChatError.invalidRequest("MCP server negotiated a different protocol version. Select that version in its configuration.")
-                }
-                instructions = result["instructions"]?.string
-                try await notification("notifications/initialized", params: [:])
-            }
+            try await negotiate()
+            if !config.pinsProtocol { let settled = version; Self.negotiated.withLock { $0[Self.negotiationKey(config)] = settled } }
             ready = true
         } catch { close(); throw error }
+    }
+
+    /// A pinned version is used as written. Otherwise `server/discover` (2026-07-28) is tried first and a server that answers it with an error gets the initialize handshake, at whatever supported version it picks.
+    private func negotiate() async throws {
+        if version == Self.newest {
+            if config.pinsProtocol { return }
+            do {
+                let found = try await request("server/discover", params: [:])
+                if found["supportedVersions"]?.array?.contains(.string(Self.newest)) == true { instructions = found["instructions"]?.string; return }
+            } catch is ChatError where !closed {}
+            version = "2025-11-25"
+        }
+        let result = try await request("initialize", params: ["protocolVersion": .string(version),
+            "capabilities": capabilities, "clientInfo": .object(["name": .string("Rick"), "version": .string("0.3.0")])])
+        let answered = result["protocolVersion"]?.string
+        if answered != version {
+            guard !config.pinsProtocol, let answered, MCPServerConfig.supportedVersions.contains(answered) else {
+                throw ChatError.invalidRequest("MCP server negotiated a different protocol version. Select that version in its configuration.")
+            }
+            version = answered
+        }
+        instructions = result["instructions"]?.string
+        try await notification("notifications/initialized", params: [:])
     }
 
     private func launch() throws {
@@ -272,6 +301,7 @@ public actor MCPConnection {
         var environment = launchEnvironment ?? ProcessInfo.processInfo.environment
         environment["PATH"] = launchEnvironment == nil ? LoginShellPath.value : environment["PATH"] ?? LoginShellPath.value
         for (key, value) in config.env { environment[key] = try Self.expand(value) }
+        if !Self.exists(config.command, path: environment["PATH"] ?? "") { throw ChatError.invalidRequest(Self.notFound(config.command)) }
         let spawned: (child: MCPChild, input: FileHandle, output: FileHandle, error: FileHandle)
         do {
             spawned = try MCPChild.spawn(executable: absolute ? config.command : "/usr/bin/env", arguments: (absolute ? [] : [config.command]) + config.args,
@@ -294,6 +324,21 @@ public actor MCPConnection {
         spawned.error.readabilityHandler = { handle in if handle.availableData.isEmpty { handle.readabilityHandler = nil } }
     }
 
+    private static let installHints = ["npx": "Install Node.js from nodejs.org", "node": "Install Node.js from nodejs.org", "npm": "Install Node.js from nodejs.org",
+        "uvx": "Install uv from docs.astral.sh/uv", "uv": "Install uv from docs.astral.sh/uv", "python3": "Install Python from python.org",
+        "docker": "Install Docker Desktop or OrbStack"]
+
+    /// `env` reports a missing command only as the server exiting, so the lookup happens here. O(PATH entries).
+    private static func exists(_ command: String, path: String) -> Bool {
+        let files = FileManager.default
+        return command.contains("/") ? files.isExecutableFile(atPath: command) : path.split(separator: ":").contains { files.isExecutableFile(atPath: "\($0)/\(command)") }
+    }
+
+    static func notFound(_ command: String) -> String {
+        let name = (command as NSString).lastPathComponent
+        return "\(name) not found. \(installHints[name] ?? "Install it or use an absolute executable path in this server's command")."
+    }
+
     private func childExited() {
         guard !closed else { return }
         let outstanding = pending.values; pending.removeAll()
@@ -313,7 +358,7 @@ public actor MCPConnection {
             do {
                 let message = try JSONDecoder().decode(JSONValue.self, from: line)
                 if message["method"] != nil {
-                    if message["method"]?.string == "elicitation/create", elicit != nil, config.protocolVersion != "2026-07-28", let id = message["id"] {
+                    if message["method"]?.string == "elicitation/create", elicit != nil, version != Self.newest, let id = message["id"] {
                         let params = message["params"] ?? .null
                         Task { await self.answerElicitation(id: id, params: params) }
                         continue
@@ -352,13 +397,13 @@ public actor MCPConnection {
         try input.write(contentsOf: data)
     }
 
-    private var acceptsInput: Bool { elicit != nil && config.protocolVersion == "2026-07-28" }
+    private var acceptsInput: Bool { elicit != nil && version == Self.newest }
     private var capabilities: JSONValue { elicit == nil ? .object([:]) : .object(["elicitation": .object(["form": .object([:])])]) }
 
     private func parameters(_ original: [String: JSONValue]) -> [String: JSONValue] {
-        guard config.protocolVersion == "2026-07-28" else { return original }
+        guard version == Self.newest else { return original }
         var result = original
-        result["_meta"] = .object(["io.modelcontextprotocol/protocolVersion": .string(config.protocolVersion),
+        result["_meta"] = .object(["io.modelcontextprotocol/protocolVersion": .string(version),
             "io.modelcontextprotocol/clientCapabilities": capabilities,
             "io.modelcontextprotocol/clientInfo": .object(["name": .string("Rick"), "version": .string("0.3.0")])])
         return result
@@ -408,7 +453,7 @@ public actor MCPConnection {
                 let challenge = MCPChallenge(header: failure.authenticate)
                 if let oauth, !signedIn, failure.status == 401 || (failure.status == 403 && challenge.error == "insufficient_scope") {
                     signedIn = true
-                    if failure.status == 401, let renewed = try await oauth.renew(rejected: token) { token = renewed }
+                    if failure.status == 401, let renewed = try await oauth.renew(rejected: token, challenge: challenge) { token = renewed }
                     else { token = try await oauth.authorize(challenge) }
                     continue
                 }
@@ -432,9 +477,9 @@ public actor MCPConnection {
     private func reinitialize() async throws {
         let id = UUID().uuidString
         let result = try await http(.object(["jsonrpc": .string("2.0"), "id": .string(id), "method": .string("initialize"), "params": .object([
-            "protocolVersion": .string(config.protocolVersion), "capabilities": capabilities,
+            "protocolVersion": .string(version), "capabilities": capabilities,
             "clientInfo": .object(["name": .string("Rick"), "version": .string("0.3.0")])])]), id: id, method: "initialize")
-        guard result["protocolVersion"]?.string == config.protocolVersion else { throw ChatError.invalidRequest("MCP server negotiated a different protocol version.") }
+        guard result["protocolVersion"]?.string == version else { throw ChatError.invalidRequest("MCP server negotiated a different protocol version.") }
         try await notification("notifications/initialized", params: [:])
     }
 
@@ -444,8 +489,8 @@ public actor MCPConnection {
         request.httpMethod = "POST"; request.httpBody = try JSONEncoder().encode(message)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-        request.setValue(config.protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
-        if config.protocolVersion == "2026-07-28" {
+        request.setValue(version, forHTTPHeaderField: "MCP-Protocol-Version")
+        if version == Self.newest {
             request.setValue(method, forHTTPHeaderField: "Mcp-Method")
             if let name = message["params"]?["name"]?.string { request.setValue(name, forHTTPHeaderField: "Mcp-Name") }
         } else if let sessionID { request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id") }
@@ -461,7 +506,7 @@ public actor MCPConnection {
         guard (200..<300).contains(response.statusCode) else {
             throw MCPHTTPFailure(status: response.statusCode, authenticate: response.value(forHTTPHeaderField: "WWW-Authenticate"))
         }
-        if config.protocolVersion != "2026-07-28", let session = response.value(forHTTPHeaderField: "Mcp-Session-Id") { sessionID = session }
+        if version != Self.newest, let session = response.value(forHTTPHeaderField: "Mcp-Session-Id") { sessionID = session }
         guard let id else { return .null }
         let sse = response.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/event-stream") == true
         var body = Data(); var line = Data(); var eventData: [String] = []; var total = 0

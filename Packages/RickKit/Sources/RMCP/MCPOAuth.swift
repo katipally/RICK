@@ -90,8 +90,8 @@ private final class MCPPeer: NSObject, URLSessionTaskDelegate, @unchecked Sendab
 /// RFC 8707 `resource`, RFC 9207 `iss`, and a client that is pre-registered, else from a Client ID Metadata Document, else Dynamic Client Registration.
 public actor MCPOAuth {
     public static let keychain = Keychain(service: "com.katipally.rick.mcp")
-    /// An HTTPS URL of a hosted client metadata document. When set and the authorization server supports it, it is the client_id.
-    public static let clientMetadataURL: URL? = nil
+    /// An HTTPS URL of a hosted client metadata document, from the `RickMCPClientMetadataURL` Info.plist key. When set and the authorization server supports it, it is the client_id.
+    public static let clientMetadataURL = metadataURL(Bundle.main.object(forInfoDictionaryKey: "RickMCPClientMetadataURL"))
 
     private let server: MCPServerConfig
     private let store: Keychain
@@ -99,9 +99,10 @@ public actor MCPOAuth {
     private let network: URLSession
     private let resource: String
     private let account: String
+    private let clientMetadata: URL?
 
-    public init(server: MCPServerConfig, keychain: Keychain = MCPOAuth.keychain, browser: @escaping MCPBrowser = MCPLoopback.session) {
-        self.server = server; store = keychain; self.browser = browser
+    public init(server: MCPServerConfig, keychain: Keychain = MCPOAuth.keychain, clientMetadata: URL? = MCPOAuth.clientMetadataURL, browser: @escaping MCPBrowser = MCPLoopback.session) {
+        self.server = server; store = keychain; self.browser = browser; self.clientMetadata = clientMetadata
         resource = Self.canonical(server.url); account = server.credentialAccount
         let settings = URLSessionConfiguration.ephemeral
         settings.timeoutIntervalForRequest = 30; settings.httpShouldSetCookies = false; settings.urlCache = nil
@@ -119,8 +120,13 @@ public actor MCPOAuth {
 
     /// Trades the refresh token for a new access token. `rejected` is the token the server just refused, so a caller that
     /// lost the race to another refresh picks up the new token instead of spending the refresh token twice.
-    func renew(rejected: String?) async throws -> String? {
-        guard load()?.refresh != nil else { return nil }
+    /// With the `challenge` that came with the rejection, a stored credential whose issuer the server no longer names is forgotten, not refreshed.
+    func renew(rejected: String?, challenge: MCPChallenge? = nil) async throws -> String? {
+        guard let stored = load() else { return nil }
+        if let challenge, let issuers = try? await protectedResource(challenge)["authorization_servers"]?.array?.compactMap(\.string), !issuers.contains(stored.issuer) {
+            signOut(); return nil
+        }
+        guard stored.refresh != nil else { return nil }
         return try await MCPRefreshGate.shared.run(account + " " + resource) { [self] in
             guard let current = await load(), current.refresh != nil else { return nil }
             if let rejected, current.access != rejected { return current }
@@ -178,10 +184,11 @@ public actor MCPOAuth {
         }
         try await Self.vet(authorizationEndpoint, serverHost: serverHost); try await Self.vet(tokenEndpoint, serverHost: serverHost)
 
-        let session = try await browser()
+        let hosted = hostedClient(issuerMetadata)
+        let session = try await browserSession(loopback: hosted != nil || !server.clientID.isEmpty)
         defer { session.end() }
         let previous = load().flatMap { $0.issuer == issuer ? $0 : nil }
-        let client = try await registeredClient(issuerMetadata, issuer: issuer, redirectURI: session.redirectURI, previous: previous)
+        let client = try await registeredClient(issuerMetadata, hosted: hosted, redirectURI: session.redirectURI, previous: previous)
 
         let scope = Self.union(challenge.scope ?? metadata["scopes_supported"]?.array?.compactMap(\.string).joined(separator: " "), previous?.scope)
         let verifier = Self.random(32), state = Self.random(16)
@@ -249,9 +256,22 @@ public actor MCPOAuth {
         throw ChatError.invalidRequest("The authorization server's metadata could not be found.")
     }
 
-    private func registeredClient(_ metadata: JSONValue, issuer: String, redirectURI: String, previous: MCPCredential?) async throws -> (id: String, secret: String?) {
+    /// The hosted document, when no pre-registered client is set and the authorization server accepts one.
+    private func hostedClient(_ metadata: JSONValue) -> URL? {
+        server.clientID.isEmpty && metadata["client_id_metadata_document_supported"] == .bool(true) ? clientMetadata : nil
+    }
+
+    /// A hosted document lists only loopback redirects, and Google's Desktop clients accept only those, so a window that returns to a custom scheme gives way to the loopback listener.
+    private func browserSession(loopback: Bool) async throws -> MCPBrowserSession {
+        let session = try await browser()
+        guard loopback, !Self.isLoopbackRedirect(session.redirectURI) else { return session }
+        session.end()
+        return try await MCPLoopback.session()
+    }
+
+    private func registeredClient(_ metadata: JSONValue, hosted: URL?, redirectURI: String, previous: MCPCredential?) async throws -> (id: String, secret: String?) {
         if !server.clientID.isEmpty { return (server.clientID, server.clientSecret.isEmpty ? nil : try MCPConnection.expand(server.clientSecret)) }
-        if let hosted = Self.clientMetadataURL, metadata["client_id_metadata_document_supported"] == .bool(true) { return (hosted.absoluteString, nil) }
+        if let hosted { return (hosted.absoluteString, nil) }
         if let previous, previous.redirectURI == redirectURI { return (previous.clientID, previous.clientSecret) }
         guard let endpoint = metadata["registration_endpoint"]?.string.flatMap(URL.init(string:)) else {
             throw ChatError.invalidRequest("This authorization server offers no way to register Rick as a client.")
@@ -349,6 +369,17 @@ public actor MCPOAuth {
         next.expiresAt = reply["expires_in"].flatMap { if case .number(let seconds) = $0 { Date(timeIntervalSinceNow: seconds) } else { nil } }
         if let scope = reply["scope"]?.string { next.scope = scope }
         return next
+    }
+
+    static func isLoopbackRedirect(_ redirectURI: String) -> Bool {
+        guard let url = URL(string: redirectURI), url.scheme == "http" else { return false }
+        return isLoopback(url.host ?? "")
+    }
+
+    /// A usable client metadata URL: HTTPS, with a path, and no fragment.
+    static func metadataURL(_ value: Any?) -> URL? {
+        guard let text = value as? String, let url = URL(string: text), url.scheme == "https", url.host != nil, url.path.count > 1, url.fragment == nil else { return nil }
+        return url
     }
 
     static func isLoopback(_ host: String) -> Bool { ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host.lowercased()) }
