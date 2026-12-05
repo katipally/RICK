@@ -9,22 +9,23 @@ struct MCPPane: View {
     @State private var pendingRemoval: String?
     @State private var secretName = ""
     @State private var secretValue = ""
+    @State private var browsing = false
 
     var body: some View {
         SettingsSection("MCP connections", actionTitle: "Add…") { draft.showMCPImport.toggle() } content: {
             Text("Connect external tools while keeping AI inference local. Local stdio servers run installed commands; remote servers receive tool arguments. Each tool call is reviewable before it is sent.")
                 .settingsFootnote(.rickTextSecondary)
+            Button(browsing ? "Hide connectors" : "Browse connectors") { browsing.toggle() }.font(.rickCaption)
+            if browsing { MCPCatalog(core: core) }
             if core.mcpServers.isEmpty { RickEmptyState(inline: "No MCP servers added") }
             ForEach(core.mcpServers) { server in
                 VStack(alignment: .leading, spacing: RickSpacing.xs) {
                     HStack(spacing: RickSpacing.sm) {
-                        SettingsToggle("\(server.name)", footnote: "\(server.account.isEmpty ? "" : server.account + " · ")\(server.transport.rawValue) · MCP \(server.protocolVersion)",
+                        SettingsToggle("\(server.name)", footnote: "\(server.account.isEmpty ? "" : server.account + " · ")\(server.transport.rawValue) · MCP \(MCPConnection.versionLabel(server))",
                                        isOn: Binding(get: { server.enabled }, set: { value in report.perform { try await core.setMCPEnabled(server.name, value) } }))
-                        Button(testing.contains(server.name) ? LocalizedStringKey("Testing…") : "Test") {
-                            testing.insert(server.name)
-                            Task { await core.testMCP(server.name); testing.remove(server.name) }
-                        }.disabled(!server.enabled || testing.contains(server.name))
+                        Button(testing.contains(server.name) ? LocalizedStringKey("Testing…") : "Test") { test(server.name) }.disabled(!server.enabled || testing.contains(server.name))
                         if server.transport == .http {
+                            if core.mcpStatus[server.name] == .needsSignIn && !testing.contains(server.name) { Button("Sign in") { test(server.name) }.disabled(!server.enabled) }
                             Button("Sign out") { report.perform { try await core.signOutMCP(server.name) } }.help("Forget the saved sign-in for this server")
                         }
                         Button { pendingRemoval = server.name } label: { Image(systemName: "trash") }
@@ -52,10 +53,10 @@ struct MCPPane: View {
                 TextEditor(text: $draft.mcpJSON).font(.rickMono).writingToolsBehavior(.disabled).frame(height: RickSize.editorTall)
                     .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
                 HStack {
-                    Button("Example") { draft.mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": [],\n      \"protocolVersion\": \"2025-11-25\"\n    }\n  }\n}" }
+                    Button("Example") { draft.mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": []\n    }\n  }\n}" }
                     Button("Add servers") { report.perform { try await core.addMCPs(draft.mcpJSON); draft.mcpJSON = ""; draft.showMCPImport = false } }.disabled(draft.mcpJSON.isEmpty)
                 }.font(.rickCaption)
-                Text("Use command/args/env for stdio, or url/headers for Streamable HTTP. protocolVersion defaults to 2025-11-25; 2026-07-28 is also supported. Values are saved in ~/.rick/mcp.json, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment, or keychain:NAME for secrets saved below. Remote servers that need OAuth open a sign-in sheet on the first call. Add an \"account\" label to list one service twice. Remote servers can ask you for typed values; each request shows which server asked. Resources and prompts are not supported yet.")
+                Text("Use command/args/env for stdio, or url/headers for Streamable HTTP. The MCP version is negotiated automatically unless protocolVersion is set (2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28 are supported). Values are saved in ~/.rick/mcp.json, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment, or keychain:NAME for secrets saved below. Remote servers that need OAuth open a sign-in sheet on the first call. Add an \"account\" label to list one service twice. Remote servers can ask you for typed values; each request shows which server asked. Resources and prompts are not supported yet.")
                     .settingsFootnote()
             }
         }
@@ -65,7 +66,12 @@ struct MCPPane: View {
         }
     }
 
-    private static func tone(of status: MCPTestStatus) -> RickTone {
+    private func test(_ name: String) {
+        testing.insert(name)
+        Task { await core.testMCP(name); testing.remove(name) }
+    }
+
+    static func tone(of status: MCPTestStatus) -> RickTone {
         switch status {
         case .connected: .success
         case .connecting: .neutral
@@ -90,7 +96,7 @@ private struct MCPClientFields: View {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 RickTextField("OAuth client ID", text: $clientID)
                 RickTextField("Client secret, as a Keychain name (optional)", text: $secretName)
-                Text("Use these when the service gave you a client ID instead of letting Rick register. Save the secret under Keychain secrets first. Rick signs in at rick://oauth/callback in the app and at a local http://127.0.0.1 address from the command line, so register both with the service.")
+                Text("Use these when the service gave you a client ID instead of letting Rick register. Save the secret under Keychain secrets first. Rick signs in at a local http://127.0.0.1 address, so register that redirect with the service.")
                     .settingsFootnote()
                 Button("Save") { report.perform { try await core.setMCPClient(server.name, id: clientID, secretName: secretName) } }
                     .disabled(clientID == server.clientID && secretName == Self.secretName(of: server))

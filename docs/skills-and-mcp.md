@@ -55,6 +55,25 @@ Explicit “read-only”, “draft only”, “show the draft”, or “do not c
 
 Worker skill reads share the tool ceiling and serial ownership. They cannot unlock observation-first checkpoint recovery, create completion evidence, start MCP servers, run scripts or expand the worker’s tool set.
 
+## Built-in connectors
+
+Connections → MCP → Browse connectors lists servers Rick can add without JSON. Pick one, fill in what it asks for, and Connect: Rick saves the entry to ~/.rick/mcp.json under the connector's id, then tests it, which opens sign-in when the server needs it. A connector with the same id as an existing server is only replaced after you confirm. The list is `Packages/RickKit/Sources/RMCP/Resources/connectors.json`.
+
+- **Sign in** (Notion, Linear, Todoist, Stripe, Atlassian): no setup. Rick registers itself and opens the service's sign-in sheet.
+- **API key** (GitHub): paste a token. It is saved to the Keychain as `<id>.<name>` and mcp.json holds only `Bearer ${keychain:github.token}`. Create a fine-grained token at github.com/settings/personal-access-tokens.
+- **Your own OAuth client** (Gmail, Google Calendar, Google Drive, Slack): the service does not let Rick register itself, so you create a client and paste its ID. The ID goes to `clientId` and an optional secret to the Keychain as `<id>.clientSecret`, referenced by `clientSecret`.
+
+Google (guide: developers.google.com/workspace/guides/configure-mcp-servers):
+
+1. In Google Cloud, create an OAuth client of type "Desktop app" and tick "Use this client for an AI-powered agent" if shown. Google accepts the loopback redirect for Desktop clients without registering it.
+2. Enable the product API and its MCP service in the same project (for example `gmail` and `gmailmcp`).
+3. Add the scopes listed in the connector's sheet under Data Access on the consent screen.
+4. Paste the client ID, and the secret if Google gave one.
+
+Slack (docs.slack.dev/ai/mcp-server): create or reuse a Slack app, then paste its client ID and client secret. Slack's server does not support dynamic client registration and needs the secret.
+
+A pre-registered client always signs in through a loopback `http://127.0.0.1` listener. Google Desktop clients accept that automatically. For Slack, add `http://127.0.0.1` as a redirect URL in the app settings.
+
 ## Add an MCP server
 
 Open Connections → MCP → MCP connections → Add. Paste a common mcpServers JSON configuration; Rick saves it to ~/.rick/mcp.json. You can also edit that file directly: changes apply while Rick runs, and an invalid edit is reported in Settings while the last good configuration stays in use. Each entry needs exactly one command or URL. Importing saves an enabled connection; it starts only when tested or used. Test lists its tools and displays the result. Disable/remove closes the connection and stops its child process if applicable.
@@ -66,8 +85,7 @@ Local stdio:
         "my-local-tools": {
           "command": "/absolute/path/to/server",
           "args": ["--stdio"],
-          "env": {},
-          "protocolVersion": "2025-11-25"
+          "env": {}
         }
       }
     }
@@ -94,19 +112,22 @@ To list one service twice, such as Work and Personal, add two entries with diffe
 
 ### OAuth
 
-A remote server that answers 401 (or 403 with `insufficient_scope`) starts sign-in on the call that hit it, then that call is retried once. Rick follows the MCP authorization spec: Protected Resource Metadata (RFC 9728) from `WWW-Authenticate` or the well-known paths, authorization server metadata (RFC 8414, then OpenID discovery) with the issuer checked, the authorization code flow with PKCE S256, the RFC 8707 `resource` parameter on both requests, and the RFC 9207 `iss` check before the code is used. The client comes from, in order: a pre-registered client, a Client ID Metadata Document, then Dynamic Client Registration. For a pre-registered client add `"clientId"` (and optionally `"clientSecret": "keychain:NAME"`, never the secret itself) to the entry, set them under Settings > MCP > Advanced, or pass `--client-id` and `--client-secret keychain:NAME` to `rick mcp add`; Rick then never registers. Register both `rick://oauth/callback` and a loopback `http://127.0.0.1` redirect with the service. Otherwise set `MCPOAuth.clientMetadataURL` to a hosted Client ID Metadata Document URL and Rick prefers it whenever the authorization server supports it. A `scope` in the challenge is added to the scopes already granted.
+A remote server that answers 401 (or 403 with `insufficient_scope`) starts sign-in on the call that hit it, then that call is retried once. Rick follows the MCP authorization spec: Protected Resource Metadata (RFC 9728) from `WWW-Authenticate` or the well-known paths, authorization server metadata (RFC 8414, then OpenID discovery) with the issuer checked, the authorization code flow with PKCE S256, the RFC 8707 `resource` parameter on both requests, and the RFC 9207 `iss` check before the code is used. The client comes from, in order: a pre-registered client, a Client ID Metadata Document, then Dynamic Client Registration. For a pre-registered client add `"clientId"` (and optionally `"clientSecret": "keychain:NAME"`, never the secret itself) to the entry, set them under Settings > MCP > Advanced, or pass `--client-id` and `--client-secret keychain:NAME` to `rick mcp add`; Rick then never registers and signs in through a loopback `http://127.0.0.1` listener, so register that redirect with the service. Otherwise, with a hosted Client ID Metadata Document (below), Rick prefers it whenever the authorization server supports it, and signs in through a loopback `http://127.0.0.1` listener because the document lists only loopback redirects. A `scope` in the challenge is added to the scopes already granted.
 
-The app signs in through a system web sheet that returns to `rick://oauth/callback`. A process with no window, such as the `rick` CLI path, uses a one-shot listener on `127.0.0.1` and the default browser. Tokens and the client registration are kept in the Keychain under `mcp:<server>:<account>` (account `default` when unset), never in mcp.json or logs. Expired access tokens are refreshed with rotation, and concurrent refreshes for one server and account share one request. A token is sent only to the MCP server it was issued for. Discovery URLs must be HTTPS and must not resolve to private or loopback addresses unless the MCP server itself is on localhost. Each sign-in request resolves the name once, vets every address, and connects to one of those addresses with TLS checked against the original host, so DNS rebinding cannot redirect it. Behind a system proxy the request goes through URLSession and the address it connected to is checked afterward. A `headers` entry named Authorization turns Rick's sign-in off for that server. **Sign out** in Settings forgets the saved tokens.
+To use a Client ID Metadata Document, copy `docs/oauth/client-metadata.json` to a static host such as GitHub Pages and set its `client_id` to the exact URL it is served from (HTTPS, with a path).
+Then add the string key `RickMCPClientMetadataURL` with that same URL to the app's Info.plist. Unset, Rick registers dynamically as before.
+
+The app signs in through a system web sheet that returns to `rick://oauth/callback`, except with a pre-registered client or a Client ID Metadata Document, which use the loopback listener. A process with no window, such as the `rick` CLI path, uses a one-shot listener on `127.0.0.1` and the default browser. Tokens and the client registration are kept in the Keychain under `mcp:<server>:<account>` (account `default` when unset), never in mcp.json or logs. Expired access tokens are refreshed with rotation, and concurrent refreshes for one server and account share one request. A token is sent only to the MCP server it was issued for. Discovery URLs must be HTTPS and must not resolve to private or loopback addresses unless the MCP server itself is on localhost. Each sign-in request resolves the name once, vets every address, and connects to one of those addresses with TLS checked against the original host, so DNS rebinding cannot redirect it. Behind a system proxy the request goes through URLSession and the address it connected to is checked afterward. A `headers` entry named Authorization turns Rick's sign-in off for that server. **Sign out** in Settings forgets the saved tokens.
 
 Transport failures and 429/502/503/504 responses are retried twice with backoff, but a tool call is only retried when the server cannot have run it (429, 503). An expired legacy session (404) re-initializes and retries once.
- an absolute executable path for local servers; command and args are passed directly to Process without a shell. Programs invoked through env or a script's shebang must also be discoverable in the configured PATH.
+A local server's `command` can be an absolute path or a bare name such as `npx`. A bare name is found through `/usr/bin/env` on the PATH from your login shell, so tools installed by Homebrew or a version manager resolve even when Rick is launched from the Dock. Command and args are passed directly to Process without a shell. Programs a script starts through its shebang must also be on that PATH.
 
 Without a skill, the chat model finds a server's tools through `find`, which loads the matching ones as direct tools (a skill can offer tools directly, see above). On Anthropic, `find` connects the server and adds its tools to the list once, and Anthropic's own tool search finds them. Every call shows the server, exact tool, and argument JSON for approval. Catalog discovery itself may launch the configured server. Tools can send their arguments to external services. The model is instructed to treat server descriptions/results as untrusted content.
 
 ## Supported MCP features and boundaries
 
 - stdio and Streamable HTTP, including JSON and request-scoped SSE responses.
-- Selected revisions: 2025-03-26, 2025-06-18, 2025-11-25, and 2026-07-28.
+- Selected revisions: 2025-03-26, 2025-06-18, 2025-11-25, and 2026-07-28. The version is negotiated automatically (2026-07-28 first, then the initialize handshake) unless an entry sets `protocolVersion`; an entry that sets `"2025-11-25"` is treated as unset.
 - Legacy initialize/initialized lifecycle and session headers for selected 2025 revisions; per-request metadata and routing headers without initialization for 2026-07-28.
 - tools/list pagination, schema discovery, tools/call, error results, text and structured output. Non-text content is represented by a type marker.
 - OAuth sign-in with Keychain-held tokens, `keychain:` secret references, and per-entry account labels, described above.

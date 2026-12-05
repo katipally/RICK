@@ -790,6 +790,15 @@ final class RickCore {
         let migrated = try MCPSecrets.migrate([server])
         try await saveMCPs { $0 += migrated }
     }
+    /// Saves the connector's secrets, adds it (swapping out the server of the same name when `replacing`), then tests it, which starts sign-in for OAuth servers.
+    func installConnector(_ connector: MCPConnector, inputs: [String: String], replacing: Bool) async throws {
+        let built = try connector.server(inputs: inputs)
+        guard replacing || !mcpServers.contains(where: { $0.name == connector.id }) else { throw ChatError.invalidRequest("A server named \(connector.id) already exists. Remove it first.") }
+        for (name, value) in built.secrets { try MCPSecrets.set(value, named: name) }
+        if replacing { try await removeMCP(connector.id) }
+        try await addMCP(built.server)
+        await testMCP(connector.id)
+    }
     /// Reconnects and lists what the server offers. No tool is called.
     func mcpTools(_ name: String) async throws -> [MCPToolInfo] {
         await mcp.disconnect(name)
