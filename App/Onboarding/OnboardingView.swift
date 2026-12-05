@@ -4,7 +4,7 @@ import RTools
 import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
-    case welcome, brain, context, access, voice, meetings, system
+    case welcome, brain, context, access, voice, system
 
     var title: String {
         switch self {
@@ -12,7 +12,6 @@ enum OnboardingStep: Int, CaseIterable {
         case .brain: String(localized: "Choose where Rick thinks")
         case .context: String(localized: "Share what you are looking at with Rick?")
         case .access: String(localized: "Allow what you want")
-        case .meetings: String(localized: "Let Rick record your meetings?")
         case .voice: String(localized: "Talk to Rick")
         case .system: String(localized: "Fit Rick into your Mac")
         }
@@ -24,7 +23,6 @@ enum OnboardingStep: Int, CaseIterable {
         case .brain: String(localized: "Pick the one model Rick uses, then test that it answers. Rick never picks one for you or switches on its own. You can change it any time in Settings.")
         case .context: String(localized: "With this on, your messages carry what is in front of you, so you can say “this” and Rick knows what you mean. Nothing is shared until you choose Allow.")
         case .access: String(localized: "Rick works without these. Each one unlocks something, and you can change them later in Settings.")
-        case .meetings: String(localized: "When a call starts, Rick can offer to record it and write a transcript, a summary and action items.")
         case .voice: String(localized: "Hold a key and speak. Rick listens on this Mac and can answer out loud.")
         case .system: String(localized: "Each is optional. Nothing changes until you say yes, and you can undo it later in Settings.")
         }
@@ -119,9 +117,8 @@ struct OnboardingView: View {
             case .welcome: WelcomeStep(core: core)
             case .brain: BrainStep(core: core)
             case .context: ContextStep(core: core)
-            case .access: SystemAccessSection(items: [.calendar, .reminders, .contacts, .systemAudio, .inputMonitoring], includesSpeedUp: true, forSetup: true)
+            case .access: SystemAccessSection(items: [.calendar, .reminders, .contacts, .inputMonitoring], includesSpeedUp: true, forSetup: true)
             case .voice: VoiceStep(core: core)
-            case .meetings: MeetingsStep()
             case .system: StartupQuestions(core: core)
             }
         }
@@ -151,15 +148,12 @@ struct OnboardingView: View {
         if step != .welcome { Button("Back") { move(by: -1) } }
     }
 
-    /// Context and meetings have no Continue: their own two buttons are the only ways on, so Return never answers for the person.
+    /// Context has no Continue: its own two buttons are the only ways on, so Return never answers for the person.
     @ViewBuilder private var forward: some View {
         switch step {
         case .context:
             Button("Not now") { answerContext(false) }.accessibilityHint("Messages carry nothing from your screen.")
             Button("Allow") { answerContext(true) }.buttonStyle(.rick(.primary)).accessibilityHint("Messages carry what you are looking at, as listed above.")
-        case .meetings:
-            Button("Not now") { move(by: 1) }
-            Button("Turn on", action: turnOnMeetings).buttonStyle(.rick(.primary))
         case .system:
             Button("Done", action: finish).buttonStyle(.rick(.primary)).keyboardShortcut(.defaultAction)
         default:
@@ -178,14 +172,6 @@ struct OnboardingView: View {
     private func answerContext(_ on: Bool) {
         report.attempt { try core.setFrontContext(on) }
         if report.message == nil { move(by: 1) }
-    }
-
-    /// The microphone is asked in the voice step; it is asked here only if that was skipped.
-    private func turnOnMeetings() {
-        report.attempt { try core.setMeetingsEnabled(true) }
-        guard report.message == nil else { return }
-        if SystemAccess.microphone.status == .notAsked { Task { await SystemAccess.microphone.request() } }
-        move(by: 1)
     }
 }
 
@@ -235,11 +221,6 @@ private struct VoiceStep: View {
                              options: PushToTalkKey.allCases, title: \.label)
             }
             .disabled(!core.voiceEnabled)
-            OnboardingFact(symbol: "waveform", title: "Say \u{201C}\(WakePhrase.text)\u{201D} to open the notch",
-                           detail: "Said on its own, it opens the notch the way hovering does, ready for you to type. It listens on this Mac only and never sends what it hears. While it is on, macOS shows the orange microphone indicator.")
-            SettingsToggle("Listen for \u{201C}\(WakePhrase.text)\u{201D}",
-                           isOn: Binding(get: { core.settingsFile.value.wakeWord }, set: { on in report.attempt { try core.setVoiceOption { $0.wakeWord = on } } }))
-                .disabled(!core.voiceEnabled)
         }
         SystemAccessSection(items: [.microphone, .computerUse])
         Text("Without Accessibility, part of Computer use, the key works only while Rick is in front.").settingsFootnote()
@@ -274,16 +255,6 @@ private struct ContextStep: View {
             Text(destination).settingsFootnote(.rickTextSecondary)
             Text("Your clipboard is never included. An eye beside Rick's status in the notch shows when a message carried this. Change it any time in Settings > Privacy.").settingsFootnote()
             Button("What leaves your Mac") { RickDocument.privacy.show() }.buttonStyle(.rick(.ghost, size: .compact)).foregroundStyle(Color.rickLink)
-        }
-    }
-}
-
-private struct MeetingsStep: View {
-    var body: some View {
-        SettingsSection("What to expect") {
-            OnboardingFact(symbol: "hand.raised", title: "Asks every time", detail: "Rick never records a meeting without your yes.")
-            OnboardingFact(symbol: "waveform", title: "Your mic and the call's sound", detail: "Rick needs Microphone access, which macOS asks for once. System Audio Recording is asked the first time a meeting records.")
-            OnboardingFact(symbol: "lock", title: "Stays on this Mac", detail: "The audio and the transcript are kept only on this Mac.")
         }
     }
 }
@@ -501,10 +472,10 @@ private struct AccessRow: View {
 
     private func buttons(for status: SystemAccess.Status) -> some View {
         HStack(spacing: RickSpacing.xs) {
-            if item.canPrompt, status == .notAsked || status.missingPart != nil {
+            if status == .notAsked || status.missingPart != nil {
                 Button("Allow…") { Task { await item.request(); await refresh() } }.accessibilityLabel("Allow \(item.title)")
             }
-            if !item.canPrompt || status == .denied || item.promptShowsOnce {
+            if status == .denied || item.promptShowsOnce {
                 Button("Open System Settings") { openPane(item.settings, host: host) }.accessibilityLabel("Open \(item.title) in System Settings")
             }
             if status == .needsScreenRecording {
@@ -522,7 +493,6 @@ private extension SystemAccess.Status {
         case .notAsked: String(localized: "Not allowed yet")
         case .denied: String(localized: "Not allowed")
         case .restricted: String(localized: "Blocked by a policy on this Mac")
-        case .unchecked: String(localized: "Checked when a meeting records")
         case .needsAccessibility: String(localized: "Needs Accessibility")
         case .needsScreenRecording: String(localized: "Needs Screen Recording")
         }
@@ -540,7 +510,7 @@ private extension SystemAccess.Status {
     var tone: RickTone {
         switch self {
         case .allowed: .success
-        case .notAsked, .unchecked, .needsAccessibility, .needsScreenRecording: .neutral
+        case .notAsked, .needsAccessibility, .needsScreenRecording: .neutral
         case .denied, .restricted: .warning
         }
     }

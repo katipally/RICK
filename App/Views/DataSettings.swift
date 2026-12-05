@@ -25,7 +25,8 @@ struct DataSettingsView: View {
                 SettingsMenu(selection: Binding(get: { core.settingsFile.value.undoRetentionDays }, set: { value in report.perform { try await core.setUndoRetentionDays(value) } }),
                              options: [7, 30, 90, 365], title: Self.days)
             }
-            SettingsRow("Delete all data", footnote: "Erases your chats, memory, tasks, logs, attachments, browser copies, undo copies and settings, then restarts Rick.") {
+            BackupRows(core: core)
+            SettingsRow("Delete all data", footnote: "Erases your chats, memory, tasks, logs, attachments, browser copies, undo copies, backups and settings, then restarts Rick.") {
                 Button("Delete…", role: .destructive) { confirming = true }
                     .buttonStyle(.rick(.destructive, size: .compact))
                     .accessibilityLabel("Delete all Rick data")
@@ -69,7 +70,7 @@ struct DataSettingsView: View {
         case .logs: String(localized: "Logs")
         case .browser: String(localized: "Browser copies")
         case .undo: String(localized: "Undo copies")
-        case .meetings: String(localized: "Meetings")
+        case .backups: String(localized: "Backups")
         case .other: String(localized: "Memory, skills, models and settings")
         }
     }
@@ -90,8 +91,8 @@ private struct EraseAllDataSheet: View {
     private var folder: String { (core.home.root.path as NSString).abbreviatingWithTildeInPath }
 
     private static var erased: [String] {
-        [String(localized: "Chats and History"), String(localized: "Memory"), String(localized: "Tasks, routines and the activity log"), String(localized: "Logs"),
-         String(localized: "Saved attachments"), String(localized: "Copies of browser logins"), String(localized: "Undo copies"),
+        [String(localized: "Chats and History"), String(localized: "Memory"), String(localized: "Tasks, reminders, watches and the activity log"), String(localized: "Logs"),
+         String(localized: "Saved attachments"), String(localized: "Copies of browser logins"), String(localized: "Undo copies"), String(localized: "Backups"),
          String(localized: "Settings, connections, imported skills and downloaded voices")]
     }
 

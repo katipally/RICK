@@ -64,13 +64,6 @@ final class SelfControlTests: XCTestCase {
         XCTAssertEqual(control.canonical(.selection, "anthropic:claude-sonnet-5-5"), "anthropic:claude-sonnet-5-5")
         XCTAssertEqual(control.canonical(.selection, "pcc"), "pcc")
         XCTAssertNil(control.canonical(.selection, "gpt-9000"))
-#if false
-        XCTAssertEqual(control.canonical(.auxSlot, "vision"), "vision")
-        XCTAssertNil(control.canonical(.auxSlot, "dreams"))
-        XCTAssertEqual(control.canonical(.auxChoice, "same"), "same")
-        XCTAssertEqual(control.canonical(.auxChoice, "openai:gpt-5"), "openai:gpt-5")
-        XCTAssertNil(control.canonical(.auxChoice, "nowhere"))
-#endif
         XCTAssertEqual(control.canonical(.effort, "high"), "high")
         XCTAssertNil(control.canonical(.effort, "extreme"))
         XCTAssertEqual(control.canonical(.provider, "openai"), "openai")
@@ -123,7 +116,6 @@ final class SelfControlTests: XCTestCase {
         }
         let chat = await names(.notch)
         XCTAssertTrue(["settings", "models", "connections"].allSatisfy(chat.contains))
-        XCTAssertFalse(chat.contains("meetings"), "no meetings store here")
-        for source in [TurnSource.routine, .task] { let tools = await names(source); XCTAssertTrue(tools.isDisjoint(with: ["settings", "models", "connections", "meetings"]), "\(source)") }
+        for source in [TurnSource.watch, .task] { let tools = await names(source); XCTAssertTrue(tools.isDisjoint(with: ["settings", "models", "connections"]), "\(source)") }
     }
 }

@@ -8,6 +8,7 @@ import RCore
 import REngine
 import RHome
 import RLink
+import RMCP
 import RModels
 import RPhone
 import RStore
@@ -19,6 +20,14 @@ private final class ChangeCount: SyncChangeSink {
     private let count = OSAllocatedUnfairLock(initialState: 0)
     var value: Int { count.withLock { $0 } }
     func synced(_ keys: Set<SyncKey>) async { count.withLock { $0 += 1 } }
+}
+
+/// Notes when an iPhone asked this Mac for something through iCloud: a task, an approval, a Mac setting or a Connections toggle.
+private final class PhoneAsked: SyncChangeSink {
+    private static let types: Set<SyncType> = [.macTask, .approvalDecision, .macPreference, .connectionsRequest]
+    private let seen: @MainActor @Sendable () -> Void
+    init(_ seen: @escaping @MainActor @Sendable () -> Void) { self.seen = seen }
+    func synced(_ keys: Set<SyncKey>) async { if keys.contains(where: { Self.types.contains($0.type) }) { await seen() } }
 }
 
 /// This Mac, usable from the iPhone. It owns everything the link needs (iCloud sync, the work relay, approvals, presence, notices, thread leases) and builds all of it only while `phoneEnabled` is on.
@@ -33,6 +42,7 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         let relay: MacWorkRelay
         let approvals: PhoneApprovals
         let publisher: PresencePublisher
+        let connections: ConnectionsPublisher
         let notices: NoticeWriter
         let leases: LeaseService
         let blobs: BlobTransfer
@@ -51,16 +61,19 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     /// An iPhone holds control of this Mac, for the pill.
     private(set) var driving = false
 
+    /// An iPhone is on the direct link now, and when one last asked this Mac for something. Each keeps the Mac awake under Stay reachable.
+    private(set) var phoneLinked = false
+    private(set) var phoneSeen: Date?
+
     @ObservationIgnored private let core: RickCore
     @ObservationIgnored private let chat: ChatStore
-    @ObservationIgnored private let hub: KeeperHub
+    @ObservationIgnored let hub: KeeperHub
     @ObservationIgnored private let away: @MainActor () -> Bool
     @ObservationIgnored private var running: Running?
     @ObservationIgnored private var watching: Task<Void, Never>?
     @ObservationIgnored private var transition: Task<Void, Never>?
     @ObservationIgnored private var tracking = false
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var handling = Set<String>()
     @ObservationIgnored private var draining: Task<Void, Never>?
     /// macOS handed this app a push token. Until it has, iCloud cannot tell this Mac about changes, so it reads on a short timer instead.
     @ObservationIgnored private var pushConfirmed = false
@@ -108,7 +121,9 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         switch (core.settingsFile.value.phoneEnabled, running != nil) {
         case (true, false): await bringUp()
         case (false, true): await tearDown()
-        case (true, true): running?.publisher.changed()
+        case (true, true):
+            running?.publisher.changed()
+            await enforce(core.settingsFile.value.phone)
         case (false, false): break
         }
     }
@@ -123,10 +138,8 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         pushConfirmed = Self.pushResult ?? pushConfirmed
         let device = Self.device, database = core.database, tasks = core.taskStore, away = away
         let cookieBackup = WebKitOptions.cookieBackup(in: core.home)
-        let codecs = SyncCodecs.all(database: database, home: core.home, settings: core.settingsFile, memory: memory,
+        let codecs = SyncCodecs.all(database: database, home: core.home, settings: core.settingsFile, memory: memory, lessons: core.lessons,
                                     onScheduleChanged: { NotificationCenter.default.announceScheduleChange() },
-                                    onRunRequested: { [weak self] id in await self?.handleRunRequest(routine: id) },
-                                    onProposal: { [files = core.routineFiles] id in await files.applyProposal(id) },
                                     cookies: CookieHooks(install: { await BrowserDataModel.installCookies($0, backup: cookieBackup) }, remove: { await BrowserDataModel.removeCookies($0, backup: cookieBackup) }))
             + WorkCodecs.all(database: database, device: device.id, settings: self)
         let sync = SyncCoordinator(database: database, home: core.home, codecs: codecs)
@@ -134,23 +147,29 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         await sync.addSink(SessionSink(sessions: chat.sessions, database: database))
         let changes = ChangeCount()
         await sync.addSink(changes)
+        await sync.addSink(PhoneAsked { [weak self] in self?.phoneSeen = .now })
         let bridges = SyncBridges(database: database, home: core.home, settings: core.settingsFile, memory: memory, lessons: core.lessons)
         let relay = MacWorkRelay(sync: sync, database: database, delegate: delegate, tasks: tasks,
-                                 engineEvents: { id, since in try await tasks.subscribe(id, since: since) }, approver: core.approver, device: device)
+                                 engineEvents: { id, since in try await tasks.subscribe(id, since: since) }, approver: core.approver, device: device,
+                                 summaries: { [core] in await MainActor.run { core.settingsFile.value.phone.sendSummaries } })
         let notify: @MainActor () -> Bool = { [core] in core.notifyTaskUpdates }
         let link = LinkHost(macID: device.id, name: device.name, containerID: SyncZone.containerID)
-        let viewer = PhoneViewer(send: { try await link.send($0, to: $1) }, target: { [weak self] in await self?.phoneTarget() },
+        let browser: () -> (any BrowserPreviewing)? = { [core] in core.browser }
+        let viewer = PhoneViewer(send: { try await link.send($0, to: $1) }, target: { [weak self] in await self?.phoneTarget() }, browser: browser,
                                   media: { link.sendMedia($0, to: $1) }, drops: { link.mediaDrops(for: $0) })
         let control = PhoneControl(send: { try await link.send($0, to: $1) }, frame: { [weak self] device, shown in if let rect = viewer.contentRect(for: device) { return rect }; return await self?.stillFrame(shown) }, target: { [weak self] in await self?.phoneTarget() },
-                                   tasks: { [weak self] in self?.drivingTasks() ?? [] }, peers: { Set(link.peers.map(\.device)) }, driving: { [weak self] in self?.driving = $0 })
+                                   browser: browser, tasks: { [weak self] in self?.drivingTasks() ?? [] }, peers: { Set(link.peers.map(\.device)) }, driving: { [weak self] in self?.driving = $0 })
         let publisher = PresencePublisher(sync: sync, database: database, device: device, platform: "mac", power: { [weak self] in self?.presenceInputs() ?? PresenceInputs() })
+        let rules: @MainActor () -> PhoneSettings = { [core] in core.settingsFile.value.phone }
+        let connections = ConnectionsPublisher(sync: sync, database: database, device: device.id, read: { [core] in await MainActor.run { Self.connections(of: core) } })
+        await sync.addSink(connections)
         running = Running(sync: sync, bridges: bridges, relay: relay,
-                          approvals: PhoneApprovals(approver: core.approver, sync: sync, database: database, relay: relay, away: away, device: device, notify: notify),
-                          publisher: publisher, notices: NoticeWriter(sync: sync, database: database, enabled: notify, away: away),
+                          approvals: PhoneApprovals(approver: core.approver, sync: sync, database: database, relay: relay, away: away, device: device, notify: notify, rules: rules),
+                          publisher: publisher, connections: connections, notices: NoticeWriter(sync: sync, database: database, enabled: notify, away: away, rules: rules),
                           leases: LeaseService(sync: sync, database: database, deviceID: device.id, deviceName: device.name),
                           blobs: BlobTransfer(database: database, directory: core.home.attachments),
                           link: link, viewer: viewer, control: control,
-                          triggers: fetchTriggers(sync: sync, bridges: bridges),
+                          triggers: fetchTriggers(sync: sync, bridges: bridges) + [(NotificationCenter.default, NotificationCenter.default.addObserver(forName: .rickTasksChanged, object: nil, queue: nil) { _ in Task { await relay.tasksChanged() } })],
                           status: Task { [weak self] in for await status in sync.status { self?.link = status; if case .idle = status { self?.drainBlobs() } } },
                           safetyFetch: Task { [weak self] in
                               var seen = changes.value, empty = 0
@@ -174,10 +193,15 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         await relay.start()
         running.approvals.start()
         viewer.onEnd = { [weak control] in control?.viewingEnded($0) }
-        running.link.onControl = { peer, message in control.handle(message, from: peer.device); viewer.handle(message, from: peer.device, over: peer.kind) }
+        running.link.onControl = { [weak self] peer, message in
+            self?.phoneSeen = .now
+            guard self?.permits(message, from: peer.device, link: link) ?? false else { return }
+            control.handle(message, from: peer.device); viewer.handle(message, from: peer.device, over: peer.kind)
+        }
         running.link.onMediaDrop = { viewer.mediaDropped(for: $0) }
         running.link.onSync = { data in Task { await sync.receiveLinked(data) } }
-        running.link.onReachable = { up in
+        running.link.onReachable = { [weak self] up in
+            self?.phoneLinked = up
             let send: (@Sendable (Data) async -> Bool)?
             if up { send = { await link.broadcast(LinkControl(kind: LinkControl.syncKind, body: $0)) } } else { send = nil }
             Task { await sync.setLink(send: send) }
@@ -190,9 +214,10 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         generation += 1
         track()
         watchChat()
+        watchConnections()
+        Task { await connections.changed() }
         drainBlobs()
         await sync.fetchNow(.launch)
-        await scanRunRequests()
     }
 
     private func tearDown() async {
@@ -211,10 +236,34 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         await old.viewer.stopAll()
         old.link.stop()
         old.publisher.stop()
+        await old.connections.stop()
         await old.relay.stop()
         await old.sync.stop()
         link = nil
+        phoneLinked = false
         NSApplication.shared.unregisterForRemoteNotifications()
+    }
+
+    /// Watching and controlling the screen follow "What my iPhone can do". A refused start or request is answered, so the iPhone shows why; refused input is dropped.
+    private func permits(_ message: LinkControl, from device: String, link: LinkHost) -> Bool {
+        let rules = core.settingsFile.value.phone
+        let reason = String(localized: "This is turned off on the Mac.")
+        let answer: LinkControl?
+        switch message.kind {
+        case ViewKind.start where !rules.canView: answer = try? LinkControl(kind: ViewKind.state, ViewState(status: .noPermission, reason: reason))
+        case InputKind.controlRequest where !rules.canControl: answer = try? LinkControl(kind: InputKind.controlState, ControlState(driver: .idle, reason: reason))
+        case InputKind.pointer, InputKind.key: return rules.canControl
+        default: return true
+        }
+        if let answer { Task { try? await link.send(answer, to: device) } }
+        return false
+    }
+
+    /// Stops what the iPhone was doing on the screen once the person turns it off here.
+    private func enforce(_ rules: PhoneSettings) async {
+        guard let running else { return }
+        if !rules.canControl { running.control.takeBack() }
+        if !rules.canView { await running.viewer.stopAll() }
     }
 
     /// Uploads attachments a sent message names. One pass at a time; `BlobTransfer` keeps what it could not send for the next one.
@@ -291,6 +340,25 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         }
     }
 
+    /// What the iPhone's Connections list shows moves with the MCP file, a test or dependency result, the skill library and the settings (disabled skills, app control, Safari). Each change re-arms this, so nothing polls.
+    private func watchConnections() {
+        guard tracking else { return }
+        let armed = generation
+        withObservationTracking {
+            _ = core.mcpServers
+            _ = core.mcpStatus
+            _ = core.dependencyStatus
+            _ = core.skillCatalog
+            _ = core.settingsFile.value
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, armed == self.generation else { return }
+                if let connections = self.running?.connections { await connections.changed() }
+                self.watchConnections()
+            }
+        }
+    }
+
     /// The window of the task the iPhone started that is running now, for "View screen". O(active tasks).
     private func phoneTarget() async -> TaskControl.Target? {
         for task in core.backgroundTasks.items where task.isActive {
@@ -325,7 +393,7 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         let settings = core.settingsFile.value, kept = hub.status
         return PresenceInputs(plugged: kept.map { !$0.onBattery }, holding: kept?.isHolding ?? false, lowPower: kept?.lowPower ?? ProcessInfo.processInfo.isLowPowerModeEnabled,
                               lidHelperReady: LidHelperControl.service.status == .enabled, stayReachable: settings.stayReachable, lidAwake: kept?.lidAwake ?? false, lidWanted: settings.lidAwake, holdRelease: kept?.holdRelease,
-                              activeTask: core.backgroundTasks.items.first(where: \.isActive)?.title)
+                              activeTask: core.backgroundTasks.items.first(where: \.isActive)?.title, holdReason: kept?.reason?.label, holdUntil: kept?.reason?.until, learnedThrough: core.memoryPass?.learnedThrough)
     }
 
     /// Whether an iPhone asked for this task, for the "From iPhone" label.
@@ -389,57 +457,30 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
 
     // MARK: from the phone
 
-    /// The phone's "Your Mac" sheet changed one of the two settings that keep this Mac reachable.
-    func applyMacPreference(stayReachable: Bool?, lidAwake: Bool?) async {
+    /// The phone's "Your Mac" sheet changed one of the two settings that keep this Mac reachable, or asked it to stay awake until `awakeUntil`.
+    func applyMacPreference(stayReachable: Bool?, lidAwake: Bool?, awakeUntil: Date?) async {
+        if let awakeUntil { hub.keepAwake(until: awakeUntil) }
+        guard stayReachable != nil || lidAwake != nil else { return }
         do { try await core.settingsFile.updateOffMain { if let stayReachable { $0.stayReachable = stayReachable }; if let lidAwake { $0.lidAwake = lidAwake } } } catch {
-            return RickLog.error("Could not apply the iPhone's Mac setting: \(RickLog.kind(error), privacy: .public)")
+            RickLog.error("Could not apply the iPhone's Mac setting: \(RickLog.kind(error), privacy: .public)")
         }
-        if stayReachable == true { hub.push(.rearm) }
     }
 
-    /// Starts a routine the phone asked to run now, once, and marks the request handled. A request older than a queued task may wait is dropped without running.
-    func handleRunRequest(routine id: String) async {
-        guard running != nil, handling.insert(id).inserted else { return }
-        defer { handling.remove(id) }
-        let database = core.database
-        let times = try? await database.reader.read { db in
-            try Row.fetchOne(db, sql: "SELECT run_requested_at, run_handled_at FROM routines WHERE id = ?", arguments: [id]).map { ($0["run_requested_at"] as Date?, $0["run_handled_at"] as Date?) }
-        }
-        guard let times, let requested = times.0, requested > (times.1 ?? .distantPast) else { return }
-        if Date.now.timeIntervalSince(requested) < WorkLimits.queueExpiry {
-            guard await run(routine: id) else { return }
-        }
-        do { try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE routines SET run_handled_at = run_requested_at WHERE id = ?", arguments: [id]) } }
-        catch { RickLog.error("A run requested from the iPhone could not be marked handled, so it may run again: \(RickLog.kind(error), privacy: .public)") }
-    }
-
-    /// False when the run could not be tried yet, so the request stays open.
-    private func run(routine id: String) async -> Bool {
-        guard let routine = try? await core.routineStore.routine(id) else { return true }
-        do {
-            if routine.action == .prompt {
-                guard let delegate = core.delegate else { return false }
-                _ = try await core.routineStore.startNow(id, via: delegate)
-            } else {
-                try await core.routineStore.runNow(id)
+    /// The iPhone's Connections toggles go through the same calls as the Connections panes, so validation and side effects match. A server or skill this Mac does not have is skipped, since `setSkillEnabled` would otherwise record an unknown name.
+    /// O(changes x (servers + skills)).
+    func applyConnections(_ changes: [ConnectionChange]) async {
+        for change in changes {
+            do {
+                switch change.kind {
+                case .mcp where core.mcpServers.contains(where: { $0.name == change.id }): try await core.setMCPEnabled(change.id, change.enabled)
+                case .skill where core.skillCatalog.contains(where: { $0.name == change.id }): try await core.setSkillEnabled(change.id, change.enabled)
+                default: break
+                }
+            } catch {
+                RickLog.error("Could not apply the iPhone's Connections change: \(RickLog.kind(error), privacy: .public)")
             }
-        } catch { RickLog.error("Could not run the routine the iPhone asked for: \(RickLog.kind(error), privacy: .public)") }
-        return true
-    }
-
-    /// Settles whether this Mac runs a slot of a routine that may run on any device: false when an iPhone claimed it first. Without iCloud the Mac runs it, as it does every routine.
-    func confirmSlot(routine: String, slot: Date) async -> Bool {
-        guard let sync = running?.sync else { return true }
-        let key = SyncKey(.routineRun, SyncName.routineRun(routine: routine, slot: slot))
-        return await sync.flush([key])[key] != .conflict
-    }
-
-    /// Requests the sink missed because they arrived before this launch.
-    private func scanRunRequests() async {
-        let ids = (try? await core.database.reader.read { db in
-            try String.fetchAll(db, sql: "SELECT id FROM routines WHERE run_requested_at IS NOT NULL AND (run_handled_at IS NULL OR run_requested_at > run_handled_at)")
-        }) ?? []
-        for id in ids { await handleRunRequest(routine: id) }
+        }
+        if let connections = running?.connections { await connections.changed() }
     }
 
     // MARK: notices
@@ -457,10 +498,44 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
         Task { if await sessions.reachesPhone(thread) { await notices.reply(thread: thread, message: message, text: text, replies: replies) } }
     }
 
-    /// A proactive suggestion goes to the iPhone under three a day. The quiet-hours and Focus checks were the caller's.
-    func nudge(_ line: String) {
+    /// A proactive suggestion goes to the iPhone within the owner's daily count. The quiet-hours and Focus checks were the caller's.
+    func nudge(_ line: String, reminder: String?) {
         guard let notices = running?.notices else { return }
-        Task { await notices.nudge(line) }
+        Task { await notices.nudge(line, reminder: reminder) }
+    }
+
+    // MARK: connections
+
+    /// What the iPhone may see of Connections. Secrets, commands, environment, headers, OAuth fields and the path of a URL stay here. The status mirrors the MCP pane: a test result wins over what the registry recorded.
+    private static func connections(of core: RickCore) -> ConnectionsSnapshot {
+        let disabled = Set(core.disabledSkills)
+        let servers = core.mcpServers.map { server in
+            let status: ConnectionsSnapshot.Server.Status = switch (core.mcpStatus[server.name], core.dependencyStatus[server.name]) {
+            case (.needsSignIn?, _), (nil, .needsSignIn?): .needsSignIn
+            case (.failed?, _), (nil, .error?): .failed
+            case (.connecting?, _): .connecting
+            case (.connected?, _), (nil, .connected?): .ok
+            default: .untested
+            }
+            return ConnectionsSnapshot.Server(name: server.name, transport: server.transport.rawValue, account: server.account.isEmpty ? nil : server.account,
+                                              host: server.transport == .http ? URL(string: server.url)?.host : nil, enabled: server.enabled, status: status)
+        }
+        let skills = core.skillCatalog.sorted { $0.name < $1.name }.prefix(WorkLimits.connectionSkillsMax).map { skill in
+            ConnectionsSnapshot.Skill(
+                name: skill.name, summary: String(Redaction.redact(String(skill.description.prefix { !$0.isNewline })).prefix(WorkLimits.connectionSummaryMax)), enabled: !disabled.contains(skill.name),
+                needs: skill.mcp.map { dependency in
+                    let state: ConnectionsSnapshot.Skill.Need.State = switch core.dependencyStatus[dependency.server] ?? .configured {
+                    case .connected: .connected
+                    case .configured: .configured
+                    case .missing: .missing
+                    case .disabled: .disabled
+                    case .error, .needsSignIn: .failed
+                    }
+                    return ConnectionsSnapshot.Skill.Need(server: dependency.server, state: state)
+                })
+        }
+        let settings = core.settingsFile.value
+        return ConnectionsSnapshot(servers: servers, skills: skills, appControl: settings.appControl, safari: settings.safariConnector)
     }
 
     // MARK: this Mac

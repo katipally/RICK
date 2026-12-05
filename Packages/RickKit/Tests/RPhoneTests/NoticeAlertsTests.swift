@@ -99,6 +99,13 @@ struct NoticeAlertsTests {
         #expect(older.approvalID == nil)
     }
 
+    @Test func aReminderNudgeNamesItsAgendaItemAndStillRoutesNowhere() {
+        let info = payload(subscription: NoticeAlerts.subscriptionID(.nudge), fields: ["kind": "nudge", "taskId": "agenda-1"])
+        #expect(NoticeTarget.reminder(userInfo: info) == "agenda-1")
+        #expect(NoticeTarget(userInfo: info) == nil)
+        #expect(NoticeTarget.reminder(userInfo: payload(subscription: NoticeAlerts.subscriptionID(.question), fields: ["kind": "question", "taskId": "t-3"])) == nil)
+    }
+
     @Test func otherPayloadsRouteNowhere() {
         #expect(NoticeTarget(userInfo: payload(subscription: NoticeAlerts.subscriptionID(.nudge), fields: ["kind": "nudge"])) == nil)
         #expect(NoticeTarget(userInfo: payload(subscription: "com.apple.coredata.cloudkit.zone", fields: ["kind": "needsYou", "taskId": "t"])) == nil)

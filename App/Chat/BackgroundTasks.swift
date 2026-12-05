@@ -7,7 +7,7 @@ import RHome
 import RStore
 
 extension Notification.Name {
-    /// Posted for every task event, so a view of tasks or of a routine's runs refreshes on a change instead of on a timer. Views coalesce bursts (`ChangeFeed`).
+    /// Posted for every task event, so a view of tasks refreshes on a change instead of on a timer. Views coalesce bursts (`ChangeFeed`).
     static let rickTasksChanged = Notification.Name("RickTasksChanged")
 }
 
@@ -25,7 +25,7 @@ struct ResubscribeBackoff {
     }
 }
 
-/// Follows the work nobody waits for, the tasks the chat handed off and routine runs, from the same event stream every client reads, and turns what happens to them into notices, a question to answer and a count of what finished unseen.
+/// Follows the work nobody waits for, the tasks the chat handed off and watch runs, from the same event stream every client reads, and turns what happens to them into notices, a question to answer and a count of what finished unseen.
 /// What a command line chat answers is not followed: the terminal shows it.
 @MainActor @Observable
 final class BackgroundTasks {
@@ -57,15 +57,13 @@ final class BackgroundTasks {
     /// Questions the person put away. The task keeps waiting, and the strip offers the card again.
     private(set) var dismissed: Set<TaskID> = []
     @ObservationIgnored var delegate: (any TaskDelegating)?
-    /// Where a routine run's notify policy and verdict are read, so a run that is silent or not worth it ends without a banner.
-    @ObservationIgnored var routines: RoutineStore?
     /// Sees every notice as it happens, for a surface such as speech that reports away from the screen.
     @ObservationIgnored var onNotice: ((BackgroundNotice) -> Void)?
     /// Called when a task ends or parks and none is left working, so what they held open (the browser) can close.
     @ObservationIgnored var onAllSettled: (() -> Void)?
-    /// Called when the person starts a background task or first opens the Tasks inbox, so a first ask for notification permission lands while they are looking. A routine run never calls it.
+    /// Called when the person starts a background task or first opens the Tasks inbox, so a first ask for notification permission lands while they are looking. A watch run never calls it.
     @ObservationIgnored var onStarted: (() -> Void)?
-    /// Called with a task and the note it should keep when it ends or asks something, so the result lands where it was asked for: the chat that started it, or for a routine, its agent's thread or today's chat.
+    /// Called with a task and the note it should keep when it ends or asks something, so the result lands in the chat that started it.
     @ObservationIgnored var onChatNote: ((_ task: TaskRecord, _ step: ToolStep) -> Void)?
 
     static let limit = 50
@@ -145,7 +143,7 @@ final class BackgroundTasks {
             guard Self.reports(origin) else { return }
             seen[id] = envelope.seq
             upsert(BackgroundSummary(id: id, title: BackgroundSummary.title(of: goal), status: .running, progress: String(localized: "Starting"), updatedAt: envelope.at))
-            if TurnSource(origin: origin) != .routine { onStarted?() }
+            if TurnSource(origin: origin) != .watch { onStarted?() }
             await refresh(id)
             return
         }
@@ -179,9 +177,10 @@ final class BackgroundTasks {
             if status != .needsInput { options[id] = nil }
             guard told[id] != status, let item = items.first(where: { $0.id == id }) else { return }
             told[id] = status
-            let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String(RoutineOptions.verdict(in: item.report.isEmpty ? item.progress : item.report).text.prefix(300))
+            let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String((item.report.isEmpty ? item.progress : item.report).prefix(300))
             let ok = status == .completed && !summary.hasPrefix(BlockedRun.lead)
-            let wanted = if status == .cancelled || status == .needsInput { true } else { (try? await routines?.shouldNotify(task: id)) != false }
+            // A watch run tells the person through its own report, once per matter, so its end is not announced here.
+            let wanted = if status == .cancelled || status == .needsInput { true } else { TurnSource(origin: (try? await store.task(id))?.origin ?? "") != .watch }
             if wanted { notify(id, .finished(ok: ok, summary: summary)) }
             if status != .cancelled { writeBack(id, name: ok ? String(localized: "Task done") : String(localized: "Task failed"), status: ok ? .done : .failed, text: summary) }
             guard status != .cancelled, status != .needsInput else { return }
@@ -209,7 +208,7 @@ final class BackgroundTasks {
     private func writeBack(_ id: TaskID, name: String, status: ToolStep.Status, text: String) {
         guard let onChatNote, let item = items.first(where: { $0.id == id }) else { return }
         Task { [store] in
-            guard let record = try? await store.task(id), record.conversation != nil || record.origin == Routine.origin else { return }
+            guard let record = try? await store.task(id), record.conversation != nil else { return }
             onChatNote(record, ToolStep(id: ToolStep.reportPrefix + id + ":" + status.rawValue, name: name, argument: item.title, status: status, result: text))
         }
     }

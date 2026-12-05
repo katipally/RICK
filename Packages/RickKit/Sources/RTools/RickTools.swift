@@ -34,18 +34,10 @@ public struct ToolSystem: Sendable {
     public var personalAccess: @Sendable (_ leavesMac: Bool) async -> PersonalAccess = { _ in PersonalAccess() }
     /// Who reads `personal`'s results when the turn can leave this Mac; nil on the Mac.
     public var personalSendsTo: String?
-    /// What `meeting_search` reads; without one that tool is not offered.
-    public var meetings: (any MeetingSearching)?
-    /// What `meetings` changes; without one that tool is not offered.
-    public var meetingAdmin: (any MeetingManaging)?
-    /// What `goals` reads and changes; without one that tool is not offered.
-    public var goals: GoalStore?
     /// What `settings`, `models` and `connections` change; without one those tools are not offered.
     public var selfControl: (any SelfControlling)?
-    /// What those tools and `meetings` can put back. One log for the app, so an id from an earlier turn still works.
+    /// What those tools can put back. One log for the app, so an id from an earlier turn still works.
     public let selfUndo = SelfUndoLog()
-    /// Whether Meetings is on; while it is off `meeting_search` answers that it is.
-    public var meetingsEnabled: @Sendable () async -> Bool = { true }
     /// What `chat_search` reads; without one that tool is not offered.
     public var chats: (any ChatSearching)?
     /// The conversation this turn belongs to, which `chat_search` leaves out.
@@ -54,9 +46,9 @@ public struct ToolSystem: Sendable {
     public var brief: BriefBuilder?
     /// What Rick held back for the person; the `brief` tool lists it under "Rick noticed".
     public var heldForBrief: (@MainActor @Sendable () -> [Suggestion])?
-    /// Drops what a brief showed from the held queue. Nil for a caller that is not the person's own chat, so a routine, task or helper reads the queue and leaves it.
+    /// Drops what a brief showed from the held queue. Nil for a caller that is not the person's own chat, so a watch, task or helper reads the queue and leaves it.
     public var releaseHeldForBrief: (@MainActor @Sendable ([Suggestion]) -> Void)?
-    /// Whether `brief` was built without meetings because the turn leaves this Mac.
+    /// Whether `brief` leaves out what Rick held back because the turn leaves this Mac.
     public var briefWithheld = false
     /// The Chrome window the `browse` tool drives; without one that tool is not offered.
     public var browser: ChromiumBrowser?
@@ -64,6 +56,8 @@ public struct ToolSystem: Sendable {
     public var webKit: WebKitBrowser?
     /// Bookmarks and history imported from another browser, which `browse` searches and opens by title; without it those actions find nothing.
     public var browserData: BrowserDataStore?
+    /// The person's own Safari; `safari` is offered only while it is switched on ("Use my Safari").
+    public var safari: SafariConnector?
     /// Which route `browse` opens on, asked at every `open`.
     public var browserEngine: @Sendable () async -> BrowserEngine = { .webKit }
     /// The link to the user's own browser. With it, `browse` uses that browser when its extension is connected and `extensionAllowed` names it, else `browser`.
@@ -81,6 +75,12 @@ public struct ToolSystem: Sendable {
     public var controls: any SystemControlling = LiveSystemControls()
     /// Cancels something the `schedule` tool added, by id, and returns its title; nil when it is already gone. Undoing a schedule calls it.
     public var cancelScheduled: (@Sendable (String) async throws -> String?)?
+    /// Where `watch` keeps the person's watches; without one there is no `watch` tool.
+    public var agenda: AgendaStore?
+    /// Where a watch run's `watch_report` goes. Set only for a watch run, which gets that tool and not `watch`.
+    public var watchReport: (@Sendable (WatchOutcome, String, String?) async -> Void)?
+    /// Whether `watch` may check a file, which only the Mac can read.
+    public var watchesFiles = true
 
     public init() {}
 
@@ -113,11 +113,15 @@ public struct ToolSystem: Sendable {
 
 public enum RickTools {
     /// One tool per domain, built for a single chat turn.
+    /// A watch run gets `watch_report` and neither `watch` nor `memory`: it reports what it found and changes nothing it would outlive.
     /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message. `taskID` and `caller` tag every audit row of the turn. `askReads` is for calls that do not come from the person's chat.
     public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false, memoryNamespace: String? = nil, agentFolder: URL? = nil) -> [any Tool] {
         let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller, askReads: askReads)
         let paths = FilePaths(home: system.home, protected: system.protectedFolders, agentFolder: agentFolder, userWords: userWords, readable: results.spill.map { [$0.folder] } ?? [])
         let script = AppleScript(process: system.process)
+        let watching = caller == TurnSource.watch.caller
+        let watches: [any Tool] = watching ? system.watchReport.map { [WatchReportTool(report: $0)] } ?? []
+            : system.agenda.map { [WatchTool(agenda: $0, gate: gate, now: system.now, zone: { system.calendar.timeZone }, allowsFiles: system.watchesFiles)] } ?? []
         return [
             CalendarTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
             RemindersTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
@@ -132,12 +136,12 @@ public enum RickTools {
             SystemTool(gate: gate, controls: system.controls, process: system.process, scheduler: system.scheduler, calendar: system.calendar, now: system.now),
             MailTool(gate: gate, script: script),
             MessagesTool(gate: gate, script: script)
-        ] + (system.browser.map { [BrowseTool(gate: gate, browser: route($0, system), paths: paths, data: system.browserData)] } ?? []) + (system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords, namespace: memoryNamespace)] } ?? [])
-            + (system.meetings.map { [MeetingSearchTool(gate: gate, meetings: $0, enabled: system.meetingsEnabled, calendar: system.calendar, now: system.now)] } ?? [])
+        ] + (system.browser.map { [BrowseTool(gate: gate, browser: route($0, system), paths: paths, data: system.browserData)] } ?? []) + (watching ? [] : system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords, namespace: memoryNamespace)] } ?? []) + watches
             + (system.personal.map { [PersonalTool(gate: gate, personal: $0, access: { [leaves = system.personalSendsTo != nil] in await system.personalAccess(leaves) }, calendar: system.calendar, now: system.now, sendsTo: system.personalSendsTo)] } ?? [])
             + (system.chats.map { [ChatSearchTool(gate: gate, chats: $0, calendar: system.calendar, now: system.now, current: system.currentChat)] } ?? [])
             + (system.brief.map { [BriefTool(gate: gate, builder: $0, calendar: system.calendar, now: system.now, held: system.heldForBrief, release: system.releaseHeldForBrief, withheld: system.briefWithheld)] } ?? [])
             + (system.webKit.map { [VaultFillTool(gate: gate, browser: $0)] } ?? [])
+            + (system.safari.map { safari -> [any Tool] in safari.enabled ? [SafariTool(gate: gate, connector: safari)] : [] } ?? [])
     }
 
     static func route(_ chromium: ChromiumBrowser, _ system: ToolSystem) -> any BrowserDriving {
@@ -152,18 +156,17 @@ public enum RickTools {
         return [CardTool(gate: gate, board: board)]
     }
 
-    /// `settings`, `models`, `connections`, `meetings`, `memory_edit` and `goals`, built for one turn. Like `automation` they stay out of `make`, so the base tool set keeps its size and a small window defers them.
-    /// Only the person's own request gets them: a routine, a task or a call from outside has nobody to answer the cards, and a changed setting there would outlast the run.
+    /// `settings`, `models`, `connections` and `memory_edit`, built for one turn. Like `card` they stay out of `make`, so the base tool set keeps its size and a small window defers them.
+    /// Only the person's own request gets them: a watch, a task or a call from outside has nobody to answer the cards, and a changed setting there would outlast the run.
     public static func selfControl(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
         guard TurnSource.allCases.first(where: { $0.caller == caller })?.isPersonsOwnRequest == true else { return [] }
         let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
         let log = system.selfUndo
         let own: [any Tool] = system.selfControl.map { [SettingsTool(gate: gate, control: $0, log: log), ModelsTool(gate: gate, control: $0, log: log), ConnectionsTool(gate: gate, control: $0, log: log)] } ?? []
-        return own + (system.meetingAdmin.map { [MeetingsTool(gate: gate, meetings: $0, log: log, calendar: system.calendar)] } ?? []) + (system.memory.map { [MemoryEditTool(gate: gate, store: $0, userWords: userWords)] } ?? [])
-            + (system.goals.map { [GoalsTool(gate: gate, store: $0, calendar: system.calendar, now: system.now)] } ?? [])
+        return own + (system.memory.map { [MemoryEditTool(gate: gate, store: $0, userWords: userWords)] } ?? [])
     }
 
-    /// `automation`, built for one turn. Like `card` it stays out of `make`, so the base tool set keeps its size and a small window defers it.
+    /// `automation`, built for every turn that has tools and always listed (`ToolDeferral.core`), so a script never lands in another tool's fields.
     public static func automation(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
         let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
         return [AutomationTool(gate: gate, process: system.process)]

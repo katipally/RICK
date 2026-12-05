@@ -3,7 +3,7 @@ import RAgents
 import RChat
 import RStore
 
-/// The chat's way to hand work to the engine and follow it, and to read what a routine run left. The tools in RTools see only `TaskDelegating`.
+/// The chat's way to hand work to the engine and follow it, and to read what a watch run left. The tools in RTools see only `TaskDelegating`.
 public final class EngineTaskDelegate: TaskDelegating {
     private let engine: Engine
     private let store: TaskStore
@@ -15,10 +15,6 @@ public final class EngineTaskDelegate: TaskDelegating {
 
     public func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary {
         try await start(brief: brief, userWords: userWords, history: history, agent: .rick, directory: nil, from: from)
-    }
-
-    public func start(routine: String, brief: String, from: TaskID?) async throws -> BackgroundSummary {
-        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: "", startedBy: from, routineID: routine)))
     }
 
     public func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {

@@ -18,7 +18,7 @@ public struct ShellVet: Sendable, Equatable {
     /// Set for a line that drives the screen, which only the driver tools may do.
     public var refused: String?
     public var risk: Risk
-    /// Why it asks every time and can never be approved ahead of time: a payment, a bulk delete outside the workspace, quitting an app with unsaved work, a write into a routine file.
+    /// Why it asks every time and can never be approved ahead of time: a payment, a bulk delete outside the workspace, quitting an app with unsaved work.
     public var alwaysAsk: String?
     public var line: String
 }
@@ -52,7 +52,7 @@ public struct ShellTool: Tool, ReadOnlyCall {
             let seconds = min(max(a.timeout ?? 30, 1), scripted ? AutomationTool.appleEventSeconds : 300)
             let found = AutomationConsent.targets(inShell: a.command, directory: plan.directory, bundleID: bundleID)
             if found.uncertain { return AutomationTool.reply(.refused, hint: "osascript here does not name an app Rick can check, so it is not run. Use the automation tool with the app's bundle id, or the driver tools.") }
-            if let off = found.apps.first(where: { !granted($0.id) }) { return AutomationConsent.notGrantedReply(off.name) }
+            if let off = found.apps.first(where: { !granted($0.id) }) { return AutomationConsent.notGrantedReply(off.name, bundleID: off.id) }
             let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window, tailBytes: 4 * gate.window, grace: scripted ? AutomationTool.killGrace : .zero))
             if scripted && result.timedOut { return AutomationTool.unanswered(found.apps.first?.name ?? "The app", seconds: seconds) }
             let window = gate.window
@@ -69,9 +69,6 @@ public struct ShellTool: Tool, ReadOnlyCall {
         let unsaved = verdict.quitTargets.contains { UnsavedWork.openEdits(matching: $0) > 0 } ? "Quits an app with unsaved changes" : nil
         return ShellVet(hardline: Hardline.violation(tool: "shell", text: command), refused: drives ? UIDriving.marker : nil, risk: verdict.risk, alwaysAsk: verdict.alwaysAsk ?? unsaved, line: verdict.line)
     }
-
-    /// Runs the `run:` steps of routine files with this tool's process settings and folders.
-    public func routineRunner() -> RoutineShellRunner { RoutineShellRunner(paths: paths, process: process, window: gate.window) }
 
     /// Where the head ends in a window: a build prints its cause first and its verdict last, so the tail gets the larger share.
     static let headShare = 0.4

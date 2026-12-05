@@ -19,7 +19,7 @@ struct MemorySuggestionChips: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Yes") { suggester.accept(suggestion) }
                         .buttonStyle(.rick(.secondary, size: .compact))
-                        .accessibilityLabel(archives ? Text("Archive this") : Text("Remember this"))
+                        .accessibilityLabel(archives ? Text("Let this go") : Text("Remember this"))
                     Button("No") { suggester.decline(suggestion) }
                         .buttonStyle(.rick(.ghost, size: .compact))
                         .accessibilityLabel(archives ? Text("Keep this") : Text("Don’t remember this"))

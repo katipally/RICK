@@ -7,7 +7,7 @@ import RLink
 import SwiftUI
 
 /// What the phone sees of the Mac's screen. Nothing streams until `open` and the viewer has a size, and everything stops on `close`, in the background or when the link goes.
-/// A still for a task card is one frame of the same stream: asked for, kept, and stopped.
+/// A still for a task card or the browser card is one frame of the same stream: asked for, kept, and stopped.
 @MainActor @Observable
 final class ViewerModel {
     enum Condition {
@@ -29,6 +29,8 @@ final class ViewerModel {
     }
 
     private static let fps = 2.0
+    /// The Mac sends its browser as stills drawn from the page, which it can do faster than screen stills.
+    private static let browserFPS = 4.0
     private static let pixelCap = 1600.0
     private static let beat = Duration.seconds(1)
     private static let renewBeats = 5
@@ -61,6 +63,8 @@ final class ViewerModel {
     private(set) var stale = false
     /// The latest still of a running task, for its card.
     private(set) var still: Still?
+    /// The latest still of Rick's browser on the Mac and its page title, for the browser card. Nil once the Mac says nothing is open there; kept while the Mac is out of reach.
+    private(set) var browserStill: (image: CGImage, title: String?)?
     /// Counts returns to the foreground, so a card knows to ask for a fresh still.
     private(set) var wakes = 0
     /// Who drives the Mac, from its last `control.state`. Idle whenever nothing streams.
@@ -79,7 +83,7 @@ final class ViewerModel {
     @ObservationIgnored private var videoAvailable = true
     @ObservationIgnored private var keyframeAsked: ContinuousClock.Instant?
     @ObservationIgnored private var incoming: LinkControl?
-    @ObservationIgnored private var stillOf: TaskID?
+    @ObservationIgnored private var stillOf: (target: ViewTarget, task: TaskID?)?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var suspended = false
     @ObservationIgnored private var pixels = 0.0
@@ -151,6 +155,7 @@ final class ViewerModel {
         suspended = true
         finishStill()
         still = nil
+        browserStill = nil
         guard target != nil else { return }
         end()
         clearPicture()
@@ -180,11 +185,12 @@ final class ViewerModel {
 
     // MARK: still
 
-    func requestStill(of task: TaskID, longSide: CGFloat, scale: CGFloat) {
-        guard target == nil, stillOf == nil, linkUp, !suspended, longSide > 0 else { return }
-        stillOf = task
+    /// One frame of `target`: the window of `task`, or with `.browser` and no task, Rick's browser.
+    func requestStill(of task: TaskID?, target: ViewTarget = .task, longSide: CGFloat, scale: CGFloat) {
+        guard self.target == nil, stillOf == nil, linkUp, !suspended, longSide > 0 else { return }
+        stillOf = (target, task)
         pixels = min(longSide * scale, Self.pixelCap).rounded()
-        begin(.task)
+        begin(target)
         stillTimer = Task { [weak self] in
             try? await Task.sleep(for: Self.stillTimeout)
             if !Task.isCancelled { self?.finishStill() }
@@ -208,7 +214,7 @@ final class ViewerModel {
         started = true
         renderer.reset()
         keyframeAsked = nil
-        send(ViewKind.start, ViewStart(target: target, maxDimension: Int(pixels), fps: Self.fps, mode: stillOf == nil && videoAvailable ? .video : .snapshot))
+        send(ViewKind.start, ViewStart(target: target, maxDimension: Int(pixels), fps: target == .browser ? Self.browserFPS : Self.fps, mode: stillOf == nil && videoAvailable ? .video : .snapshot))
         renew?.cancel()
         renew = Task { [weak self] in
             var beats = 0
@@ -325,6 +331,7 @@ final class ViewerModel {
         }
         guard next.status != .streaming else { return }
         clearPicture()
+        if next.status == .noTask, stillOf?.target == .browser { browserStill = nil }
         finishStill()
         if [.locked, .noPermission].contains(next.status) { still = nil }
         if next.status == .noTask {
@@ -371,8 +378,8 @@ final class ViewerModel {
     private func show(_ frame: Decoded) {
         guard frame.seq > lastSeq, showsFrames else { return }
         lastSeq = frame.seq
-        if let task = stillOf {
-            still = Still(task: task, image: frame.image)
+        if let wanted = stillOf {
+            if wanted.target == .browser { browserStill = (frame.image, frame.title) } else if let task = wanted.task { still = Still(task: task, image: frame.image) }
             return finishStill()
         }
         guard target != nil else { return }

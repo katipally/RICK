@@ -69,6 +69,7 @@ struct MCPPane: View {
         switch status {
         case .connected: .success
         case .connecting: .neutral
+        case .needsSignIn: .warning
         case .failed: .error
         }
     }

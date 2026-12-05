@@ -9,20 +9,25 @@ struct VoiceSettingsSection: View {
     @State private var options: [VoiceCatalog.Option] = []
     @State private var personalVoice = AVSpeechSynthesizer.personalVoiceAuthorizationStatus
     @State private var sample: SpeechSynth?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Section {
-            Picker("Voice", selection: $voice) {
+            let stacked = typeSize.isAccessibilitySize
+            let voices = Picker("Voice", selection: $voice) {
                 Text("Automatic").tag("")
                 ForEach(options) { Text(verbatim: label(of: $0)).tag($0.id) }
             }
             .task { options = VoiceCatalog.options() }
             .onDisappear { sample?.stop() }
+            if stacked { voices.pickerStyle(.navigationLink) } else { voices }
+            let slower = Text("Slower").font(.rickFootnote), faster = Text("Faster").font(.rickFootnote)
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 Text("Speaking rate")
                 Slider(value: $rate, in: Double(VoicePreferences.rates.lowerBound)...Double(VoicePreferences.rates.upperBound)) {
                     Text("Speaking rate")
-                } minimumValueLabel: { Text("Slower").font(.rickFootnote) } maximumValueLabel: { Text("Faster").font(.rickFootnote) }
+                } minimumValueLabel: { if !stacked { slower } } maximumValueLabel: { if !stacked { faster } }
+                if stacked { HStack { slower; Spacer(minLength: RickSpacing.sm); faster } }
             }
             Button { preview() } label: { Text("Hear it").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget) }
                 .buttonStyle(.rick(.secondary))

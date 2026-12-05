@@ -3,14 +3,11 @@ import GRDB
 import os
 import RChat
 import RCore
-import REngine
 import RHome
-import RMeetings
 import RStore
 import RTools
 import Testing
 @testable import RHome
-@testable import RMeetings
 @testable import RTools
 @testable import RToolsCore
 
@@ -27,7 +24,7 @@ private let hostile: [(label: String, text: String)] = [
     ("emoji ZWJ", String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", count: 30_000)),
     ("NUL and controls", "a\u{0}b\u{1}c\u{7F}\u{1B}[2J\r\n\t" + String(repeating: "\u{0}", count: 1_000)),
     ("replacement chars", String(decoding: [0xFF, 0xFE, 0xC0, 0x80, 0xED, 0xA0, 0x80] + Array(repeating: UInt8(0xF8), count: 1_000), as: UTF8.self)),
-    ("SQL drop", "'; DROP TABLE routines; --"),
+    ("SQL drop", "'; DROP TABLE agenda; --"),
     ("SQL quotes", "\" OR 1=1 --\u{0}'"),
     ("LIKE wildcards", "%_\\%_\\"),
     ("FTS syntax", "\"unbalanced NEAR( AND OR NOT * ^ title:x -y {a b} (("),
@@ -118,40 +115,46 @@ struct AdversarialTests {
         try bench.assertSettingsConsistent()
     }
 
-    @Test func scheduleToolWithHostileTitlesTimesAndNumbers() async throws {
-        let bench = try ToolBench("adv-schedule")
+    @Test func agendaAndWatchToolWithHostileTitlesTimesAndNumbers() async throws {
+        let bench = try ToolBench("adv-agenda")
         defer { bench.cleanUp() }
         let database = try RickDatabase.inMemory()
-        let routines = RoutineStore(database: database)
-        let service = ScheduleService(waits: WaitStore(database: database), routines: routines, tasks: TaskStore(database: database), taskID: nil)
-        let tool = service.tool(approver: bench.approver, trace: ToolTrace(), system: ToolSystem(), userWords: "remind me to schedule it", readOnly: false, caller: "stress")
+        let agenda = AgendaStore(writer: database.writer), now = Date.now
+        let tool = WatchTool(agenda: agenda, gate: bench.gate(), now: { now }, zone: { .autoupdatingCurrent }, allowsFiles: true)
         let tally = Tally()
-        let whens = ["tomorrow 9am", "in 2 hours", "2026-11-14T09:00", "NaN", "inf", "1e999", "9999999999999", "-99999999999", "0000-00-00", "2026-02-30T25:61", "in \(Int.max) hours", "in -5 minutes", "yesterday", "in 100000000 years", String(repeating: "9", count: 10_000)] + hostile.map(\.text)
-        for does in [ScheduleDoes.remind, .follow_up] {
+        let dates = [Date.distantPast, .distantFuture, now, now.addingTimeInterval(1), now.addingTimeInterval(1e15), Date(timeIntervalSince1970: 0)]
+        let cadences: [Cadence] = dates.map { .once($0) } + [Int.min, -1, 0, 59, 60, 899, 900, Int.max].map { .every(seconds: $0) }
+            + [(-1, 0, []), (24, 0, []), (0, 60, []), (Int.max, Int.min, []), (9, 0, [0, 8, Int.min, Int.max]), (9, 0, Array(repeating: 2, count: 10_000))].map { .daily(hour: $0.0, minute: $0.1, weekdays: $0.2) }
+        for kind in AgendaKind.allCases {
             for (label, text) in hostile {
-                await probe(tally, "add \(does) \(label)") { _ = try await tool.call(arguments: .init(action: .add, does: does, title: text, when: "in 2 hours", note: text, text: text)) }
+                await probe(tally, "add \(kind) \(label)") { _ = try await agenda.add(AgendaDraft(kind: kind, title: text, note: text, cadence: .every(seconds: 3600), zone: text, taskID: kind == .followUp ? text : nil), now: now) }
             }
-            for when in whens {
-                for repeats in [ScheduleRepeat.once, .daily, .weekdays, .weekly, .interval] {
-                    await probe(tally, "add \(does) when \(when.prefix(20)) \(repeats)") { _ = try await tool.call(arguments: .init(action: .add, does: does, title: "t", when: when, repeats: repeats, days: when, every: when, note: "n")) }
+            for cadence in cadences {
+                await probe(tally, "add \(kind) \(String(describing: cadence).prefix(40))") { _ = try await agenda.add(AgendaDraft(kind: kind, title: "t", note: "n", cadence: cadence, activeHours: ActiveHours(startMinute: -5, endMinute: 99_999)), now: now) }
+            }
+        }
+        let numbers = [Int.min, -1, 0, 1, 14, 15, 1_440, Int.max]
+        for action in [WatchAction.add, .list, .pause, .resume, .delete] {
+            for (label, text) in hostile {
+                await probe(tally, "watch \(action) \(label)") {
+                    _ = try await tool.call(arguments: .init(action: action, id: text, title: text, instructions: text, every_minutes: 60, daily_at: text, days: text, active_from: text, active_until: text, check_url: text, check_file: text))
                 }
             }
-        }
-        for action in [ScheduleAction.list, .cancel, .runs, .enable, .disable, .run_now, .edit, .read, .write] {
-            for (label, text) in hostile {
-                await probe(tally, "\(action) \(label)") { _ = try await tool.call(arguments: .init(action: action, title: text, when: text, repeats: .interval, days: text, every: text, note: text, id: text, text: text)) }
+            for minutes in numbers {
+                await probe(tally, "watch \(action) every \(minutes)") { _ = try await tool.call(arguments: .init(action: action, title: "t", instructions: "check it", every_minutes: minutes)) }
             }
         }
-        let stored = try await routines.list()
-        #expect(stored.allSatisfy { $0.name.count <= RoutineStore.maxTitle && $0.prompt.count <= 6_000 }, "stored text is bounded")
-        #expect(stored.allSatisfy { $0.name.utf8.count <= RoutineStore.maxTitle * 32 && $0.prompt.utf8.count <= 6_000 * 32 }, "stored bytes are bounded: \(stored.map { $0.name.utf8.count + $0.prompt.utf8.count }.max() ?? 0)")
-        #expect(stored.count <= RoutineStore.maxActive)
-        for routine in stored { if case .every(let seconds) = routine.schedule { #expect((60...31_622_400).contains(seconds), "interval \(seconds)") } }
-        await verdict("schedule tool", tally)
-        #expect(try await routines.page(.upcoming, limit: 50).count <= 50)
+        let stored = try await agenda.list(Set(AgendaKind.allCases), includeEnded: true)
+        #expect(stored.allSatisfy { $0.title.count <= 200 && $0.note.count <= 4_000 }, "stored text is bounded")
+        #expect(stored.allSatisfy { $0.title.utf8.count <= 200 * 32 && $0.note.utf8.count <= 4_000 * 32 }, "stored bytes are bounded: \(stored.map { $0.title.utf8.count + $0.note.utf8.count }.max() ?? 0)")
+        #expect(stored.count <= AgendaStore.maxActive && stored.filter { $0.kind == .watch }.count <= AgendaStore.maxWatches)
+        for item in stored { if case .every(let seconds) = item.cadence { #expect((60...31_622_400).contains(seconds), "interval \(seconds)") } }
+        for item in stored where item.kind == .watch { if case .every(let seconds) = item.cadence { #expect(seconds >= Cadence.minimumWatchInterval, "watch interval \(seconds)") } }
+        await verdict("agenda + watch tool", tally)
+        #expect(try await agenda.due(at: .distantFuture, limit: 50).count <= 50)
     }
 
-    @Test func memoryAndMeetingTools() async throws {
+    @Test func memoryTools() async throws {
         let bench = try ToolBench("adv-memory")
         defer { bench.cleanUp() }
         let tally = Tally()
@@ -168,26 +171,7 @@ struct AdversarialTests {
         for fact in await bench.memory.list() { #expect(fact.text.count <= MemoryStore.maxFactCharacters, "stored fact within \(MemoryStore.maxFactCharacters)") }
         let sizes = try FileManager.default.contentsOfDirectory(at: bench.home.memory, includingPropertiesForKeys: [.fileSizeKey]).filter { $0.pathExtension == "md" }.map { ($0.lastPathComponent, (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
         #expect(sizes.allSatisfy { $0.1 <= MemoryStore.maxFileBytes }, "no memory file past \(MemoryStore.maxFileBytes) bytes: \(sizes.filter { $0.1 > MemoryStore.maxFileBytes })")
-
-        let meetingsHome = try Stress.home("adv-meetings")
-        defer { try? FileManager.default.removeItem(at: meetingsHome.root) }
-        let database = try await MeetingDatabase.open(directory: meetingsHome.meetings)
-        let store = MeetingStore(database: database, directory: meetingsHome.meetings)
-        for index in 0..<5 {
-            let record = try await store.create(NewMeeting(title: hostile[index % hostile.count].text.prefix(200).description))
-            try await store.replaceLines(meeting: record.id, (0..<50).map { MeetingLine(channel: .me, startMS: $0 * 1_000, endMS: $0 * 1_000 + 900, text: "line \($0) budget 100% o'clock \"quoted\"") })
-        }
-        let search = MeetingSearchTool(gate: gate, meetings: store, enabled: { true }, calendar: Calendar(identifier: .gregorian), now: { .now })
-        let manage = MeetingsTool(gate: gate, meetings: store, log: bench.log, calendar: Calendar(identifier: .gregorian))
-        for (label, text) in hostile {
-            await probe(tally, "meeting_search \(label)") { _ = try await search.call(arguments: .init(query: text, from: text, to: text)) }
-            await probe(tally, "meeting_search window \(label)") { _ = try await search.call(arguments: .init(query: "budget", from: "yesterday", to: text)) }
-            for action in [MeetingsAction.list, .items, .done, .delete, .undo] {
-                for item in [nil, -1, Int.max, Int.min, 0] as [Int?] { await probe(tally, "meetings \(action) \(label)") { _ = try await manage.call(arguments: .init(action: action, meeting: text, item: item, id: text)) } }
-            }
-        }
-        await verdict("memory + meeting tools", tally)
-        try await database.close()
+        await verdict("memory tools", tally)
     }
 
     @Test func widgetsAndCardActionsWithMalformedTrees() async throws {

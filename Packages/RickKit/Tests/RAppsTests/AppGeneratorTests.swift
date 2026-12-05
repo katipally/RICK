@@ -42,7 +42,22 @@ private let goodJSON = """
 @Test func promptCarriesRulesAndFindings() throws {
     let app = try FakeApp(); defer { app.remove() }
     let text = AppMapGenerator().prompt(for: report(app))
-    #expect(text.contains("on run argv") && text.contains("com.example.fake") && text.contains("fakeapp") && text.contains("5 to 40"))
+    #expect(text.contains("on run argv") && text.contains("com.example.fake") && text.contains("fakeapp") && text.contains("Cover the basics first"))
+    #expect(!text.contains("5 to 40") && !text.contains("Skip anything you cannot make reliable") && !text.contains("underscore or digit"))
+}
+
+@Test func aMakeNewScriptWithItsOwnVariablesSurvivesValidation() async throws {
+    let app = try FakeApp(); defer { app.remove() }
+    let json = """
+    {"summary": "Fake notes.", "groups": [{"name": "notes", "commands": [
+     {"name": "create-note", "summary": "Make a note", "risk": "write", "args": [{"name": "title", "type": "string", "required": true}],
+      "backend": {"kind": "appleScript", "source": "on run argv\\n tell application id \\"com.example.fake\\"\\n set theNote to make new note with properties {name:item 1 of argv}\\n return name of theNote\\n end tell\\nend run"}}]}]}
+    """
+    let suites = [SdefSuite(name: "Notes Suite", classes: [.init(name: "note", plural: "notes", properties: [.init(name: "name", type: "text", writable: true)])]),
+                  SdefSuite(name: "Standard Suite", commands: [.init(name: "make", params: [.init(name: "new", type: "type", optional: false), .init(name: "with properties", type: "record", optional: true)])])]
+    let probe = ProbeReport(bundleID: app.bundleID, appName: "Fake", appVersion: "2.0", channels: AppProbe().channels(of: app.url), suites: suites, clis: [])
+    let result = try await AppMapGenerator(validator: AppMapValidator(process: FakeProcess())).parse(json, report: probe, appURL: app.url)
+    #expect(result.map.commands.map(\.name) == ["create-note"] && result.issues.isEmpty)
 }
 
 final class Locked<Value: Sendable>: @unchecked Sendable {

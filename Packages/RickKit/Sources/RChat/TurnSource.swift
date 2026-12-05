@@ -10,8 +10,8 @@ public enum TurnSource: String, Sendable, CaseIterable {
     case cli
     /// A background task the chat handed off with `task start`.
     case task
-    /// A scheduled routine run.
-    case routine
+    /// A run of a watch: something the person asked Rick to check again and again.
+    case watch
     /// A tool listed or called from outside, such as `rick mcp serve`. No model runs.
     case mcp
 
@@ -21,37 +21,37 @@ public enum TurnSource: String, Sendable, CaseIterable {
         case .notch, .voice: "chat"
         case .cli: "cli"
         case .task: "task"
-        case .routine: "routine"
+        case .watch: "watch"
         case .mcp: "external"
         }
     }
 
     /// The Notch: a person is at the screen and can see a reply.
     public var isChat: Bool { self == .notch || self == .voice }
-    /// Someone can answer a question or an approval card. Nobody is there for a routine.
-    public var unattended: Bool { self == .routine }
+    /// Someone can answer a question or an approval card. Nobody is there for a watch.
+    public var unattended: Bool { self == .watch }
     /// A loop ends the turn after one warning only where no one watches to say stop. In the Notch and on the command line the model is warned and the person decides.
-    public var haltsOnLoop: Bool { self == .task || self == .routine }
-    /// Gets `task`. A background task cannot start more, and a routine has no one to report to.
+    public var haltsOnLoop: Bool { self == .task || self == .watch }
+    /// Gets `task`. A background task cannot start more, and a watch has no one to report to.
     public var delegates: Bool { self == .notch || self == .voice || self == .cli }
     /// Gets `chat_search`: past chats are private, so only a person's own interactive turn reads them, never background work or a call from outside.
     public var searchesChats: Bool { self == .notch || self == .voice || self == .cli }
-    /// The turn's request is what the person typed or said. A task's brief is written by the model and a routine's prompt was saved earlier, so a skill is never learned from them.
+    /// The turn's request is what the person typed or said. A task's brief is written by the model and a watch's instructions were saved earlier, so a skill is never learned from them.
     public var isPersonsOwnRequest: Bool { self == .notch || self == .voice || self == .cli }
-    /// Gets `ask_user`: the turn parks until the person answers. A routine has nobody to ask, and a call from outside runs no model.
+    /// Gets `ask_user`: the turn parks until the person answers. A watch has nobody to ask, and a call from outside runs no model.
     public var asksUser: Bool { runsModel && !unattended }
     /// A model answers the turn. `mcp` only runs tools.
     public var runsModel: Bool { self != .mcp }
     /// A call from outside the person's chat asks before it reads private data too.
     public var asksReads: Bool { self == .mcp }
     /// Background work a person did not wait for: its result is announced when it ends.
-    public var reportsBack: Bool { self == .task || self == .routine }
+    public var reportsBack: Bool { self == .task || self == .watch }
 
     /// Tools that make no sense outside a Rick conversation: they need the screen, a chat, a task or a model. Not listed over MCP.
     public static let hiddenFromExternal = DriverToolNames.all.union([
         "desktop_worker",
-        "task", "ask_user", "wait_until", "schedule", "update_plan",
-        "card", "board", "walkthrough", "chat_search", "personal", "find", "react", "goals"
+        "task", "ask_user", "wait_until", "schedule", "watch", "watch_report", "update_plan",
+        "card", "board", "walkthrough", "chat_search", "personal", "find", "react"
     ]).union(TurnIntent.selfControlTools)
 }
 

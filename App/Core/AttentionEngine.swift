@@ -51,7 +51,6 @@ final class AttentionEngine {
     private let center: ProactiveCenter
     private let store: AttentionStore
     private let personal: (any PersonalSearching)?
-    private let meetings: (any MeetingSearching)?
     private let settings: @MainActor () -> RickSettings
     private let environment: AttentionEnvironment
     private let dailyJudgeCalls: Int
@@ -67,9 +66,9 @@ final class AttentionEngine {
     private var lastCalendar = Date.distantPast
     private var lastJudged = Date.distantPast
 
-    init(center: ProactiveCenter, store: AttentionStore, personal: (any PersonalSearching)?, meetings: (any MeetingSearching)? = nil, settings: @escaping @MainActor () -> RickSettings,
+    init(center: ProactiveCenter, store: AttentionStore, personal: (any PersonalSearching)?, settings: @escaping @MainActor () -> RickSettings,
          environment: AttentionEnvironment = AttentionEnvironment(), dailyJudgeCalls: Int = AttentionJudge.dailyCalls) {
-        self.center = center; self.store = store; self.personal = personal; self.meetings = meetings; self.settings = settings; self.environment = environment; self.dailyJudgeCalls = dailyJudgeCalls
+        self.center = center; self.store = store; self.personal = personal; self.settings = settings; self.environment = environment; self.dailyJudgeCalls = dailyJudgeCalls
     }
 
     // MARK: Running
@@ -259,7 +258,7 @@ final class AttentionEngine {
                               actions: [.init(id: draftAction, label: String(localized: "Draft reply"), role: .primary), .init(id: showAction, label: String(localized: "Show")), .init(id: doneAction, label: String(localized: "Done"))], pattern: pattern)
         case .prep:
             let start = matter.due ?? now, people = String(matter.summary.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
-            return Suggestion(id: id, kind: .meeting, urgency: .normal, confidence: matter.score, title: String(localized: "Prep: \(matter.title) at \(start.formatted(date: .omitted, time: .shortened))"),
+            return Suggestion(id: id, kind: .attention, urgency: .normal, confidence: matter.score, title: String(localized: "Prep: \(matter.title) at \(start.formatted(date: .omitted, time: .shortened))"),
                               detail: people.isEmpty ? nil : String(localized: "With \(people)"), expires: start, audience: .needsYou,
                               actions: [.init(id: showAction, label: String(localized: "Open"), role: .primary), .init(id: doneAction, label: String(localized: "Done"))], pattern: pattern, card: card)
         case .conflict:
@@ -291,7 +290,7 @@ final class AttentionEngine {
 
     // MARK: Prep card
 
-    /// Who is coming, the meeting's notes, mail and messages of the last month about them, the last meeting with them, what Rick remembers about them, unfinished items that name them, and open reminders that name them. Built here from what Rick already holds:
+    /// Who is coming, the meeting's notes, mail and messages of the last month about them, what Rick remembers about them, unfinished items that name them, and open reminders that name them. Built here from what Rick already holds:
     /// nothing is asked of a model. At most `relatedLimit` rows a section, and an empty card is none.
     private func prepCard(_ matter: AttentionMatter, _ s: RickSettings, _ now: Date) async -> SuggestionCard? {
         let lines = matter.summary.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
@@ -304,7 +303,6 @@ final class AttentionEngine {
             let rows = await related(origin, symbol: symbol, queries: people.prefix(3) + [matter.title], now: now)
             if !rows.isEmpty { sections.append(.init(id: origin.rawValue, title: title, rows: rows)) }
         }
-        if let met = await lastMeeting(with: Array(people.prefix(2)), now: now) { sections.append(.init(id: "met", title: String(localized: "Last time"), rows: [met])) }
         let subjects = Array(people.prefix(3)) + [matter.title]
         let remembered = await environment.memory(subjects.joined(separator: " "))
         if !remembered.isEmpty { sections.append(.init(id: "memory", title: String(localized: "From memory"), rows: remembered.prefix(Self.memoryLimit).enumerated().map { .init(id: "memory\($0)", title: PromiseWatcher.line($1, limit: 120), symbol: "brain") })) }
@@ -328,16 +326,6 @@ final class AttentionEngine {
         var seen = Set<String>()
         return hits.sorted { ($0.time ?? .distantPast) > ($1.time ?? .distantPast) }.filter { seen.insert($0.title + $0.detail).inserted }.prefix(Self.relatedLimit)
             .enumerated().map { .init(id: "\(origin.rawValue)\($0)", title: PromiseWatcher.line($1.title, limit: 100), detail: PromiseWatcher.line($1.detail, limit: 100), symbol: symbol) }
-    }
-
-    private func lastMeeting(with people: [String], now: Date) async -> SuggestionCard.Row? {
-        guard let meetings else { return nil }
-        var best: MeetingHit?
-        for person in people where person.count > 2 {
-            guard let hit = (try? await meetings.search(person, from: nil, to: now, limit: 1))?.first, hit.started < now, hit.started > best?.started ?? .distantPast else { continue }
-            best = hit
-        }
-        return best.map { .init(id: "met", title: $0.title, detail: [$0.started.formatted(date: .abbreviated, time: .omitted), $0.summary.map { PromiseWatcher.line($0, limit: 100) }].compactMap { $0 }.joined(separator: ": "), symbol: "person.wave.2") }
     }
 }
 

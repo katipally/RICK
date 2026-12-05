@@ -12,7 +12,14 @@ import UIKit
 public enum MacWorkError: Error, Equatable, LocalizedError {
     /// The prompt was answered, expired or removed before this decision was written.
     case approvalNotPending
-    public var errorDescription: String? { "That approval is no longer waiting." }
+    /// A Mac claimed the request, or it ended, before it could be taken back.
+    case alreadyTaken
+    public var errorDescription: String? {
+        switch self {
+        case .approvalNotPending: "That approval is no longer waiting."
+        case .alreadyTaken: "Your Mac already took this task, so it stays there."
+        }
+    }
 }
 
 /// The phone side of the work protocol (D2, D8): creates and cancels tasks, answers approvals, and reads everything back from the synced tables.
@@ -54,6 +61,19 @@ public final class MacWorkClient: MacWorking {
         await polling.kick()
     }
 
+    /// Cancels a request no Mac has claimed and returns its brief, for the phone to run itself. A Mac that wakes later closes it unrun, because the cancel reaches it before any claim.
+    /// Throws `alreadyTaken` once a Mac holds it or it ended, since running it here too would do the work twice.
+    public func cancelAndReturn(_ task: TaskID) async throws -> String {
+        let goal = try await database.writer.mappedWrite { db -> String? in
+            try db.execute(sql: "UPDATE mac_task SET cancel_requested = 1 WHERE id = ? AND state = 'requested' AND claimed_by IS NULL AND cancel_requested = 0", arguments: [task])
+            return db.changesCount == 1 ? try String.fetchOne(db, sql: "SELECT goal FROM mac_task WHERE id = ?", arguments: [task]) : nil
+        }
+        guard let goal else { throw MacWorkError.alreadyTaken }
+        await sync.enqueue([SyncKey(.macTask, SyncName.task(task))])
+        await polling.kick()
+        return goal
+    }
+
     public func decide(_ approval: String, _ decision: ApprovalDecision, holdMs: Int) async throws {
         let stamp = now()
         let pending = try await database.writer.mappedWrite { db -> Bool in
@@ -66,14 +86,47 @@ public final class MacWorkClient: MacWorking {
         await polling.kick()
     }
 
-    public func setPreference(mac: String, stayReachable: Bool?, lidAwake: Bool?) async throws {
+    public func setPreference(mac: String, stayReachable: Bool?, lidAwake: Bool?, awakeUntil: Date? = nil) async throws {
         let edited = now()
         try await database.writer.mappedWrite { db in
             let pending = try Data.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [MacPreferenceDraft.stateKey(mac)]).flatMap { try? JSONDecoder().decode(MacPreferenceDraft.self, from: $0) }
-            let draft = MacPreferenceDraft(stayReachable: stayReachable ?? pending?.stayReachable, lidAwake: lidAwake ?? pending?.lidAwake, editedAt: edited)
+            let draft = MacPreferenceDraft(stayReachable: stayReachable ?? pending?.stayReachable, lidAwake: lidAwake ?? pending?.lidAwake, awakeUntil: awakeUntil ?? pending?.awakeUntil.flatMap { $0 > edited ? $0 : nil }, editedAt: edited)
             try db.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: [MacPreferenceDraft.stateKey(mac), try JSONEncoder().encode(draft)])
         }
         await sync.enqueue([SyncKey(.macPreference, SyncName.macPreference(device: mac))])
+    }
+
+    /// Keeps the newest choice per item for `mac`, dropping those past `WorkLimits.connectionRequestWindow`, so the draft stays small. O(items).
+    public func setConnection(mac: String, kind: ConnectionKind, id: String, enabled: Bool) async throws {
+        let edited = now()
+        try await database.writer.mappedWrite { db in
+            var draft = try Data.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [ConnectionsRequestDraft.stateKey(mac)]).flatMap { try? JSONDecoder().decode(ConnectionsRequestDraft.self, from: $0) } ?? ConnectionsRequestDraft()
+            draft = draft.fresh(at: edited)
+            draft.set(kind, id, enabled: enabled, at: edited)
+            try db.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: [ConnectionsRequestDraft.stateKey(mac), try JSONEncoder().encode(draft)])
+        }
+        await sync.enqueue([SyncKey(.connectionsRequest, SyncName.connectionsRequest(device: mac))])
+    }
+
+    /// One value on subscribe and one per change of a stored snapshot. A snapshot this build cannot read is left out. Decoding runs off the main actor.
+    public func connections() -> AsyncStream<[String: ConnectionsSnapshot]> {
+        let database = database
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let reader = Task {
+                let stored = ValueObservation.tracking { db in
+                    try Row.fetchAll(db, sql: "SELECT device, payload FROM mac_connections").reduce(into: [String: Data]()) { $0[$1["device"]] = $1["payload"] }
+                }.removeDuplicates()
+                do {
+                    for try await payloads in stored.values(in: database.reader) {
+                        continuation.yield(payloads.compactMapValues { try? JSONDecoder().decode(ConnectionsSnapshot.self, from: $0) })
+                    }
+                } catch {
+                    RickLog.error("The Connections observation stopped: \(RickLog.kind(error), privacy: .public)")
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in reader.cancel() }
+        }
     }
 
     /// The newest `limit` steps, oldest first. Primary key range scan, O(log S + limit).
@@ -118,7 +171,8 @@ public final class MacWorkClient: MacWorking {
 
     // MARK: reading
 
-    /// At most 60 tasks and 50 approvals, newest first, so the read is bounded however much history the tables hold. A report is cut to `WorkLimits.reportShown`; each approval finds its task by two index lookups.
+    /// The 60 newest tasks plus every request still waiting for a Mac, newest first, at most 120; and 50 approvals. A waiting request never drops out, so its card keeps offering to run it here.
+    /// A report is cut to `WorkLimits.reportShown`; each approval finds its task by two index lookups.
     private static func snapshot(_ db: Database, now: Date) throws -> MacWorkSnapshot {
         let every = try Row.fetchAll(db, sql: "SELECT * FROM presence WHERE platform = 'mac' ORDER BY name").map { presence($0, now: now) }
         // A reinstalled Mac leaves its old rows behind in iCloud, so only the newest row of a name is listed; a task an old row holds still finds its name and its away state.
@@ -128,7 +182,7 @@ public final class MacWorkClient: MacWorking {
         let anyAwake = macs.contains { !$0.isAway }
         let tasks = try Row.fetchAll(db, sql: """
             SELECT id, origin, conversation, goal, done_when, title, state, claimed_by, progress, substr(report, 1, \(WorkLimits.reportShown)) AS report, outcome, step_count, cancel_requested, created_at, updated_at
-            FROM mac_task ORDER BY updated_at DESC LIMIT 60
+            FROM mac_task WHERE state = 'requested' OR rowid IN (SELECT rowid FROM mac_task ORDER BY updated_at DESC LIMIT 60) ORDER BY updated_at DESC LIMIT 120
             """).map { row -> MacTaskView in
             let raw = MacTaskState(rawValue: row["state"]) ?? .requested
             let holder: String? = row["claimed_by"]
@@ -169,8 +223,8 @@ public final class MacWorkClient: MacWorking {
         else { shown = .online }
         return MacPresenceView(id: row["device"], name: row["name"], state: shown, plugged: plugged, holding: holding, lidHelperReady: row["lid_helper"] ?? false,
                                stayReachable: row["stay_reachable"] ?? false, lidAwake: row["lid_awake"] ?? false, lidWanted: row["lid_wanted"] ?? false,
-                               holdRelease: (row["hold_release"] as String?).flatMap(HoldRelease.init(rawValue:)),
-                               activeTaskTitle: row["active_task"], lastSeen: beat)
+                               holdRelease: (row["hold_release"] as String?).flatMap(HoldRelease.init(rawValue:)), holdReason: row["hold_reason"], holdUntil: row["hold_until"],
+                               learnedThrough: row["learned_through"], activeTaskTitle: row["active_task"], lastSeen: beat)
     }
 }
 

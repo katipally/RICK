@@ -498,7 +498,7 @@ This license is governed by the laws of the State of California, United States.
 
 ## GRDB
 
-Rick stores chats, memory, meetings and sources with GRDB 7.11.1 (`https://github.com/groue/GRDB.swift`), a Swift package linked into Rick. Rick does not modify it.
+Rick stores chats, memory, tasks, reminders and sources with GRDB 7.11.1 (`https://github.com/groue/GRDB.swift`), a Swift package linked into Rick. Rick does not modify it.
 
 ```
 Copyright (C) 2015-2025 Gwendal Roué

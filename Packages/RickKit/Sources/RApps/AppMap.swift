@@ -7,26 +7,50 @@ public struct AppMap: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var bundleID: String
     public var appName: String
+    /// The app's version the map was made for.
     public var appVersion: String
     public var generatedAt: Date
+    /// Counts the maps made for this app, from 1. A map is never remade on its own: only Regenerate makes the next version.
+    public var version: Int
+    /// The map stays as it is until Regenerate. Only the copy saved when the person switches a command of a shipped map is unpinned: it follows the shipped map, so commands a newer Rick ships reach it.
+    public var pinned: Bool
     /// What the app is for, one or two sentences.
     public var summary: String
     /// Short goals or situations where the app helps. Used for suggestions.
     public var useWhen: [String]
     public var groups: [CommandGroup]
 
-    public init(schemaVersion: Int = AppMap.currentSchema, bundleID: String, appName: String, appVersion: String = "", generatedAt: Date = Date(), summary: String, useWhen: [String] = [], groups: [CommandGroup]) {
+    public init(schemaVersion: Int = AppMap.currentSchema, bundleID: String, appName: String, appVersion: String = "", generatedAt: Date = Date(), version: Int = 1, pinned: Bool = true, summary: String, useWhen: [String] = [], groups: [CommandGroup]) {
         self.schemaVersion = schemaVersion; self.bundleID = bundleID; self.appName = appName; self.appVersion = appVersion
-        self.generatedAt = generatedAt; self.summary = summary; self.useWhen = useWhen; self.groups = groups
+        self.generatedAt = generatedAt; self.version = version; self.pinned = pinned; self.summary = summary; self.useWhen = useWhen; self.groups = groups
+    }
+
+    /// `version` and `pinned` came after the first maps were written, so a file without them reads as version 1, pinned, unless it carries the date of the shipped map in the decoder's `shippedDates`: then it is the copy a command switch saved, and it follows that map. A generated map is dated when it is made.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        bundleID = try c.decode(String.self, forKey: .bundleID)
+        appName = try c.decode(String.self, forKey: .appName)
+        appVersion = try c.decode(String.self, forKey: .appVersion)
+        generatedAt = try c.decode(Date.self, forKey: .generatedAt)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? ((decoder.userInfo[Self.shippedDatesKey] as? [String: Date])?[bundleID] != generatedAt)
+        summary = try c.decode(String.self, forKey: .summary)
+        useWhen = try c.decode([String].self, forKey: .useWhen)
+        groups = try c.decode([CommandGroup].self, forKey: .groups)
     }
 
     public var commands: [AppCommand] { groups.flatMap(\.commands) }
 
     public func command(named name: String) -> AppCommand? { commands.first { $0.name == name } }
 
-    public static func decode(_ data: Data) throws -> AppMap {
+    private static let shippedDatesKey = CodingUserInfoKey(rawValue: "shippedDates")!
+
+    /// `shippedDates`: each shipped map's `generatedAt` by bundle id, given when reading the person's own maps.
+    public static func decode(_ data: Data, shippedDates: [String: Date] = [:]) throws -> AppMap {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        decoder.userInfo[Self.shippedDatesKey] = shippedDates
         return try decoder.decode(AppMap.self, from: data)
     }
 
@@ -151,6 +175,22 @@ public enum AppBackend: Codable, Sendable, Equatable {
 }
 
 public enum AppRoute: String, Codable, Sendable { case appleScript, urlScheme, cli }
+
+/// What one version of an app's CLI changed against an earlier one, by command name, each list in the newer map's order. Turning a command on or off is not a change.
+public struct AppMapDiff: Sendable, Equatable {
+    public var added: [String], removed: [String], changed: [String]
+    public var isEmpty: Bool { added.isEmpty && removed.isEmpty && changed.isEmpty }
+
+    /// O(n) for n commands in the two maps.
+    public init(from old: AppMap, to new: AppMap) {
+        let before = Dictionary(old.commands.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let after = Set(new.commands.map(\.name))
+        func same(_ a: AppCommand, _ b: AppCommand) -> Bool { (a.summary, a.risk, a.args, a.backend) == (b.summary, b.risk, b.args, b.backend) }
+        added = new.commands.filter { before[$0.name] == nil }.map(\.name)
+        changed = new.commands.filter { command in before[command.name].map { !same($0, command) } ?? false }.map(\.name)
+        removed = old.commands.filter { !after.contains($0.name) }.map(\.name)
+    }
+}
 
 public enum AppsError: Error, LocalizedError, Equatable {
     case notInstalled(String), disabled(String), invalidArgument(String), refused([String])

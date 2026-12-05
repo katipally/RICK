@@ -20,6 +20,9 @@ public actor LiveContacts: ContactSearching {
 
     private var card: (item: ContactItem?, read: Bool) = (nil, false)
 
+    /// Drops the kept card, so the next read sees an edit made in Contacts.
+    public func forgetOwnCard() { card = (nil, false) }
+
     private static var keys: [CNKeyDescriptor] { [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactNicknameKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey].map { $0 as CNKeyDescriptor } }
 
     /// The person's own card, read once and kept. Not kept when Contacts is not allowed, so allowing it later takes effect.

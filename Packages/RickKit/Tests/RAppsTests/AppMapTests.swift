@@ -264,3 +264,54 @@ func problems(_ command: AppCommand, in app: FakeApp, terms: ScriptTerms = fakeT
     try FileManager.default.removeItem(at: file)
     #expect(await store.list().first { $0.bundleID == mine.bundleID }?.summary != "second")
 }
+
+@Test func aMapWithoutAVersionReadsAsVersionOneAndTheDiffNamesWhatChanged() throws {
+    let old = AppMap(bundleID: "com.example.fake", appName: "Fake", summary: "s", groups: [CommandGroup(name: "things", commands: [
+        command(name: "keep", .urlScheme(template: "fakeapp:///a")), command(name: "edit", .urlScheme(template: "fakeapp:///b")), command(name: "drop", .urlScheme(template: "fakeapp:///c"))])])
+    var json = try #require(try JSONSerialization.jsonObject(with: old.json()) as? [String: Any])
+    json["version"] = nil
+    #expect(try AppMap.decode(JSONSerialization.data(withJSONObject: json)).version == 1)
+    var new = old
+    new.version = 2
+    new.groups[0].commands[1].backend = .urlScheme(template: "fakeapp:///b2")
+    new.groups[0].commands[0].enabled = false
+    new.groups[0].commands.remove(at: 2)
+    new.groups[0].commands.append(command(name: "fresh", .urlScheme(template: "fakeapp:///d")))
+    let diff = AppMapDiff(from: old, to: new)
+    #expect(diff.added == ["fresh"] && diff.removed == ["drop"] && diff.changed == ["edit"], "turning keep off is not a change")
+    #expect(AppMapDiff(from: old, to: old).isEmpty)
+}
+
+@Test func publishingKeepsTheLastThreeVersionsAndRemoveDropsThem() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rapps-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = AppMapStore(directory: dir, defaults: AppMapStore.bundled, isInstalled: { _ in true })
+    var map = try #require(await store.map(for: "com.apple.finder"))
+    let none = await store.previous(of: map.bundleID)
+    #expect(map.version == 1 && none == nil)
+    for n in 1...5 {
+        map.summary = "made \(n)"
+        try await store.publish(map)
+        #expect(await store.map(for: map.bundleID)?.version == n + 1)
+    }
+    #expect(await store.previous(of: map.bundleID)?.summary == "made 4")
+    let kept = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("versions").path).sorted()
+    #expect(kept == ["com.apple.finder.v3.json", "com.apple.finder.v4.json", "com.apple.finder.v5.json"])
+    try await store.remove(bundleID: map.bundleID)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("versions").path).isEmpty)
+    #expect(await store.map(for: map.bundleID)?.version == 1, "the bundled map applies again")
+}
+
+@Test func bundledMapsCoverTheBasics() throws {
+    let expected: [String: [(String, AppRisk)]] = [
+        "com.apple.mail": [("reply", .write), ("forward", .write), ("move-to-mailbox", .write)],
+        "com.apple.iCal": [("update-event", .write)], "com.apple.finder": [("rename", .write), ("trash", .destructive)], "com.apple.Music": [("search", .read)],
+    ]
+    for (bundle, commands) in expected {
+        let map = try #require(AppMapStore.bundled.first { $0.bundleID == bundle })
+        for (name, risk) in commands {
+            let item = try #require(map.command(named: name), "\(bundle) \(name)")
+            #expect(item.risk == risk && AppMapValidator.risk(of: item) == risk, "\(bundle) \(name)")
+        }
+    }
+}

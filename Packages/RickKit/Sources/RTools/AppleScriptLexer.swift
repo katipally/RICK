@@ -133,7 +133,10 @@ public struct ScriptTerms: Sendable, Equatable {
     ]
     static let appGrammar = readGrammar.union([
         "tell", "on", "run", "set", "if", "then", "else", "repeat", "with", "while", "times", "exit", "try", "error", "new", "properties", "at", "before", "after", "beginning", "into", "for", "each",
+        "make", "delete", "move", "duplicate", "copy", "current", "delimiters", "log", "considering", "ignoring", "case", "without",
     ])
+    /// StandardAdditions verbs, which the compiler reads as commands, so a script never gets to declare one as its own variable and then use it as a word.
+    static let standardVerbs: Set<String> = ["read", "write", "info", "say", "beep", "delay", "open", "close", "choose", "display", "do", "mount", "path", "clipboard", "system", "load", "store", "summarize", "volume"]
     /// Never usable, even when an app's dictionary uses the word: each opens a way out of the app (shell, other scripts, other apps, files, frameworks, the script's own app).
     static let forbiddenWords: Set<String> = [
         "app", "script", "scripts", "shell", "osascript", "posix", "alias", "eof", "using", "use", "access", "framework", "frameworks", "me", "my", "load", "store",
@@ -160,16 +163,7 @@ public struct ScriptTerms: Sendable, Equatable {
         var problems: [String] = []
         let grammar = bundleID == nil ? Self.readGrammar : Self.appGrammar
         let allowed = bundleID == nil ? nouns : nouns.union(verbs)
-        var variables = Set<String>()
-        if bundleID != nil {
-            for (k, token) in tokens.enumerated() {
-                guard case .word(let name) = token, Self.isVariable(name) else { continue }
-                let before = k > 0 ? tokens[k - 1] : .newline, after = k + 1 < tokens.count ? tokens[k + 1] : .newline
-                let declared = (before == .word("set") && after == .word("to")) || (before == .word("with") && [.word("in"), .word("from")].contains(after))
-                    || (before == .word("run") && k > 1 && tokens[k - 2] == .word("on")) || (before == .word("error") && k > 1 && tokens[k - 2] == .word("on"))
-                if declared { variables.insert(name) }
-            }
-        }
+        let variables = bundleID == nil ? [] : Self.declared(tokens)
         var unknown: [String] = [], targeted = false, k = 0
         while k < tokens.count {
             switch tokens[k] {
@@ -199,9 +193,20 @@ public struct ScriptTerms: Sendable, Equatable {
         return problems
     }
 
-    /// Names a script may give its own variables. They need an underscore or digit so they can never be a StandardAdditions verb such as `read`, `write` or `info`.
-    static func isVariable(_ word: String) -> Bool {
-        word == "argv" || (word.wholeMatch(of: /[a-z][a-z0-9]*[_0-9][a-z0-9_]*/) != nil && !forbiddenWords.contains(word) && !readGrammar.contains(word) && !appGrammar.contains(word))
+    /// The names a script gives its own values: `set X to`, `copy ... to X`, `repeat with X in|from`, `on run X`, `on error X number Y`, and a handler `on|to X(a, b)` with its parameters.
+    /// Grammar, forbidden words, `application` and StandardAdditions verbs never count, so a declaration cannot turn one of them into an allowed word. O(n) for n tokens.
+    static func declared(_ tokens: [AppleScriptToken]) -> Set<String> {
+        var names = Set<String>()
+        for line in tokens.split(separator: .newline) {
+            let line = Array(line)
+            let w = line.map { token -> String? in if case .word(let word) = token { word } else { nil } }
+            for i in w.indices where w[i] == "set" && i + 2 < w.count && w[i + 2] == "to" { names.insert(w[i + 1] ?? "") }
+            for i in w.indices where w[i] == "repeat" && i + 3 < w.count && w[i + 1] == "with" && ["in", "from"].contains(w[i + 3]) { names.insert(w[i + 2] ?? "") }
+            if w.first == "copy", let to = w.lastIndex(of: "to"), to == w.count - 2 { names.insert(w[to + 1] ?? "") }
+            if w.starts(with: ["on", "run"]) || w.starts(with: ["on", "error"]) { names.formUnion(w.dropFirst(2).compactMap { $0 }) }
+            if w.first == "on" || w.first == "to", w.count > 2, line[2] == .symbol("(") { names.formUnion(w.dropFirst().compactMap { $0 }) }
+        }
+        return names.filter { !$0.isEmpty && $0 != "application" && !forbiddenWords.contains($0) && !appGrammar.contains($0) && !standardVerbs.contains($0) }
     }
 }
 

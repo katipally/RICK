@@ -105,6 +105,41 @@ DEFINE SCHEMA
     );
 
     // zone: config
+    RECORD TYPE Agenda (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        kind STRING,
+        title STRING,
+        note STRING,
+        cadenceJson STRING,
+        zone STRING,
+        activeStart INT64,
+        activeEnd INT64,
+        checkJson STRING,
+        status STRING,
+        nextAt TIMESTAMP,
+        completedAt TIMESTAMP,
+        chatId STRING,
+        taskId STRING,
+        createdAt TIMESTAMP,
+        updatedAt TIMESTAMP,
+        outcome STRING,
+        outcomeNote STRING,
+        outcomeAt TIMESTAMP,
+        matter STRING,
+        costUsd DOUBLE,
+        notifiedAt TIMESTAMP,
+        originDevice STRING,
+        schemaVersion INT64,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // Routine, RoutineRun and Goal: no codec reads or writes them any more; they stay because CloudKit cannot delete a type deployed to Production.
+    // zone: config
     RECORD TYPE Routine (
         "___createTime" TIMESTAMP,
         "___createdBy" REFERENCE,
@@ -373,6 +408,9 @@ DEFINE SCHEMA
         activeTask STRING,
         heartbeatAt TIMESTAMP,
         appVersion STRING,
+        holdReason STRING,
+        holdUntil TIMESTAMP,
+        learnedThrough TIMESTAMP,
         GRANT READ, CREATE, WRITE TO "_creator"
     );
 
@@ -386,7 +424,32 @@ DEFINE SCHEMA
         "___recordID" REFERENCE QUERYABLE,
         stayReachable INT64,
         lidAwake INT64,
+        awakeUntil TIMESTAMP,
         editedAt TIMESTAMP,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work. The Mac's MCP servers, skills and app switches as JSON (names, states and hosts only, never commands, environment, headers or tokens); the Mac writes it, the iPhone reads it.
+    RECORD TYPE ConnectionsSnapshot (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        payload BYTES,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: work. The iPhone's on/off requests for those servers and skills as JSON, one record per Mac; the Mac applies the fresh ones.
+    RECORD TYPE ConnectionsRequest (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        payload BYTES,
         GRANT READ, CREATE, WRITE TO "_creator"
     );
 

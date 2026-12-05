@@ -2,7 +2,7 @@ import Foundation
 import RHome
 import RModels
 
-/// What Settings shows and changes: the device's look, the one model Rick answers with, that model's key and today's usage.
+/// What Settings shows and changes: the device's look, the one model Rick answers with and that model's key.
 @MainActor @Observable
 final class SettingsModel {
     enum APIKeyState: Equatable { case missing, present(synced: Bool) }
@@ -12,10 +12,10 @@ final class SettingsModel {
     var accent = AccentChoice.blue { didSet { UserDefaults.standard.set(accent.rawValue, forKey: AccentChoice.storageKey) } }
     private(set) var modelName = ""
     private(set) var apiKeyState = APIKeyState.missing
-    private(set) var usageToday = 0
+    /// The synced `proactive` settings, for the quiet hours the Mac keeps too.
+    private(set) var proactive = ProactiveSettings()
 
     @ObservationIgnored private var file: ConfigFile<RickSettings>?
-    @ObservationIgnored private var usage: TokenLedger?
     @ObservationIgnored private var keysSynced = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
 
@@ -31,14 +31,14 @@ final class SettingsModel {
     /// Whether a turn can start from what is known here: a model is picked and, when its provider needs one, the key is stored.
     var canRunTurn: Bool { !modelName.isEmpty && !(selectedProvider.map { $0.keyRequired && apiKeyState == .missing } ?? false) }
 
-    func attach(settings: ConfigFile<RickSettings>, usage: TokenLedger, keysSynced: Bool) {
+    func attach(settings: ConfigFile<RickSettings>, keysSynced: Bool) {
         file = settings
-        self.usage = usage
         self.keysSynced = keysSynced
         let defaults = UserDefaults.standard
         appearance = defaults.string(forKey: AppearanceChoice.storageKey).flatMap(AppearanceChoice.init(rawValue:)) ?? .system
         accent = defaults.string(forKey: AccentChoice.storageKey).flatMap(AccentChoice.init(rawValue:)) ?? .blue
         modelName = Self.name(of: settings.value.model)
+        proactive = settings.value.proactive
     }
 
     /// Follows the settings file, so a model picked on the Mac shows here after the next sync. Event driven; no timer.
@@ -48,23 +48,21 @@ final class SettingsModel {
             for await _ in file.changes() {
                 let name = Self.name(of: file.value.model)
                 if name != modelName { modelName = name }
+                if file.value.proactive != proactive { proactive = file.value.proactive }
                 await refresh()
             }
         }
     }
 
-    /// The key and the day's usage are read off the main actor: the Keychain and the ledger's file.
+    /// The key is read off the main actor, since the Keychain can block.
     func refresh() async {
-        guard let usage else { return }
-        let provider = selectedProvider, synced = keysSynced
-        let (state, used) = await Self.read(provider: provider, synced: synced, usage: usage)
+        guard file != nil else { return }
+        let state = await Self.read(provider: selectedProvider, synced: keysSynced)
         if state != apiKeyState { apiKeyState = state }
-        if used != usageToday { usageToday = used }
     }
 
-    @concurrent private static func read(provider: CloudProvider?, synced: Bool, usage: TokenLedger) async -> (APIKeyState, Int) {
-        let keyed = provider.flatMap { try? CloudProvider.keychain.read($0.rawValue) } != nil
-        return (keyed ? .present(synced: synced) : .missing, usage.today().used)
+    @concurrent private static func read(provider: CloudProvider?, synced: Bool) async -> APIKeyState {
+        provider.flatMap { try? CloudProvider.keychain.read($0.rawValue) } != nil ? .present(synced: synced) : .missing
     }
 
     /// Saves the key and the person's OK to send data to the provider together; a refusal from either leaves nothing half done.
@@ -108,6 +106,13 @@ final class SettingsModel {
         do { try file.update { $0.model = setting } } catch { RickLog.error("The model could not be saved: \(error.localizedDescription)") }
         modelName = Self.name(of: setting)
         Task { [self] in await refresh() }
+    }
+
+    /// Saved in the synced settings, so the Mac holds its suggestions to the same hours.
+    func setProactive(_ change: (inout ProactiveSettings) -> Void) {
+        guard let file else { return }
+        do { try file.update { change(&$0.proactive) } } catch { RickLog.error("Quiet hours could not be saved: \(error.localizedDescription)") }
+        proactive = file.value.proactive
     }
 
     private static func provider(of setting: String) -> CloudProvider? {

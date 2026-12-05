@@ -74,9 +74,20 @@ struct AppleScriptLexerTests {
         #expect(app(" return count of notes") == [])
     }
 
+    @Test func appScriptsUseTheStandardVerbsAndNameTheirOwnVariablesFreely() {
+        #expect(app(" set theNote to make new note with properties {name:item 1 of argv}\n return name of theNote") == [])
+        #expect(app(" copy item 1 of argv to wanted\n repeat with each in every note\n if name of each is wanted then delete each\n end repeat") == [])
+        #expect(app(" set text item delimiters to \",\"\n set parts to text items of (item 1 of argv)\n set text item delimiters to \"\"\n log (count of parts)\n return current date") == [])
+        #expect(app(" try\n move note 1 to folder 1\n on error message number code\n return message & code\n end try") == [])
+        #expect(app(" duplicate note 1\n considering case\n return exists note \"A\"\n end considering") == [])
+        #expect(app(" return x") == ["words that are not in this app's scripting dictionary: x"], "a name the script never gives a value is still unknown")
+        for body in [" set read to 1\n read file \"x\"", " set say to 1\n say \"hi\"", " set me to 1", " set application to 1"] { #expect(!app(body).isEmpty, "\(body)") }
+        #expect(ScriptTerms.declared(AppleScriptLexer.tokens("on greet(who, times_1)\n return who\nend greet")!) == ["greet", "who", "times_1"])
+    }
+
     @Test func appScriptsRejectWhatTheDictionaryDoesNotHave() {
         for body in [" do shell script \"id\"", " run script \"x\"", " read file \"x\"", " set read to 1\n read file \"x\"", " display dialog \"x\"", " set the clipboard to \"x\"", " tell me to quit",
-                     " tell my x to y", " return current application", " set x to 1\n return x", " return system attribute \"HOME\"", " return load script \"x\"", " script s\n end script",
+                     " tell my x to y", " return current application", " return system attribute \"HOME\"", " return load script \"x\"", " script s\n end script",
                      " return a reference to \u{AB}class foo\u{BB}", " return \"a\" & ((do shell script \"id\"))"] {
             #expect(!app(body).isEmpty, "\(body)")
         }

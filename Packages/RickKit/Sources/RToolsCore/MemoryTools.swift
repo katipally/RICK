@@ -11,6 +11,13 @@ private extension ToolGate {
     }
 }
 
+/// The device a forget names in its tombstone, as the Memory screens name it.
+#if os(iOS)
+private let thisDevice = "iPhone"
+#else
+private let thisDevice = "Mac"
+#endif
+
 @Generable public enum MemoryAction: String, Sendable { case save, search, delete, profile }
 
 @Generable public struct MemoryArguments: Sendable {
@@ -40,8 +47,14 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
         asked.contains { words.localizedCaseInsensitiveContains($0) } && MemorySuggestions.isGrounded(text, in: words) && !MemorySuggestions.isSensitive(text)
     }
 
+    /// Background work and watches have no one to say what is worth keeping, and what they read may have been shaped by a page or mail, so they never change memory.
+    package static func attended(_ gate: ToolGate) throws {
+        guard !["task", "watch"].contains(gate.caller) else { throw ChatError.invalidRequest("Background work cannot change what Rick remembers. Nothing was changed; mention it in your report instead.") }
+    }
+
     public func call(arguments a: MemoryArguments) async throws -> String {
-        switch a.action {
+        if a.action != .search { try Self.attended(gate) }
+        return switch a.action {
         case .save: try await save(a)
         case .search: try await search(a.text)
         case .delete: try await delete(a.text)
@@ -114,7 +127,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
             return Ask("Forget: \(only.text)", .destructive, alwaysAsk: TrustSeed.isAnyOutsideInContext ? Self.outsideReason : nil)
         }) {
             guard let target else { return "Nothing was deleted." }
-            try await store.forget(id: target.id)
+            try await store.forget(id: target.id, reason: "You asked to forget it.", device: thisDevice)
             if let change = await store.lastChange(of: target.id) { await gate.keepUndo(name, "Forget: \(Page.clip(target.text, 80))", .revertMemory(entry: change.id)) }
             gate.showMemoryChange("Forgot: \(Page.clip(target.text, 120))")
             return "Forgot it. It stays in this chat's prompt but not in new chats."
@@ -122,11 +135,11 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
     }
 }
 
-@Generable public enum MemoryEditAction: String, Sendable { case list, revise, undo, delete_all }
+@Generable public enum MemoryEditAction: String, Sendable { case list, revise, pin, unpin, undo, delete_all }
 
 @Generable public struct MemoryEditArguments: Sendable {
     public var action: MemoryEditAction
-    @Guide(description: "revise: the fact's id from memory search or list. undo: the id a change gave") public var id: String?
+    @Guide(description: "revise, pin, unpin: the fact's id from memory search or list. undo: the id a change gave") public var id: String?
     @Guide(description: "revise: the corrected sentence. delete_all: the user's words for what to forget, when they mean every fact that matches") public var text: String?
     @Guide(description: "list: where to continue, from the previous page's hint") public var offset: Int?
 }
@@ -134,7 +147,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
 /// Manages what Rick remembers beyond saving and forgetting one fact: list it, correct a fact in place, undo a change, or forget everything that matches. It stays apart from `memory`, which is in most prompts, so its schema is only paid for when it is used.
 public struct MemoryEditTool: Tool, ReadOnlyCall {
     public let name = "memory_edit"
-    public let description = "Manage what you remember about the user beyond one fact: list every saved fact, revise one in place, undo a memory change, delete_all that match. Saving, searching and forgetting one fact is memory."
+    public let description = "Manage what you remember about the user beyond one fact: list every saved fact, revise one in place, pin one so it is always in mind (unpin to stop), undo a memory change, delete_all that match. Saving, searching and forgetting one fact is memory."
     static let pageSize = 20
     package static let deleteAllLimit = 20
     let gate: ToolGate
@@ -142,13 +155,17 @@ public struct MemoryEditTool: Tool, ReadOnlyCall {
     let userWords: String
     public init(gate: ToolGate, store: MemoryStore, userWords: String) { self.gate = gate; self.store = store; self.userWords = userWords }
     private static let askedToChange = ["update", "correct", "change", "revise", "edit", "fix", "actually", "instead", "wrong", "undo", "revert", "take that back"]
+    private static let askedToPin = ["pin", "keep in mind", "always remember", "don't forget", "stop"]
 
     public func isReadOnly(_ a: MemoryEditArguments) -> Bool { a.action == .list }
 
     public func call(arguments a: MemoryEditArguments) async throws -> String {
-        switch a.action {
+        if a.action != .list { try MemoryTool.attended(gate) }
+        return switch a.action {
         case .list: try await list(a.offset)
         case .revise: try await revise(id: a.id, text: a.text ?? "")
+        case .pin: try await pin(id: a.id, true)
+        case .unpin: try await pin(id: a.id, false)
         case .undo: try await undo(a.id)
         case .delete_all: try await deleteAll(a.text ?? "")
         }
@@ -159,7 +176,7 @@ public struct MemoryEditTool: Tool, ReadOnlyCall {
             let facts = await store.list()
             let start = max(offset ?? 0, 0)
             gate.showList("Saved facts", facts.dropFirst(start).prefix(Self.pageSize).map { WidgetNode.Item(title: Page.clip($0.text, 120)) })
-            return Page.lines(facts.map { "\($0.id): \($0.text)" }, offset: offset, size: Self.pageSize, empty: "Nothing saved.")
+            return Page.lines(facts.map { "\($0.id): \($0.text)" + ($0.pinned ? " (pinned)" : "") }, offset: offset, size: Self.pageSize, empty: "Nothing saved.")
         }
     }
 
@@ -181,6 +198,19 @@ public struct MemoryEditTool: Tool, ReadOnlyCall {
             if let change = await store.lastChange(of: saved.id) { await gate.keepUndo(name, "Revise: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
             gate.showMemoryChange("Changed to: \(Page.clip(saved.text, 120))")
             return "Changed. It will show up in new chats."
+        }
+    }
+
+    private func pin(id: String?, _ on: Bool) async throws -> String {
+        try await gate.run(name, on ? "pin" : "unpin", id ?? "", ask: {
+            let fact = try await ownFact(id)
+            let tainted = TrustSeed.isAnyOutsideInContext
+            return Ask((on ? "Always keep in mind: " : "Stop always keeping in mind: ") + fact.text, .reversibleWrite,
+                       workspace: !tainted && Self.askedToPin.contains { userWords.localizedCaseInsensitiveContains($0) }, alwaysAsk: tainted ? MemoryTool.outsideReason : nil)
+        }) {
+            let fact = try await store.pin(id: try await ownFact(id).id, on)
+            if let change = await store.lastChange(of: fact.id) { await gate.keepUndo(name, (on ? "Pin: " : "Unpin: ") + Page.clip(fact.text, 80), .revertMemory(entry: change.id)) }
+            return on ? "Pinned. It is always in mind in new chats." : "Unpinned. It is kept in mind only while it fits."
         }
     }
 
@@ -219,7 +249,7 @@ public struct MemoryEditTool: Tool, ReadOnlyCall {
             guard Self.same(try await forgettable(text), shown) else { throw ChatError.invalidRequest("The saved facts changed after you were shown which to forget. Nothing was deleted. Ask again.") }
             var done: [String] = []
             for fact in shown {
-                try await store.forget(id: fact.id)
+                try await store.forget(id: fact.id, reason: "You asked to forget it.", device: thisDevice)
                 done.append(fact.id + (await store.lastChange(of: fact.id).map { " (undo id \($0.id))" } ?? ""))
             }
             return "Forgot \(done.count) facts. Undo any with its id: " + done.joined(separator: ", ")

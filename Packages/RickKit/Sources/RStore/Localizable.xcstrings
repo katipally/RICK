@@ -10,79 +10,20 @@
     "%@ is not a time zone name such as Europe/Berlin." : {
       "comment" : "Routine editor error shown in Settings"
     },
-    "%@ is still running from its last run." : {
-      "comment" : "Shown when a routine is asked to run while its previous run is going"
-    },
     "%@ to %@" : {
       "comment" : "Heartbeat active hours after its interval; the arguments are two clock times"
     },
     "%@s" : {
       "comment" : "Routine schedule label before the time: the plural of one weekday name, such as Mondays"
     },
-    "%lld minutes before an event" : {
-      "comment" : "Quiet check summary after: runs only"
-    },
-    "%lld minutes before an event about %@" : {
-      "comment" : "Quiet check summary after: runs only; the arguments are minutes and a search word",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$lld minutes before an event about %2$@"
-          }
-        }
-      }
-    },
-    "A calendar lead time takes 1 to %lld minutes." : {
-      "comment" : "Routine editor error shown in Settings"
-    },
-    "A calendar look-ahead takes 1 to %lld hours." : {
-      "comment" : "Routine editor error shown in Settings"
-    },
     "A daily time takes hour 0-23, minute 0-59 and days from Sunday to Saturday." : {
       "comment" : "Routine schedule error shown in Settings"
-    },
-    "A reminder takes 1 to %lld characters on one line." : {
-      "comment" : "Reminder editor error shown in Settings"
-    },
-    "A routine name takes 1 to 80 characters on one line." : {
-      "comment" : "Routine editor error shown in Settings"
-    },
-    "A routine prompt takes 1 to %@ characters." : {
-      "comment" : "Routine editor error shown in Settings"
     },
     "A watched file needs an absolute path." : {
       "comment" : "Routine editor error shown in Settings"
     },
-    "A watched search takes up to %lld characters." : {
-      "comment" : "Routine editor error shown in Settings"
-    },
     "An interval takes 1 minute to 366 days." : {
       "comment" : "Routine schedule error shown in Settings"
-    },
-    "Ask Rick to remove it." : {
-      "comment" : "Shown when a routine defined by a file is removed from a device that has no files"
-    },
-    "Ask the model" : {
-      "comment" : "Routine step line"
-    },
-    "Ask the model for JSON" : {
-      "comment" : "Routine step line"
-    },
-    "Ask you to approve" : {
-      "comment" : "Routine step line"
-    },
-    "Check in daily" : {
-      "comment" : "Goal check-in choice"
-    },
-    "Check in weekly" : {
-      "comment" : "Goal check-in choice"
-    },
-    "Cron %@" : {
-      "comment" : "Routine schedule summary; the argument is a five-field cron expression"
-    },
-    "Describe what Rick should do each time this runs." : {
-      "comment" : "Placeholder prompt in a new routine file"
     },
     "Due %@" : {
       "comment" : "Goal deadline chip; the argument is a date\nGoal deadline chip; the argument is a relative time such as in 2 days"
@@ -188,29 +129,11 @@
     "Every minute" : {
       "comment" : "Routine schedule summary"
     },
-    "Goal check-in: %@" : {
-      "comment" : "Title of the reminder that asks how a goal is going; the argument is the goal"
-    },
     "Goal: %@" : {
       "comment" : "Routine limit line; the argument is a goal id"
     },
-    "How is “%@” going? Tell Rick what moved and it will update the goal." : {
-      "comment" : "Body of a goal check-in reminder; the argument is the goal"
-    },
-    "If missed, runs once when Rick is back" : {
-      "comment" : "Routine missed-run line"
-    },
-    "If missed, waits for the next time" : {
-      "comment" : "Routine missed-run line"
-    },
     "Model: %@" : {
       "comment" : "Routine limit line; the argument is a model name"
-    },
-    "Never tells you" : {
-      "comment" : "Routine limit line"
-    },
-    "No check-ins" : {
-      "comment" : "Goal check-in choice"
     },
     "Once, %@" : {
       "comment" : "Routine schedule summary; the argument is a date and time"
@@ -221,37 +144,13 @@
     "Retries %lld times" : {
       "comment" : "Routine limit line"
     },
-    "Run shell: %@" : {
-      "comment" : "Routine step line; the argument is a shell command"
-    },
-    "Runs on any device" : {
-      "comment" : "Routine limit line"
-    },
-    "Runs on your Mac" : {
-      "comment" : "Routine limit line"
-    },
     "Steps: %@" : {
       "comment" : "A suggested goal change; the argument is the new list of steps"
     },
     "Target: %@" : {
       "comment" : "A suggested goal change; the argument is the new date"
     },
-    "Tells you every time" : {
-      "comment" : "Routine limit line"
-    },
-    "Tells you only when it matters" : {
-      "comment" : "Routine limit line"
-    },
     "That time has already passed." : {
-      "comment" : "Routine editor error shown in Settings"
-    },
-    "That time has passed. Remove the routine and add a new one." : {
-      "comment" : "Routine editor error shown in Settings"
-    },
-    "This routine is defined by its file." : {
-      "comment" : "Routine editor error shown in Settings"
-    },
-    "This routine's file has errors. Fix it first." : {
       "comment" : "Routine editor error shown in Settings"
     },
     "Title: %@" : {
@@ -275,52 +174,8 @@
     "Weekends" : {
       "comment" : "Routine schedule label before the time"
     },
-    "Why: %@" : {
-      "comment" : "A suggested goal change; the argument is the new reason"
-    },
-    "Work on: %@" : {
-      "comment" : "Name of the routine that advances a goal; the argument is the goal"
-    },
     "when %@ changes" : {
       "comment" : "Quiet check summary after: runs only; the argument is a file path"
-    },
-    "when mail about %@ changes" : {
-      "comment" : "Quiet check summary after: runs only; the argument is a search word"
-    },
-    "when mail changes" : {
-      "comment" : "Quiet check summary after: runs only"
-    },
-    "when messages about %@ change" : {
-      "comment" : "Quiet check summary after: runs only; the argument is a search word"
-    },
-    "when messages change" : {
-      "comment" : "Quiet check summary after: runs only"
-    },
-    "when one of Rick's tasks finishes" : {
-      "comment" : "Quiet check summary after: runs only"
-    },
-    "when the next %lld hours of calendar change" : {
-      "comment" : "Quiet check summary after: runs only",
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "when the next %lld hours of calendar change"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "when the next %lld hours of calendar change"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "version" : "1.0"

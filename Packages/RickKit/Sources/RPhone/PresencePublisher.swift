@@ -17,6 +17,7 @@ public final class PresencePublisher {
         var state: String
         var plugged: Bool?, holding: Bool, lowPower: Bool, lidHelper: Bool, stayReachable: Bool, lidAwake: Bool, lidWanted: Bool
         var holdRelease: HoldRelease?
+        var holdReason: String?, holdUntil: Date?, learnedThrough: Date?
         var activeTask: String?
     }
 
@@ -112,7 +113,9 @@ public final class PresencePublisher {
         if started { follow(hold: inputs.holding && state != "quit") }
         #endif
         let snapshot = Written(state: state, plugged: inputs.plugged, holding: inputs.holding, lowPower: inputs.lowPower, lidHelper: inputs.lidHelperReady, stayReachable: inputs.stayReachable,
-                               lidAwake: inputs.lidAwake, lidWanted: inputs.lidWanted, holdRelease: inputs.holdRelease, activeTask: inputs.activeTask.map { MacStepMapper.clip(Redaction.redact($0), WorkLimits.titleMax) })
+                               lidAwake: inputs.lidAwake, lidWanted: inputs.lidWanted, holdRelease: inputs.holdRelease,
+                               holdReason: inputs.holdReason.map { MacStepMapper.clip(Redaction.redact($0), WorkLimits.titleMax) }, holdUntil: inputs.holdUntil, learnedThrough: inputs.learnedThrough,
+                               activeTask: inputs.activeTask.map { MacStepMapper.clip(Redaction.redact($0), WorkLimits.titleMax) })
         let stamp = Date.now
         let age = last.map { stamp.timeIntervalSince($0.at) } ?? .infinity
         if !flushing {
@@ -140,10 +143,12 @@ public final class PresencePublisher {
         do {
             try await database.writer.mappedWrite { db in
                 try db.execute(sql: """
-                    INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, active_task, heartbeat_at, app_version)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, active_task, heartbeat_at, app_version,
+                                                     hold_reason, hold_until, learned_through)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: [device.id, device.name, platform, presence.state, presence.plugged, presence.holding, presence.lowPower, presence.lidHelper, presence.stayReachable,
-                                     presence.lidAwake, presence.lidWanted, presence.holdRelease?.rawValue, presence.activeTask, stamp, device.appVersion])
+                                     presence.lidAwake, presence.lidWanted, presence.holdRelease?.rawValue, presence.activeTask, stamp, device.appVersion,
+                                     presence.holdReason, presence.holdUntil, presence.learnedThrough])
             }
             let key = SyncKey(.presence, SyncName.presence(device: device.id))
             // A flush queues the record itself, and a second send from `enqueue` could win the race and leave the flush with nothing to report.

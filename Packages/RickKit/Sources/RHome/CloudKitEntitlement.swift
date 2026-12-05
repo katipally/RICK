@@ -1,16 +1,27 @@
 import Foundation
 #if os(macOS)
 import Security
+#elseif targetEnvironment(simulator)
+import MachO
 #endif
 
 /// Whether this process may use CloudKit. `CKContainer(identifier:)` without the entitlement raises an Objective-C exception that Swift cannot catch, so every code path that builds one asks here first.
 public enum CloudKitEntitlement {
-    /// iOS has no public way to read its own entitlements, so a signed build is assumed there and `-RickSync off` covers an unsigned one.
+    /// iOS has no public way to read its own entitlements. A device build cannot run unsigned, so it is assumed granted; a Simulator build carries its entitlements in the executable's `__TEXT,__entitlements` section, which an unsigned build lacks.
     public static let isGranted: Bool = {
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil),
               let services = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-services" as CFString, nil) as? [String],
               services.contains("CloudKit") || services.contains("*") else {
+            RickLog.info("CloudKit is off: this build has no CloudKit entitlement")
+            return false
+        }
+        return true
+        #elseif targetEnvironment(simulator)
+        var size: UInt = 0
+        guard let header = _dyld_get_image_header(0),
+              let section = getsectiondata(UnsafeRawPointer(header).assumingMemoryBound(to: mach_header_64.self), "__TEXT", "__entitlements", &size),
+              String(decoding: UnsafeBufferPointer(start: section, count: Int(size)), as: UTF8.self).contains("<string>CloudKit</string>") else {
             RickLog.info("CloudKit is off: this build has no CloudKit entitlement")
             return false
         }

@@ -17,5 +17,5 @@ Pitfalls:
 - Tab ids change; re-read tabs before acting on an index.
 - Sign-ins, payments and passwords are the user's to do; stop and hand over.
 - Profiles are separate windows; check which one is front.
-- automation_not_granted: use the driver tools, never ask for the grant.
+- automation_not_granted: Rick shows the user a card to allow it; tell them, or use the driver tools.
 - Before opening a window, check list_windows; launch with urls already opens one. Close any extra window or tab you created before finishing, and report side effects.

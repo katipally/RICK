@@ -14,8 +14,8 @@ struct InboxRow: View {
     let record: TaskRecord
     let canResumeInChat: Bool
     let onResumeInChat: (TaskRecord) -> Void
-    /// The routine whose run this task is, named on the row.
-    var routineName: String?
+    /// The watch whose run this task is, named on the row.
+    var watchName: String?
     /// Opens the chat the task came from; nil leaves the action out.
     var onOpenChat: ((String) -> Void)?
     @Environment(\.settingsReport) private var report
@@ -29,8 +29,8 @@ struct InboxRow: View {
                 InboxIcon(inbox: inbox, record: record).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     Text(record.title ?? record.goal).font(.rickRow).lineLimit(2)
-                    if record.origin == Routine.origin {
-                        Group { if let routineName { Text("Routine: \(routineName)") } else { Text("Routine") } }
+                    if record.origin == TurnSource.watch.rawValue {
+                        Group { if let watchName { Text("Watch: \(watchName)") } else { Text("Watch") } }
                             .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1)
                     }
                     if fromPhone { Text("From iPhone").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1) }

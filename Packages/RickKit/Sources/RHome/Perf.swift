@@ -20,8 +20,6 @@ public enum Perf {
         public static let launchCoreLoad = Span("launch.core.load", budget: RickLimits.Budget.launchCoreLoad)
         public static let launchPrefetchModels = Span("launch.prefetchModels", budget: RickLimits.Budget.launchPrefetchModels)
         public static let launchSources = Span("launch.sources", budget: RickLimits.Budget.launchSources)
-        /// Opening the meetings store, which runs beside the migration.
-        public static let launchMeetings = Span("launch.meetings")
         /// One indexing pass of one personal source, with `source=<name>` as its detail. It varies with how much is new.
         public static let sourcesPass = Span("sources.pass")
         /// Reading the on-device model's availability, about 13 ms each for its context size and name.

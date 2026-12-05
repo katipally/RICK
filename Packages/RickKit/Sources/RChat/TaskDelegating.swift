@@ -60,8 +60,6 @@ public protocol TaskDelegating: Sendable {
     func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary
     /// The same as a named agent (`agentName`, a name or id) and/or a long job of up to `minutes`, nil for the setting. Rick's own model does it.
     func start(brief: String, userWords: String, history: [NeutralMessage], agentName: String?, longJob: Bool, minutes: Int?, from: TaskID?) async throws -> BackgroundSummary
-    /// Runs routine `routine`'s prompt as a task the person is here for, so what the routine is allowed while away applies and a card can add to it.
-    func start(routine: String, brief: String, from: TaskID?) async throws -> BackgroundSummary
     /// Starts one helper per member, in parallel, for one `goal`. The summary is the crew's: its report is the helpers' reports combined, when they all end.
     func startCrew(goal: String, members: [CrewMember], userWords: String, from: TaskID?) async throws -> BackgroundSummary
     /// Background tasks that are not finished, newest first.
@@ -89,7 +87,6 @@ extension TaskDelegating {
     public func track(from: TaskID, title: String?, doneWhen: String, waitingOn: String?, key: String?, now: String?) async throws -> BackgroundSummary { throw SoftFailure("This build cannot track tasks.") }
     public func update(_ id: String, title: String?, doneWhen: String?, now: String?, waitingOn: String?) async throws -> BackgroundSummary { throw SoftFailure("This build cannot update tasks.") }
     public func finish(_ id: String, done: Bool, result: String, evidence: String) async throws -> BackgroundSummary { throw SoftFailure("This build cannot finish tasks.") }
-    public func start(routine: String, brief: String, from: TaskID?) async throws -> BackgroundSummary { try await start(brief: brief, userWords: "", history: [], from: from) }
     public func resume(_ id: TaskID) async throws { throw SoftFailure("This build cannot resume a task from here.") }
     public func startCrew(goal: String, members: [CrewMember], userWords: String, from: TaskID?) async throws -> BackgroundSummary { throw SoftFailure("This build cannot start a crew.") }
     public func start(brief: String, userWords: String, history: [NeutralMessage], agentName: String?, longJob: Bool, minutes: Int?, from: TaskID?) async throws -> BackgroundSummary {

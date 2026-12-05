@@ -98,13 +98,22 @@ public enum AutomationConsent: Sendable, Equatable {
         return (apps, uncertain || text.contains(dynamicTarget))
     }
 
-    /// The result every sender returns instead of sending AppleEvents to an app Rick may not control. `target` is the app the model should drive when that is not `app` itself.
-    public static func notGrantedReply(_ app: String, use target: String? = nil) -> String {
+    /// Posted with `bundleIDKey` and `nameKey` when a tool met an app Rick may not control yet, so the app can show the person a grant card whose button calls `grant`.
+    public static let needed = Notification.Name("RickAutomationNeeded")
+    public static let bundleIDKey = "bundleID", nameKey = "name"
+
+    /// System Settings > Privacy & Security > Automation, where a grant the person once refused is turned back on.
+    public static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!
+
+    /// The result every sender returns instead of sending AppleEvents to an app Rick may not control, after asking the app to show the person a grant card for `bundleID`.
+    /// `target` is the app the model should drive when that is not `app` itself.
+    public static func notGrantedReply(_ app: String, bundleID: String, use target: String? = nil) -> String {
         ToolTrace.CallScope.current?.block()
-        return "effect: automation_not_granted\nhint: " + notGrantedHint(app, use: target)
+        NotificationCenter.default.post(name: needed, object: nil, userInfo: [bundleIDKey: bundleID, nameKey: app])
+        return "effect: automation_not_granted\nhint: " + notGrantedHint(app, use: target) + " Rick now shows the user a card to allow it: tell them, and wait for them before scripting \(app) again, or go on with the driver tools."
     }
 
     public static func notGrantedHint(_ app: String, use target: String? = nil) -> String {
-        "Per-app control of \(app) is off, so nothing was run. Do this with the driver tools on \(target ?? app); it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Do not ask them to mid-task."
+        "Per-app control of \(app) is off, so nothing was run. Do this with the driver tools on \(target ?? app); it works on any app. The user can turn control on in Settings > Privacy > Speed up apps."
     }
 }

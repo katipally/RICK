@@ -31,6 +31,7 @@ enum PromiseSpotter {
     static let maxCharacters = 1_200
     static let modelConfidence = 0.75, patternConfidence = 0.7
     private static let cue = NSRegularExpression.constant(#"(?i)\b(?:i['’]ll|i will|i['’]m going to|i am going to|i need to|i have to|i must|i should|remind me(?: to)?|don['’]t (?:let me )?forget(?: to)?)\s+"#)
+    private static let leadingTime = NSRegularExpression.constant(#"(?i)^(?:in\s+\d{1,3}\s*(?:minute|min|hour|hr|day|week)s?|tomorrow|tonight|today|(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*,?\s*(?:to\s+)?"#)
     private static let instructions = """
         Read what the user wrote and list what they said they will do, or asked to be reminded of, that has a time such as a day, a date or an hour. \
         Copy the time words and the user's sentence exactly. Skip questions, things other people will do, wishes, and anything without a time. \
@@ -49,7 +50,8 @@ enum PromiseSpotter {
             let text = sentence.trimmingCharacters(in: .whitespaces)
             guard let match = cue.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let end = Range(match.range, in: text)?.upperBound,
                   PromiseTime.when(in: text, now: now, calendar: calendar) != nil else { return nil }
-            let task = text[end...].trimmingCharacters(in: .whitespaces)
+            var task = text[end...].trimmingCharacters(in: .whitespaces)
+            if let lead = leadingTime.firstMatch(in: task, range: NSRange(task.startIndex..., in: task)), let range = Range(lead.range, in: task) { task = String(task[range.upperBound...]) }
             return task.isEmpty ? nil : Found(task: task.prefix(1).uppercased() + task.dropFirst(), when: "", quote: text)
         }.prefix(3).map { $0 }
     }

@@ -29,8 +29,6 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_rick._tcp</string>

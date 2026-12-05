@@ -1,17 +1,19 @@
 import AppKit
 import CoreGraphics
+import RHome
 
-/// Whether the person is away from the Mac: the screen is locked, or nothing was touched for ten minutes with Rick's notch closed.
+/// Whether the person is away from the Mac by the owner's rule: the screen is locked, or nothing was touched for the set minutes with Rick's notch closed.
 @MainActor
 final class AwayMonitor {
-    static let idleAfter: TimeInterval = 600
-
     private var locked = false
     private var observers: [any NSObjectProtocol] = []
     var idleSeconds: () -> TimeInterval = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) }
     var notchOpen: () -> Bool = { false }
 
-    var isAway: Bool { locked || (idleSeconds() > Self.idleAfter && !notchOpen()) }
+    /// `awayIdleMinutes` 0 turns the idle rule off.
+    func isAway(_ rule: PhoneSettings) -> Bool {
+        (rule.awayWhenLocked && locked) || (rule.awayIdleMinutes > 0 && idleSeconds() > TimeInterval(rule.awayIdleMinutes * 60) && !notchOpen())
+    }
 
     func start() {
         guard observers.isEmpty else { return }

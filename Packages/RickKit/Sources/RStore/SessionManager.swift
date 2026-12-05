@@ -430,9 +430,11 @@ public actor SessionManager {
     }
 
     private struct SavedFold: Codable {
-        var fold: FoldSnapshot
+        var fold: FoldSnapshot?
         /// The newest message the summary covers: the conversation read back from the store starts after it.
         var boundary: Int
+        /// The memory note the conversation's prompt carries, kept with the fold so it syncs with it.
+        var memory: MemorySnapshot?
     }
 
     private static func savedFold(_ db: Database, _ segment: String) throws -> SavedFold? {
@@ -441,7 +443,28 @@ public actor SessionManager {
 
     /// The fold a conversation was saved with, and the seq of the newest message it covers. Nil when it has none.
     public func fold(for segment: String) async -> (fold: FoldSnapshot, boundary: Int)? {
-        (try? await database.reader.read { db in try Self.savedFold(db, segment) }).map { ($0.fold, $0.boundary) }
+        (try? await database.reader.read { db in try Self.savedFold(db, segment) }).flatMap { saved in saved.fold.map { ($0, saved.boundary) } }
+    }
+
+    /// The memory note the conversation's prompt carries, taken again and kept only when `MemorySnapshot.isStale`, so its bytes, and the cached prompt, hold from turn to turn;
+    /// with the changes since it was taken for the turn's context. Without a conversation, or when the store fails, the note is taken fresh. O(facts) and one read, a write when taken.
+    public func memoryNote(for segment: String?, core: MemoryCore, now: Date = .now) async -> (snapshot: MemorySnapshot, delta: String?) {
+        guard let segment else { return (MemorySnapshot.take(core, now: now), nil) }
+        do {
+            return try await database.writer.mappedWrite { db in
+                var saved = try Self.savedFold(db, segment) ?? SavedFold(fold: nil, boundary: -1, memory: nil)
+                let folds = saved.fold?.turns ?? 0
+                if let kept = saved.memory, !kept.isStale(against: core, folds: folds) { return (kept, kept.delta(against: core)) }
+                var taken = MemorySnapshot.take(core, now: now)
+                taken.folds = folds
+                saved.memory = taken
+                try db.execute(sql: "UPDATE segment SET fold_json = ? WHERE id = ?", arguments: [String(decoding: try JSONEncoder().encode(saved), as: UTF8.self), segment])
+                return (taken, nil)
+            }
+        } catch {
+            RickLog.error("Could not keep the memory note with the conversation: \(error.localizedDescription)")
+            return (MemorySnapshot.take(core, now: now), nil)
+        }
     }
 
     /// Keeps `fold` with the conversation. Its boundary is the message before the first user turn it does not cover, found from the previous boundary by counting the user turns added since, O(log N + added).
@@ -449,14 +472,14 @@ public actor SessionManager {
     public func setFold(_ fold: FoldSnapshot, for segment: String) async throws {
         try await database.writer.mappedWrite { db in
             let previous = try Self.savedFold(db, segment)
-            let (covered, edge) = (previous?.fold.turns ?? 0, previous?.boundary ?? -1)
+            let (covered, edge) = (previous?.fold?.turns ?? 0, previous?.boundary ?? -1)
             guard fold.turns >= covered else { return }
             var boundary = edge
             if fold.turns > covered {
                 guard let next = try Int.fetchOne(db, sql: "SELECT seq FROM message WHERE segment_id = ? AND seq > ? AND role = 'user' AND kind = 'chat' AND active = 1 ORDER BY seq LIMIT 1 OFFSET ?", arguments: [segment, edge, fold.turns - covered]) else { return }
                 boundary = next - 1
             }
-            let json = String(decoding: try JSONEncoder().encode(SavedFold(fold: fold, boundary: boundary)), as: UTF8.self)
+            let json = String(decoding: try JSONEncoder().encode(SavedFold(fold: fold, boundary: boundary, memory: previous?.memory)), as: UTF8.self)
             try db.execute(sql: "UPDATE segment SET fold_json = ? WHERE id = ?", arguments: [json, segment])
         }
     }
@@ -656,9 +679,9 @@ public actor SessionManager {
         return try await createSideChat(title: AgentProfiles.current.first { $0.id == agent }?.name ?? agent, source: source, now: now)
     }
 
-    /// The one side chat of a routine, made on first use: every run posts its prompt and result here, and a reply continues it. Its source carries the routine id, so it follows a rename, which this call applies to the title. O(log S) on `segment_side`.
-    public func routineThread(id routine: String, name: String, now: Date = .now) async throws -> String {
-        let source = Self.routineSource + routine
+    /// The one side chat of a watch, made on first use: every run posts its instructions and result here, and a reply continues it. Its source carries the watch id, so it follows a rename, which this call applies to the title. O(log S) on `segment_side`.
+    public func watchThread(id watch: String, name: String, now: Date = .now) async throws -> String {
+        let source = Self.watchSource + watch
         let found = try await database.reader.read { db in try Row.fetchOne(db, sql: "SELECT id, title FROM segment WHERE side = 1 AND source = ? LIMIT 1", arguments: [source]).map { ($0["id"] as String, $0["title"] as String?) } }
         guard let (id, title) = found else { return try await createSideChat(title: name, source: source, now: now) }
         if title != name {
@@ -668,7 +691,7 @@ public actor SessionManager {
         return id
     }
 
-    public static let routineSource = "routine:"
+    public static let watchSource = "watch:"
 
     private static func clean(_ facts: [String]) -> [String] {
         Array(facts.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxFactCharacters)) }.filter { !$0.isEmpty }.prefix(maxPinnedFacts))

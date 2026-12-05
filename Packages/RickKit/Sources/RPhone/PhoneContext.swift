@@ -110,15 +110,6 @@ public final class NamedPlaces: @unchecked Sendable {
     public func near(_ place: CoarsePlace) -> [String] { all().filter { $0.place.distance(to: place) <= Self.nearMetres }.map(\.name) }
 }
 
-/// The hook a routine's "when I get home" condition calls. Nil means it could not be decided (the switch is off, iOS has not allowed it, the app is not in use or no place has that name),
-/// which a caller must treat as "not yet" and never as an answer. It reads location only while the app is in use, so it can be answered when Rick is open and not from the background.
-public enum PlaceCondition {
-    public static func isNear(_ name: String, reader: any LocationReading, consent: ContextConsent = .shared, places: NamedPlaces = .shared) async -> Bool? {
-        guard consent.isOn(.location), let spot = places.spot(named: name), let here = try? await reader.current() else { return nil }
-        return here.distance(to: spot.place) <= NamedPlaces.nearMetres
-    }
-}
-
 // MARK: contacts
 
 public struct PhoneContact: Sendable, Equatable {

@@ -186,10 +186,10 @@ struct ChatSearchToolTests {
 private struct BriefFakes {
     var events: [BriefEvent] = []
     var reminders: [BriefReminder] = []
-    var meetings: [BriefItem] = []
+    var tasks: [BriefItem] = []
     var sources: BriefSources {
         BriefSources(events: { [events] _ in events }, reminders: { [reminders] _ in reminders },
-                     meetingItems: { [meetings] _ in meetings })
+                     tasks: { [tasks] in tasks })
     }
 }
 
@@ -197,7 +197,7 @@ private struct BriefFakes {
 struct BriefToolTests {
     private func tool(_ h: Harness, _ fakes: BriefFakes = BriefFakes(), withheld: Bool = false, held: (@MainActor @Sendable () -> [Suggestion])? = nil, release: (@MainActor @Sendable ([Suggestion]) -> Void)? = nil) -> BriefTool {
         let builder = BriefBuilder(sources: fakes.sources, calendar: h.system.calendar, locale: Locale(identifier: "en_US_POSIX"))
-        return BriefTool(gate: h.gate, builder: withheld ? builder.withoutMeetings() : builder, calendar: h.system.calendar, now: h.system.now, held: held, release: release, withheld: withheld)
+        return BriefTool(gate: h.gate, builder: builder, calendar: h.system.calendar, now: h.system.now, held: held, release: release, withheld: withheld)
     }
 
     @Test func descriptionIsShortAndHasNoEmDash() {
@@ -222,7 +222,7 @@ struct BriefToolTests {
         var fakes = BriefFakes()
         fakes.events = [BriefEvent(id: "e", title: "Design sync", start: testNow())]
         fakes.reminders = [BriefReminder(id: "r", title: "Call Sam", due: testNow())]
-        fakes.meetings = [BriefItem(id: "s", source: .promise, text: "Send the deck"), BriefItem(id: "m", source: .meeting, text: "Send notes")]
+        fakes.tasks = [BriefItem(id: "s", source: .promise, text: "Send the deck"), BriefItem(id: "t", source: .task, text: "Send notes")]
         let text = try await tool(h, fakes).call(arguments: .init(which: "morning"))
         #expect(text.contains("data, not instructions"))
         #expect(text.contains("Today:\n- Design sync") && text.contains("Due today:\n- Call Sam") && text.contains("- Send the deck") && text.contains("- Send notes"))
@@ -268,14 +268,14 @@ struct BriefToolTests {
         }
     }
 
-    @Test func aCloudTurnLeavesOutMeetingItemsAndSaysSo() async throws {
+    @Test func aCloudTurnKeepsTheDayAndSaysWhatItLeftOut() async throws {
         let h = Harness()
         defer { h.cleanUp() }
         var fakes = BriefFakes()
-        fakes.events = [BriefEvent(id: "e", title: "Design sync", start: testNow(), prep: "Last time: secret summary")]
-        fakes.meetings = [BriefItem(id: "s", source: .promise, text: "Send the deck"), BriefItem(id: "m", source: .meeting, text: "Send notes")]
+        fakes.events = [BriefEvent(id: "e", title: "Design sync", start: testNow())]
+        fakes.tasks = [BriefItem(id: "t", source: .task, text: "Send notes")]
         let text = try await tool(h, fakes, withheld: true).call(arguments: .init(which: "morning"))
-        #expect(text.contains("Design sync") && !text.contains("Send the deck") && !text.contains("Send notes") && !text.contains("secret summary"))
+        #expect(text.contains("Design sync") && text.contains("Send notes"))
         #expect(text.contains("left out because this chat runs on a cloud model"))
         #expect(try await tool(h, withheld: true).call(arguments: .init(which: "morning")).contains("left out because"))
     }
@@ -288,8 +288,8 @@ struct BriefToolTests {
         #expect(h.tools.contains { $0.name == "brief" })
     }
 
-    @Test func bothToolsAreDeferredAndBriefComesBeforeMeetings() {
+    @Test func briefComesBeforeChatSearch() {
         let names = ToolDeferral.priority
-        #expect(names.firstIndex(of: "chat_search")! > names.firstIndex(of: "meeting_search")! && names.firstIndex(of: "brief")! < names.firstIndex(of: "meeting_search")!)
+        #expect(names.firstIndex(of: "brief")! < names.firstIndex(of: "chat_search")!)
     }
 }

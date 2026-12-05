@@ -56,6 +56,20 @@ enum WebKitScript {
         return go;
       };
       const submit = el => { if (el.tagName === 'INPUT' && el.form && el.form.requestSubmit) el.form.requestSubmit(); };
+      // A synthetic key event never edits a field, so the person's typing from a picture of the page is written into the focused field here.
+      const edit = (el, text, back) => {
+        if (el.isContentEditable) { for (let i = 0; i < back; i++) document.execCommand('delete'); if (text) document.execCommand('insertText', false, text); return true; }
+        if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
+        if (el.selectionStart === null) {
+          const set = Object.getOwnPropertyDescriptor(el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set;
+          set.call(el, (back ? el.value.slice(0, -back) : el.value) + text);
+        } else {
+          const end = el.selectionEnd, start = el.selectionStart === end ? Math.max(0, end - back) : el.selectionStart;
+          el.setRangeText(text, start, end, 'end');
+        }
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: text ? 'insertText' : 'deleteContentBackward', data: text || null }));
+        return true;
+      };
       return {
         click(n, kind) {
           const el = at(n); if (!el) return null;
@@ -112,6 +126,19 @@ enum WebKitScript {
           el.files = files.files;
           el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
           return true;
+        },
+        tapAt(x, y) {
+          const px = x * innerWidth, py = y * innerHeight, el = document.elementFromPoint(px, py);
+          if (!el) return false;
+          move(el, px, py); down(el, px, py, 0, 1); up(el, px, py, 0, 1); mouse(el, 'click', px, py, { detail: 1 });
+          return true;
+        },
+        scrollBy(dx, dy) { window.scrollBy(dx, dy); return true; },
+        typeText(text) { return edit(document.activeElement || document.body, text, 0); },
+        key(name) {
+          const el = document.activeElement || document.body;
+          if (name === 'Backspace' && key(el, name)) return edit(el, '', 1);
+          return this.press(name);
         },
         quiet() { return document.readyState + ':' + performance.getEntriesByType('resource').length; },
         text() { return document.body ? document.body.innerText.slice(0, 200000) : ''; }

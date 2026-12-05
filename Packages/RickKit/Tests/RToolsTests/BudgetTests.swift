@@ -113,8 +113,7 @@ struct SchemaBudgetTests {
             func list() async throws -> [ScheduleEntry] { [] }
             func entry(_ id: String) async throws -> ScheduleEntry? { nil }
             func cancel(_ id: String) async throws -> ScheduleEntry? { nil }
-            func runs(of id: String) async throws -> [ScheduleRun]? { nil }
-            func setEnabled(_ id: String, _ enabled: Bool) async throws -> ScheduleEntry? { nil }
+            func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? { nil }
         }
         return [ScheduleTool(service: Idle(), approver: h.approver, trace: h.trace, calendar: h.system.calendar, now: h.system.now, userWords: "", taskID: nil, caller: "chat")]
     }

@@ -88,6 +88,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if let words = answer.text { await RemoteActions.reply(words, in: answer.thread) } else { route(DeepLink.chat(answer.thread)) }
             return
         }
+        // A reminder this iPhone alerted for itself, the only calendar trigger here, is answered on Activity.
+        if response.notification.request.trigger is UNCalendarNotificationTrigger { return route(.activity) }
         guard let target = NoticeTarget(userInfo: content.userInfo) else { return }
         switch (action, target) {
         case (NoticeAlerts.denyAction, .approval(let id)): await answer(id, allow: false, verified: false, then: target)
@@ -135,7 +137,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     /// A push can launch the app with no scene, so this builds the graph itself (it is shared with the scene) and starts sync, which is idempotent.
+    /// The Mac's nudge for a reminder is the alert the person gets, so this phone drops its own for the same agenda id.
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        if let reminder = NoticeTarget.reminder(userInfo: userInfo) {
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers: [reminder])
+            center.removeDeliveredNotifications(withIdentifiers: [reminder])
+        }
         guard let graph = try? await AppEnvironment.shared.resolve() else { return .failed }
         let limit = Self.fetchLimit
         let target = NoticeTarget(userInfo: userInfo), suggestion = NoticeTarget.suggestion(userInfo: userInfo)

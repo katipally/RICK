@@ -148,21 +148,21 @@ final class VoiceAudioEngineTests: XCTestCase {
 
     func testOneTapReachesEverySubscriberUntilItLetsGo() async throws {
         let engine = makeEngine()
-        let (bands, wake, capture) = (Listener(), Listener(), Listener())
+        let (bands, dictation, capture) = (Listener(), Listener(), Listener())
         let first = try await engine.listen(bands.make)
-        let second = try await engine.listen(wake.make)
+        let second = try await engine.listen(dictation.make)
         let third = try await engine.listen(capture.make)
         XCTAssertEqual(graph.starts.count, 1, "three users share one start")
         graph.hear()
         graph.hear()
-        XCTAssertEqual([bands.count, wake.count, capture.count], [2, 2, 2])
+        XCTAssertEqual([bands.count, dictation.count, capture.count], [2, 2, 2])
         second.release()
         graph.hear()
-        XCTAssertEqual([bands.count, wake.count, capture.count], [3, 2, 3])
+        XCTAssertEqual([bands.count, dictation.count, capture.count], [3, 2, 3])
         first.release()
         third.release()
         graph.hear()
-        XCTAssertEqual([bands.count, wake.count, capture.count], [3, 2, 3])
+        XCTAssertEqual([bands.count, dictation.count, capture.count], [3, 2, 3])
     }
 
     func testTheMicrophoneStopsAfterTheLastSubscriberLeaves() async throws {
@@ -170,6 +170,26 @@ final class VoiceAudioEngineTests: XCTestCase {
         let lease = try await engine.listen(Listener().make)
         lease.release()
         await eventually { graph.stops == 1 && !engine.isRunning }
+    }
+
+    func testTheMicrophoneGoesOutTheMomentItsLastUserLetsGoWithoutTheWarmWindow() async throws {
+        graph = FakeAudioGraph()
+        let engine = VoiceAudioEngine(graph: graph)
+        try await engine.listen(Listener().make).release()
+        await eventually("well inside the ten second window") { graph.stops == 1 && !engine.isRunning }
+    }
+
+    func testSpeechThatOutlastsTheMicrophoneRunsWithoutIt() async throws {
+        let engine = makeEngine()
+        let speech = engine.acquireSpeaking()
+        engine.play(buffer()) {}
+        await engine.settled()
+        let lease = try await engine.listen(Listener().make)
+        lease.release()
+        await eventually("rebuilt for speech only") { graph.starts.last == .init(voiceProcessing: false, input: false) && graph.starts.count == 3 }
+        XCTAssertFalse(engine.hasMicrophone)
+        XCTAssertTrue(engine.isRunning)
+        speech.release()
     }
 
     func testAMicrophoneWantedWhileSpeakingRestartsTheEngineAndTheSpeechGoesOn() async throws {
@@ -364,29 +384,30 @@ final class VoiceAudioEngineTests: XCTestCase {
         XCTAssertFalse(engine.hasMicrophone)
     }
 
-    func testALeaseTakenAfterCoolingDownKeepsTheEngineWarmAgain() async throws {
+    func testALeaseTakenAfterCoolingDownKeepsTheEngineWarmAgain() async {
         let engine = makeEngine()
-        let first = try await engine.listen { _ in { _, _ in } }
+        let first = engine.acquireSpeaking()
+        await engine.settled()
         engine.coolDown()
-        let second = try await engine.listen { _ in { _, _ in } }
+        let second = engine.acquireSpeaking()
         first.release()
         second.release()
         try? await Task.sleep(for: .milliseconds(10))
         await engine.settled()
         XCTAssertEqual(graph.stops, 0, "the next user inside the window got the warm engine back")
-        XCTAssertTrue(engine.hasMicrophone)
+        XCTAssertTrue(engine.isRunning)
     }
 
     func testAPlainMicrophoneRunsWithoutVoiceProcessingAndGetsItBackWhenDictationLeaves() async throws {
         let engine = makeEngine()
-        let wake = try await engine.listen(echo: .never, Listener().make)
+        let press = try await engine.listen(echo: .whileSpeaking, Listener().make)
         XCTAssertEqual(graph.starts, [.init(voiceProcessing: false, input: true)])
         XCTAssertNil(engine.echo, "only dictation says how it tells voices apart")
         let dictation = try await engine.listen(Listener().make)
         XCTAssertEqual(graph.starts.last, .init(voiceProcessing: true, input: true), "dictation wins")
         dictation.release()
         await eventually("back to plain, not left processing") { graph.starts.last == .init(voiceProcessing: false, input: true) && graph.starts.count == 3 }
-        wake.release()
+        press.release()
     }
 
     func testAPressOpensAPlainMicrophoneUnlessASpokenReplyIsUnderWay() async throws {
@@ -411,15 +432,6 @@ final class VoiceAudioEngineTests: XCTestCase {
         between.replyUnderWay = { true }
         try await between.listen(echo: .whileSpeaking, Listener().make).release()
         XCTAssertEqual(graph.starts, [.init(voiceProcessing: true, input: true)], "between two sentences of a spoken reply nothing plays or is being made")
-    }
-
-    func testAPressSharesTheWakeWordsMicrophoneWithoutARestart() async throws {
-        let engine = makeEngine()
-        let wake = try await engine.listen(echo: .never, Listener().make)
-        let press = try await engine.listen(echo: .whileSpeaking, Listener().make)
-        XCTAssertEqual(graph.starts.count, 1)
-        press.release()
-        wake.release()
     }
 
     func testALeaseThatIsDroppedWithoutReleaseStillLetsTheEngineStop() async {

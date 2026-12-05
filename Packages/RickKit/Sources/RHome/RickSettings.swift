@@ -32,8 +32,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var voiceKey = "option"
     /// A tap of the talk key, with no other key pressed, opens the notch to type instead of doing nothing.
     public var voiceTapToType = false
-    /// Saying "Hey Rick" opens the notch to type, as hovering does, and never starts voice input. It listens on this Mac only, and only while Push to talk is on.
-    public var wakeWord = true
     /// Names and terms the speech engine gets wrong, spelled the way the person wants them.
     public var voiceDictionary: [String] = []
     public static let maxVoiceDictionaryWords = 100
@@ -57,7 +55,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var model: String?
     /// Providers the user agreed may receive their messages, files and screenshots. Sending to a provider needs its entry here.
     public var cloudConsent: [String] = []
-    /// The most background tasks, crew helpers and routine runs working at once, clamped to 1...32. The rest wait for a slot.
+    /// The most background tasks, crew helpers and watch runs working at once, clamped to 1...32. The rest wait for a slot.
     public var fanOutLimit = 4
     /// Wall time a long job may use in all, in minutes, clamped to 1...1440, unless its start names another.
     public var longJobMinutes = 30
@@ -65,7 +63,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var turnUsageLimit = TokenAllowance.turnDefault
     /// The same across every turn of one local day.
     public var dailyUsageLimit = TokenAllowance.dayDefault
-    /// One run of a routine, a background task or a phone message, which nobody watches and nothing continues by itself.
+    /// One run of a watch, a background task or a phone message, which nobody watches and nothing continues by itself.
     public var unattendedUsageLimit = TokenAllowance.unattendedDefault
     /// Server address per cloud provider; only `custom` reads it, since every other provider has a fixed one.
     public var cloudBaseURLs: [String: String] = [:]
@@ -80,7 +78,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     /// "Let Rick control apps": Rick operates apps for the person, in the background first and with the real pointer when an app ignores that.
     /// On unless the person turns it off, and then Rick refuses to operate apps. The retired `computer_real_pointer` is ignored.
     public var appControl = true
-    /// Rick waits a few seconds before an outward action the person already allowed, such as a send, and shows a Cancel. Chat only; tasks and routines have no one to cancel.
+    /// Rick waits a few seconds before an outward action the person already allowed, such as a send, and shows a Cancel. Chat only; tasks and watches have no one to cancel.
     public var cancelWindow = true
     /// Every chat turn carries a line naming the front app, its window, its selected text and a browser's page address, and a spoken turn may carry a screenshot of that window.
     /// Off on a new install until the person allows it in setup or Settings.
@@ -109,16 +107,12 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var memorySuggestions = true
     /// Rick saves low-stakes facts you state about yourself without asking, and keeps lessons from your corrections. Health, money, legal, home location and other people's private details still ask. Each one can be undone.
     public var learnAutomatically = true
-    /// Meetings may be offered for recording. Off until the person turns it on; each meeting still asks first.
-    public var meetingsEnabled = false
     /// Rick takes work from the owner's iPhone through iCloud. Only the person turns it on, in Settings.
     public var phoneEnabled = false
     /// Rick Keeper holds this Mac awake so your iPhone keeps getting answers, on power and on battery. It lets go on low charge, heat, Low Power Mode or a time limit.
     public var stayReachable = true
     /// With `stayReachable`, the awake hold also survives a closed lid. Needs the admin helper, which the person approves.
     public var lidAwake = true
-    /// Meeting audio, transcripts and summaries older than this many days are dropped, clamped to 1...365.
-    public var meetingsRetentionDays = 14
     /// When Sentinel asks before a request leaves for a domain you have not allowed.
     public var sentinelMode = SentinelMode.background
     /// Domains, and their subdomains, that Sentinel lets through without asking.
@@ -129,11 +123,20 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var proactive = ProactiveSettings()
     /// Personal sources Rick learns from, all off until chosen.
     public var sources = SourcesSettings()
+    /// The model for background work and memory learning: empty for the chat model, `apple` for the on-device model, else `provider:model`.
+    public var backgroundModel = ""
+    /// Monthly spending limit in US dollars, clamped to `spendCapRange`; 0 means none. Background work stops at 80 percent of it, chat at 100.
+    public var spendMonthlyCap = 0.0
+    public static let spendCapRange = 0.0...100_000
+    /// Rick may drive the owner's own logged-in Safari, in tabs it opened itself. Off until the person connects it.
+    public var safariConnector = false
+    /// What the owner's iPhone may do, what reaches it, and when the owner counts as away.
+    public var phone = PhoneSettings()
     /// Keys this version does not know, as JSON fragments, so a hand-added key survives a rewrite.
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case customInstructions, disabledSkills, alwaysAllow, approvalMode, voiceEnabled, voiceKey, voiceTapToType, wakeWord, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, meetingsEnabled, phoneEnabled, stayReachable, lidAwake, meetingsRetentionDays
+        case customInstructions, disabledSkills, alwaysAllow, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, phoneEnabled, stayReachable, lidAwake
         case sentinelMode, sentinelAllow, sentinelBlock
         case learnAutomatically
         case fanOutLimit, longJobMinutes
@@ -142,6 +145,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         case commandLineTool
     case proactive
         case sources
+        case backgroundModel, spendMonthlyCap, safariConnector, phone
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
     }
@@ -160,7 +164,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&voiceEnabled, .voiceEnabled)
         try c.fill(&voiceKey, .voiceKey)
         try c.fill(&voiceTapToType, .voiceTapToType)
-        try c.fill(&wakeWord, .wakeWord)
         try c.fill(&voiceDictionary, .voiceDictionary)
         voiceDictionary = Array(voiceDictionary.prefix(Self.maxVoiceDictionaryWords))
         try c.fill(&autoOpenOnAnswer, .autoOpenOnAnswer)
@@ -211,12 +214,14 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&sentinelBlock, .sentinelBlock)
         try c.fill(&proactive, .proactive)
         try c.fill(&sources, .sources)
-        try c.fill(&meetingsEnabled, .meetingsEnabled)
         try c.fill(&phoneEnabled, .phoneEnabled)
         try c.fill(&stayReachable, .stayReachable)
         try c.fill(&lidAwake, .lidAwake)
-        try c.fill(&meetingsRetentionDays, .meetingsRetentionDays)
-        meetingsRetentionDays = min(max(meetingsRetentionDays, 1), 365)
+        try c.fill(&backgroundModel, .backgroundModel)
+        try c.fill(&spendMonthlyCap, .spendMonthlyCap)
+        spendMonthlyCap = min(max(spendMonthlyCap, Self.spendCapRange.lowerBound), Self.spendCapRange.upperBound)
+        try c.fill(&safariConnector, .safariConnector)
+        try c.fill(&phone, .phone)
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {
@@ -224,11 +229,14 @@ public struct RickSettings: Codable, Sendable, Equatable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         var settings = try IgnoredKeys.$current.withValue(IgnoredKeys.current ?? IgnoredKeys()) { try decoder.decode(RickSettings.self, from: data) }
         let known = Set(CodingKeys.allCases.map(\.rawValue))
-        for (key, value) in (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:] where !known.contains(camelCased(key)) {
+        for (key, value) in (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:] where !known.contains(camelCased(key)) && !retired.contains(camelCased(key)) {
             settings.unknown[key] = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
         }
         return settings
     }
+
+    /// Keys of features that are gone. They are not kept as unknown, so the next write of the file drops them; the file is never rewritten just for this.
+    private static let retired: Set<String> = ["wakeWord", "meetingsEnabled", "meetingsRetentionDays", "curtainMode", "telegramEnabled", "cursorCompanion", "sessionGapMinutes", "dayStartHour", "sensitiveApps", "dictation"]
 
     /// The key as `convertFromSnakeCase` reads it, so `computer_use_enabled` and `computerUseEnabled` are the same setting.
     private static func camelCased(_ key: String) -> String {

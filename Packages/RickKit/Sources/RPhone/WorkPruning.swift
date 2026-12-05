@@ -57,14 +57,16 @@ public enum WorkPruning {
 
         for device in try String.fetchAll(db, sql: "SELECT device FROM presence WHERE heartbeat_at < ? LIMIT ?", arguments: [now.addingTimeInterval(-presenceAfter), rows]) {
             try db.execute(sql: "DELETE FROM presence WHERE device = ?", arguments: [device])
-            keys.append(SyncKey(.presence, SyncName.presence(device: device)))
+            try db.execute(sql: "DELETE FROM mac_connections WHERE device = ?", arguments: [device])
+            keys += [SyncKey(.presence, SyncName.presence(device: device)), SyncKey(.connectionsSnapshot, SyncName.connectionsSnapshot(device: device))]
         }
 
-        let marker = MacPreferenceDraft.stateKey("")
-        try db.execute(sql: """
-            DELETE FROM sync_state WHERE key >= ? AND key < ? AND substr(key, ?) NOT IN (SELECT device FROM presence)
-                AND ? || substr(key, ?) NOT IN (SELECT record_name FROM sync_record WHERE record_type = ?)
-            """, arguments: [marker, String(marker.dropLast()) + "/", marker.count + 1, SyncName.macPreference(device: ""), marker.count + 1, SyncType.macPreference.rawValue])
+        for (marker, name, type) in [(MacPreferenceDraft.stateKey(""), SyncName.macPreference(device: ""), SyncType.macPreference), (ConnectionsRequestDraft.stateKey(""), SyncName.connectionsRequest(device: ""), SyncType.connectionsRequest)] {
+            try db.execute(sql: """
+                DELETE FROM sync_state WHERE key >= ? AND key < ? AND substr(key, ?) NOT IN (SELECT device FROM presence)
+                    AND ? || substr(key, ?) NOT IN (SELECT record_name FROM sync_record WHERE record_type = ?)
+                """, arguments: [marker, String(marker.dropLast()) + "/", marker.count + 1, name, marker.count + 1, type.rawValue])
+        }
         return keys
     }
 }

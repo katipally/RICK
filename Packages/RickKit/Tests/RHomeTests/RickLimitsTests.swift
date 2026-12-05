@@ -21,10 +21,11 @@ import Testing
     #expect(RickLimits.Tokens.tokens(characters: RickLimits.Tokens.characters(tokens: 1_234)) == 1_234)
 }
 
-@Test func memorySnapshotSharesTheTokenRatio() {
-    #expect(MemoryStore.snapshotCharacters(contextTokens: 8_192) == 716)
-    #expect(MemoryStore.snapshotCharacters(contextTokens: 10_000_000) == MemoryStore.snapshotCeiling)
-    #expect(MemoryStore.snapshotCharacters(contextTokens: -5) == 0)
+@Test func memoryLimitsShareTheTokenRatio() {
+    #expect(MemoryStore.alwaysOnLimit(windowTokens: 8_192) == Int(RickLimits.Tokens.characters(tokens: 8_192 * 0.06)))
+    #expect(MemoryStore.recallCharacters(contextTokens: 8_192) == Int(RickLimits.Tokens.characters(tokens: 8_192 * 0.03)))
+    #expect(MemoryStore.alwaysOnLimit(windowTokens: 10_000_000) == MemoryStore.alwaysOnCeiling)
+    #expect(MemoryStore.alwaysOnLimit(windowTokens: -5) == 0)
 }
 
 /// Source files under `root` that spell the token ratio as a literal instead of using `RickLimits.Tokens`.

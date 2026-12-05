@@ -272,21 +272,6 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     do { _ = try await store.remove("missing"); Issue.record("an unknown task was removed") } catch let error as TaskStoreError { #expect(error.message.contains("No task")) }
 }
 
-@Test func theNewestFinishedTaskIgnoresOneOriginAndWorkInProgressAndIsReadFromTheUpdatedIndex() async throws {
-    let database = try RickDatabase.inMemory(), store = TaskStore(database: database)
-    #expect(try await store.lastFinished(excluding: "routine") == nil)
-    let base = Date(timeIntervalSince1970: 1_800_000_000)
-    for (origin, status, offset) in [("cli", TaskStatus.completed, 1.0), ("cli", .failed, 2), ("routine", .completed, 3), ("cli", .running, 4), ("cli", .cancelled, 5)] {
-        let task = try await store.create(TaskRecord(origin: origin, goal: "g"), events: [.taskCreated(goal: "g", origin: origin)])
-        _ = try await store.update(task.id) { $0.status = status; $0.updatedAt = base.addingTimeInterval(offset); return [] }
-    }
-    #expect(try await store.lastFinished(excluding: "routine") == base.addingTimeInterval(2))
-    let plan = try await database.writer.read { db in
-        try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT updated_at FROM tasks WHERE status IN ('completed', 'failed') AND origin <> ? ORDER BY updated_at DESC LIMIT 1", arguments: ["routine"]).map { $0["detail"] as String }.joined()
-    }
-    #expect(plan.contains("tasks_updated"))
-}
-
 @Test func aTaskOrEventWithAnUnreadableDateIsSkippedInListsAndThrowsOnItsOwn() async throws {
     let database = try RickDatabase.inMemory()
     let store = TaskStore(database: database)
@@ -298,4 +283,18 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     #expect(try await store.recent(limit: 10).map(\.id) == [good.id])
     await #expect(throws: (any Error).self) { try await store.task(bad.id) }
     #expect(try await store.events(of: good.id).events.count == 1)
+}
+@Test func onlyATaskWaitingOnAnAnswerForThreeDaysExpires() async throws {
+    let store = TaskStore(database: try .inMemory())
+    #expect(try await store.expireStale() == 0, "zero tasks is nothing to expire")
+    let asking = try await started(store, goal: "Asks")
+    let running = try await started(store, goal: "Runs")
+    _ = try await store.update(asking.id) { $0.status = .needsInput; return [.taskStatus(status: .needsInput, reason: "Which file?")] }
+    let later = Date.now.addingTimeInterval(3 * 86_400 + 60)
+    #expect(try await store.expireStale(now: Date.now.addingTimeInterval(2 * 86_400)) == 0, "two days is not stale yet")
+    #expect(try await store.expireStale(now: later) == 1)
+    let expired = try #require(try await store.task(asking.id))
+    #expect(expired.status == .cancelled && expired.progress == "Expired: no answer in 3 days")
+    #expect(try await store.task(running.id)?.status != .cancelled, "a task that is not waiting on an answer is left alone")
+    #expect(try await store.expireStale(now: later) == 0, "an expired task is not ended twice")
 }

@@ -111,8 +111,8 @@ public struct SystemTool: Tool, ReadOnlyCall {
 
     /// `value` is an AppleScript boolean expression for dark mode.
     private func appearance(_ value: String) async throws -> String {
-        guard granted("com.apple.systemevents") else { return AutomationConsent.notGrantedReply("System Events", use: "System Settings, Appearance") }
-        let on = try await script.run("tell application \"System Events\"\ntell appearance preferences\nset dark mode to \(value)\nreturn dark mode\nend tell\nend tell", [], app: "System Events")
+        guard granted("com.apple.systemevents") else { return AutomationConsent.notGrantedReply("System Events", bundleID: "com.apple.systemevents", use: "System Settings, Appearance") }
+        let on = try await script.run("tell application \"System Events\"\ntell appearance preferences\nset dark mode to \(value)\nreturn dark mode\nend tell\nend tell", [], app: "System Events", bundleID: "com.apple.systemevents")
         return "Dark mode is \(on == "true" ? "on" : "off")."
     }
 

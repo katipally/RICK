@@ -97,15 +97,15 @@ struct MemoryOpsTests {
         #expect(try MemoryOps.verify([add("take medication for anxiety", text: "The user takes medication for anxiety.")], in: window, known: [:], lessons: []).first?.sensitive == true)
     }
 
-    @Test func theIndexIsBoundedAndHidesSensitiveFactsFromACloudModel() {
+    @Test func theIndexIsBoundedAndKeepsSensitiveFacts() {
         let facts = (0..<100).map { MemoryFact(id: "f\($0)", text: "Fact number \($0)", source: "", created: .distantPast) }
-        #expect(MemoryOps.index(from: [facts], hidingSensitive: false).count == MemoryOps.indexFacts)
+        #expect(MemoryOps.index(from: [facts]).count == MemoryOps.indexFacts)
         let wide = (0..<40).map { MemoryFact(id: "w\($0)", text: String(repeating: "y", count: 290), source: "", created: .distantPast) }
-        let sized = MemoryOps.index(from: [wide], hidingSensitive: false)
+        let sized = MemoryOps.index(from: [wide])
         #expect(sized.count < 40 && sized.count * 290 <= MemoryOps.indexCharacters)
         let mixed = [MemoryFact(id: "a", text: "The user takes medication.", source: "", created: .distantPast), MemoryFact(id: "b", text: "The user likes tea.", source: "", created: .distantPast)]
-        #expect(MemoryOps.index(from: [mixed], hidingSensitive: true).map(\.id) == ["b"])
-        #expect(MemoryOps.index(from: [], hidingSensitive: true).isEmpty)
+        #expect(MemoryOps.index(from: [mixed]).map(\.id) == ["a", "b"])
+        #expect(MemoryOps.index(from: []).isEmpty)
     }
 
     @Test func theInputIsJSONWithTheMessagesNumbered() throws {

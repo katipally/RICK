@@ -90,7 +90,7 @@ public final class ToolTrace: Sendable {
             end(id, .done, summary(value))
             return value
         } catch {
-            if case ChatError.declined = error { end(id, .denied, error.localizedDescription) }
+            if error.isRefusal { end(id, .denied, error.localizedDescription) }
             else if error is CancellationError { end(id, .cancelled, String(localized: "Stopped", bundle: .module, comment: "Result of a tool step the person stopped")) }
             else { end(id, .failed, error.localizedDescription) }
             throw error

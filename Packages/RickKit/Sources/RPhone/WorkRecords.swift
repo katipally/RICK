@@ -8,6 +8,7 @@ private extension CKRecord {
     func str(_ key: String) -> String? { self[key] as? String }
     func num(_ key: String) -> Int? { self[key] as? Int }
     func time(_ key: String) -> Date? { self[key] as? Date }
+    func data(_ key: String) -> Data? { self[key] as? Data }
     func put<T: CKRecordValueProtocol>(_ key: String, _ value: T?) { self[key] = value }
     /// Copies the fields `other` actually holds. A field `other` never set is left alone, so a partial record cannot erase the server's.
     func take(_ keys: [String], from other: CKRecord) { for key in keys where other[key] != nil { self[key] = other[key] } }
@@ -26,14 +27,15 @@ private func reference(_ target: SyncKey) -> CKRecord.Reference { CKRecord.Refer
 public enum WorkCodecs {
     public static func all(database: RickDatabase, device: String, settings: SettingsApplying?) -> [any RecordCodec] {
         [MacTaskCodec(device: device, isMac: settings != nil), MacStepCodec(), ApprovalPromptCodec(), ApprovalDecisionCodec(device: device),
-         PresenceCodec(device: device), MacPreferenceCodec(device: device, settings: settings), LeaseCodec(), NoticeCodec()]
+         PresenceCodec(device: device), MacPreferenceCodec(device: device, settings: settings), LeaseCodec(), NoticeCodec(),
+         ConnectionsSnapshotCodec(device: device), ConnectionsRequestCodec(device: device, settings: settings)]
     }
 }
 
 /// A notice waiting to be sent. The Mac has no table for it, so the draft lives in `sync_state` until the record is sent.
 public struct WorkNotice: Codable, Sendable, Equatable {
     /// `needsYouQuick` and `needsYouSecure` are a request the phone may allow in place, and one that needs the person's face first. `needsYou` is one it may only review.
-    /// `reply` is Rick's answer in a conversation: its `taskID` names the conversation, which the alert opens.
+    /// `reply` is Rick's answer in a conversation: its `taskID` names the conversation, which the alert opens. A reminder's `nudge` carries its agenda id there.
     public enum Kind: String, Codable, Sendable, CaseIterable { case needsYou, needsYouQuick, needsYouSecure, question, finished, failed, nudge, reply }
     public var kind: Kind
     public var title: String
@@ -61,6 +63,7 @@ public struct WorkNotice: Codable, Sendable, Equatable {
 struct MacPreferenceDraft: Codable, Sendable {
     var stayReachable: Bool?
     var lidAwake: Bool?
+    var awakeUntil: Date?
     var editedAt: Date
 
     static func stateKey(_ mac: String) -> String { "macpref." + mac }
@@ -284,6 +287,9 @@ struct PresenceCodec: RecordCodec {
             record.put(field, (row[column] as Bool?).map { $0 ? 1 : 0 })
         }
         record.put("holdRelease", row["hold_release"] as String?)
+        record.put("holdReason", row["hold_reason"] as String?)
+        record.put("holdUntil", row["hold_until"] as Date?)
+        record.put("learnedThrough", row["learned_through"] as Date?)
         record.put("activeTask", row["active_task"] as String?)
         record.put("heartbeatAt", row["heartbeat_at"] as Date)
         record.put("appVersion", row["app_version"] as String?)
@@ -294,8 +300,8 @@ struct PresenceCodec: RecordCodec {
         guard let id = record.str("deviceId"), id != device, let name = record.str("name"), let platform = record.str("platform"), let state = record.str("state"), let beat = record.time("heartbeatAt") else { return .ignored }
         var values: [(any DatabaseValueConvertible)?] = [id, name, platform, state]
         values += ["plugged", "holding", "lowPower", "lidHelperReady", "stayReachable", "lidAwake", "lidWanted"].map { record.num($0).map { $0 != 0 } }
-        values += [record.str("holdRelease"), record.str("activeTask"), beat, record.str("appVersion")]
-        try db.execute(sql: "INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, active_task, heartbeat_at, app_version) VALUES (\(databaseQuestionMarks(count: values.count)))",
+        values += [record.str("holdRelease"), record.str("activeTask"), beat, record.str("appVersion"), record.str("holdReason"), record.time("holdUntil"), record.time("learnedThrough")]
+        try db.execute(sql: "INSERT OR REPLACE INTO presence (device, name, platform, state, plugged, holding, low_power, lid_helper, stay_reachable, lid_awake, lid_wanted, hold_release, active_task, heartbeat_at, app_version, hold_reason, hold_until, learned_through) VALUES (\(databaseQuestionMarks(count: values.count)))",
                        arguments: StatementArguments(values))
         return .applied(touched: [id])
     }
@@ -305,7 +311,8 @@ struct PresenceCodec: RecordCodec {
     }
 
     func merge(local: CKRecord, server: CKRecord) -> CKRecord {
-        server.take(["deviceId", "name", "platform", "state", "plugged", "holding", "lowPower", "lidHelperReady", "stayReachable", "lidAwake", "lidWanted", "holdRelease", "activeTask", "heartbeatAt", "appVersion"], from: local)
+        server.take(["deviceId", "name", "platform", "state", "plugged", "holding", "lowPower", "lidHelperReady", "stayReachable", "lidAwake", "lidWanted", "holdRelease", "holdReason", "holdUntil", "learnedThrough",
+                     "activeTask", "heartbeatAt", "appVersion"], from: local)
         return server
     }
 }
@@ -321,6 +328,7 @@ struct MacPreferenceCodec: RecordCodec {
               let draft = try? JSONDecoder().decode(MacPreferenceDraft.self, from: data) else { return .gone }
         record.put("stayReachable", draft.stayReachable.map { $0 ? 1 : 0 })
         record.put("lidAwake", draft.lidAwake.map { $0 ? 1 : 0 })
+        record.put("awakeUntil", draft.awakeUntil)
         record.put("editedAt", draft.editedAt)
         return .send
     }
@@ -331,9 +339,9 @@ struct MacPreferenceCodec: RecordCodec {
         let stateKey = MacPreferenceDraft.stateKey(device)
         if let data = try Data.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [stateKey]),
            let last = try? JSONDecoder().decode(MacPreferenceDraft.self, from: data), last.editedAt >= edited { return .ignored }
-        let draft = MacPreferenceDraft(stayReachable: record.num("stayReachable").map { $0 != 0 }, lidAwake: record.num("lidAwake").map { $0 != 0 }, editedAt: edited)
+        let draft = MacPreferenceDraft(stayReachable: record.num("stayReachable").map { $0 != 0 }, lidAwake: record.num("lidAwake").map { $0 != 0 }, awakeUntil: record.time("awakeUntil"), editedAt: edited)
         try db.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: [stateKey, try JSONEncoder().encode(draft)])
-        Task { await settings.applyMacPreference(stayReachable: draft.stayReachable, lidAwake: draft.lidAwake) }
+        Task { await settings.applyMacPreference(stayReachable: draft.stayReachable, lidAwake: draft.lidAwake, awakeUntil: draft.awakeUntil) }
         return .applied(touched: [device])
     }
 
@@ -343,8 +351,76 @@ struct MacPreferenceCodec: RecordCodec {
 
     func merge(local: CKRecord, server: CKRecord) -> CKRecord {
         guard let mine = local.time("editedAt"), mine > (server.time("editedAt") ?? .distantPast) else { return server }
-        server.take(["stayReachable", "lidAwake", "editedAt"], from: local)
+        server.take(["stayReachable", "lidAwake", "awakeUntil", "editedAt"], from: local)
         return server
+    }
+}
+
+/// The Mac writes its whole snapshot from its `mac_connections` row; a phone stores what it fetched there and never writes one.
+struct ConnectionsSnapshotCodec: RecordCodec {
+    let device: String
+    var type: SyncType { .connectionsSnapshot }
+
+    func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
+        guard let payload = try Data.fetchOne(db, sql: "SELECT payload FROM mac_connections WHERE device = ?", arguments: [localID(key, dropping: "connsnap-")]) else { return .gone }
+        record.put("payload", payload)
+        return .send
+    }
+
+    /// A payload this build cannot read leaves the stored one alone.
+    func apply(_ record: CKRecord, in db: Database) throws -> ApplyOutcome {
+        let id = String(record.recordID.recordName.dropFirst("connsnap-".count))
+        guard id != device, let payload = record.data("payload"), (try? JSONDecoder().decode(ConnectionsSnapshot.self, from: payload)) != nil else { return .ignored }
+        try db.execute(sql: "INSERT OR REPLACE INTO mac_connections (device, payload) VALUES (?, ?)", arguments: [id, payload])
+        return .applied(touched: [id])
+    }
+
+    func remove(_ key: SyncKey, in db: Database) throws {
+        try db.execute(sql: "DELETE FROM mac_connections WHERE device = ?", arguments: [localID(key, dropping: "connsnap-")])
+    }
+
+    func merge(local: CKRecord, server: CKRecord) -> CKRecord {
+        server.take(["payload"], from: local)
+        return server
+    }
+}
+
+/// The phone writes the toggles it wants; the Mac applies each one that is newer than the last it applied and still inside `WorkLimits.connectionRequestWindow`, then keeps the draft as its watermark.
+struct ConnectionsRequestCodec: RecordCodec {
+    let device: String
+    let settings: SettingsApplying?
+    var type: SyncType { .connectionsRequest }
+
+    func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
+        guard let draft = try Data.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [ConnectionsRequestDraft.stateKey(localID(key, dropping: "connreq-"))]) else { return .gone }
+        record.put("payload", draft)
+        return .send
+    }
+
+    func apply(_ record: CKRecord, in db: Database) throws -> ApplyOutcome {
+        guard let settings, record.recordID.recordName == SyncName.connectionsRequest(device: device), let sent = Self.draft(record) else { return .ignored }
+        let stateKey = ConnectionsRequestDraft.stateKey(device)
+        let last = try Data.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [stateKey]).flatMap { try? JSONDecoder().decode(ConnectionsRequestDraft.self, from: $0) } ?? ConnectionsRequestDraft()
+        let changes = sent.changes(since: last, now: .now)
+        try db.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: [stateKey, try JSONEncoder().encode(last.merged(with: sent).fresh(at: .now))])
+        guard !changes.isEmpty else { return .ignored }
+        Task { await settings.applyConnections(changes) }
+        return .applied(touched: [device])
+    }
+
+    func remove(_ key: SyncKey, in db: Database) throws {
+        try db.execute(sql: "DELETE FROM sync_state WHERE key = ?", arguments: [ConnectionsRequestDraft.stateKey(localID(key, dropping: "connreq-"))])
+    }
+
+    /// Both sides' choices survive, the later one per item winning.
+    func merge(local: CKRecord, server: CKRecord) -> CKRecord {
+        guard let mine = Self.draft(local), let combined = try? JSONEncoder().encode((Self.draft(server) ?? ConnectionsRequestDraft()).merged(with: mine)) else { return server }
+        server.put("payload", combined)
+        return server
+    }
+
+    private static func draft(_ record: CKRecord) -> ConnectionsRequestDraft? {
+        record.data("payload").flatMap { try? JSONDecoder().decode(ConnectionsRequestDraft.self, from: $0) }
     }
 }
 

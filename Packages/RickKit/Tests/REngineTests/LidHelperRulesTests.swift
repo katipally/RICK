@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import RPower
 
@@ -16,4 +17,14 @@ import Testing
     #expect(!LidHelperRules.sleepDisabled(pmsetOutput: " SleepDisabledX 1\n SleepDisabled 0\n"))
     #expect(!LidHelperRules.sleepDisabled(pmsetOutput: " SleepDisabled\n"))
     #expect(!LidHelperRules.sleepDisabled(pmsetOutput: ""))
+}
+
+@Test func theHelperRefusesAClosedLidPastTheCutoffs() {
+    let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    #expect(LidHelperRules.refusal(PowerSnapshot(percent: 80, onBattery: false, lowPower: true), onBatterySince: nil, now: now) == nil)
+    #expect(LidHelperRules.refusal(PowerSnapshot(percent: 31, onBattery: true, lowPower: false), onBatterySince: now, now: now) == nil)
+    #expect(LidHelperRules.refusal(PowerSnapshot(percent: 30, onBattery: true, lowPower: false), onBatterySince: now, now: now) != nil)
+    #expect(LidHelperRules.refusal(PowerSnapshot(percent: 80, onBattery: true, lowPower: false), onBatterySince: now.addingTimeInterval(-1_800), now: now) != nil)
+    #expect(LidHelperRules.refusal(PowerSnapshot(percent: 80, onBattery: false, lowPower: false, thermal: .serious), onBatterySince: nil, now: now) != nil)
+    #expect(LidHelperRules.refusal(PowerSnapshot(percent: 80, onBattery: false, lowPower: false, thermal: .critical), onBatterySince: nil, now: now) != nil)
 }

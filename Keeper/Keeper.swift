@@ -3,7 +3,7 @@ import REngineWire
 import RHome
 import RPower
 
-/// Runs for as long as the person is logged in: holds the Mac awake for the iPhone and tells Rick.app how the hold stands.
+/// Runs for as long as the person is logged in: holds the Mac awake for the reasons Rick.app sends and tells it how the hold stands. With no app linked its reasons lapse, so nothing is held.
 @MainActor final class Keeper {
     private static let settingsFallback = 60.0
 
@@ -56,11 +56,11 @@ import RPower
 
     private func applySettings() {
         let flags = store.flags()
-        hold.configure(armed: flags.phone && flags.reachable, lid: flags.lid)
+        hold.configure(reachable: flags.reachable, lid: flags.lid)
     }
 
     private var status: KeeperStatus {
-        KeeperStatus(hold: hold.state, lidAwake: hold.lidAwake, lidFailed: hold.lidFailed, batteryPercent: hold.snapshot.percent, onBattery: hold.snapshot.onBattery, lowPower: hold.snapshot.lowPower)
+        KeeperStatus(hold: hold.state, reason: hold.reason, lidAwake: hold.lidAwake, lidFailed: hold.lidFailed, batteryPercent: hold.snapshot.percent, onBattery: hold.snapshot.onBattery, lowPower: hold.snapshot.lowPower)
     }
 
     private func report() {
@@ -76,7 +76,7 @@ import RPower
         linked = up
         attached = false
         linkGeneration += 1
-        if up { Task { await attach(linkGeneration) } }
+        if up { Task { await attach(linkGeneration) } } else { hold.appGone() }
     }
 
     private func attach(_ generation: Int) async {
@@ -95,7 +95,7 @@ import RPower
     // MARK: Pushes from the app
 
     private func handle(_ seq: UInt64, _ push: KeeperPush) async {
-        if seq > lastSeqDone, case .rearm = push { hold.rearm() }
+        if seq > lastSeqDone, case .reasons(let reasons) = push { hold.update(reasons) }
         if await link.done(seq: seq) { lastSeqDone = max(lastSeqDone, seq) }
     }
 }

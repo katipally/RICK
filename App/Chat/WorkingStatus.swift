@@ -10,6 +10,8 @@ struct WorkingStatus: Equatable {
     var onMac = false
     /// A tool step that has ended while its line stays up until the next step, the reply or the end of the turn; speech may take its place.
     var finished = false
+    /// A step in Rick's browser, so the pill names the page it has open.
+    var browsing = false
 
     static var thinking: WorkingStatus { WorkingStatus(title: String(localized: "Thinking", comment: "Working status while the model reasons")) }
     static var replying: WorkingStatus { WorkingStatus(title: String(localized: "Replying", comment: "Working status while the reply streams")) }
@@ -39,7 +41,14 @@ struct WorkingStatus: Equatable {
             let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
             return WorkingStatus(title: line.isEmpty ? DriverActivity.line(name, [:]) : namingApps(in: line), onMac: true)
         }
-        return WorkingStatus(title: ToolLabel.title(name: name, argument: argument, appName: displayName(ofApp:)))
+        return WorkingStatus(title: ToolLabel.title(name: name, argument: argument, appName: displayName(ofApp:)), browsing: name == "browse")
+    }
+
+    /// The title, with the browser's page after it while browsing. The page is read when shown, since a page's title arrives after the step that opened it began.
+    func title(page: String?) -> String {
+        guard browsing, let page, !page.isEmpty else { return title }
+        let clipped = page.count > ToolLabel.maxDetailLength ? String(page.prefix(ToolLabel.maxDetailLength - 1)) + "…" : page
+        return String(localized: "\(title): \(clipped)", comment: "Working status: what Rick is doing, then its detail")
     }
 }
 

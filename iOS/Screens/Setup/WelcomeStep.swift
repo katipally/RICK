@@ -23,7 +23,7 @@ struct WelcomeStep: View {
                 if let company = app.settings.selectedProvider?.company {
                     Text(verbatim: BrainStep.privacy(company: company))
                 } else {
-                    Text("Chats, memory and routines sync through your own iCloud. Rick sends your messages to the model you pick, and only with your OK.")
+                    Text("Chats, memory, reminders and watches sync through your own iCloud. Rick sends your messages to the model you pick, and only with your OK.")
                 }
             }
             .font(.rickCaption)

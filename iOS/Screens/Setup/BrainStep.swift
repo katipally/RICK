@@ -37,7 +37,7 @@ struct BrainStep: View {
     }
 
     static func privacy(company: String) -> String {
-        String(localized: "Chats, memory and routines sync through your own iCloud. Rick sends your messages to \(company) to answer, and only with your OK.")
+        String(localized: "Chats, memory, reminders and watches sync through your own iCloud. Rick sends your messages to \(company) to answer, and only with your OK.")
     }
 
     // MARK: model

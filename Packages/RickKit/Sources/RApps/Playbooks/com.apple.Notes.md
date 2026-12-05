@@ -23,4 +23,4 @@ Pitfalls:
 - Titles are not unique: run find-notes before create-note and pass its id to update-note and delete-note. Duplicates: update-note the one to keep, delete-note the others by id.
 - Attachments, tables and checklists have no typed route; use the driver tools and verify.
 - Move and pin have no verified scripting route; use the driver tools.
-- automation_not_granted: use the driver tools, never ask for the grant.
+- automation_not_granted: Rick's card asks the user; meanwhile use driver tools.

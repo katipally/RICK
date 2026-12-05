@@ -18,7 +18,8 @@ extension CapabilityCatalog {
         "calendar": ["meeting", "event", "schedule", "appointment", "agenda", "tomorrow", "today"],
         "reminders": ["remind", "todo", "deadline", "checklist"],
         "system": ["volume", "mute", "louder", "quieter", "brightness", "dark mode", "light mode", "appearance", "pause", "play", "music", "song", "track", "do not disturb", "focus", "lock", "sleep", "display"],
-        "schedule": ["timer", "alarm", "alert", "routine", "recurring", "every", "later"],
+        "schedule": ["timer", "alarm", "alert", "recurring", "every", "later"],
+        "watch": ["monitor", "keep an eye", "changes", "price", "check again"],
         "task": ["claude", "codex", "background", "delegate", "crew", "helper", "long"],
         "files": ["file", "folder", "pdf", "document", "move", "find", "copy", "rename", "archive"],
         "web": ["search", "look up", "news", "weather", "website", "internet", "online"],
@@ -28,17 +29,15 @@ extension CapabilityCatalog {
         "shell": ["terminal", "command", "script", "run"],
         "clipboard": ["copy", "paste", "copied"],
         "browse": ["chrome", "page", "website", "tab"],
+        "safari": ["my safari", "signed in", "logged in", "my browser", "my account"],
         "apps": ["open", "launch", "quit", "application"],
         "notify": ["notification", "alert"],
         "memory": ["memory", "note", "save", "preference", "remember", "forget", "remember what", "what do you know about me", "look up memory"],
         "personal": ["who is", "my friend", "my history", "browsed", "visited", "websites", "messages from", "text", "texted", "emailed", "read", "article", "history", "browser", "yesterday", "emailed", "where was i", "steps", "sleep", "workout", "habit", "people i", "places i"],
-        "meeting_search": ["meeting", "call", "transcript", "discussed", "said in", "action items", "standup", "decide", "decided"],
         "settings": ["setting", "preference", "turn on", "turn off", "enable", "disable", "toggle", "switch", "quiet hours", "notifications", "retention", "voice", "volume of rick", "change how you", "spoken progress", "front context", "always allow"],
         "models": ["model", "switch model", "provider", "thinking", "reasoning", "effort", "claude", "gpt", "gemini", "local model", "private cloud"],
         "connections": ["mcp", "server", "skill", "source", "connection", "integration", "connect", "disconnect", "app command"],
         "memory_edit": ["memory", "memories", "forget everything", "list memories", "correct a memory", "change a memory", "undo memory", "revise"],
-        "meetings": ["meeting", "action item", "action items", "delete meeting", "transcript", "mark done"],
-        "goals": ["goal", "goals", "make this a goal", "milestone", "target", "check in", "progress", "objective", "habit"],
         "chat_search": ["past chat", "earlier chat", "talked", "you said", "last time", "conversation history"],
         "brief": ["my day", "agenda", "schedule today", "morning brief", "evening brief", "what is on today", "loose ends"],
         "board": ["show", "panel", "card", "draft", "reply", "rewrite", "insert", "image", "clear", "remove", "hide", "erase", "close", "dismiss"]
@@ -61,6 +60,7 @@ extension CapabilityCatalog {
             case .connected, .configured: .ready
             case .disabled: .unavailable("turned off in Settings")
             case .missing: .unavailable("not in mcp.json")
+            case .needsSignIn: .needsSetup("needs sign-in")
             case .error(let why): .unavailable(String(why.prefix(120)))
             }
             return Capability(kind: .mcp, name: name, summary: "MCP server. find connects it, then search for its tools.", status: state)

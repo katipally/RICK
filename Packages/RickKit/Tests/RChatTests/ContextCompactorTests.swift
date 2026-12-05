@@ -154,7 +154,7 @@ func aFailingOrEmptySummarizerLeavesTheDeterministicDigest(mode: Int) async thro
 }
 
 @Test func theDigestKeepsRequestsRepliesAndToolResults() {
-    let region = [prompt("What happened in my 3pm meeting?"), calls("m", "meeting_search"), output("m", "Transcript: salary talk", "meeting_search"), calls("f"), output("f", "notes.txt contents", "files"), reply("Done.")]
+    let region = [prompt("What happened in my 3pm chat?"), calls("m", "chat_search"), output("m", "Earlier chat: salary talk", "chat_search"), calls("f"), output("f", "notes.txt contents", "files"), reply("Done.")]
     let digest = ContextCompactor.digest(region, cap: 2_000)
     #expect(digest.contains("salary talk") && digest.contains("User: What happened") && digest.contains("notes.txt contents") && digest.contains("Rick: Done."))
 }

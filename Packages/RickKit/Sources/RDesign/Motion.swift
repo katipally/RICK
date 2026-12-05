@@ -34,6 +34,8 @@ public enum RickMotion {
     public enum PushCard {
         /// The panel's width as a share of the container, up to `RickSize.sheetMax`.
         public static let reveal: CGFloat = 0.78
+        /// The narrowest a panel may be at the default text size, scaled with Dynamic Type. A panel that would be narrower takes the whole width but a `RickSize.hitTarget` edge of the card, so its text keeps a readable line.
+        public static let measure: CGFloat = 260
         /// How far past full travel a drag moves for each point of finger: past the edge the card gives, it does not follow.
         public static let rubberBand: CGFloat = 0.3
         /// A release past this share of the travel, counting where the card was headed, opens it.

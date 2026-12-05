@@ -38,7 +38,7 @@ public struct BrowserVault: Sendable {
     private let memory: Memory?
 
     /// A test run keeps the items in memory, so it never touches the person's Keychain.
-    public init(inMemory: Bool = TestRun.isActive) { memory = inMemory ? Memory() : nil }
+    public init(inMemory: Bool = TestRun.isActive || TestRun.isolated) { memory = inMemory ? Memory() : nil }
 
     /// `https://host` or `https://host:port`, lower case, nil for anything that is not an https address. A page address, a form action and a stored login all compare through this.
     public static func origin(of raw: String) -> String? {

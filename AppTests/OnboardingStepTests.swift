@@ -9,8 +9,7 @@ import XCTest
 @MainActor
 final class OnboardingStepTests: XCTestCase {
     func testSystemChangesComeLast() {
-        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .context, .access, .voice, .meetings, .system])
-        XCTAssertEqual(OnboardingStep.meetings.title, "Let Rick record your meetings?")
+        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .context, .access, .voice, .system])
     }
 
     func testANewInstallSharesNoScreenContextAndAsksAboutNoSystemChangeUntilSetupAsks() {
@@ -33,10 +32,6 @@ final class OnboardingStepTests: XCTestCase {
         XCTAssertEqual(SharedContext(shared: FrontSnapshot.Shared(line: line), picture: true).label, "Shared with your model from Safari: window title, page address, and a picture of the window.")
         XCTAssertEqual(SharedContext(shared: FrontSnapshot.Shared(line: "Front app now: 1Password."), picture: false).label, "Shared with your model: the name of 1Password.")
         XCTAssertEqual(SharedContext(shared: FrontSnapshot.Shared(line: "Front app now: Foo (Beta)."), picture: false).label, "Shared with your model: the name of Foo (Beta).")
-    }
-
-    func testMeetingsStartOffSoLaterAndSkipLeaveThemOff() {
-        XCTAssertFalse(RickSettings().meetingsEnabled)
     }
 
     private func makeCore() throws -> RickCore {

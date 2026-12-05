@@ -2,7 +2,6 @@ import Foundation
 import RChat
 import RCore
 import RHome
-import RMeetings
 import RPhone
 import RStore
 import UserNotifications
@@ -84,7 +83,6 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
     private enum Action {
         static let open = "task.open", approve = "task.approve", deny = "task.deny", reply = "task.reply"
         static let taskCategory = "task", approvalCategory = "task.approval", questionCategory = "task.question"
-        static let record = "meeting.record", notNow = "meeting.notnow", meetingCategory = "meeting"
         static let handBack = "task.handback", pausedCategory = "task.paused"
         static let suggestionYes = "suggestion.yes", suggestionNotNow = "suggestion.notnow", suggestionCategory = "suggestion"
     }
@@ -101,8 +99,6 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var handHeld: Set<TaskID> = []
     /// Set by the app: the person pressed Hand back on a paused task's notification. An iPhone that holds control gives it up first, so the task does not drive beside it.
     var onHandBack: (TaskID) -> Void = { TaskControl.shared.release($0) }
-    /// Set by the app: the person answered a meeting offer from its notification. True is Record.
-    var onMeetingAnswer: ((UUID, Bool) -> Void)?
     /// Set by the app: the person tapped a reminder's notification.
     var onReminder: (() -> Void)?
     /// Set by the app: the person answered a suggestion's notification.
@@ -127,10 +123,6 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationCategory(identifier: Action.questionCategory, actions: [open, reply], intentIdentifiers: []),
             UNNotificationCategory(identifier: Action.approvalCategory, actions: [open, approve, deny], intentIdentifiers: []),
             UNNotificationCategory(identifier: Action.pausedCategory, actions: [open, UNNotificationAction(identifier: Action.handBack, title: String(localized: "Hand back"), options: [.authenticationRequired])], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Action.meetingCategory, actions: [
-                UNNotificationAction(identifier: Action.record, title: String(localized: "Record"), options: [.authenticationRequired]),
-                UNNotificationAction(identifier: Action.notNow, title: String(localized: "Not now"), options: [])
-            ], intentIdentifiers: []),
             UNNotificationCategory(identifier: Action.suggestionCategory, actions: [
                 UNNotificationAction(identifier: Action.suggestionYes, title: String(localized: "Yes"), options: [.authenticationRequired]),
                 UNNotificationAction(identifier: Action.suggestionNotNow, title: String(localized: "Not now"), options: [])
@@ -204,27 +196,8 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
         return note.kind != .paused || handHeld.contains(note.taskID)
     }
 
-    /// Offers to record a call as a notification, for when no notch is out to show the pill. The offer asks again every time, and answering or withdrawing it takes the banner down.
-    func offer(_ prompt: MeetingPrompt) {
-        Task {
-            let center = UNUserNotificationCenter.current()
-            guard await authorized(center) else {
-                RickLog.info("A meeting offer has no notification: notifications are off for Rick")
-                return
-            }
-            let content = UNMutableNotificationContent()
-            content.title = String(localized: "Record “\(prompt.title)”?")
-            content.body = String(localized: "Rick found a call in \(prompt.appName). It records only if you say yes.")
-            content.sound = .default
-            content.categoryIdentifier = Action.meetingCategory
-            content.userInfo = ["meeting": prompt.id.uuidString]
-            do { try await center.add(UNNotificationRequest(identifier: Self.identifier(meeting: prompt.id), content: content, trigger: nil)) }
-            catch { RickLog.error("Could not post a meeting offer: \(error.localizedDescription)") }
-        }
-    }
-
-    /// Posts a banner for reminders that came due. A reminder the person cannot be told of (notifications are off) stays in Routines as due.
-    func remind(_ due: [Routine], at now: Date) async {
+    /// Posts a banner for reminders that came due. A reminder the person cannot be told of (notifications are off) stays in Activity as due.
+    func remind(_ due: [AgendaItem], at now: Date) async {
         let center = UNUserNotificationCenter.current()
         guard await authorized(center) else {
             RickLog.info("\(due.count) reminders came due with no notification: notifications are off for Rick")
@@ -241,12 +214,6 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
             do { try await center.add(UNNotificationRequest(identifier: "reminder." + (notice.reminderID ?? UUID().uuidString), content: content, trigger: nil)) }
             catch { RickLog.error("Could not post a reminder notification: \(error.localizedDescription)") }
         }
-    }
-
-    func withdraw(_ prompt: UUID) {
-        let center = UNUserNotificationCenter.current(), id = Self.identifier(meeting: prompt)
-        center.removeDeliveredNotifications(withIdentifiers: [id])
-        center.removePendingNotificationRequests(withIdentifiers: [id])
     }
 
     /// Posts a suggestion the engine chose to notify about. It never asks for permission: without it the pill is all there is.
@@ -279,6 +246,7 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
     private func authorized(_ center: UNUserNotificationCenter) async -> Bool {
         switch await center.notificationSettings().authorizationStatus {
         case .authorized, .provisional: true
+        case .notDetermined where TestRun.isolated: false
         case .notDetermined: (try? await center.requestAuthorization(options: [.alert, .sound])) == true
         default: false
         }
@@ -286,18 +254,12 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     private static func identifier(approval id: String) -> String { "approval." + id }
     private static func identifier(pause id: TaskID) -> String { "pause." + id }
-    private static func identifier(meeting id: UUID) -> String { "meeting." + id.uuidString }
     private static func identifier(suggestion id: String) -> String { "suggestion." + id }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
-        if let offer = (info["meeting"] as? String).flatMap(UUID.init(uuidString:)) {
-            let action = response.actionIdentifier
-            await MainActor.run { if action == Action.record || action == Action.notNow { self.onMeetingAnswer?(offer, action == Action.record) } }
-            return
-        }
         if let id = info["suggestion"] as? String {
             let action = response.actionIdentifier
             let answer: SuggestionResponse? = switch action {

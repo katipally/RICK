@@ -1,26 +1,443 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@: %@, awake for %@" : {
+      "comment" : "Rick panel header: the Mac's name, its state, and why it is held awake",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: %@, awake for %@"
+          }
+        }
+      }
+    },
+    "Awake for %@ until %@" : {
+      "comment" : "Your Mac sheet: the reason the Mac is held awake and when the hold ends",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Awake for %@ until %@"
+          }
+        }
+      }
+    },
+    "Closed lid paused after 30 minutes on battery." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Closed lid paused after 30 minutes on battery."
+          }
+        }
+      }
+    },
+    "Closed lid paused: another app turned sleep back on." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Closed lid paused: another app turned sleep back on."
+          }
+        }
+      }
+    },
+    "Closed lid paused: your Mac is too hot." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Closed lid paused: your Mac is too hot."
+          }
+        }
+      }
+    },
+    "Keep Mac awake for 1 hour" : {
+      "comment" : "Your Mac sheet: button that holds the Mac awake for an hour",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Mac awake for 1 hour"
+          }
+        }
+      }
+    },
+    "MCP servers" : {
+      "comment" : "Your Mac sheet: header over the Mac's MCP servers",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP servers"
+          }
+        }
+      }
+    },
+    "Paused after one day awake." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused after one day awake."
+          }
+        }
+      }
+    },
+    "Paused: your Mac is far too hot." : {
+      "comment" : "Your Mac sheet: why the awake hold is paused",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused: your Mac is far too hot."
+          }
+        }
+      }
+    },
+    "Skills" : {
+      "comment" : "Your Mac sheet: header over the Mac's skills, and the title of the full list",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skills"
+          }
+        }
+      }
+    },
+    "Apps" : {
+      "comment" : "Your Mac sheet: header over the Mac's app settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps"
+          }
+        }
+      }
+    },
+    "No MCP servers on your Mac" : {
+      "comment" : "Your Mac sheet: shown when the Mac has no MCP servers",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No MCP servers on your Mac"
+          }
+        }
+      }
+    },
+    "No skills on your Mac" : {
+      "comment" : "Your Mac sheet: shown when the Mac has no skills",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No skills on your Mac"
+          }
+        }
+      }
+    },
+    "Show all %lld skills" : {
+      "comment" : "Your Mac sheet: opens the full list of skills; the number is how many",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show all %lld skills"
+          }
+        }
+      }
+    },
+    "Rick controls apps" : {
+      "comment" : "Your Mac sheet: whether the Mac lets Rick operate apps, read only",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick controls apps"
+          }
+        }
+      }
+    },
+    "Use my Safari" : {
+      "comment" : "Your Mac sheet: whether Rick may use the Mac's Safari, read only",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use my Safari"
+          }
+        }
+      }
+    },
+    "Change on your Mac" : {
+      "comment" : "Your Mac sheet: the app settings are changed on the Mac, not here",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change on your Mac"
+          }
+        }
+      }
+    },
+    "Changes apply on your Mac." : {
+      "comment" : "Your Mac sheet: footer under the Mac's connections",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changes apply on your Mac."
+          }
+        }
+      }
+    },
+    "As of" : {
+      "comment" : "Your Mac sheet: followed by how long ago the Mac shared its connections",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As of"
+          }
+        }
+      }
+    },
+    "iCloud isn't available, so changes cannot reach your Mac." : {
+      "comment" : "Your Mac sheet: why the connection switches are locked",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud isn't available, so changes cannot reach your Mac."
+          }
+        }
+      }
+    },
+    "Works on power and on battery. On battery it lets go at 30% and when the Mac gets too hot; a closed lid on battery stays awake only for a running task, up to 30 minutes." : {
+      "comment" : "Your Mac sheet: footnote on when the Mac stays awake",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Works on power and on battery. On battery it lets go at 30% and when the Mac gets too hot; a closed lid on battery stays awake only for a running task, up to 30 minutes."
+          }
+        }
+      }
+    },
+    "You're offline, so changes cannot reach your Mac." : {
+      "comment" : "Your Mac sheet: why the connection switches are locked",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're offline, so changes cannot reach your Mac."
+          }
+        }
+      }
+    },
+    "Your Mac is asleep or Rick is closed on it." : {
+      "comment" : "Your Mac sheet: why the connection switches are locked",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac is asleep or Rick is closed on it."
+          }
+        }
+      }
+    },
+    "Your Mac has not shared its connections yet. Open Rick on your Mac." : {
+      "comment" : "Your Mac sheet: shown before the Mac has shared its MCP servers and skills",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac has not shared its connections yet. Open Rick on your Mac."
+          }
+        }
+      }
+    },
+    "Turn this on?" : {
+      "comment" : "Your Mac sheet: title of the question before an MCP server or skill is turned on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn this on?"
+          }
+        }
+      }
+    },
+    "Your Mac will start connecting to %@, and Rick can use its tools there." : {
+      "comment" : "Your Mac sheet: question before turning on an MCP server; the argument is its name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac will start connecting to %@, and Rick can use its tools there."
+          }
+        }
+      }
+    },
+    "Rick will be able to use the %@ skill on your Mac." : {
+      "comment" : "Your Mac sheet: question before turning on a skill; the argument is its name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick will be able to use the %@ skill on your Mac."
+          }
+        }
+      }
+    },
+    "Connected" : {
+      "comment" : "Your Mac sheet: an MCP server that connects",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected"
+          }
+        }
+      }
+    },
+    "Needs sign-in on your Mac" : {
+      "comment" : "Your Mac sheet: an MCP server that must be signed in to on the Mac",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs sign-in on your Mac"
+          }
+        }
+      }
+    },
+    "Not tested yet" : {
+      "comment" : "Your Mac sheet: an MCP server Rick has not tried to reach",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not tested yet"
+          }
+        }
+      }
+    },
+    "MCP %@: %@" : {
+      "comment" : "Your Mac sheet: an MCP server a skill relies on and its state, such as MCP linear: connected",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP %@: %@"
+          }
+        }
+      }
+    },
+    "connected" : {
+      "comment" : "Your Mac sheet: state of an MCP server a skill relies on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "connected"
+          }
+        }
+      }
+    },
+    "configured" : {
+      "comment" : "Your Mac sheet: state of an MCP server a skill relies on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "configured"
+          }
+        }
+      }
+    },
+    "missing on your Mac" : {
+      "comment" : "Your Mac sheet: state of an MCP server a skill relies on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "missing on your Mac"
+          }
+        }
+      }
+    },
+    "turned off" : {
+      "comment" : "Your Mac sheet: state of an MCP server a skill relies on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "turned off"
+          }
+        }
+      }
+    },
+    "failed" : {
+      "comment" : "Your Mac sheet: state of an MCP server a skill relies on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "failed"
+          }
+        }
+      }
+    },
     "Broken" : {
       "comment" : "Routine state: its file cannot be read, so it does not run."
     },
     "Waiting for your Mac" : {
       "comment" : "Routine state: a change made here waits for the Mac to save it to the file."
-    },
-    "New file, switch on to start" : {
-      "comment" : "Routine state: a routine file that is switched off until the person switches it on."
-    },
-    "Managed by Rick" : {
-      "comment" : "Routine state: Rick made this routine itself, so it is shown and not edited."
-    },
-    "Change my routine \"%@\" (id %@): " : {
-      "comment" : "Starts a message to Rick asking for a change to a routine; the person finishes it. The arguments are the routine's name and id"
-    },
-    "Remove my routine \"%@\" (id %@)." : {
-      "comment" : "A message to Rick asking to remove a routine. The arguments are the routine's name and id"
-    },
-    "Make me a routine that " : {
-      "comment" : "Starts a message to Rick asking for a new routine; the person finishes it"
     },
     "What to remind you of" : {
       "comment" : "Field in the reminder editor."
@@ -31,38 +448,14 @@
     "New reminder" : {
       "comment" : "Title of the reminder editor for a new reminder."
     },
-    "Edit reminder" : {
-      "comment" : "Title of the reminder editor for an existing reminder."
-    },
-    "Not approved yet. Approve this version on your Mac, where it can show you what it will run." : {
-      "comment" : "A routine file's shell steps or allow list wait for approval on the Mac."
-    },
-    "Waiting for your Mac to save your change." : {
-      "comment" : "Shown when a change made here has not reached the Mac's file yet."
-    },
     "Runs" : {
       "comment" : "Label over how often a routine runs."
-    },
-    "Cron" : {
-      "comment" : "Label over a routine's cron expression."
     },
     "Trigger" : {
       "comment" : "Label over what a routine waits for before it runs."
     },
-    "If Rick was off" : {
-      "comment" : "Label over what a routine does when Rick missed its time."
-    },
     "Runs only %@" : {
       "comment" : "A routine's quiet check; the argument is a phrase such as when mail changes"
-    },
-    "Runs once when it is back" : {
-      "comment" : "What a routine does for a time Rick missed."
-    },
-    "Skips the missed runs" : {
-      "comment" : "What a routine does for a time Rick missed."
-    },
-    "Next times" : {
-      "comment" : "Label over the next times a routine runs."
     },
     "Line %lld: %@" : {
       "comment" : "A problem in a routine file; the arguments are the line number and what is wrong"
@@ -70,44 +463,14 @@
     "What is wrong" : {
       "comment" : "Section title over the problems found in a routine file."
     },
-    "It does not run until the file is fixed. Fix it on your Mac, or ask Rick to fix it." : {
-      "comment" : "Shown under the problems of a broken routine file."
-    },
     "What it does" : {
       "comment" : "Section title over a routine's prompt and steps."
-    },
-    "It runs on your Mac and may wake it from sleep." : {
-      "comment" : "Shown on the heartbeat routine."
-    },
-    "Not approved yet" : {
-      "comment" : "Shell steps of a routine file nobody approved"
-    },
-    "Shell commands approved for this version: %lld" : {
-      "comment" : "A routine file's shell steps were approved; the argument is how many"
     },
     "Limits" : {
       "comment" : "Section title over a routine's limits."
     },
-    "No limits set." : {
-      "comment" : "Shown when a routine has no limits."
-    },
-    "Runs on your Mac or iPhone" : {
-      "comment" : "Where a routine runs."
-    },
-    "Runs on your Mac" : {
-      "comment" : "Where a routine runs."
-    },
-    "Up to %lld min a run" : {
-      "comment" : "A routine's time limit"
-    },
-    "Up to %@ tokens a run" : {
-      "comment" : "A routine's token limit; the argument is a number."
-    },
     "Model: %@" : {
       "comment" : "The model a routine runs on; the argument is its name."
-    },
-    "Allowed while you’re away" : {
-      "comment" : "Section title over what a routine may do on its own."
     },
     "File" : {
       "comment" : "Section title over a routine file's location."
@@ -115,20 +478,8 @@
     "Version %@" : {
       "comment" : "The first characters of a routine file's hash"
     },
-    "The file is on your Mac." : {
-      "comment" : "Shown under a routine file's path on the iPhone."
-    },
-    "Ask Rick to change" : {
-      "comment" : "Button that starts a message to Rick about changing a routine."
-    },
-    "Ask Rick to remove" : {
-      "comment" : "Button that starts a message to Rick asking to remove a routine."
-    },
     "New" : {
       "comment" : "Menu button that adds a reminder or asks Rick for a routine."
-    },
-    "Ask Rick for a routine" : {
-      "comment" : "Menu item that starts a message to Rick asking for a routine."
     },
     "%u more from Rick" : {
       "comment" : "Summary line of a collapsed stack of Rick's notifications; %u is how many are hidden",
@@ -636,9 +987,6 @@
     "Allowing from your %@ also covers this action for the rest of this task. Hold to confirm." : {
 
     },
-    "Allowing from your %@ also covers this action whenever this routine runs. Hold to confirm." : {
-
-    },
     "Allowing from your %@ covers this action every time, until you remove it in Rick's settings on your Mac. Hold to confirm." : {
 
     },
@@ -729,18 +1077,6 @@
       "comment" : "A description of the starter chips.",
       "isCommentAutoGenerated" : true
     },
-    "Ask me anything." : {
-      "comment" : "Empty home thread: the line under Rick's mark",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ask me anything."
-          }
-        }
-      }
-    },
     "Ask Rick" : {
 
     },
@@ -765,25 +1101,6 @@
         }
       }
     },
-    "Asked your Mac to run %@." : {
-
-    },
-    "Asked your Mac. It runs as soon as the Mac is awake." : {
-      "comment" : "Routine sheet: after Run now",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Asked your Mac. It runs as soon as the Mac is awake."
-          }
-        }
-      }
-    },
-    "Asked your Mac. It runs once as soon as the Mac is awake and has the request." : {
-      "comment" : "A message that appears when the user taps the \"Run now\" button.",
-      "isCommentAutoGenerated" : true
-    },
     "Asking you" : {
       "comment" : "Mac work card: the task has a question for the person",
       "extractionState" : "manual",
@@ -799,9 +1116,6 @@
     "Asks Rick a question or a quick request and shows the answer with buttons to carry on. Anything that needs your approval is declined, since nobody is watching." : {
 
     },
-    "Asks your Mac to run one of Rick's routines once now, without moving its schedule. It starts when the Mac is awake, and anything risky asks you first, on the Mac and here." : {
-
-    },
     "Asleep" : {
       "comment" : "Mac state",
       "extractionState" : "manual",
@@ -810,18 +1124,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Asleep"
-          }
-        }
-      }
-    },
-    "Asleep. Work for it waits until it wakes." : {
-      "comment" : "First run: Mac row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Asleep. Work for it waits until it wakes."
           }
         }
       }
@@ -958,10 +1260,6 @@
         }
       }
     },
-    "Change waiting" : {
-      "comment" : "Text for a tag that indicates a change to the waiting plan.",
-      "isCommentAutoGenerated" : true
-    },
     "Changes the model Rick answers with" : {
       "comment" : "VoiceOver hint on the model menu",
       "extractionState" : "manual",
@@ -980,40 +1278,8 @@
     "Chats" : {
 
     },
-    "Chats, memory and routines sync through your own iCloud." : {
-      "comment" : "Settings privacy text",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chats, memory and routines sync through your own iCloud."
-          }
-        }
-      }
-    },
-    "Chats, memory and routines sync through your own iCloud. Rick sends your messages to %@ to answer, and only with your OK." : {
-      "comment" : "Settings privacy text; the argument is the model company",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chats, memory and routines sync through your own iCloud. Rick sends your messages to %@ to answer, and only with your OK."
-          }
-        }
-      }
-    },
-    "Chats, memory and routines sync through your own iCloud. Rick sends your messages to the model you pick, and only with your OK." : {
-      "comment" : "A description of how user data is managed by Rick.",
-      "isCommentAutoGenerated" : true
-    },
     "Check again" : {
       "comment" : "A button title that triggers a second attempt to check the Mac.",
-      "isCommentAutoGenerated" : true
-    },
-    "Check-ins" : {
-      "comment" : "Section title for check-in information.",
       "isCommentAutoGenerated" : true
     },
     "Checking" : {
@@ -1088,18 +1354,6 @@
     },
     "Close Rick panel" : {
 
-    },
-    "Close sidebar" : {
-      "comment" : "Sidebar: VoiceOver label of the button that closes the drawer, and of the dimmed area behind it",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Close sidebar"
-          }
-        }
-      }
     },
     "Close text box" : {
       "comment" : "Key bar button: close the box that types text on the Mac",
@@ -1349,45 +1603,10 @@
     "Delete from here" : {
 
     },
-    "Delete goal" : {
-      "comment" : "The text of a button that deletes a goal.",
-      "isCommentAutoGenerated" : true
-    },
-    "Delete routine" : {
-      "comment" : "Confirmation button",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Delete routine"
-          }
-        }
-      }
-    },
     "Delete this chat?" : {
 
     },
-    "Delete this goal?" : {
-      "comment" : "The title of a confirmation dialog that deletes a goal.",
-      "isCommentAutoGenerated" : true
-    },
     "Delete this message and everything after it?" : {
-
-    },
-    "Delete this routine?" : {
-      "comment" : "Confirmation title",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Delete this routine?"
-          }
-        }
-      }
-    },
-    "Deletes the bookmarks, history, cookies and saved logins on this iPhone and, through iCloud, on your Mac." : {
 
     },
     "Delivered quietly" : {
@@ -1473,18 +1692,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Direct over the internet"
-          }
-        }
-      }
-    },
-    "Direct touch" : {
-      "comment" : "Button label: a tap clicks where the finger lands",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Direct touch"
           }
         }
       }
@@ -1662,9 +1869,6 @@
     "Every %lld" : {
 
     },
-    "Every time" : {
-
-    },
     "Exact details" : {
       "comment" : "Approval sheet: heading of the Mac's own words",
       "extractionState" : "manual",
@@ -1700,9 +1904,6 @@
           }
         }
       }
-    },
-    "Export from Safari" : {
-
     },
     "Facts" : {
       "comment" : "Kind of memory",
@@ -1784,18 +1985,6 @@
     "For 1 hour" : {
 
     },
-    "For approvals and finished work." : {
-      "comment" : "First run: notifications row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "For approvals and finished work."
-          }
-        }
-      }
-    },
     "Forget" : {
       "comment" : "Row action",
       "extractionState" : "manual",
@@ -1816,18 +2005,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Forget this?"
-          }
-        }
-      }
-    },
-    "Found in iCloud Keychain. Nothing to paste." : {
-      "comment" : "First run: key row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Found in iCloud Keychain. Nothing to paste."
           }
         }
       }
@@ -2049,18 +2226,6 @@
         }
       }
     },
-    "iCloud is restricted on this %@. Rick still works here." : {
-      "comment" : "First run: iCloud row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud is restricted on this %@. Rick still works here."
-          }
-        }
-      }
-    },
     "iCloud is temporarily unavailable. Try again in a moment." : {
       "comment" : "Why sync is unavailable: temporary",
       "extractionState" : "manual",
@@ -2109,19 +2274,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Image"
-          }
-        }
-      }
-    },
-    "Import Safari export" : {
-
-    },
-    "Imported %lld bookmarks, %lld history entries and %lld logins." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Imported %1$lld bookmarks, %2$lld history entries and %3$lld logins."
           }
         }
       }
@@ -2192,18 +2344,6 @@
     "It had nothing to say." : {
 
     },
-    "It has not run yet." : {
-      "comment" : "Routine sheet: no runs",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "It has not run yet."
-          }
-        }
-      }
-    },
     "It is removed from your Mac too, because keys sync through iCloud Keychain. Rick stops sending your messages to %@." : {
       "comment" : "Confirmation message; the argument is the model company",
       "extractionState" : "manual",
@@ -2252,18 +2392,6 @@
         }
       }
     },
-    "It was deleted on another device." : {
-      "comment" : "Routine sheet: why it is gone",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "It was deleted on another device."
-          }
-        }
-      }
-    },
     "Item" : {
 
     },
@@ -2296,9 +2424,6 @@
           }
         }
       }
-    },
-    "Keep awake, lid closed" : {
-
     },
     "Keep going" : {
       "comment" : "Button that keeps a task running",
@@ -2346,16 +2471,6 @@
     },
     "Last Active" : {
 
-    },
-    "Last check-in %@: %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Last check-in %1$@: %2$@"
-          }
-        }
-      }
     },
     "Last seen" : {
       "comment" : "Mac work card: followed by how long ago, such as 22 min. ago",
@@ -2673,30 +2788,6 @@
         }
       }
     },
-    "Missed its last run." : {
-      "comment" : "Routine sheet notice",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Missed its last run."
-          }
-        }
-      }
-    },
-    "Missed its last run. %@" : {
-      "comment" : "Routine sheet notice; the argument is why it was missed",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Missed its last run. %@"
-          }
-        }
-      }
-    },
     "Model" : {
       "comment" : "Settings section and row",
       "extractionState" : "manual",
@@ -2705,18 +2796,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Model"
-          }
-        }
-      }
-    },
-    "Model key" : {
-      "comment" : "First run row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Model key"
           }
         }
       }
@@ -2840,9 +2919,6 @@
         }
       }
     },
-    "New routine" : {
-
-    },
     "New side chat" : {
       "comment" : "Header menu row that starts a side chat",
       "extractionState" : "manual",
@@ -2909,21 +2985,6 @@
     "No data" : {
 
     },
-    "No goals yet" : {
-
-    },
-    "No key for %@ yet. Add one to chat from here." : {
-      "comment" : "First run: key row; the argument is the model company",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No key for %@ yet. Add one to chat from here."
-          }
-        }
-      }
-    },
     "No lessons yet. Rick writes one when you correct it." : {
       "comment" : "Lessons page: empty",
       "extractionState" : "manual",
@@ -2938,18 +2999,6 @@
     },
     "No Mac is connected to this iCloud account yet, so this needs a Mac that has Rick open." : {
 
-    },
-    "No Mac nearby? Rick still chats, remembers and plans here." : {
-      "comment" : "First run note",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No Mac nearby? Rick still chats, remembers and plans here."
-          }
-        }
-      }
     },
     "No Mac yet" : {
       "comment" : "Your Mac sheet: title when no Mac has ever appeared",
@@ -3011,18 +3060,6 @@
         }
       }
     },
-    "None coming" : {
-      "comment" : "Routine sheet: no next run",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "None coming"
-          }
-        }
-      }
-    },
     "None seen yet" : {
       "comment" : "Settings: no Mac seen",
       "extractionState" : "manual",
@@ -3031,18 +3068,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "None seen yet"
-          }
-        }
-      }
-    },
-    "None seen yet. Open Rick on your Mac and sign in to the same iCloud." : {
-      "comment" : "First run: Mac row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "None seen yet. Open Rick on your Mac and sign in to the same iCloud."
           }
         }
       }
@@ -3086,18 +3111,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Not reachable"
-          }
-        }
-      }
-    },
-    "Not signed in. Sign in to iCloud in Settings to sync chats, memory and routines. Rick still works here." : {
-      "comment" : "First run: iCloud row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not signed in. Sign in to iCloud in Settings to sync chats, memory and routines. Rick still works here."
           }
         }
       }
@@ -3167,18 +3180,6 @@
     },
     "Nothing remembered matches that." : {
 
-    },
-    "Nothing remembered yet. Rick saves what matters as you chat." : {
-      "comment" : "Memory page: empty",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nothing remembered yet. Rick saves what matters as you chat."
-          }
-        }
-      }
     },
     "Nothing to watch right now. The window shows up while a task runs on your Mac." : {
       "comment" : "Viewer: explains the no task state",
@@ -3333,18 +3334,6 @@
     "Off in iOS" : {
 
     },
-    "Off. Turn them on in Settings to hear about approvals and finished work." : {
-      "comment" : "First run: notifications row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Off. Turn them on in Settings to hear about approvals and finished work."
-          }
-        }
-      }
-    },
     "Offline" : {
       "comment" : "Your Mac sheet: status line when the phone has no connection",
       "extractionState" : "manual",
@@ -3451,18 +3440,6 @@
     "On-device speech recognition is not available on this iPhone." : {
 
     },
-    "On. You will hear about approvals and finished work." : {
-      "comment" : "First run: notifications row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On. You will hear about approvals and finished work."
-          }
-        }
-      }
-    },
     "Once" : {
 
     },
@@ -3490,18 +3467,6 @@
         }
       }
     },
-    "Online, in low power mode. Rick can use it for desktop work." : {
-      "comment" : "First run: Mac row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Online, in low power mode. Rick can use it for desktop work."
-          }
-        }
-      }
-    },
     "Online, on battery" : {
       "comment" : "Mac state",
       "extractionState" : "manual",
@@ -3510,18 +3475,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Online, on battery"
-          }
-        }
-      }
-    },
-    "Online, on battery. Rick can use it for desktop work." : {
-      "comment" : "First run: Mac row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Online, on battery. Rick can use it for desktop work."
           }
         }
       }
@@ -3538,22 +3491,7 @@
         }
       }
     },
-    "Online. Rick can use it for desktop work." : {
-      "comment" : "First run: Mac row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Online. Rick can use it for desktop work."
-          }
-        }
-      }
-    },
     "Only when" : {
-
-    },
-    "Only when it matters" : {
 
     },
     "Only when you ask something that depends on where you are, and only while Rick is open: your place to about a kilometre. Rick keeps no location history. Places you name, such as home, stay on this iPhone." : {
@@ -3591,18 +3529,6 @@
       "comment" : "A button that opens Rick settings.",
       "isCommentAutoGenerated" : true
     },
-    "Open settings" : {
-      "comment" : "Button that opens iOS Settings or the app's Settings",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open settings"
-          }
-        }
-      }
-    },
     "Open Settings" : {
       "comment" : "Your Mac sheet: opens the iPhone's Settings app",
       "extractionState" : "manual",
@@ -3611,18 +3537,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Open Settings"
-          }
-        }
-      }
-    },
-    "Open sidebar" : {
-      "comment" : "VoiceOver label of the header's sidebar button",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open sidebar"
           }
         }
       }
@@ -3646,9 +3560,6 @@
 
     },
     "Opens Rick's menu" : {
-
-    },
-    "Opens Rick's routines." : {
 
     },
     "Opens Rick's voice screen, which listens when you speak. Nothing is sent until you do." : {
@@ -3706,18 +3617,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens the request"
-          }
-        }
-      }
-    },
-    "Opens the routine" : {
-      "comment" : "VoiceOver hint on a routine row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Opens the routine"
           }
         }
       }
@@ -3820,18 +3719,6 @@
         }
       }
     },
-    "Paused: Low Power Mode is on." : {
-      "comment" : "Your Mac sheet: why the awake hold is paused",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paused: Low Power Mode is on."
-          }
-        }
-      }
-    },
     "Paused: the battery is at 30% or lower." : {
       "comment" : "Your Mac sheet: why the awake hold is paused",
       "extractionState" : "manual",
@@ -3840,30 +3727,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Paused: the battery is at 30% or lower."
-          }
-        }
-      }
-    },
-    "Paused: the time limit was reached." : {
-      "comment" : "Your Mac sheet: why the awake hold is paused",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paused: the time limit was reached."
-          }
-        }
-      }
-    },
-    "Paused: your Mac is too hot." : {
-      "comment" : "Your Mac sheet: why the awake hold is paused",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paused: your Mac is too hot."
           }
         }
       }
@@ -3900,18 +3763,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pick a model to add its key."
-          }
-        }
-      }
-    },
-    "Pick a model, then add its key." : {
-      "comment" : "First run: key row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pick a model, then add its key."
           }
         }
       }
@@ -4053,6 +3904,9 @@
     "Queued: %@" : {
 
     },
+    "Quiet hours hold this iPhone's alerts until they end. Replies you're waiting on and requests that need your OK still come." : {
+
+    },
     "Rated helpful" : {
 
     },
@@ -4061,18 +3915,6 @@
     },
     "Read aloud" : {
 
-    },
-    "Recent runs" : {
-      "comment" : "Routine sheet section",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Recent runs"
-          }
-        }
-      }
     },
     "Recently done" : {
       "comment" : "Routines page: section of finished work",
@@ -4147,9 +3989,6 @@
       }
     },
     "Remove all imported browser data?" : {
-
-    },
-    "Remove imported data" : {
 
     },
     "Remove key" : {
@@ -4232,9 +4071,6 @@
     "Replies" : {
 
     },
-    "Replies come when Rick answers while the app is closed. The rest come from tasks on your Mac: a request that needs your approval, a question, a result, and a nudge." : {
-
-    },
     "Reply" : {
 
     },
@@ -4281,10 +4117,6 @@
     },
     "Resume" : {
 
-    },
-    "Retries after a failure: %lld" : {
-      "comment" : "A stepper that lets the user choose how many times a routine can fail before it is permanently removed.",
-      "isCommentAutoGenerated" : true
     },
     "Retry" : {
 
@@ -4348,18 +4180,6 @@
       "comment" : "The second argument is the reason for the failure.",
       "isCommentAutoGenerated" : true
     },
-    "Rick could not forget that" : {
-      "comment" : "Alert title",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rick could not forget that"
-          }
-        }
-      }
-    },
     "Rick couldn't check your iCloud account. Try again in a moment." : {
       "comment" : "Why sync is unavailable: could not determine",
       "extractionState" : "manual",
@@ -4422,30 +4242,6 @@
         }
       }
     },
-    "Rick is not running on it. Open Rick there to use it for desktop work." : {
-      "comment" : "First run: Mac row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rick is not running on it. Open Rick there to use it for desktop work."
-          }
-        }
-      }
-    },
-    "Rick is ready on this %@" : {
-      "comment" : "First run title",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rick is ready on this %@"
-          }
-        }
-      }
-    },
     "Rick is replying in another chat. Wait for it to finish." : {
 
     },
@@ -4504,9 +4300,6 @@
       "comment" : "A description of the functionality of Rick without a Mac.",
       "isCommentAutoGenerated" : true
     },
-    "Rick suggests a change" : {
-
-    },
     "Rick: %@" : {
 
     },
@@ -4544,40 +4337,6 @@
         }
       }
     },
-    "Routine" : {
-      "comment" : "Display representation of the type of an entity that represents a routine.",
-      "isCommentAutoGenerated" : true
-    },
-    "Routines" : {
-      "comment" : "Header menu row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Routines"
-          }
-        }
-      }
-    },
-    "Run ${routine}" : {
-
-    },
-    "Run now" : {
-      "comment" : "Routine sheet button",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Run now"
-          }
-        }
-      }
-    },
-    "Run Routine" : {
-
-    },
     "Runs on" : {
       "comment" : "Routine sheet row",
       "extractionState" : "manual",
@@ -4590,9 +4349,6 @@
         }
       }
     },
-    "Safari's export holds your saved passwords as plain text. Rick reads it once, keeps passwords in your Keychain only, and deletes the file afterwards." : {
-
-    },
     "said %lld times" : {
       "comment" : "Appended to where a fact came from",
       "extractionState" : "manual",
@@ -4601,18 +4357,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "said %lld times"
-          }
-        }
-      }
-    },
-    "Same Rick as on your Mac. Everything stays in your iCloud." : {
-      "comment" : "First run subtitle",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Same Rick as on your Mac. Everything stays in your iCloud."
           }
         }
       }
@@ -4683,10 +4427,6 @@
           }
         }
       }
-    },
-    "Say “Ask Rick” or “Give Rick a task”, or use Rick's actions in Shortcuts." : {
-      "comment" : "Text describing how to use Rick's actions in Shortcuts.",
-      "isCommentAutoGenerated" : true
     },
     "Schedule" : {
       "comment" : "Routine sheet row",
@@ -4819,9 +4559,6 @@
     "Show more" : {
 
     },
-    "Show Routine" : {
-
-    },
     "Show text" : {
       "comment" : "Text box button: show the hidden text",
       "extractionState" : "manual",
@@ -4830,18 +4567,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show text"
-          }
-        }
-      }
-    },
-    "Showing the newest %lld of %lld" : {
-      "comment" : "A note that says the list only shows the newest items. The argument is the number of items shown.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Showing the newest %1$lld of %2$lld"
           }
         }
       }
@@ -4884,9 +4609,6 @@
     "Shows the page" : {
 
     },
-    "Shows your Mac's screen" : {
-
-    },
     "Side chats" : {
       "comment" : "Sidebar: section title",
       "extractionState" : "manual",
@@ -4919,21 +4641,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in to iCloud in Settings to sync your chats and reach your Mac."
-          }
-        }
-      }
-    },
-    "Signed in on" : {
-
-    },
-    "Signed in. Chats, memory and routines sync." : {
-      "comment" : "First run: iCloud row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Signed in. Chats, memory and routines sync."
           }
         }
       }
@@ -4984,18 +4691,6 @@
     "Start a chat beside this one" : {
       "comment" : "What the /chat command does"
     },
-    "Start chatting" : {
-      "comment" : "First run button",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Start chatting"
-          }
-        }
-      }
-    },
     "Started" : {
       "comment" : "Before how long ago work started",
       "extractionState" : "manual",
@@ -5019,18 +4714,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Status unknown"
-          }
-        }
-      }
-    },
-    "Status unknown. Open Rick there to use it for desktop work." : {
-      "comment" : "First run: the Mac's row, presence unknown",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Status unknown. Open Rick there to use it for desktop work."
           }
         }
       }
@@ -5366,12 +5049,6 @@
       "comment" : "One tappable line per prompt, full width so a long translation or large text wraps instead of being cut.",
       "isCommentAutoGenerated" : true
     },
-    "Tell Rick “make this a goal”. Rick can then check in on it." : {
-
-    },
-    "Tells you" : {
-
-    },
     "Test again" : {
       "comment" : "A button that tests the model again.",
       "isCommentAutoGenerated" : true
@@ -5486,9 +5163,6 @@
         }
       }
     },
-    "This goal is gone" : {
-
-    },
     "This language is not supported for on-device speech recognition." : {
       "comment" : "Error message when the selected language is not supported for on-device speech recognition.",
       "isCommentAutoGenerated" : true
@@ -5513,21 +5187,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This request was too long to show in full."
-          }
-        }
-      }
-    },
-    "This routine" : {
-
-    },
-    "This routine is gone" : {
-      "comment" : "Routine sheet: the routine was deleted elsewhere",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This routine is gone"
           }
         }
       }
@@ -5601,18 +5260,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trackpad"
-          }
-        }
-      }
-    },
-    "Trackpad mode" : {
-      "comment" : "Button label: the finger moves a pointer like a trackpad",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trackpad mode"
           }
         }
       }
@@ -5737,18 +5384,6 @@
         }
       }
     },
-    "Updated" : {
-      "comment" : "Before how long ago sync finished",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Updated"
-          }
-        }
-      }
-    },
     "Use my Personal Voice" : {
 
     },
@@ -5854,18 +5489,6 @@
         }
       }
     },
-    "Waiting to reach iCloud. Rick still works here." : {
-      "comment" : "First run: iCloud row",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Waiting to reach iCloud. Rick still works here."
-          }
-        }
-      }
-    },
     "Watch live" : {
       "comment" : "Button on a Mac work card that opens a live view of the task's window",
       "extractionState" : "manual",
@@ -5897,12 +5520,6 @@
     },
     "What Rick can see" : {
 
-    },
-    "What Rick does on a schedule" : {
-      "comment" : "What the /routines command does"
-    },
-    "What Rick is working toward" : {
-      "comment" : "What the /goals command does"
     },
     "What Rick learned from past work" : {
       "comment" : "Memory page: lessons entry subtitle",
@@ -5961,12 +5578,6 @@
     "Which memory?" : {
 
     },
-    "Which routine should Rick run?" : {
-
-    },
-    "Which routine?" : {
-
-    },
     "While your Mac works on a task, its progress shows on the Lock Screen and in the Dynamic Island." : {
       "comment" : "Text describing the Live Activity feature.",
       "isCommentAutoGenerated" : true
@@ -5974,18 +5585,6 @@
     "Widgets and controls" : {
       "comment" : "Text describing the functionality of Rick on an iPhone.",
       "isCommentAutoGenerated" : true
-    },
-    "Work you hand to Rick and the routines you set show up here." : {
-      "comment" : "Routines page: empty state message",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Work you hand to Rick and the routines you set show up here."
-          }
-        }
-      }
     },
     "working" : {
       "comment" : "Spoken with Rick's name in the header while a turn or a Mac task runs, as in: Rick, working, exporting attachments",
@@ -6007,18 +5606,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Working"
-          }
-        }
-      }
-    },
-    "Works on power and on battery. On battery it stops at 30%, when the Mac is hot, or after 2 hours." : {
-      "comment" : "Your Mac sheet: footnote about the awake hold limits",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Works on power and on battery. On battery it stops at 30%, when the Mac is hot, or after 2 hours."
           }
         }
       }

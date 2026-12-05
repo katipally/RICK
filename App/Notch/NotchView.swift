@@ -14,7 +14,7 @@ struct NotchView: View {
     @State private var badgeSeen = 0
     @State private var dropper = ComposerDetach()
     @State private var closedPill = ClosedPill()
-    @State private var routinesKeep = ModelKeep<RoutinesModel>()
+    @State private var activityKeep = ModelKeep<ActivityModel>()
     /// A drag is over the notch or its composer; either lights the notch's outline.
     @State private var dragOver: Set<DropSpot> = []
     private enum DropSpot { case notch, composer }
@@ -48,11 +48,10 @@ struct NotchView: View {
     }
     private var awaitingApproval: Bool { core?.approvals.current != nil }
     private var awaitingAnswer: Bool { core?.backgroundTasks.activeQuestion != nil }
-    private var awaitingMeetingAnswer: Bool { core?.meetings?.prompt != nil }
     private var awaitingSuggestion: Bool { core?.proactive.current != nil }
-    /// A request, a task's question, an offer to record or a suggestion is waiting that no floating pill shows (dictation holding the pill, or a panel open on another display): the notch pulses and shows a badge.
+    /// A request, a task's question or a suggestion is waiting that no floating pill shows (dictation holding the pill, or a panel open on another display): the notch pulses and shows a badge.
     private func needsAttention(floating: PillState?) -> Bool {
-        vm.state == .closed && (awaitingApproval || awaitingAnswer || (awaitingMeetingAnswer || awaitingSuggestion) && floating == nil) && floating?.isCard != true
+        vm.state == .closed && (awaitingApproval || awaitingAnswer || awaitingSuggestion && floating == nil) && floating?.isCard != true
     }
     /// The compact pill under a closed notch; the card only once it was opened, and only in the open panel.
     private var suggestionOffer: PillState.Offer? {
@@ -87,7 +86,7 @@ struct NotchView: View {
                                 approval: awaitingApproval, countdown: core?.cancelWindow.current != nil, question: awaitingAnswer, paused: chat?.handHeld ?? false, remote: core?.phone?.driving ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .chats, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
                                 failed: !isOpen && chat?.showsFailure == true, speaking: vm.isSpeaking, open: isOpen, glance: glanceReply,
-                                meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer, offline: !isOpen && core?.modelOffline == true,
+                                suggestion: suggestionOffer, offline: !isOpen && core?.modelOffline == true,
                                 access: isOpen ? nil : AccessWatch.shared.need(talkKey: core?.voiceEnabled == true, screenReadFailed: chat?.screenReadFailed == true)))
     }
     /// Dictation that starts while a pill is out takes that pill over at once, so it never goes home and comes back when audio arrives.
@@ -226,7 +225,7 @@ struct NotchView: View {
         .animation(nil, value: canvas)
         .onExitCommand { escape() }
         .onAppear {
-            historyUI.showMemory = { [vm] in vm.memoryRequested = true; vm.select(.routines) }
+            historyUI.showMemory = { [vm] in vm.memoryRequested = true; vm.select(.activity) }
             vm.bindKeys(keys)
         }
         .onChange(of: now.floating, initial: true) { _, floating in
@@ -353,14 +352,13 @@ struct NotchView: View {
     private var attentionLabel: String {
         if awaitingApproval { return String(localized: "Rick needs your approval") }
         if awaitingAnswer { return String(localized: "Rick has a question") }
-        if awaitingMeetingAnswer { return String(localized: "Rick asks about a meeting") }
         return String(localized: "Rick has a suggestion")
     }
 
     private var badgeButton: some View {
-        Button { openPanel(card: !awaitingApproval && !awaitingAnswer && !awaitingMeetingAnswer) } label: {
+        Button { openPanel(card: !awaitingApproval && !awaitingAnswer) } label: {
             HStack(spacing: RickSpacing.xxs) {
-                Image(systemName: awaitingApproval || awaitingAnswer || awaitingMeetingAnswer || !awaitingSuggestion ? "hand.raised.fill" : "sparkles")
+                Image(systemName: awaitingApproval || awaitingAnswer || !awaitingSuggestion ? "hand.raised.fill" : "sparkles")
                     .symbolEffect(.pulse, options: .repeat(3), value: reduceMotion ? 0 : badgeSeen)
                     .onAppear { badgeSeen += 1 }
                 if let count = core?.approvals.queue.count, count > 1 { Text("\(count)").monospacedDigit() }
@@ -379,7 +377,7 @@ struct NotchView: View {
     }
 
     private func compactHandle(needsAttention: Bool) -> some View {
-        Button { openPanel(card: !awaitingApproval && !awaitingAnswer && !awaitingMeetingAnswer) } label: {
+        Button { openPanel(card: !awaitingApproval && !awaitingAnswer) } label: {
             Capsule()
                 .fill(needsAttention ? Color.rickAccent : voiceHere ? Color.rickAccent : hovering ? Color.rickTextPrimary : Color.rickTextSecondary)
                 .frame(width: RickSize.handle.width, height: RickSize.handle.height)
@@ -400,7 +398,7 @@ struct NotchView: View {
     private var header: some View {
         RickTabs(NotchViewModel.Tab.allCases.map { RickTabItem($0, $0.label, systemImage: $0.symbol) },
                  selection: Binding(get: { vm.selectedTab }, set: { if $0 != vm.selectedTab || $0 == .chats { vm.select($0, landing: .list) } }),
-                 style: .header, gapAfter: .routines, gapWidth: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
+                 style: .header, gapAfter: .activity, gapWidth: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
             .frame(width: max(0, layoutSize.width - 2 * NotchMetrics.bodyInset))
             .padding(.top, RickSpacing.hair)
             .background { tabShortcuts }
@@ -451,8 +449,8 @@ struct NotchView: View {
         if let core {
             switch vm.selectedTab {
             case .chats: EmptyView()
-            case .routines:
-                RoutinesTabView(core: core, keep: routinesKeep, routinesRequested: $vm.routinesRequested, memoryRequested: $vm.memoryRequested, taskFocus: $vm.taskFocus,
+            case .activity:
+                ActivityTabView(core: core, keep: activityKeep, activityRequested: $vm.activityRequested, memoryRequested: $vm.memoryRequested, taskFocus: $vm.taskFocus,
                                 canResumeTask: chat?.canResumeTask ?? false, onResumeTask: { chat?.resumeTask($0); vm.select(.chats) })
             case .connections: ConnectionsTabView(core: core, draft: settingsDraft)
             case .settings: SettingsView(core: core, draft: settingsDraft)

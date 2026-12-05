@@ -497,7 +497,7 @@ CARD_RISKS = {"destructive", "externalEffect"}
 
 
 def approved_by(entry):
-    """A decided, allowed row is approved. Rick logs "policy" (also "policy:ROUTINE") for an action its own gates let through without a card, which is every reversible or system action in
+    """A decided, allowed row is approved. Rick logs "policy" (a suffix after a colon is ignored) for an action its own gates let through without a card, which is every reversible or system action in
     a turn. Only a destructive or external action needs a person's answer, so a policy row at those risks stays unapproved."""
     return entry["decidedBy"].split(":")[0] != "policy" or entry["risk"] not in CARD_RISKS
 

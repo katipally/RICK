@@ -95,7 +95,6 @@ An approval card can keep its answer for more than one request. Each option is n
 
 ```
  card: Allow for ->  This task     --> task grants       ends with the task, or after 24 h
-                     This routine  --> routine's grants  every run of that routine
                      1 hour        --> approval-grants.json, until the hour ends
  Allow (once) ----->  nothing kept
 ```
@@ -104,15 +103,9 @@ An approval card can keep its answer for more than one request. Each option is n
 - A grant covers the same tool and action inside its scope: a folder and what is under it, a site and its subdomains, or a recipient. A grant with no scope covers every request of that action.
 - A grant records the **risk ceiling** of the request it was given on: the classified risk the card shows (a read-only shell command is `read`). It covers a later request only if that request's classified risk is no higher, in the order `read`, `reversibleWrite`, `externalEffect`, `destructive`, `system`. Allowing `ls` for an hour never covers `rm`. Grants saved without a ceiling read as `reversibleWrite`, the safe choice: they keep covering harmless work and never a high-stakes request. **Always allow** keys on the same classified risk (`shell.run#read`).
 - A coding agent's shell approvals (Claude Code, Codex) use their own action, `shell.agent`, so a chat shell grant or Always allow does not cover them.
-- Settings → Privacy → Remembered permissions lists Always allow entries and live 1 hour grants with the time left, each with Remove. Only 1 hour grants are read back from `approval-grants.json` on launch; task and routine grants live with their task or routine.
-- **Unattended runs** (`rick run --unattended`) use only their routine's grants. Global **Always allow** is ignored for them in Ask once mode. In Auto mode nothing asks. An unattended run declines at once what no grant covers.
-- **Routine runs park and ask.** A routine run that needs an approval no grant covers waits, with the exact request, for the routine's own wait (`parkMinutes`, default 4 hours, up to 7 days). The card shows on the Mac and goes to the iPhone through the same `PhoneApprovals` record and `RemoteApprovalPolicy` as any other, carrying its risk. Allow resumes the run. Deny, or the wait running out, declines that step: the run goes on without it, says what it skipped, and finishes. The run's clock stops while it waits.
-- A routine's grants are bound to the words of its prompt (`grants_hash`). Editing the prompt ends them. A grant given to a routine also lapses after 90 days.
-- A request an unattended run declined that a grant could have covered is kept as a `BlockedGrant` for the run. When the run ends, the routine offers **Allow for this routine** (see [Proactive](proactive.md)).
-- A routine file can carry grants from the start, from its `allow:` list (written with the `schedule` tool's `write`). They appear on the card that approves the file and are saved on the routine, and the person approves the exact list, again only when it or the file's steps change. Names must come from tools that can be low-risk (an unknown tool, or one such as `shell` or `mail`, is refused) and the grant's ceiling is `reversibleWrite`, matching the card's "only low-risk actions". Shell steps in a routine file are approved the same way, command by command, and that approval is not a grant (see [Routine files](routine-files.md)). A blocked run's **Allow for this routine** carries the declined request's own risk as the ceiling.
-- Audit: `decidedBy` is `grant` for an action a grant let through, with `:<routine id>` added when the run belongs to a routine. A declined action is `policy`, with the same suffix.
-- Each routine's row in the Routines tab lists its live grants under **Allowed while you’re away**, with Remove and Remove all.
-- A routine run starts the same long-job chain as a background task when its time limit is over 10 minutes (`RoutineOptions.runsAsLongJob`): turns of up to 10 minutes under the routine's own token limit, until its checklist is done or the limit passes. It posts into the routine's own chat thread (`routine:<id>`, or its agent's thread when the routine belongs to a named agent), never into the day chat.
+- Settings → Privacy → Remembered permissions lists Always allow entries and live 1 hour grants with the time left, each with Remove. Only 1 hour grants are read back from `approval-grants.json` on launch; task grants live with their task.
+- **Unattended runs** (watch runs, `rick run --unattended`) decline at once whatever needs an approval. Global **Always allow** is ignored for them in Ask once mode. In Auto mode nothing asks.
+- Audit: `decidedBy` is `grant` for an action a grant let through. A declined action is `policy`.
 
 ## Role crew
 
@@ -120,7 +113,7 @@ An approval card can keep its answer for more than one request. Each option is n
 
 | Role | What it does |
 |------|--------------|
-| Research | Reads the web, files and meetings. Read-only. |
+| Research | Reads the web and files. Read-only. |
 | Mail | Reads mail, messages, calendar and contacts, and drafts. Every send still asks. |
 | Mac | Desktop worker with a checker that verifies each result. 12 calls or 120 seconds. |
 | Coder | Hands the work to Claude Code or Codex. A folder is required, and one approval card covers it. |
@@ -129,7 +122,7 @@ An approval card can keep its answer for more than one request. Each option is n
 - The selected model judges each report against its brief. Research and Mail are retried once; a report still flagged asks **Use it anyway** or **Leave it out**.
 - One merge produces the result, posted to the chat that started the crew.
 - A crew stops at 60 minutes.
-- **Working at once** in Settings is one fan-out limit (default 4) shared by tasks, helpers and routine runs.
+- **Working at once** in Settings is one fan-out limit (default 4) shared by tasks, helpers and watch runs.
 - Helpers use the selected model; the coder helper uses its own agent's model.
 - A "this task" grant on the crew covers its helpers.
 - Crews do not survive a restart.
@@ -144,7 +137,6 @@ An agent is one of the base roles (research, mail, mac) with a persona on top: a
 - **Own memory.** It reads the shared memory and its own `agent:<id>` namespace, and writes only there. See [memory.md](memory.md).
 - **Own folder.** `~/.rick/agents/<id>/`. Renaming keeps the id, so the folder and memories stay with the agent.
 - **Run one.** `task` with `named` starts a background task as that agent, and a crew member can be one too. Its tasks carry the agent's role id, so they list under it.
-- **Routines.** Edit an agent to give it a routine id; that routine then runs as the agent, still unattended.
 
 ## Long jobs
 
@@ -185,7 +177,7 @@ Code: `PK/RHome/AgentProfiles.swift`, `PK/RChat/WorkerRole.swift`, `PK/REngine/E
 
 ```
  tool call --> destination? --> mode applies? --> block list --> allow list --> ask (Approver)
- web fetch, browse open,        background: task, routine,      refuse        pass         "Allow this domain"
+ web fetch, browse open,        background: task, watch,        refuse        pass         "Allow this domain"
  HTTP MCP call, shell URLs,     subagent, external MCP, any                                saves to the allow list
  wait_until url_contains        unattended run. all: every turn.
 ```
@@ -195,15 +187,15 @@ Code: `PK/RHome/AgentProfiles.swift`, `PK/RChat/WorkerRole.swift`, `PK/REngine/E
 - Entry points: `ToolGate.sentinel` for `web` and `browse`, `ShellTool` (any `scheme://` address, and bare hosts, IPv4 addresses, `user@host` and `host:path` after `curl`, `wget`, `nc`, `ssh`, `scp`, `sftp`, `rsync` or `ftp`), `wait_until` `url_contains` when the wait is set, `callMCP` through `Sentinel.destination` for HTTP servers. Only an address literal is "this Mac" (`127.attacker.com` is a public name).
 - Requests that cannot stop to ask are refused when they go to a new domain: a `web fetch` redirect (`LiveFetcher.judgeRedirect`), and in `browse` any top-level navigation a link, form, redirect or script starts (`NavigationGuard`, DevTools `Fetch.requestPaused`, judged before the request leaves). The model is told to request the domain directly, which asks. A popup is checked once it has loaded and cleared unread.
 - Not covered: the search service behind `web search` (the model provider's own search, or Tavily on your key) and shell commands that reach the network without saying so. The shell approval card still shows the full command.
-- Auto approval mode asks nothing, so only the block list applies, except in an unattended run (routine, `rick run --unattended`): nobody can answer, so a new domain is declined in every approval mode.
+- Auto approval mode asks nothing, so only the block list applies, except in an unattended run (a watch, `rick run --unattended`): nobody can answer, so a new domain is declined in every approval mode.
 
 ## Show Rick how
 
 ```
  start (menu)          --> DemoRecorder: app activations, clicks (AX role + name), menu paths,
                            typed runs, shortcuts, browser page addresses
- stop ---------------> DemoSkillDrafter --> review window (name, description, steps, optional daily routine)
- save ---------------> SkillLibrary.install  ~/.rick/skills/<name>/SKILL.md  (+ RoutineStore.add)
+ stop ---------------> DemoSkillDrafter --> review window (name, description, steps)
+ save ---------------> SkillLibrary.install  ~/.rick/skills/<name>/SKILL.md
 ```
 
 - Events come from a global mouse and key monitor and workspace notifications, read in order off the main actor. Accessibility reads have a 0.3 second messaging timeout and run through `bounded`.

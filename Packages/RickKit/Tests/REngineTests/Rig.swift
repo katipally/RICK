@@ -134,7 +134,7 @@ final class TestTime: Sendable {
         host.tools = { id in [EchoTool()] + (tools?(approver, id) ?? []) }
         host.agents = agents
         if let time {
-            host.routines = RoutineStore(database: database)
+            host.agenda = AgendaStore(writer: database.writer)
             host.waits = WaitStore(database: database)
             host.now = { time.now }
             host.systemZone = { time.zone }

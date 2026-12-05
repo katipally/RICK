@@ -3,10 +3,11 @@ import Observation
 import RHome
 import ServiceManagement
 
-/// The admin helper that keeps a closed lid awake on battery. It is a root daemon, so the person approves it once in System Settings > General > Login Items.
+/// The admin helper that keeps a closed lid awake. It is a root daemon, so the person approves it once in System Settings > General > Login Items.
 @MainActor @Observable
 final class LidHelperControl {
-    enum State: Equatable { case notInstalled, needsApproval, ready, failed(String) }
+    /// `missing` is a build without the helper's plist inside the app, which no button can fix.
+    enum State: Equatable { case missing, notInstalled, needsApproval, ready, failed(String) }
 
     private(set) var state = State.notInstalled
     @ObservationIgnored private var failure: String?
@@ -27,14 +28,19 @@ final class LidHelperControl {
         case .enabled: state = .ready
         case .requiresApproval: state = .needsApproval
         case .notRegistered: state = failure.map(State.failed) ?? .notInstalled
-        case .notFound: state = .failed(String(localized: "This build has no admin helper."))
+        case .notFound: state = .missing
         @unknown default: state = .failed(String(localized: "The admin helper is in an unknown state."))
         }
     }
 
     func install() {
+        guard !TestRun.isolated else { return }
         failure = nil
-        do { try Self.service.register() } catch { failure = error.localizedDescription; RickLog.error("Could not register the lid helper: \(error.localizedDescription)") }
+        do { try Self.service.register() } catch {
+            let code = (error as NSError).domain == SMAppServiceErrorDomain ? (error as NSError).code : nil
+            failure = code == kSMErrorInvalidSignature ? String(localized: "This copy of Rick is not team signed, so macOS refuses the helper.") : error.localizedDescription
+            RickLog.error("Could not register the lid helper: \(error.localizedDescription)")
+        }
         refresh()
     }
 
@@ -47,6 +53,7 @@ final class LidHelperControl {
     func openSystemSettings() { SMAppService.openSystemSettingsLoginItems() }
 
     nonisolated static func unregister() async {
+        guard !TestRun.isolated else { return }
         do { try await service.unregister() } catch { RickLog.error("Could not unregister the lid helper: \(error.localizedDescription)") }
     }
 }

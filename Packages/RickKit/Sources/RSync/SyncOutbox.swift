@@ -4,7 +4,7 @@ import RHome
 import RStore
 
 /// The durable queue of records waiting to go to iCloud. One row per record (`UNIQUE (record_type, record_name)`), so a second edit replaces the first and the
-/// queue never holds more rows than there are records. Triggers fill it for chat and routine writes; `SyncCoordinator.enqueue` fills it for everything else.
+/// queue never holds more rows than there are records. Triggers fill it for chat and agenda writes; `SyncCoordinator.enqueue` fills it for everything else.
 enum SyncOutbox {
     struct Entry: Sendable {
         let key: SyncKey
@@ -51,9 +51,7 @@ enum SyncOutbox {
         let sources: [(SyncType, String)] = [
             (.segment, "SELECT 'Segment', 'seg-' || id FROM segment"),
             (.message, "SELECT 'Message', 'msg-' || id FROM message WHERE status <> 'streaming'"),
-            (.routine, "SELECT 'Routine', 'rt-' || id FROM routines"),
-            (.routineRun, "SELECT 'RoutineRun', 'run-' || routine_id || '-' || strftime('%s', slot_at) FROM routine_runs"),
-            (.goal, "SELECT 'Goal', 'goal-' || id FROM goals"),
+            (.agenda, "SELECT 'Agenda', 'agenda-' || id FROM agenda"),
             (.bookmark, "SELECT 'Bookmark', 'bm-' || id FROM browser_bookmark"),
             (.historyEntry, "SELECT 'HistoryEntry', 'hist-' || id FROM browser_history WHERE sync = 1"),
             (.cookieSet, "SELECT 'CookieSet', 'cks-' || id FROM browser_cookie_set"),

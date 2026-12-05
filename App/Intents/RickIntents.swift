@@ -98,7 +98,6 @@ struct RickShortcuts: AppShortcutsProvider {
         ], shortTitle: "Stop Everything", systemImageName: "stop.circle")
         AppShortcut(intent: OpenRickIntent(), phrases: ["Open \(.applicationName)"], shortTitle: "Open Rick", systemImageName: "rectangle.topthird.inset.filled")
         AppShortcut(intent: OpenChatIntent(), phrases: ["Open a chat in \(.applicationName)", "Show a chat in \(.applicationName)"], shortTitle: "Open Chat", systemImageName: "bubble.left.and.text.bubble.right")
-        AppShortcut(intent: RunRoutineIntent(), phrases: ["Run a routine in \(.applicationName)", "Run a \(.applicationName) routine"], shortTitle: "Run Routine", systemImageName: "clock.arrow.2.circlepath")
         AppShortcut(intent: FindMemoryIntent(), phrases: ["Search \(.applicationName) memory", "What does \(.applicationName) remember"], shortTitle: "Find Memory", systemImageName: "brain")
     }
 }

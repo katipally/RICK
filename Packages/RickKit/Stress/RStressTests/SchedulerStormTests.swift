@@ -10,41 +10,40 @@ import Testing
 struct SchedulerStormTests {
     private func integrity(_ rig: StressRig) async throws {
         try await rig.database.writer.read { db in
-            let duplicates = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM (SELECT routine_id, slot_at FROM routine_runs GROUP BY routine_id, slot_at HAVING COUNT(*) > 1)")!
-            let orphans = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM routine_runs WHERE routine_id NOT IN (SELECT id FROM routines)")!
-            let ids = try Int.fetchOne(db, sql: "SELECT COUNT(*) - COUNT(DISTINCT id) FROM routines")!
-            let stuck = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM routines WHERE action = 'prompt' AND enabled = 1 AND status IN ('open', 'snoozed') AND next_at IS NULL AND task_id IS NULL AND schedule_json NOT LIKE '%once%'")!
+            let duplicates = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM (SELECT item_id, slot_at FROM agenda_runs WHERE state = 'finished' GROUP BY item_id, slot_at HAVING COUNT(*) > 1)")!
+            let orphans = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM agenda_runs WHERE item_id NOT IN (SELECT id FROM agenda)")!
+            let ids = try Int.fetchOne(db, sql: "SELECT COUNT(*) - COUNT(DISTINCT id) FROM agenda")!
+            let stuck = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM agenda WHERE status IN ('open', 'snoozed') AND next_at IS NULL AND cadence_json NOT LIKE '%once%'")!
             #expect(duplicates == 0 && orphans == 0 && ids == 0, "duplicates \(duplicates), orphan runs \(orphans), duplicate ids \(ids)")
-            #expect(stuck == 0, "a live repeating routine always has a next time, \(stuck) have none")
+            #expect(stuck == 0, "a live repeating item always has a next time, \(stuck) have none")
         }
-        let rows = try await rig.routines.list()
+        let rows = try await rig.agenda.list(Set(AgendaKind.allCases), includeEnded: true)
         #expect(rows.count == Set(rows.map(\.id)).count)
-        let counts = try await rig.routines.counts(now: rig.clock.now)
-        #expect(counts.due + counts.upcoming == rows.filter(\.isLive).count)
     }
 
     @Test func clockJumpsForwardAndBackAndTheZoneChangesMidRun() async throws {
         let rig = try await StressRig("storm-clock", hold: .milliseconds(5))
         defer { Task { await rig.cleanUp() } }
-        let now = rig.clock.now, store = rig.routines
-        for index in 0..<300 { _ = try await store.add(reminder("r\(index)", at: now.addingTimeInterval(Double(300 + index * 600))), now: now, system: rig.clock.zone) }
-        for index in 0..<50 { _ = try await store.add(prompt("p\(index)", every: 600 + index * 60, zone: nil), now: now, system: rig.clock.zone) }
-        for index in 0..<100 { _ = try await store.add(RoutineDraft(name: "d\(index)", prompt: "why", schedule: .daily(hour: index % 24, minute: 0, weekdays: []), zone: nil, action: .remind), now: now, system: rig.clock.zone) }
+        let now = rig.clock.now, store = rig.agenda
+        for index in 0..<300 { _ = try await store.add(reminder("r\(index)", at: now.addingTimeInterval(Double(300 + index * 600))), now: now) }
+        for index in 0..<AgendaStore.maxWatches { _ = try await store.add(watch("w\(index)", every: Cadence.minimumWatchInterval + index * 60, zone: nil), now: now) }
+        for index in 0..<100 { _ = try await store.add(AgendaDraft(kind: .reminder, title: "d\(index)", note: "why", cadence: .daily(hour: index % 24, minute: 0, weekdays: [])), now: now) }
         await rig.engine.tick()
 
         rig.clock.advance(30 * 86_400)
         let (_, forward) = await timed { await rig.engine.tick() }
-        for _ in 0..<200 { if try await store.runningCount() == 0 { break }; try await Task.sleep(for: .milliseconds(20)); await rig.engine.tick() }
-        let ran = try await rig.database.writer.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM routine_runs r JOIN routines p ON p.id = r.routine_id WHERE p.action = 'prompt'")! }
-        #expect(ran == 50, "a month asleep runs each routine once, never once per missed time: \(ran) runs")
-        #expect(rig.fired.withLock(\.count) == 400, "each of 300 + 100 reminders surfaces once: \(rig.fired.withLock(\.count))")
+        for _ in 0..<200 { if try await rig.runningRuns() == 0 { break }; try await Task.sleep(for: .milliseconds(20)); await rig.engine.tick() }
+        let ran = try await rig.database.writer.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM (SELECT DISTINCT r.item_id, r.slot_at FROM agenda_runs r JOIN agenda a ON a.id = r.item_id WHERE a.kind = 'watch')")! }
+        #expect(ran == AgendaStore.maxWatches, "a month asleep runs each watch once, never once per missed time: \(ran) runs")
+        let once = try await rig.database.writer.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM agenda WHERE kind = 'reminder' AND cadence_json LIKE '%once%' AND status = 'open' AND next_at <= ?", arguments: [rig.clock.now])! }
+        #expect(once == 0, "each one-off reminder has surfaced, \(once) still wait")
         try await integrity(rig)
 
         rig.clock.advance(-10 * 86_400)
         let (_, backward) = await timed { await rig.engine.tick() }
         let afterBack = await sample(5) { _ in await rig.engine.tick() }
-        for routine in try await store.list() where routine.enabled && routine.isLive {
-            if let next = routine.nextAt, routine.action == .prompt { #expect(next <= rig.clock.now.addingTimeInterval(86_400 * 366), "reanchored next time is plausible") }
+        for item in try await store.list([.watch]) where item.isLive {
+            if let next = item.nextAt { #expect(next <= rig.clock.now.addingTimeInterval(86_400 * 366), "reanchored next time is plausible") }
         }
         try await integrity(rig)
 
@@ -52,9 +51,8 @@ struct SchedulerStormTests {
         let (_, zoned) = await timed { await rig.engine.tick() }
         rig.clock.zone = TimeZone(identifier: "America/Los_Angeles")!
         let (_, zonedBack) = await timed { await rig.engine.tick() }
-        for routine in try await store.list() where routine.isLive && routine.zone == nil && routine.repeats {
-            let expected = routine.schedule.next(after: rig.clock.now, in: TimeZone(identifier: "America/Los_Angeles")!)
-            #expect(routine.nextAt == nil || expected == nil || routine.nextAt! >= rig.clock.now.addingTimeInterval(-1) , "follows the new zone")
+        for item in try await store.list(Set(AgendaKind.allCases)) where item.isLive && item.zone == nil && item.cadence.repeats {
+            #expect(item.nextAt.map { $0 >= rig.clock.now.addingTimeInterval(-1) } ?? true, "follows the new zone")
         }
         try await integrity(rig)
         Stress.report("scheduler clock +30 d / -10 d / zone x2", String(format: "forward %.0f ms; backward %.0f ms; re-tick p99 %.1f ms; zone change %.0f ms and back %.0f ms", forward * 1000, backward * 1000, afterBack.percentile(0.99) * 1000, zoned * 1000, zonedBack * 1000))
@@ -62,13 +60,13 @@ struct SchedulerStormTests {
         #expect(forward < 5 && backward < 1 && zoned < 1 && zonedBack < 1)
     }
 
-    /// Edit, switch, snooze, run-now, complete and remove the same routines from many tasks while ticks settle them.
-    @Test func editCancelAndSettleTheSameRoutinesAtOnce() async throws {
+    /// Edit, pause, resume, snooze, complete and remove the same agenda items from many tasks while ticks settle them.
+    @Test func editCancelAndSettleTheSameItemsAtOnce() async throws {
         let rig = try await StressRig("storm-edit", hold: .milliseconds(10))
         defer { Task { await rig.cleanUp() } }
-        let now = rig.clock.now, store = rig.routines, clock = rig.clock, engine = rig.engine
+        let now = rig.clock.now, store = rig.agenda, clock = rig.clock, engine = rig.engine
         var made: [String] = []
-        for index in 0..<30 { made.append(try await store.add(index % 3 == 0 ? prompt("p\(index)", every: 120) : reminder("r\(index)", at: now.addingTimeInterval(90)), now: now, system: clock.zone).id) }
+        for index in 0..<30 { made.append(try await store.add(index % 3 == 0 ? watch("w\(index)", every: Cadence.minimumWatchInterval) : reminder("r\(index)", at: now.addingTimeInterval(90)), now: now).id) }
         let ids = made
         let errors = OSAllocatedUnfairLock(initialState: [String: Int]())
         @Sendable func tolerate(_ body: @Sendable () async throws -> Void) async { do { try await body() } catch { errors.withLock { $0[String(describing: type(of: error)), default: 0] += 1 } } }
@@ -82,14 +80,14 @@ struct SchedulerStormTests {
                             let id = ids.randomElement(using: &generator)!, at = clock.now
                             await tolerate {
                                 switch (step + worker) % 8 {
-                                case 0: _ = try await store.update(id, prompt("edited \(step)", every: 180), now: at, system: clock.zone)
-                                case 1: try await store.setEnabled(id, step % 2 == 0, now: at, system: clock.zone)
-                                case 2: try await store.snooze(id, until: at.addingTimeInterval(45), now: at)
-                                case 3: try await store.runNow(id, now: at)
-                                case 4: _ = try await store.complete(id, now: at, system: clock.zone)
-                                case 5: _ = try await store.dismiss(id, now: at)
-                                case 6: _ = try await store.add(reminder("late \(step)", at: at.addingTimeInterval(60)), now: at, system: clock.zone)
-                                default: _ = try await store.page(.due, now: at, limit: 50, offset: 0)
+                                case 0: _ = try await store.edit(id, title: "edited \(step)", note: nil, cadence: nil, activeHours: nil, now: at)
+                                case 1: _ = try await store.setStatus(id, step % 2 == 0 ? .open : .paused, now: at)
+                                case 2: _ = try await store.snooze(id, until: at.addingTimeInterval(45), now: at)
+                                case 3: try await store.markNotified(id, at: at)
+                                case 4: _ = try await store.complete(id, at: at)
+                                case 5: _ = try await store.setStatus(id, .dismissed, now: at)
+                                case 6: _ = try await store.add(reminder("late \(step)", at: at.addingTimeInterval(60)), now: at)
+                                default: _ = try await store.due(at: at, limit: 50)
                                 }
                             }
                         }
@@ -100,7 +98,6 @@ struct SchedulerStormTests {
         Stress.report("scheduler tick x150 vs 8 workers x 200 edit/cancel ops", "tolerated errors \(errors.withLock { $0 })")
         try await Task.sleep(for: .milliseconds(200))
         try await integrity(rig)
-        let running = try await store.runningCount()
-        #expect(running <= Scheduler.maxConcurrent + 1)
+        #expect(try await rig.runningRuns() <= Scheduler.maxConcurrent + 1)
     }
 }

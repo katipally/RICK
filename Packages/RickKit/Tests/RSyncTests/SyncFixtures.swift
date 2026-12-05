@@ -11,15 +11,15 @@ struct Device {
     let database: RickDatabase
     let sessions: SessionManager
     let coordinator: SyncCoordinator
-    let routines: RoutineCodec
+    let agenda: AgendaCodec
     let root: URL
 
-    init(extra: (RickDatabase) -> [any RecordCodec] = { _ in [] }, scheduleChanged: @escaping @Sendable () async -> Void = {}, runRequested: @escaping @Sendable (String) async -> Void = { _ in }, proposed: @escaping @Sendable (String) async -> Void = { _ in }) throws {
+    init(extra: (RickDatabase) -> [any RecordCodec] = { _ in [] }, scheduleChanged: @escaping @Sendable () async -> Void = {}) throws {
         database = try RickDatabase.inMemory()
         sessions = SessionManager(database: database)
         root = TestScratch.url("device-\(UUID().uuidString)")
-        routines = RoutineCodec(database: database, onScheduleChanged: scheduleChanged, onRunRequested: runRequested, onProposal: proposed)
-        coordinator = SyncCoordinator(database: database, home: RickHome(root: root), codecs: [SegmentCodec(), MessageCodec(), RoutineRunCodec(), routines] + extra(database))
+        agenda = AgendaCodec(onScheduleChanged: scheduleChanged)
+        coordinator = SyncCoordinator(database: database, home: RickHome(root: root), codecs: [SegmentCodec(), MessageCodec(), agenda] + extra(database))
     }
 
     func queued(_ type: SyncType? = nil) async throws -> [String] {

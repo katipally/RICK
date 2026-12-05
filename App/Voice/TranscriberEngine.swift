@@ -23,10 +23,12 @@ enum TranscriptEvent: Sendable, Equatable {
 }
 
 /// A button a notice offers, which opens `url` to fix what the notice names. `help` is the full explanation behind its short line.
+/// With `grant`, the bundle id of an app to allow, the button asks macOS for that Automation grant first and opens `url` only if macOS no longer asks.
 struct NoticeAction: Sendable, Equatable {
     let title: String
     let help: String
     let url: URL
+    var grant: String? = nil
 
     static var microphoneSettings: NoticeAction {
         NoticeAction(title: String(localized: "Open Settings"), help: VoiceError.micDenied.localizedDescription,
@@ -38,16 +40,13 @@ struct NoticeAction: Sendable, Equatable {
 protocol TranscriberEngine: Sendable {
     /// Returns at once; setup, permission and model download report through the stream, which ends with the session.
     func start(locale: Locale) -> AsyncStream<TranscriptEvent>
-    /// Releases the microphone first, then finalizes what was heard, including what `listenAhead` kept. Safe to call before `start` finished, and more than once.
+    /// Releases the microphone first, then finalizes what was heard. Safe to call before `start` finished, and more than once.
     @discardableResult func stop() async -> String
-    /// Opens the microphone before `start` and keeps what it hears in memory, so words said while the session starts are not lost. Nothing is transcribed until `start`.
-    func listenAhead()
     /// Releases the microphone and throws away everything heard, transcribed or not.
     func discard() async
 }
 
 extension TranscriberEngine {
-    func listenAhead() {}
     func discard() async { await stop() }
 }
 
@@ -57,22 +56,16 @@ func bounded<T: Sendable>(by limit: Duration, fallback: T, _ work: @escaping @Se
 }
 
 enum VoiceError: LocalizedError, Equatable {
-    case micDenied, micRestricted, noInput, deviceChanged, unsupportedLocale, modelMissing
-    /// The wake word never asks for the microphone itself, so a first talk session has to.
-    case micNotAsked
-    case speechUnavailable
+    case micDenied, micRestricted, noInput, deviceChanged, unsupportedLocale
     case captureFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .micNotAsked: String(localized: "Rick has not asked for the microphone yet. Hold the talk key once to allow it.")
-        case .speechUnavailable: String(localized: "On-device speech recognition is not available on this Mac.")
         case .micDenied: String(localized: "Microphone access is off for Rick. Allow it in System Settings > Privacy & Security > Microphone.")
         case .micRestricted: String(localized: "Microphone access is restricted on this Mac.")
         case .noInput: String(localized: "No microphone is available.")
         case .deviceChanged: String(localized: "The microphone changed. Try again.")
         case .unsupportedLocale: String(localized: "This language is not supported for on-device dictation.")
-        case .modelMissing: String(localized: "The speech model is not on this Mac yet.")
         case .captureFailed(let reason): String(localized: "Rick could not start the microphone: \(reason)")
         }
     }

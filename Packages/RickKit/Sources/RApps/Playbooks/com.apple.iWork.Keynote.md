@@ -19,4 +19,4 @@ Pitfalls:
 - Slide numbers shift after inserts; read-slides again before editing by number.
 - Images, shapes and charts have no app CLI command; use script with the iWork shape and image classes, or the driver tools.
 - A new document is untitled until saved; give export-pdf a path outside the user's own files unless asked.
-- automation_not_granted: use the driver tools, never ask for the grant.
+- automation_not_granted: Rick shows the user a card to allow it; tell them, or use the driver tools.

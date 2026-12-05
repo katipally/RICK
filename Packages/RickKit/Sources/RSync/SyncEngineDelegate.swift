@@ -255,7 +255,7 @@ extension SyncCoordinator: CKSyncEngineDelegate {
             flushResults[local.recordID] = .conflict
             RickLog.notice("A \(key.type.rawValue, privacy: .public) save lost to a newer copy in iCloud")
         }
-        let serverWins = isFlush && [.lease, .routineRun, .macTask].contains(key.type)
+        let serverWins = isFlush && [.lease, .macTask].contains(key.type)
         if !serverWins, !retry(local.recordID) {
             RickLog.error("A \(key.type.rawValue, privacy: .public) record kept conflicting and was left queued")
             return false

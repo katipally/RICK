@@ -69,9 +69,9 @@ struct CancelWindowTests {
         let (approver, _) = try makeApprover(window: window)
         try await approver.authorize(send(caller: "task"))
         try await approver.authorize(send(caller: "cli"))
-        let routine = TaskID("t_routine")
-        approver.setUnattended(routine, true)
-        await #expect(throws: ChatError.self) { try await approver.authorize(send(task: routine)) }
+        let watch = TaskID("t_watch")
+        approver.setUnattended(watch, true)
+        await #expect(throws: ChatError.self) { try await approver.authorize(send(task: watch)) }
         try await approver.authorize(send(risk: .reversibleWrite))
         let (off, _) = try makeApprover(window: window, enabled: false)
         try await off.authorize(send())

@@ -86,15 +86,6 @@
     "Rick wants to %@." : {
       "comment" : "Approval prompt shown before Rick acts in an app"
     },
-    "That did not land." : {
-      "comment" : "Shown on an iPhone: its input did not reach the Mac"
-    },
-    "That point is outside the window." : {
-      "comment" : "Shown on an iPhone: its click landed outside the window it controls"
-    },
-    "That window is gone." : {
-      "comment" : "Shown on an iPhone: its input was refused because the window it controls closed"
-    },
     "Waiting for image" : {
       "comment" : "Placeholder on a screen image card while its file is still being written"
     }

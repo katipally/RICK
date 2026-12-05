@@ -49,6 +49,13 @@ final class ComposerAccessibilityTests: XCTestCase {
         tree.filter { ($0.responds(to: NSSelectorFromString("accessibilityRole")) ? $0.perform(NSSelectorFromString("accessibilityRole"))?.takeUnretainedValue() as? String : nil) == "AXButton" }
     }
 
+    /// Turns on the accessibility tree VoiceOver reads, for this test only: left on, it changes how later tests in the process lay out.
+    private func readAsVoiceOverDoes() {
+        let enhance = NSSelectorFromString("accessibilitySetEnhancedUserInterfaceAttribute:")
+        NSApp.perform(enhance, with: NSNumber(value: true))
+        addTeardownBlock { NSApp.perform(enhance, with: NSNumber(value: false)) }
+    }
+
     /// The composer hosted as VoiceOver reads it, settled for `seconds`.
     private func tree(state: PillState = .composer, stoppable: Bool = false, voice: VoiceController? = nil, onStop: @escaping () -> Void = {}) async throws -> [NSObject] {
         let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("rkx" + UUID().uuidString.prefix(6), isDirectory: true)
@@ -63,7 +70,7 @@ final class ComposerAccessibilityTests: XCTestCase {
         window.contentView = host
         window.orderFrontRegardless()
         addTeardownBlock { window.orderOut(nil); window.contentView = nil }
-        NSApp.perform(NSSelectorFromString("accessibilitySetEnhancedUserInterfaceAttribute:"), with: NSNumber(value: true))
+        readAsVoiceOverDoes()
         let end = Date.now.addingTimeInterval(1.5)
         while Date.now < end { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(50)) }
         return (host.accessibilityChildren() ?? []).flatMap { elements(under: $0) }
@@ -141,7 +148,7 @@ final class ComposerAccessibilityTests: XCTestCase {
         window.contentView = host
         window.orderFrontRegardless()
         addTeardownBlock { window.orderOut(nil); window.contentView = nil }
-        NSApp.perform(NSSelectorFromString("accessibilitySetEnhancedUserInterfaceAttribute:"), with: NSNumber(value: true))
+        readAsVoiceOverDoes()
         let end = Date.now.addingTimeInterval(1.5)
         while Date.now < end { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(50)) }
         let tree = (host.accessibilityChildren() ?? []).flatMap { roles(under: $0) }

@@ -65,21 +65,25 @@ enum MemoryFiles {
 
 /// `memory/*.md` files as `MemoryItem` records. The whole file is the body (front matter included, at most 16 KB), so a device that receives it holds exactly what the other wrote.
 /// `body` and `archived` merge field by field on a millisecond clock; the scan and the store hooks move those clocks when a file really changed (`SyncFileScan`).
-/// A forgotten fact has no file, so its record is deleted; a remote deletion removes the file.
+/// A forgotten fact keeps its file as a tombstone (`MemoryStore.forget`), which travels like any body. A missing file is never read as a delete: it may only not have arrived yet,
+/// so its record stays as it is until the file is back. A remote deletion, which only an older version sends, still removes the file.
 public struct MemoryItemCodec: RecordCodec {
     private static let fields = ["body", "archived"]
     private let root: URL
     private let memory: MemoryStore
+    private let lessons: MemoryStore?
 
-    public init(root: URL, memory: MemoryStore) {
+    public init(root: URL, memory: MemoryStore, lessons: MemoryStore? = nil) {
         self.root = root
         self.memory = memory
+        self.lessons = lessons
     }
 
     public var type: SyncType { .memoryItem }
 
     public func encode(_ key: SyncKey, into record: CKRecord, in db: Database) throws -> EncodeOutcome {
-        guard let slot = MemoryFiles.slot(of: key.name), let found = MemoryFiles.read(slot, under: root) else { return .gone }
+        guard let slot = MemoryFiles.slot(of: key.name) else { return .gone }
+        guard let found = MemoryFiles.read(slot, under: root) else { return .wait }
         // A file the store itself ignores stays queued instead of turning into a delete.
         guard found.data.count <= MemoryFiles.maxBytes, String(validating: found.data, as: UTF8.self) != nil else { return .wait }
         record.set("kind", key.name == MemoryFiles.profile ? "profile" : key.name.hasPrefix("lesson-") ? "lesson" : "fact")
@@ -157,9 +161,14 @@ public struct MemoryItemCodec: RecordCodec {
 }
 
 extension MemoryItemCodec: SyncChangeSink {
-    /// The store's cached index checks only two modification dates, and a remote write can land inside its own save, so it is told to read the folder again.
+    /// The store's cached index checks only two modification dates, and a remote write can land inside its own save, so each store is told to read its folder again, and to say which records changed.
     public func synced(_ keys: Set<SyncKey>) async {
-        guard keys.contains(where: { $0.type == .memoryItem && !$0.name.hasPrefix("lesson-") }) else { return }
-        await memory.refresh()
+        func ids(lessons: Bool) -> [String] {
+            keys.filter { $0.type == .memoryItem && $0.name.hasPrefix("lesson-") == lessons }
+                .compactMap { MemoryFiles.slot(of: $0.name) }.map { URL(fileURLWithPath: $0.live).deletingPathExtension().lastPathComponent }
+        }
+        let facts = ids(lessons: false), taught = ids(lessons: true)
+        if !facts.isEmpty { await memory.synced(facts) }
+        if !taught.isEmpty { await lessons?.synced(taught) }
     }
 }

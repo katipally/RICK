@@ -1,7 +1,7 @@
+import RBrowser
 import RChat
 import RComputer
 import RHome
-import RMeetings
 import SwiftUI
 
 /// What stops a pill's state: what the button says to assistive tech, whether Esc does it too (so the pill hints at it), and what it does.
@@ -15,7 +15,7 @@ extension PillState {
     /// The states that lead with Rick's mark, which one view draws across all of them so it morphs instead of coming and going.
     var isMarkLed: Bool {
         switch self {
-        case .listening, .thinking, .working, .replying, .speaking, .reply, .replyReady, .cardReady, .done, .taskDone, .failure, .meetingProcessing: true
+        case .listening, .thinking, .working, .replying, .speaking, .reply, .replyReady, .cardReady, .done, .taskDone, .failure: true
         default: false
         }
     }
@@ -33,7 +33,7 @@ extension PillState {
     /// Rick's mark for a state, wherever his status is drawn. Listening is `RickMark.listening`, and every state without a mark of its own rests.
     @MainActor func mark(speechLevel: @escaping () -> Float = { 0 }) -> RickMark {
         switch self {
-        case .thinking, .working, .replying, .meetingProcessing: RickMark(state: .working)
+        case .thinking, .working, .replying: RickMark(state: .working)
         case .speaking: RickMark(live: { .speaking(level: speechLevel()) })
         case .done, .taskDone, .replyReady, .cardReady: RickMark(state: .complete)
         case .failure: RickMark(state: .error)
@@ -179,16 +179,10 @@ struct PillContent: View {
             row(action: need.action) { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         case .couldNot:
             row { stateLabel("exclamationmark.circle", tint: .rickWarning) }
-        case .meetingPrompt:
-            meetingPrompt
         case .paused:
             paused
         case .remote:
             row(stop: PillStop(help: "Take back control", esc: false) { chat.core.phone?.takeBack() }) { stateLabel("iphone", tint: .rickWarning) }
-        case .meetingRecording:
-            row(stop: PillStop(help: "Stop recording", esc: false) { chat.core.meetings?.stop() }) { recordingLabel }
-        case .meetingProcessing:
-            row(markLed: true) { statusLabel(spoken) }
         case .suggestion:
             suggestionPill
         case .suggestionCard:
@@ -226,7 +220,7 @@ struct PillContent: View {
         let detail = switch state {
         case .preparing: voice?.modelProgress.map { String(localized: "Preparing speech model \($0.formatted(.percent.precision(.fractionLength(0))))") }
         case .notice: voice?.notice ?? notice
-        case .working: working.onMac ? chat.core.computerUse.line(after: working.title) : working.title
+        case .working: working.onMac ? chat.core.computerUse.line(after: working.title) : working.title(page: chat.core.browser?.activity.map { $0.title.isEmpty ? $0.url?.host(percentEncoded: false) ?? "" : $0.title })
         case .failure: PillState.failureCause(chat.errorText)
         case .countdown: chat.core.cancelWindow.current.map { String(localized: "\($0.headline) in \(Duration.seconds($0.remaining(at: .now)).formatted(.units(allowed: [.seconds], width: .wide))), Cancel to stop it") }
         case .taskDone: chat.core.backgroundTasks.lastFinishedTitle.map { String(localized: "Task done: \($0)") }
@@ -296,7 +290,7 @@ struct PillContent: View {
 
     private func actionButton(_ action: NoticeAction) -> some View {
         Button(action.title) {
-            NSWorkspace.shared.open(action.url)
+            if let bundleID = action.grant { Task { await AccessWatch.shared.grant(bundleID) } } else { NSWorkspace.shared.open(action.url) }
             voice?.cancel()
         }
         .buttonStyle(.rick(.ghost, size: .bare))
@@ -369,33 +363,7 @@ struct PillContent: View {
         .hiddenStop(shown(stop) == nil ? stop : nil)
     }
 
-    /// The offer to record a call. Only buttons take a click on a closed notch, so both answers are buttons beside the label.
-    @ViewBuilder private var meetingPrompt: some View {
-        if let offer = chat.core.meetings?.prompt {
-            HStack(spacing: 0) {
-                statusTap {
-                    Label { Text("Record “\(offer.title)”?").foregroundStyle(Color.rickTextPrimary) } icon: { Image(systemName: "record.circle").foregroundStyle(Color.rickAccent) }
-                        .font(.rickStatus)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
-                        .contentShape(Rectangle())
-                }
-                .layoutPriority(1)
-                meetingAnswer("Record", hint: "Starts recording this call") { chat.core.meetings?.accept(offer.id) }
-                meetingAnswer("Not now", hint: "Doesn’t record this call") { chat.core.meetings?.decline(offer.id) }
-                    .padding(.trailing, RickSpacing.sm)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Record \(offer.title) from \(offer.appName)?")
-            .onAppear {
-                guard !sizing else { return }
-                AccessibilityNotification.Announcement(String(localized: "Record the meeting “\(offer.title)”?")).post()
-            }
-        }
-    }
-
-    private func meetingAnswer(_ title: LocalizedStringKey, hint: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    private func pillAnswer(_ title: LocalizedStringKey, hint: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .buttonStyle(.rick(.ghost, size: .bare))
             .font(.rickRow)
@@ -422,8 +390,8 @@ struct PillContent: View {
             }
             .layoutPriority(1)
             HStack(spacing: 0) {
-                meetingAnswer("Resume", hint: "Rick looks at the screen again, then carries on") { TaskControl.shared.release(TaskControl.chat) }
-                if chat.canStop { meetingAnswer("Stop", hint: "Ends this run") { chat.interrupt() } }
+                pillAnswer("Resume", hint: "Rick looks at the screen again, then carries on") { TaskControl.shared.release(TaskControl.chat) }
+                if chat.canStop { pillAnswer("Stop", hint: "Ends this run") { chat.interrupt() } }
             }
             .padding(.trailing, RickSpacing.sm)
         }
@@ -453,17 +421,6 @@ struct PillContent: View {
                 .accessibilityHint("Hides this suggestion and asks again later")
             }
         }
-    }
-
-    /// A red dot and the time since the meeting began, counted by the system so nothing here ticks.
-    private var recordingLabel: some View {
-        Label {
-            if case .recording(_, _, let since) = chat.core.meetings?.state { Text(since, style: .timer).monospacedDigit().foregroundStyle(Color.rickTextPrimary) }
-            else { Text(spoken).foregroundStyle(Color.rickTextPrimary) }
-        } icon: {
-            Image(systemName: "record.circle.fill").symbolEffect(.pulse, isActive: !reduceMotion && !sizing).foregroundStyle(Color.rickError)
-        }
-        .font(.rickStatus)
     }
 
     /// Budget reached and Continue, which allows one more turn's tokens and carries on.
@@ -745,7 +702,6 @@ struct PillApproval: View {
     private var scopeChoices: [(title: String, decision: ApprovalDecision)] {
         var choices: [(title: String, decision: ApprovalDecision)] = []
         if (request.parentTaskID ?? request.taskID) != nil { choices.append((String(localized: "This task"), .allowTask)) }
-        if request.routineID != nil { choices.append((String(localized: "This routine"), .allowRoutine)) }
         choices.append((String(localized: "1 hour"), .allowHour))
         return choices
     }
@@ -763,7 +719,7 @@ struct PillApproval: View {
         } else {
             Button("Allow for…") { choosingScope = true }
                 .buttonStyle(.rick())
-                .accessibilityHint("Allows now and keeps allowing this action for the task, the routine or an hour")
+                .accessibilityHint("Allows now and keeps allowing this action for the task or an hour")
         }
     }
 

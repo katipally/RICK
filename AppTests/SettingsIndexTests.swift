@@ -10,7 +10,7 @@ final class SettingsIndexTests: XCTestCase {
     }
 
     func testMemoryLearningLivesBesideMemory() {
-        XCTAssertEqual(SettingsIndex.home(of: "learn_automatically"), .routines(.memory, section: "Learning"))
+        XCTAssertEqual(SettingsIndex.home(of: "learn_automatically"), .activity(.memory, section: "Learning"))
         XCTAssertEqual(SettingsIndex.home(of: "proactive.quiet_hours"), .settings(.general, section: "Proactive"))
     }
 }

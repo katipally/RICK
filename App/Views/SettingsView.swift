@@ -168,7 +168,6 @@ private struct GeneralSettingsView: View {
             }
         }
         SettingsSection("About") {
-            SettingsRow("What leaves your Mac") { Button("Open") { RickDocument.privacy.show() } }
             SettingsRow("License agreement") { Button("Open") { RickDocument.license.show() } }
             SettingsRow("Acknowledgements", footnote: "The open-source software inside Rick and its licenses.") {
                 Button("Open") { RickDocument.acknowledgements.show() }
@@ -198,11 +197,8 @@ private struct PrivacySettingsView: View {
                 SystemAccessSection(title: "System access", includesSpeedUp: true)
                 Text("Rick never types into password fields. Unless you let Rick act freely until you quit, it asks before anything that looks destructive. Stop ends a task, and Command–Escape stops everything.")
                     .settingsFootnote()
-                SettingsToggle("Let Rick control apps",
-                               footnote: "Rick works in apps in the background by default, so your pointer and the front app stay where they are. It brings an app forward only when an action cannot work otherwise. While this is off, Rick does not operate apps at all.",
-                               isOn: Binding(get: { core.settingsFile.value.appControl }, set: { value in report.attempt { try core.setAppControl(value) } }))
                 SettingsToggle("Give me 5 seconds to cancel",
-                               footnote: "When you chat with Rick and it is about to send, post or delete something you already allowed, a countdown shows in the notch first. Click Cancel, press Escape or say stop to call it off. Tasks and routines run without it.",
+                               footnote: "When you chat with Rick and it is about to send, post or delete something you already allowed, a countdown shows in the notch first. Click Cancel, press Escape or say stop to call it off. Tasks and watches run without it.",
                                isOn: Binding(get: { core.settingsFile.value.cancelWindow }, set: { value in report.attempt { try core.setCancelWindow(value) } }))
             }
             SettingsSection("What Rick sees") {
@@ -238,8 +234,8 @@ private struct PrivacySettingsView: View {
             RickSegmented(label: "Approvals", options: [ApprovalMode.askOnce, .auto], selection: Binding(get: { mode }, set: { value in report.attempt { try core.setApprovalMode(value) } }),
                           title: { $0 == .askOnce ? String(localized: "Ask once") : String(localized: "Auto") })
             (mode == .askOnce
-                 ? Text("Rick asks the first time. Choose Always allow on a card and it does not ask for that same action again. Routines that run while you are away still decline anything that needs an answer.")
-                 : Text("Rick never asks, even for shell commands, sends, deletes, computer use and routines that run while you are away. Only the hard blocks, such as sudo or erasing a disk, still stop it. Every action is still logged."))
+                 ? Text("Rick asks the first time. Choose Always allow on a card and it does not ask for that same action again. Watches that run while you are away still decline anything that needs an answer.")
+                 : Text("Rick never asks, even for shell commands, sends, deletes, computer use and watches that run while you are away. Only the hard blocks, such as sudo or erasing a disk, still stop it. Every action is still logged."))
                 .settingsFootnote(mode == .auto ? .rickWarning : .rickTextTertiary)
         }
     }
@@ -309,7 +305,6 @@ private struct VoiceSettingsView: View {
     /// Unknown until the first read, which runs off the main thread, so no warning shows for a grant that has not been checked.
     @State private var grants: (accessibility: Bool, microphone: AVAuthorizationStatus)?
     @State private var words = ""
-    @State private var speechDownload: Double?
     @Environment(\.rickContentHidden) private var hidden
     @Environment(\.settingsReport) private var report
 
@@ -344,11 +339,6 @@ private struct VoiceSettingsView: View {
                                footnote: "A quick tap of \(core.voiceKey.label), with no other key, opens Rick so you can type. Holding it still talks.",
                                isOn: option(\.voiceTapToType))
                 .disabled(!core.voiceEnabled)
-                SettingsToggle("Say \u{201C}\(WakePhrase.text)\u{201D} to open the notch",
-                               footnote: "Said on its own, it opens the notch ready to type. It listens on this Mac only and never sends what it hears. macOS shows the orange microphone indicator while it is on.",
-                               isOn: option(\.wakeWord))
-                .disabled(!core.voiceEnabled)
-                if core.voiceEnabled { wakeStatus }
                 Group {
                     SettingsRow("My words", footnote: "One name or term per line, spelled the way you want it. Close sound-alikes in what you say become these.") {
                         Button("Save words") { report.attempt { try core.setVoiceOption { $0.voiceDictionary = Self.words(in: words) } } }
@@ -380,34 +370,6 @@ private struct VoiceSettingsView: View {
     private func readGrants() async {
         let microphone = await Task.detached { AVCaptureDevice.authorizationStatus(for: .audio) }.value
         grants = (ComputerPermissions.cached.accessibility, microphone)
-    }
-
-    @ViewBuilder private var wakeStatus: some View {
-        switch core.wakeWord?.state {
-        case .starting?: StatusLabel(text: "Starting to listen…")
-        case .listening?: StatusLabel(text: "Listening on this Mac for \u{201C}\(WakePhrase.text)\u{201D}.", tone: .success)
-        case .paused(let pause)?: StatusLabel(text: "\(pause.label)")
-        case .failed(let error)?:
-            if let speechDownload {
-                ProgressView(value: speechDownload).accessibilityLabel("Downloading the speech model")
-            } else {
-                HStack(spacing: RickSpacing.sm) {
-                    StatusLabel(text: "\(error.localizedDescription)", tone: .warning)
-                    Spacer(minLength: 0)
-                    if error == .modelMissing { Button("Download", action: downloadSpeechModel) }
-                }.font(.rickCaption)
-            }
-        case .off?, nil: EmptyView()
-        }
-    }
-
-    private func downloadSpeechModel() {
-        report.perform {
-            speechDownload = 0
-            defer { speechDownload = nil }
-            try await SpeechAnalyzerEngine.installWakeModel { fraction in Task { @MainActor in speechDownload = fraction } }
-            core.wakeWord?.retry()
-        }
     }
 
     private static func words(in text: String) -> [String] {
@@ -590,6 +552,7 @@ struct ModelSelectionView: View {
                 case .yourKey?: yourKey
                 }
                 ModelStatusRow(core: core)
+                BackgroundModelRow(core: core)
             }
             if source == .yourKey, core.isConnected(provider) { ModelChoiceView(core: core, provider: provider).id(provider) }
         }
@@ -659,6 +622,36 @@ struct ModelStatusRow: View {
             } else {
                 StatusLabel(text: "Pick where Rick thinks")
             }
+        }
+    }
+}
+
+/// The model watches run on and memory learns with between chats: the chat model, Apple's on this Mac, or any model a connected provider lists. Writes `background_model`.
+private struct BackgroundModelRow: View {
+    @Bindable var core: RickCore
+    @Environment(\.settingsReport) private var report
+    @State private var listed: [String] = []
+
+    private var connected: [CloudProvider] { CloudProvider.allCases.filter { core.isConnected($0) } }
+
+    var body: some View {
+        SettingsRow("Model for background work and memory", footnote: "Watches and what Rick learns about you between chats run on this model. On this Mac costs nothing and nothing leaves your Mac.") {
+            SettingsMenu(selection: Binding(get: { core.settingsFile.value.backgroundModel }, set: { value in report.attempt { try core.settingsFile.update { $0.backgroundModel = value } } }),
+                         options: ["", "apple"] + listed, title: Self.title)
+                .accessibilityLabel(Text("Model for background work and memory"))
+        }
+        .task(id: connected) {
+            var found: [String] = []
+            for provider in connected { found += await core.listedModels(provider).map { "\(provider.rawValue):\($0.id)" } }
+            if !Task.isCancelled { listed = found }
+        }
+    }
+
+    private static func title(_ setting: String) -> String {
+        switch setting {
+        case "": String(localized: "Same as chat", comment: "Background model: the selected chat model")
+        case "apple": String(localized: "On this Mac", comment: "Background model: Apple's on-device model")
+        default: SelectedModel(setting: setting)?.name ?? setting
         }
     }
 }
@@ -941,7 +934,7 @@ private struct CrewSettingsView: View {
 
     var body: some View {
         SettingsSection("Helpers working together") {
-            SettingsRow("Working at once", footnote: "Background tasks, routine runs and crew helpers share this limit. The rest wait for a free slot.") {
+            SettingsRow("Working at once", footnote: "Background tasks, watch runs and crew helpers share this limit. The rest wait for a free slot.") {
                 RickStepper(label: "Working at once", value: Binding(get: { core.fanOutLimit }, set: { value in report.attempt { try core.setFanOutLimit(value) } }), range: 1...8)
             }
             SettingsRow("Long job limit", footnote: "How long a long job may run in all when its start names no time. It stops there, with its notes kept.") {

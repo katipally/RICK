@@ -12,12 +12,10 @@ public struct AgentProfile: Codable, Sendable, Equatable, Identifiable {
     /// The origin its memories are saved under, `agent:<id>`.
     public var memoryNamespace: String
     public var folder: String
-    /// The routine that runs as this agent.
-    public var routineID: String?
 
-    public init(id: String, name: String, baseRoleID: String, prompt: String, toolAllowlist: [String], memoryNamespace: String, folder: String, routineID: String? = nil) {
+    public init(id: String, name: String, baseRoleID: String, prompt: String, toolAllowlist: [String], memoryNamespace: String, folder: String) {
         self.id = id; self.name = name; self.baseRoleID = baseRoleID; self.prompt = prompt; self.toolAllowlist = toolAllowlist
-        self.memoryNamespace = memoryNamespace; self.folder = folder; self.routineID = routineID
+        self.memoryNamespace = memoryNamespace; self.folder = folder
     }
 }
 
@@ -120,11 +118,10 @@ public enum AgentProfiles {
         list[at].name = try checkedName(name, in: list, except: list[at].id)
     }
 
-    public static func edit(_ list: inout [AgentProfile], _ key: String, prompt: String? = nil, toolAllowlist: [String]? = nil, routineID: String?? = nil) throws {
+    public static func edit(_ list: inout [AgentProfile], _ key: String, prompt: String? = nil, toolAllowlist: [String]? = nil) throws {
         guard let at = list.firstIndex(where: { $0.id == find(key, in: list)?.id }) else { throw AgentProfileError("No agent called \(key).") }
         if let prompt { list[at].prompt = try checkedPrompt(prompt) }
         if let toolAllowlist { list[at].toolAllowlist = toolAllowlist }
-        if let routineID { list[at].routineID = routineID }
     }
 
     /// Takes the agent off the list. Its folder and memories stay on disk, so deleting by mistake loses nothing.

@@ -4,7 +4,7 @@ import RPhone
 import SwiftUI
 import UIKit
 
-/// One request in full: what is asked, where, the Mac's exact words, and the answers the phone can give: deny, allow this once, or allow for as long as the request offers (this task, this routine, an hour, always), held to confirm.
+/// One request in full: what is asked, where, the Mac's exact words, and the answers the phone can give: deny, allow this once, or allow for as long as the request offers (this task, an hour, always), held to confirm.
 /// Once the request is answered, expired or taken by the Mac, the same sheet is the record, with no actions.
 struct ApprovalSheet: View {
     let approvalID: String
@@ -118,7 +118,6 @@ struct ApprovalSheet: View {
     private func coverage(of scope: ApprovalDecision) -> LocalizedStringKey {
         switch scope {
         case .allowTask: "Allowing from your \(UIDevice.current.localizedModel) also covers this action for the rest of this task. Hold to confirm."
-        case .allowRoutine: "Allowing from your \(UIDevice.current.localizedModel) also covers this action whenever this routine runs. Hold to confirm."
         case .allowHour: "Allowing from your \(UIDevice.current.localizedModel) also covers this action for the next hour. Hold to confirm."
         case .alwaysAllow: "Allowing from your \(UIDevice.current.localizedModel) covers this action every time, until you remove it in Rick's settings on your Mac. Hold to confirm."
         case .allowOnce, .deny: "Allowing from your \(UIDevice.current.localizedModel) covers this one action only. Rick asks again next time."
@@ -221,7 +220,6 @@ private extension ApprovalDecision {
     var scopeTitle: String {
         switch self {
         case .allowTask: String(localized: "This task")
-        case .allowRoutine: String(localized: "This routine")
         case .allowHour: String(localized: "For 1 hour")
         case .alwaysAllow: String(localized: "Always")
         case .allowOnce, .deny: String(localized: "Just this once")

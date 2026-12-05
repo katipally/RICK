@@ -172,6 +172,8 @@ private let neverOpened: MCPBrowser = { throw ChatError.invalidRequest("The brow
     for bad in ["code=c&state=s&iss=https%3A%2F%2Fevil.example", "code=c&state=s", "code=c&state=other", "error=access_denied&state=s&iss=https%3A%2F%2Fevil.example"] {
         #expect(throws: ChatError.self, "\(bad)") { try MCPOAuth.code(in: URL(string: "rick://oauth/callback?\(bad)")!, state: "s", issuer: issuer, issuerAdvertised: bad.contains("iss=") ? false : true) }
     }
+    #expect(throws: MCPSignInNeeded("Sign-in was not completed (access_denied).", refusedByPerson: true)) { try MCPOAuth.code(in: URL(string: "rick://oauth/callback?error=access_denied&state=s")!, state: "s", issuer: issuer, issuerAdvertised: false) }
+    #expect(MCPSignInNeeded("x", refusedByPerson: true).isRefusal && !MCPSignInNeeded("x").isRefusal)
 }
 
 @Test func pkceChallengeMatchesTheRFC7636Vector() {

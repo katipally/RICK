@@ -96,7 +96,7 @@ final class RickScreens: XCTestCase {
         openHome(extra: ["-AppleLanguages", "(ar)", "-AppleLocale", "ar", "-NSForceRightToLeftWritingDirection", "YES"])
         shot("home-rtl")
         app.buttons["Rick menu"].tap()
-        XCTAssertTrue(menuRow("Routines").waitForExistence(timeout: 5))
+        XCTAssertTrue(menuRow("Activity").waitForExistence(timeout: 5))
         shot("menu-rtl")
     }
 
@@ -112,10 +112,14 @@ final class RickScreens: XCTestCase {
         shot("approval-resolved-sheet")
     }
 
+    /// The panel holds exactly three rows; Approvals, Lessons, What Rick can see and Your Mac are reached from inside them and from the header.
     func testHeaderMenu() {
         openHome()
         app.buttons["Rick menu"].tap()
-        XCTAssertTrue(menuRow("Routines").waitForExistence(timeout: 5))
+        XCTAssertTrue(menuRow("Activity").waitForExistence(timeout: 5))
+        XCTAssertTrue(menuRow("Memory").exists)
+        XCTAssertTrue(menuRow("Settings").exists)
+        for gone in ["Routines", "Lessons", "Approvals", "What Rick can see"] { XCTAssertFalse(menuRow(gone).exists, gone) }
         shot("menu")
     }
 
@@ -152,24 +156,32 @@ final class RickScreens: XCTestCase {
         XCTAssertTrue(app.buttons["Rick menu"].waitForExistence(timeout: 5))
     }
 
-    func testRoutinesAndRoutineSheet() {
+    func testActivity() {
         openHome()
-        openFromMenu("Routines")
-        shot("routines")
-        let row = app.staticTexts["Morning brief"]
-        guard row.exists else { return }
-        row.tap()
-        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5))
-        shot("routine-sheet")
+        openFromMenu("Activity")
+        shot("activity")
     }
 
     func testMemory() {
         openHome()
         openFromMenu("Memory")
+        // Section headers read out in capitals, so their labels are matched ignoring case.
+        let text = { (label: String) in self.app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", label)).firstMatch }
+        XCTAssertTrue(text("About you").waitForExistence(timeout: 5))
+        XCTAssertTrue(text("Always in mind").exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value ENDSWITH ' characters'")).firstMatch.exists, "the always-in-mind gauge says how much is used")
+        for gone in ["Remembered", "Archived", "Core"] { XCTAssertFalse(text(gone).exists, gone) }
         shot("memory")
-        let lessons = app.staticTexts["Lessons"]
-        for _ in 0..<4 where !lessons.isHittable { app.swipeUp() }
+        let everything = text("Everything else")
+        for _ in 0..<4 where !everything.isHittable { app.swipeUp() }
+        XCTAssertTrue(everything.exists)
+        let lessons = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Lessons")).firstMatch
+        // The search field floats over the foot of the list, so the whole row must clear it, not just its title.
+        let search = app.searchFields.firstMatch
+        for _ in 0..<4 where !lessons.isHittable || lessons.frame.maxY > search.frame.minY { app.swipeUp() }
         guard lessons.isHittable else { return }
+        // A tap while the list still glides from the swipe only stops it, so the row is tapped once the scroll settles.
+        Thread.sleep(forTimeInterval: 1)
         lessons.tap()
         XCTAssertTrue(app.navigationBars["Lessons"].waitForExistence(timeout: 5))
         shot("memory-lessons")
@@ -335,7 +347,8 @@ final class RickScreens: XCTestCase {
         shot("open-settings-after-relaunch")
         let reasons = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'model' OR label CONTAINS[c] 'key'"))
         let words = "Again \(UUID().uuidString.prefix(6))"
-        let ask = app.staticTexts[words]
+        // The transcript's own row: the send-flight bubble draws the same words above the composer until the row lands.
+        let ask = app.collectionViews.staticTexts[words]
         send(words)
         let answered = NSPredicate { _, _ in
             ask.exists && reasons.allElementsBoundByIndex.contains { $0.frame.minY > ask.frame.maxY }
@@ -422,7 +435,7 @@ final class RickScreens: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
     }
 
-    /// The menu is a lazy list, so with a pending approval its Settings row is not drawn until the list scrolls to it.
+    /// The menu is a lazy list, so at the largest text sizes its Settings row is not drawn until the list scrolls to it.
     private func tapSettingsRow() {
         let row = menuRow("Settings")
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }

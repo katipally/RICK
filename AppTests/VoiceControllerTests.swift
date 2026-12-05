@@ -10,7 +10,7 @@ final class FakeEngine: TranscriberEngine, @unchecked Sendable {
     private let lock = NSLock()
     private let output: AsyncStream<TranscriptEvent>.Continuation
     private let events: AsyncStream<TranscriptEvent>
-    private var counts = (stops: 0, starts: 0, aheads: 0, discards: 0)
+    private var counts = (stops: 0, starts: 0, discards: 0)
     var heard: String
 
     init(heard: String = "") {
@@ -20,12 +20,10 @@ final class FakeEngine: TranscriberEngine, @unchecked Sendable {
 
     var stops: Int { lock.withLock { counts.stops } }
     var starts: Int { lock.withLock { counts.starts } }
-    var aheads: Int { lock.withLock { counts.aheads } }
     var discards: Int { lock.withLock { counts.discards } }
     func emit(_ event: TranscriptEvent) { output.yield(event) }
     func end() { output.finish() }
     func start(locale: Locale) -> AsyncStream<TranscriptEvent> { lock.withLock { counts.starts += 1 }; return events }
-    func listenAhead() { lock.withLock { counts.aheads += 1 } }
     func discard() async {
         lock.withLock { counts.discards += 1 }
         _ = await stop()
@@ -297,34 +295,8 @@ final class VoiceControllerTests: XCTestCase {
         await eventually { voice.pillPhase == .listening }
     }
 
-    func testAHoldTakesTheEngineThatWasListeningAheadAndKeepsIt() async {
-        let (voice, engine) = makeVoice(heard: "open mail")
-        voice.listenAhead()
-        XCTAssertEqual(engine.aheads, 1)
-        voice.begin(source: .hold)
-        XCTAssertEqual(engines.count, 1, "the hold continues on the engine that has been listening since the press")
-        await eventually { engine.starts == 1 }
-        XCTAssertEqual(engine.discards, 0)
-        engine.emit(.listening)
-        await eventually { voice.phase == .listening }
-        voice.finish()
-        await eventually { sent == ["open mail"] }
-    }
-
-    func testReleasingAHoldWhileTheMicrophoneIsStillStartingTranscribesWhatWasKept() async {
-        let (voice, engine) = makeVoice(heard: "remind me at five")
-        voice.listenAhead()
-        voice.begin(source: .hold)
-        XCTAssertEqual(voice.phase, .preparing)
-        voice.finish()
-        XCTAssertEqual(voice.phase, .finishing)
-        await eventually { sent == ["remind me at five"] }
-        XCTAssertEqual(engine.discards, 0)
-    }
-
     func testReleasingBeforeTheModelIsReadyStillJustCancels() async {
         let (voice, engine) = makeVoice(heard: "ignored")
-        voice.listenAhead()
         voice.begin(source: .hold)
         engine.emit(.preparing(0.2))
         await eventually { voice.modelProgress == 0.2 }
@@ -332,39 +304,6 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(voice.phase, .idle)
         await eventually { engine.discards == 1 }
         XCTAssertTrue(sent.isEmpty)
-    }
-
-    func testDiscardingAPressThrowsItAwayWithoutStartingATurn() async {
-        let (voice, engine) = makeVoice(heard: "private words")
-        voice.listenAhead()
-        voice.discardAhead()
-        await eventually { engine.discards == 1 }
-        XCTAssertEqual(engine.starts, 0)
-        XCTAssertEqual(voice.phase, .idle)
-        voice.discardAhead()
-        XCTAssertEqual(engine.discards, 1, "a second discard has nothing left to drop")
-        XCTAssertTrue(sent.isEmpty)
-    }
-
-    func testAClickSessionNeverTakesAudioFromAPress() async {
-        var made: [FakeEngine] = []
-        let voice = VoiceController(makeEngine: { let engine = FakeEngine(); made.append(engine); return engine },
-                                    send: { _ in true }, noticeDuration: .milliseconds(40))
-        voice.listenAhead()
-        voice.begin(source: .click)
-        XCTAssertEqual(made.count, 2, "the click session starts on a fresh engine")
-        await eventually { made[0].discards == 1 }
-        XCTAssertEqual(made[0].starts, 0)
-        XCTAssertEqual(made[1].starts, 1)
-        voice.cancel()
-    }
-
-    func testNoPressIsArmedWhileASessionIsRunning() async {
-        let (voice, engine) = makeVoice()
-        voice.begin(source: .click)
-        voice.listenAhead()
-        XCTAssertEqual(engine.aheads, 0)
-        voice.cancel()
     }
 
     func testEmptyOrWhitespaceTranscriptIsNeverSent() async {

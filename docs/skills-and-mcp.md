@@ -4,9 +4,9 @@ Rick is a general assistant with normal chat as its default. Computer use is bui
 
 ## Use a skill
 
-Rick ships with built-in workflows: using-the-computer, enter-text, rewrite-on-screen and move-items for the desktop, general guides for choosing-the-right-tool and multi-step-goals, and guides for calendar and time, mail and messages, files and shell, web and browser, recall, tasks and routines, voice and brief, and about Rick. Both chat and delegated desktop workers can read enabled workflows when relevant; a $ invocation is optional. The core of choosing-the-right-tool and multi-step-goals is in Rick's system prompt, and a turn about the desktop reads using-the-computer once per chat in its context, so none of them needs a read_skill call. These built-ins are versioned with the app, can be disabled and cannot be overwritten by an import.
+Rick ships with built-in workflows: using-the-computer, enter-text, rewrite-on-screen and move-items for the desktop, general guides for choosing-the-right-tool and multi-step-goals, and guides for calendar and time, mail and messages, files and shell, web and browser, recall, tasks and watching, voice and brief, and about Rick. Both chat and delegated desktop workers can read enabled workflows when relevant; a $ invocation is optional. The core of choosing-the-right-tool and multi-step-goals is in Rick's system prompt, and a turn about the desktop reads using-the-computer once per chat in its context, so none of them needs a read_skill call. These built-ins are versioned with the app, can be disabled and cannot be overwritten by an import.
 
-Open Settings → Skills → Import and choose a folder containing SKILL.md, or select that file. Enable the skill, then begin a message with $skill-name. Retry retains that turn's skill. The model can also read relevant enabled skill instructions using read_skill.
+Open Connections → Skills → Import and choose a folder containing SKILL.md, or select that file. Enable the skill, then begin a message with $skill-name. Retry retains that turn's skill. The model can also read relevant enabled skill instructions using read_skill.
 
 Example SKILL.md:
 
@@ -17,7 +17,7 @@ Example SKILL.md:
     Edit the user's text for clarity. Prefer plain words.
     Consult references/style.txt when more guidance is needed.
 
-The parser supports flat name/description/mcp frontmatter, quoted scalars, and folded/literal multiline descriptions. It is not a general YAML engine. Names use lowercase letters, numbers, and single hyphens, up to 64 characters. The body is required. Definition/reference files must be UTF-8 text up to 32 KB. Imports copy up to 100 files and 2 MB, reject symbolic links, and cannot overwrite an installed skill. Supporting text paths must remain inside the installed folder. Scripts/assets can be stored but are not executed or interpreted automatically. Routines are the one place Rick runs shell steps, as a separate mechanism with its own approval that pins the exact commands (see [Routine files](routine-files.md)); a skill never gets that.
+The parser supports flat name/description/mcp frontmatter, quoted scalars, and folded/literal multiline descriptions. It is not a general YAML engine. Names use lowercase letters, numbers, and single hyphens, up to 64 characters. The body is required. Definition/reference files must be UTF-8 text up to 32 KB. Imports copy up to 100 files and 2 MB, reject symbolic links, and cannot overwrite an installed skill. Supporting text paths must remain inside the installed folder. Scripts/assets can be stored but are not executed or interpreted automatically.
 
 Installed skills live in ~/.rick/skills/<name>/SKILL.md. Use Open skills folder and Refresh after manual edits. Disable a skill without deleting it. Remove imports through Settings; keep the original folder to reimport later.
 
@@ -41,7 +41,7 @@ Direct tools have these safeguards: arguments are checked against the server's s
 
 "Active" means you started the message with `$skill-name`. If the model instead loads a skill with `read_skill`, its servers connect and the model is pointed to `find`, which loads their tools as direct tools for the next round.
 
-If a declared server is not in mcp.json, is disabled, or does not connect within 15 seconds, the turn continues and the model is told in one line which servers are unavailable, so it does not invent their tools. Settings → Skills lists each dependency with its state: configured (in mcp.json, not connected yet), connected, missing, disabled, or error with the reason.
+If a declared server is not in mcp.json, is disabled, or does not connect within 15 seconds, the turn continues and the model is told in one line which servers are unavailable, so it does not invent their tools. Connections → Skills lists each dependency with its state: configured (in mcp.json, not connected yet), connected, missing, disabled, or error with the reason.
 
 ## Computer use is built in
 
@@ -57,7 +57,7 @@ Worker skill reads share the tool ceiling and serial ownership. They cannot unlo
 
 ## Add an MCP server
 
-Open Settings → Skills → MCP connections → Add. Paste a common mcpServers JSON configuration; Rick saves it to ~/.rick/mcp.json. You can also edit that file directly: changes apply while Rick runs, and an invalid edit is reported in Settings while the last good configuration stays in use. Each entry needs exactly one command or URL. Importing saves an enabled connection; it starts only when tested or used. Test lists its tools and displays the result. Disable/remove closes the connection and stops its child process if applicable.
+Open Connections → MCP → MCP connections → Add. Paste a common mcpServers JSON configuration; Rick saves it to ~/.rick/mcp.json. You can also edit that file directly: changes apply while Rick runs, and an invalid edit is reported in Settings while the last good configuration stays in use. Each entry needs exactly one command or URL. Importing saves an enabled connection; it starts only when tested or used. Test lists its tools and displays the result. Disable/remove closes the connection and stops its child process if applicable.
 
 Local stdio:
 

@@ -62,7 +62,7 @@ targets:
             subpath: Contents/Library/LaunchDaemons
     dependencies:
       - package: RickKit
-        products: [RAgents, RApps, RBrowser, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RLink, RMCP, RMeetings, RModels, RPhone, RSources, RStore, RSync, RTools, RToolsCore, RTurn]
+        products: [RAgents, RApps, RBrowser, RChat, RComputer, RComputerNative, RCore, RDesign, REngine, RHome, RLink, RMCP, RModels, RPhone, RSources, RStore, RSync, RTools, RToolsCore, RTurn]
       - target: RickCLI
         embed: true
         codeSign: true
@@ -92,6 +92,17 @@ targets:
         script: '"$SRCROOT/scripts/build-driver.sh"'
         inputFileLists: [$(SRCROOT)/build/rick-computer/inputs.xcfilelist]
         outputFiles: [$(SRCROOT)/build/rick-computer/$(CONFIGURATION)/librick_computer.a]
+    postBuildScripts:
+      # SMAppService finds the keeper, the engine agent and the lid helper only by these plists inside the app; without them Install fails with "not found".
+      - name: Check launchd plists
+        basedOnDependencyAnalysis: false
+        script: |
+          for plist in LaunchAgents/com.katipally.rick.engine.plist LaunchAgents/com.katipally.rick.keeper.plist LaunchDaemons/com.katipally.rick.lidhelper.plist; do
+            if [ ! -f "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Library/$plist" ]; then
+              echo "error: Contents/Library/$plist is missing from the built app"
+              exit 1
+            fi
+          done
     info:
       path: App/Info.plist
       properties:
@@ -107,7 +118,6 @@ targets:
         RickKeychainGroup: $(RICK_TEAM_ID).com.katipally.rick.shared
         # Xcode has no INFOPLIST_KEY_ build setting for this key, so it is written to the plist directly.
         NSScreenCaptureUsageDescription: Rick looks at app windows to see what you see when you ask about your screen, when it uses an app for you, and with a message about your screen while Tell Rick what I am looking at is on.
-        NSAudioCaptureUsageDescription: When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.
         NSFocusStatusUsageDescription: Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.
         NSLocationUsageDescription: When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.
         NSLocationAlwaysAndWhenInUseUsageDescription: When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.
@@ -150,8 +160,8 @@ targets:
         INFOPLIST_KEY_NSContactsUsageDescription: Rick looks up people in your contacts when you ask it to.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Rick finds photos in your library and attaches the ones you pick to a message.
         INFOPLIST_KEY_NSAppleEventsUsageDescription: Rick controls the apps you ask it to, such as Music, Safari, Calendar and Reminders, to do what you request.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Rick listens through the microphone when you hold the talk key or click the mic, and sends what you say as a message. While Hey Rick is on, it also listens on this Mac for its name, only to open for typing. It also records your side of a meeting when you say yes to recording it.
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Rick transcribes your voice, and meetings you choose to record, on this Mac.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Rick listens through the microphone when you hold the talk key or click the mic, and sends what you say as a message.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Rick transcribes your voice on this Mac.
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "6.0"
@@ -251,7 +261,7 @@ targets:
       - path: iOSShared/OpenRickIntent.swift
       - path: iOSShared/ThreadPeek.swift
       - path: iOSShared/ReplyCategories.swift
-      # Shared with the Mac: the system-search index and the chat, memory and routine entities. The iPhone supplies its own RickRuntime, SpotlightSync and DeepLink for them.
+      # Shared with the Mac: the system-search index and the chat and memory entities. The iPhone supplies its own RickRuntime, SpotlightSync and DeepLink for them.
       - path: App/Spotlight/SpotlightIndex.swift
       - path: App/Intents/RickEntities.swift
     dependencies:
@@ -273,9 +283,10 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.katipally.rick.ios
             CFBundleURLSchemes: [rick]
-        # fetch and processing are for the background refresh and the short routines the phone runs when no Mac does (iOS/App/BackgroundWork.swift). audio keeps a voice conversation going with the screen off (iOS/Screens/Voice/VoiceSession.swift).
-        UIBackgroundModes: [remote-notification, fetch, processing, audio]
-        BGTaskSchedulerPermittedIdentifiers: [com.katipally.rick.ios.refresh, com.katipally.rick.ios.processing]
+        # fetch is for the background refresh (iOS/App/BackgroundWork.swift). audio keeps a voice conversation going with the screen off (iOS/Screens/Voice/VoiceSession.swift).
+        UIBackgroundModes: [remote-notification, fetch, audio]
+        # turn.* is the continued processing task that finishes a reply in the background (RPhone/PhoneTurnService.swift); it needs no background mode.
+        BGTaskSchedulerPermittedIdentifiers: [com.katipally.rick.ios.refresh, com.katipally.rick.ios.turn.*]
         NSSupportsLiveActivities: true
         # Lets the app update an activity as often as a task changes, instead of the system's default budget.
         NSSupportsLiveActivitiesFrequentUpdates: true
@@ -569,7 +580,6 @@ schemes:
         - package: RickKit/RAppsTests
         - package: RickKit/RModelsTests
         - package: RickKit/RStoreTests
-        - package: RickKit/RMeetingsTests
         - package: RickKit/RSourcesTests
         - package: RickKit/RAgentsTests
         - package: RickKit/REngineTests

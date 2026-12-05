@@ -10,6 +10,7 @@ import RTurn
 import UniformTypeIdentifiers
 import os
 #if canImport(UIKit)
+import BackgroundTasks
 import UIKit
 #endif
 
@@ -61,13 +62,23 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
     private var turn: Task<Void, Never>?
     private var busy = false
     private var lastPrompt: (content: [ContentBlock], words: String)?
+    private var runningSegment: String?
     #if canImport(UIKit)
     private var grace = UIBackgroundTaskIdentifier.invalid
+    /// The system task that keeps the running turn going in the background once it starts, and the identifier of the one asked for.
+    private var continued: BGContinuedProcessingTask?
+    private var continuedID: String?
     #endif
 
     static let continuePrompt = "Continue from where you stopped."
     /// How many of a thread's newest messages `storedPrompt` looks through for the person's last one.
     private static let retryLookback = 20
+    /// Under the wildcard `BGTaskSchedulerPermittedIdentifiers` entry in the app's Info.plist.
+    static let continuedPrefix = "com.katipally.rick.ios.turn."
+    /// The thread of a turn the system cut off in the background, kept in defaults so it survives the app being ended while away.
+    static let interruptedKey = "rick.turn.interrupted"
+    /// A turn cut off longer ago than this is left as it stopped, with its Continue button, rather than resumed out of the blue.
+    static let resumeWindow: TimeInterval = 3_600
 
     public var isRunning: Bool { busy }
 
@@ -126,9 +137,12 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         return (user.content, user.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n"))
     }
 
-    /// Goes on from the last reply after a turn ended at a limit.
-    public func continueAfterLimit(in segment: String) async throws {
-        try await start(.continuing(segment), in: segment, words: Self.continuePrompt) { [.text(Self.continuePrompt)] }
+    /// Goes on from the last reply after a turn ended at a limit. The person's Continue also lets one more turn past this month's spending limit; a resume after the system cut a turn off does not.
+    public func continueAfterLimit(in segment: String, passingSpendLimit: Bool = false) async throws {
+        try await start(.continuing(segment), in: segment, words: Self.continuePrompt) {
+            if passingSpendLimit { await kit.passSpendLimit() }
+            return [.text(Self.continuePrompt)]
+        }
     }
 
     /// `rewind` runs once the thread is leased and before the turn opens, for a turn that first takes messages back.
@@ -167,6 +181,7 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
         let (runner, kit, sessions, steering) = (runner, kit, sessions, steering)
         let pipe = TurnPipe(continuation: continuation)
         let onEnd: @MainActor @Sendable () -> Void = { [weak self] in self?.turnEnded() }
+        let onRound: @MainActor @Sendable () -> Void = { [weak self] in self?.roundEnded() }
         let finished = onFinished
         continuation.yield(.status(.thinking))
         let running = Task.detached(priority: .userInitiated) {
@@ -178,31 +193,43 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
             job.channel = .phone
             job.steer = steering
             job.messageID = opened.userMessageID
-            let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { pipe.observe($0) }
+            job.spend = (.chat, "")
+            let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
+                pipe.observe(update)
+                if case .event(.toolFinished) = update { await onRound() }
+            }
             pipe.finish(result)
             await onEnd()
             await finished?(opened.segmentID, result)
         }
         turn = running
+        runningSegment = opened.segmentID
+        continueInBackground(words)
     }
 
     private func turnEnded() {
         turn = nil
         busy = false
+        runningSegment = nil
         endGrace()
+        endContinued()
         continuation.yield(.ended)
     }
 
     // MARK: ending
 
-    /// Cancels the model request in the same turn of the run loop, and returns once the partial reply is stored.
+    /// Cancels the model request in the same turn of the run loop, and returns once the partial reply is stored. The person stopped it, so it is never resumed:
+    /// with `runningSegment` cleared, a `cut` that lands before the turn ends stores nothing.
     public func stop() async {
+        runningSegment = nil
+        UserDefaults.standard.removeObject(forKey: Self.interruptedKey)
         let running = turn
         running?.cancel()
         await running?.value
     }
 
-    /// The app left the screen. A turn gets the time the system grants and is cut off when it runs out; the reply is stored as interrupted with its text so far. Without UIKit the grace is zero.
+    /// The app left the screen. A turn the system keeps going (`continueInBackground`) runs on; any other gets the short grace the system grants and is cut off when it runs out.
+    /// A cut-off reply is stored as interrupted with its text so far, and `takeInterrupted` hands its thread back to go on. Without UIKit the grace is zero.
     public func sceneDidBackground() {
         guard busy else { return }
         #if canImport(UIKit)
@@ -215,16 +242,96 @@ public enum PhoneTurnError: Error, LocalizedError, Equatable {
 
     public func sceneDidForeground() { endGrace() }
 
-    private func graceExpired() {
+    /// The thread of a turn the system cut off in the background within `resumeWindow`, once its reply is stored, for the app to go on from where it stopped. Taking it clears it.
+    public func takeInterrupted() async -> String? {
+        await finishedRunning()
+        let defaults = UserDefaults.standard
+        guard let kept = defaults.dictionary(forKey: Self.interruptedKey) else { return nil }
+        defaults.removeObject(forKey: Self.interruptedKey)
+        guard let segment = kept["segment"] as? String, let at = kept["at"] as? Date, Date.now.timeIntervalSince(at) < Self.resumeWindow else { return nil }
+        return segment
+    }
+
+    /// Ends the running turn for want of background time, keeping its thread to go on from.
+    private func cut() {
+        if let segment = runningSegment { UserDefaults.standard.set(["segment": segment, "at": Date.now] as [String: Any], forKey: Self.interruptedKey) }
         turn?.cancel()
+    }
+
+    #if canImport(UIKit)
+    private func graceExpired() {
+        if continued == nil { cut() }
         endGrace()
     }
+    #endif
 
     private func endGrace() {
         #if canImport(UIKit)
         guard grace != .invalid else { return }
         UIApplication.shared.endBackgroundTask(grace)
         grace = .invalid
+        #endif
+    }
+
+    // MARK: continuing in the background
+
+    /// Asks iOS to keep a turn the person started going if they leave the app; iOS shows its progress and lets them cancel it. Asked only from the foreground, the one place iOS takes it,
+    /// so a turn from a notification reply or a shortcut keeps the grace alone. Refused, the turn runs on the grace and resumes on return if it is cut off.
+    private func continueInBackground(_ words: String) {
+        #if canImport(UIKit)
+        guard UIApplication.shared.applicationState == .active else { return }
+        let id = Self.continuedPrefix + UUID().uuidString
+        continuedID = id
+        // `@Sendable`, so the handler is not tied to the main actor: iOS calls it on a queue of its own.
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { @Sendable [weak self] task in
+            nonisolated(unsafe) let started = task
+            Task { @MainActor in self?.adopt(started) }
+        }
+        guard registered else { return }
+        let title = String(localized: "Rick is replying", bundle: .module, comment: "Title of the system progress shown while a reply finishes in the background")
+        let subtitle = String(words.prefix(80))
+        Task.detached(priority: .userInitiated) {
+            let request = BGContinuedProcessingTaskRequest(identifier: id, title: title, subtitle: subtitle)
+            request.strategy = .fail
+            do { try await BGTaskScheduler.shared.submitTaskRequest(request) } catch { RickLog.info("A reply will not continue in the background: \(RickLog.kind(error), privacy: .public)") }
+        }
+        #endif
+    }
+
+    #if canImport(UIKit)
+    /// The system started the task asked for. One that comes after its turn ended is closed at once.
+    private func adopt(_ task: BGTask) {
+        guard let task = task as? BGContinuedProcessingTask, busy, task.identifier == continuedID else { return task.setTaskCompleted(success: true) }
+        continued = task
+        task.progress.totalUnitCount = Int64(TurnBudget.standard.rounds)
+        task.expirationHandler = { @Sendable [weak self] in Task { @MainActor in self?.continuedExpired() } }
+    }
+
+    /// iOS took the time back, or the person cancelled it from the system progress. A turn still on screen runs on; one in the background is cut off and goes on when the app is back.
+    /// iOS reports both the same way, so only a Stop in Rick (`stop`) counts as the person's cancel.
+    private func continuedExpired() {
+        guard let task = continued else { return }
+        continued = nil
+        if UIApplication.shared.applicationState != .active { cut() }
+        task.setTaskCompleted(success: false)
+    }
+    #endif
+
+    /// The system reads progress to tell a working task from a stuck one, so each round the turn finishes moves it, never to the total before the turn ends.
+    private func roundEnded() {
+        #if canImport(UIKit)
+        guard let progress = continued?.progress else { return }
+        progress.completedUnitCount = min(progress.completedUnitCount + 1, progress.totalUnitCount - 1)
+        #endif
+    }
+
+    private func endContinued() {
+        #if canImport(UIKit)
+        continuedID = nil
+        guard let task = continued else { return }
+        continued = nil
+        task.progress.completedUnitCount = task.progress.totalUnitCount
+        task.setTaskCompleted(success: true)
         #endif
     }
 }

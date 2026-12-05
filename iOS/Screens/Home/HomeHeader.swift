@@ -49,7 +49,7 @@ struct HomeHeader: View {
         }
     }
 
-    private var needsYou: Bool { !app.routines.groups.needsYou.isEmpty }
+    private var needsYou: Bool { !app.activity.groups.needsYou.isEmpty }
 
     private var chatsButton: some View {
         Button {
@@ -72,7 +72,7 @@ struct HomeHeader: View {
                 Button("View screen", systemImage: "display") { app.choose { app.watch(.display) } }
                     .disabled(app.viewer.unreachable != nil)
                 Button("Your Mac", systemImage: "macbook") { app.choose { app.present(.yourMac) } }
-                Button("Routines", systemImage: "checklist") { app.choose { app.showPanel(compact: compact, page: .routines) } }
+                Button("Activity", systemImage: "checklist") { app.choose { app.showPanel(compact: compact, page: .activity) } }
             }
     }
 }

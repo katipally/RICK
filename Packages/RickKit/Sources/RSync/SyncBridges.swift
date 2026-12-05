@@ -4,13 +4,11 @@ import RStore
 
 public enum SyncCodecs {
     /// The codecs of the chat, memory and config zones. The work codecs (`WorkCodecs.all`) belong to the phone protocol and are appended by the caller that builds the coordinator.
-    public static func all(database: RickDatabase, home: RickHome, settings: ConfigFile<RickSettings>, memory: MemoryStore,
+    public static func all(database: RickDatabase, home: RickHome, settings: ConfigFile<RickSettings>, memory: MemoryStore, lessons: MemoryStore? = nil,
                            onScheduleChanged: @escaping @Sendable () async -> Void,
-                           onRunRequested: @escaping @Sendable (_ routineID: String) async -> Void,
-                           onProposal: @escaping @Sendable (_ routineID: String) async -> Void = { _ in },
                            cookies: CookieHooks = .none) -> [any RecordCodec] {
-        [SegmentCodec(), MessageCodec(), MemoryItemCodec(root: home.root, memory: memory), SettingsCodec(database: database, settings: settings),
-         RoutineCodec(database: database, onScheduleChanged: onScheduleChanged, onRunRequested: onRunRequested, onProposal: onProposal), RoutineRunCodec(), GoalCodec(),
+        [SegmentCodec(), MessageCodec(), MemoryItemCodec(root: home.root, memory: memory, lessons: lessons), SettingsCodec(database: database, settings: settings),
+         AgendaCodec(onScheduleChanged: onScheduleChanged),
          BookmarkCodec(), HistoryCodec(), CookieSetCodec(database: database, hooks: cookies)]
     }
 

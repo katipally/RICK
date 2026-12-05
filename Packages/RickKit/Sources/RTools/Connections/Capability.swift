@@ -188,7 +188,7 @@ public struct CapabilityCatalog: Sendable {
         let broken = (accessibilityOff ? ["computer: Accessibility is off for Rick"] : []) + blocked.prefix(limit).map { "\($0.name) (\($0.status.reason ?? "unavailable"))" }
         guard !broken.isEmpty || !ungranted.isEmpty else { return "" }
         let unusable = broken.isEmpty ? "" : "\(broken.joined(separator: "; "))\(blocked.count > limit ? "; and \(blocked.count - limit) more" : ""). Say so instead of trying them."
-        let scripting = ungranted.isEmpty ? "" : "per-app scripting of \(ungranted.joined(separator: ", ")) is off, so drive it with the driver tools and never ask the user to grant it."
+        let scripting = ungranted.isEmpty ? "" : "per-app scripting of \(ungranted.joined(separator: ", ")) is off, so drive it with the driver tools until the user allows it."
         return "Not working right now: " + [unusable, scripting].filter { !$0.isEmpty }.joined(separator: " ")
     }
 

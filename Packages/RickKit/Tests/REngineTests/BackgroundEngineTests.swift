@@ -237,17 +237,45 @@ private func finalStatus(_ rig: Rig, _ id: TaskID, is status: TaskStatus) async 
     await rig.engine.stopAll()
 }
 
-@MainActor @Test func stopAllLeavesFinishedTasksAndRoutineSchedulesAlone() async throws {
+@MainActor @Test func stopAllLeavesFinishedTasksAndWatchesAlone() async throws {
     let rig = try Rig(time: TestTime(Date(timeIntervalSince1970: 1_800_000_000)))
     defer { Task { await rig.stop() } }
     let done = try await rig.engine.startBackground(BackgroundJob(brief: "quick one", userWords: "go"))
     #expect(await finalStatus(rig, done.id, is: .completed))
-    let routines = try #require(rig.host.routines)
-    let routine = try await routines.add(RoutineDraft(name: "Daily", prompt: "hang daily", schedule: try .interval("1h")), now: Date(timeIntervalSince1970: 1_800_000_000), system: .gmt)
+    let agenda = try #require(rig.host.agenda)
+    let watch = try await agenda.add(AgendaDraft(kind: .watch, title: "Daily", note: "hang daily", cadence: .every(seconds: 3600)), now: Date(timeIntervalSince1970: 1_800_000_000))
     await rig.engine.stopAll()
     #expect(try await rig.store.task(done.id)?.status == .completed)
-    let kept = try await routines.list()
-    #expect(kept.map(\.id) == [routine.id] && kept.first?.enabled == true)
+    let kept = try await agenda.list([.watch])
+    #expect(kept.map(\.id) == [watch.id] && kept.first?.status == .open)
+}
+
+@MainActor @Test func aWatchRunParkedOnAWaitKeepsItsOpenRunAndTheNextSlotSkips() async throws {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let time = TestTime(start)
+    let rig = try Rig(time: time)
+    defer { Task { await rig.stop() } }
+    let agenda = try #require(rig.host.agenda), waits = try #require(rig.host.waits)
+    rig.script(Engine.watchNotice) { job, _, c in
+        _ = try await waits.add(task: try #require(job.taskID), kind: "time", spec: "{}", summary: "the evening", deadline: start.addingTimeInterval(86_400), checkEvery: 86_400, now: start)
+        c.yield(.textSnapshot("Waiting for the evening.")); c.yield(.stop(.endTurn))
+    }
+    let watch = try await agenda.add(AgendaDraft(kind: .watch, title: "Prices", note: "check prices", cadence: .every(seconds: 3600)), now: start)
+    let scheduler = await rig.engine.makeScheduler()
+    time.advance(3601)
+    await scheduler.tick()
+    #expect(await waitUntil { (try? await agenda.runs(of: watch.id, limit: 5).first?.taskID).flatMap { $0 } != nil })
+    let task = try #require(try await agenda.runs(of: watch.id, limit: 5).first?.taskID)
+    #expect(await finalStatus(rig, task, is: .waiting))
+    let parked = try await agenda.runs(of: watch.id, limit: 5)
+    #expect(parked.map(\.state) == [.running], "a parked run is still going, not ended without a report")
+    #expect(try await agenda.item(watch.id)?.outcome == nil)
+    time.advance(3600)
+    await scheduler.tick()
+    let after = try await agenda.runs(of: watch.id, limit: 5)
+    #expect(after.map(\.state) == [.skipped, .running], "the next slot leaves the parked run's row alone")
+    #expect(after.last?.taskID == task)
+    #expect(rig.book.prompts.filter { $0.hasPrefix(Engine.watchNotice) }.count == 1)
 }
 
 @MainActor @Test func stoppingASingleQueuedTaskCancelsIt() async throws {

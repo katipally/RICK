@@ -4,12 +4,10 @@ import GRDB
 import RChat
 import RCore
 import RHome
-import RMeetings
 import RSources
 import RStore
 import Testing
 @testable import RHome
-@testable import RMeetings
 @testable import RSources
 
 /// Eight deterministic dimensions per word, so semantic search has real vectors to rank without loading the system model.
@@ -40,7 +38,7 @@ struct ScaleStoreTests {
         Stress.report("memory remember with 10k on disk", saves.summary)
         let search = await sample(40) { index in _ = await store.search("person\(index % 331) topic\(index % 97)", limit: 8) }
         let find = await sample(40) { index in _ = await store.find("thing\(index % 53)") }
-        let snapshot = await sample(20) { _ in _ = await store.standingNote(characters: 4000) }
+        let snapshot = await sample(20) { _ in _ = await store.core(instructions: "", limit: MemoryStore.alwaysOnCeiling) }
         let listing = await sample(20) { _ in _ = await store.list() }
         Stress.report("memory read", "search \(search.summary); find \(find.summary); snapshot \(snapshot.summary); list \(listing.summary)")
         var revisions = Latencies(), forgets = Latencies(), undos = Latencies()
@@ -113,7 +111,7 @@ struct ScaleStoreTests {
         var creates = Latencies(), updates = Latencies()
         var ids: [TaskID] = []
         for index in 0..<10_000 {
-            let record = TaskRecord(origin: index % 3 == 0 ? "routine" : "cli", goal: "task \(index) " + String(repeating: "g", count: 200), status: .running)
+            let record = TaskRecord(origin: index % 3 == 0 ? "watch" : "cli", goal: "task \(index) " + String(repeating: "g", count: 200), status: .running)
             let made = try await timed { try await store.create(record, events: [.taskCreated(goal: record.goal, origin: record.origin)] + (0..<4).map { .textDelta(text: "chunk \($0)") }) }
             creates.add(made.seconds); ids.append(made.value.id)
             if index % 2 == 0 {
@@ -122,14 +120,13 @@ struct ScaleStoreTests {
         }
         Stress.report("tasks create/update x10k (5 events each)", "create \(creates.summary); update \(updates.summary)")
         let recent = try await sample(100) { _ in _ = try await store.recent(limit: 50) }
-        let recentSkip = try await sample(50) { _ in _ = try await store.recent(limit: 50, excluding: "routine") }
+        let recentSkip = try await sample(50) { _ in _ = try await store.recent(limit: 50, excluding: "watch") }
         let events = try await sample(100) { index in _ = try await store.events(of: ids[index * 90], limit: 500) }
         let newest = try await sample(100) { index in _ = try await store.newestEvents(of: ids[index * 90], limit: 200) }
         let allEvents = try await sample(50) { _ in _ = try await store.events(since: 25_000, limit: 500) }
         let queued = try await sample(50) { _ in _ = try await store.queued(); _ = try await store.parked() }
-        let finished = try await sample(50) { _ in _ = try await store.lastFinished(excluding: "routine") }
-        Stress.report("tasks read", "recent \(recent.summary); recent(excluding) \(recentSkip.summary); events \(events.summary); newestEvents \(newest.summary); events(since) \(allEvents.summary); queued+parked \(queued.summary); lastFinished \(finished.summary)")
-        for latencies in [creates, updates, recent, recentSkip, events, newest, allEvents, queued, finished] { #expect(latencies.percentile(0.99) < Stress.hotPath, "\(latencies.summary)") }
+        Stress.report("tasks read", "recent \(recent.summary); recent(excluding) \(recentSkip.summary); events \(events.summary); newestEvents \(newest.summary); events(since) \(allEvents.summary); queued+parked \(queued.summary)")
+        for latencies in [creates, updates, recent, recentSkip, events, newest, allEvents, queued] { #expect(latencies.percentile(0.99) < Stress.hotPath, "\(latencies.summary)") }
         let (_, recovery) = await timed { try? await store.recoverInterrupted() }
         let (pruned, retentionTime) = await timed { try? await store.enforceRetention() }
         Stress.report("tasks recoverInterrupted / retention", String(format: "recover %.0f ms; retention pruned %d in %.0f ms", recovery * 1000, pruned ?? -1, retentionTime * 1000))
@@ -146,35 +143,6 @@ struct ScaleStoreTests {
         let orphans = try await capped.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM task_events WHERE task_id NOT IN (SELECT id FROM tasks)") ?? 0 }
         #expect(orphans == 0, "no orphan events after pruning")
         try await capped.close()
-    }
-
-    @Test func twoHundredMeetingsTwoThousandLinesEach() async throws {
-        let home = try Stress.home("scale-meetings")
-        defer { try? FileManager.default.removeItem(at: home.root) }
-        let database = try await MeetingDatabase.open(directory: home.meetings)
-        let store = MeetingStore(database: database, directory: home.meetings)
-        var ids: [String] = []
-        var seed = Latencies()
-        let words = (0..<2_000).map { "w\($0)x" }
-        var generator = SystemRandomNumberGenerator()
-        for meeting in 0..<200 {
-            let record = try await store.create(NewMeeting(title: "Meeting \(meeting) \(words[meeting % 10])", started: Date.now.addingTimeInterval(-Double(meeting) * 3600)))
-            ids.append(record.id)
-            let lines = (0..<2_000).map { MeetingLine(channel: $0 % 2 == 0 ? .me : .them, startMS: $0 * 3_000, endMS: $0 * 3_000 + 2_500, text: "we should talk about \((0..<8).map { _ in words.randomElement(using: &generator)! }.joined(separator: " ")) item\($0) in m\(meeting)") }
-            seed.add(try await timed { try await store.replaceLines(meeting: record.id, lines) }.seconds)
-        }
-        Stress.report("meetings seed 400k lines", seed.summary)
-        let search = try await sample(40) { index in _ = try await store.search(words[index * 37 % 2_000], from: nil, to: nil, limit: 10) }
-        let ubiquitous = try await sample(5) { _ in _ = try await store.search("should talk about", from: nil, to: nil, limit: 10) }
-        let searchRare = try await sample(40) { index in _ = try await store.search("item\(index * 37) m\(index)", from: nil, to: nil, limit: 10) }
-        let short = try await sample(20) { _ in _ = try await store.search("ab", from: nil, to: nil, limit: 10) }
-        let empty = try await sample(40) { _ in _ = try await store.search("", from: nil, to: nil, limit: 10) }
-        let recent = try await sample(40) { _ in _ = try await store.meetings(limit: 50) }
-        let detail = try await sample(20) { index in _ = try await store.meeting(id: ids[index]) }
-        Stress.report("meetings read", "search \(search.summary); every-line phrase (report only) \(ubiquitous.summary); rare \(searchRare.summary); 2-char \(short.summary); empty \(empty.summary); list \(recent.summary); detail(2k lines) \(detail.summary)")
-        for latencies in [search, searchRare, empty, recent] { #expect(latencies.percentile(0.99) < Stress.hotPath, "\(latencies.summary)") }
-        #expect(detail.percentile(0.99) < 0.25)
-        try await database.close()
     }
 
     /// 200 first names by 250 surnames, so a common name is shared by a few hundred entities, as in a real address book.

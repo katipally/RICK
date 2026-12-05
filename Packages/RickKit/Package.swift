@@ -4,7 +4,7 @@ let package = Package(
     name: "RickKit",
     defaultLocalization: "en",
     platforms: [.macOS("27.0"), .iOS("27.0")],
-    products: [.library(name: "RCore", targets: ["RCore"]), .library(name: "RHome", targets: ["RHome"]), .library(name: "RChat", targets: ["RChat"]), .library(name: "RComputer", targets: ["RComputer"]), .library(name: "RComputerNative", targets: ["RComputerNative"]), .library(name: "RMCP", targets: ["RMCP"]), .library(name: "RStore", targets: ["RStore"]), .library(name: "RTools", targets: ["RTools"]), .library(name: "RModels", targets: ["RModels"]), .library(name: "REngine", targets: ["REngine"]), .library(name: "RCLI", targets: ["RCLI"]), .library(name: "RAgents", targets: ["RAgents"]), .library(name: "RMeetings", targets: ["RMeetings"]), .library(name: "RSources", targets: ["RSources"]), .library(name: "RApps", targets: ["RApps"]), .library(name: "REngineWire", targets: ["REngineWire"]), .library(name: "RPower", targets: ["RPower"]), .library(name: "RDesign", targets: ["RDesign"]), .library(name: "RToolsCore", targets: ["RToolsCore"]), .library(name: "RTurn", targets: ["RTurn"]), .library(name: "RSync", targets: ["RSync"]), .library(name: "RPhone", targets: ["RPhone"]), .library(name: "RLink", targets: ["RLink"]), .library(name: "RBrowser", targets: ["RBrowser"])],
+    products: [.library(name: "RCore", targets: ["RCore"]), .library(name: "RHome", targets: ["RHome"]), .library(name: "RChat", targets: ["RChat"]), .library(name: "RComputer", targets: ["RComputer"]), .library(name: "RComputerNative", targets: ["RComputerNative"]), .library(name: "RMCP", targets: ["RMCP"]), .library(name: "RStore", targets: ["RStore"]), .library(name: "RTools", targets: ["RTools"]), .library(name: "RModels", targets: ["RModels"]), .library(name: "REngine", targets: ["REngine"]), .library(name: "RCLI", targets: ["RCLI"]), .library(name: "RAgents", targets: ["RAgents"]), .library(name: "RSources", targets: ["RSources"]), .library(name: "RApps", targets: ["RApps"]), .library(name: "REngineWire", targets: ["REngineWire"]), .library(name: "RPower", targets: ["RPower"]), .library(name: "RDesign", targets: ["RDesign"]), .library(name: "RToolsCore", targets: ["RToolsCore"]), .library(name: "RTurn", targets: ["RTurn"]), .library(name: "RSync", targets: ["RSync"]), .library(name: "RPhone", targets: ["RPhone"]), .library(name: "RLink", targets: ["RLink"]), .library(name: "RBrowser", targets: ["RBrowser"])],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0")
     ],
@@ -25,7 +25,6 @@ let package = Package(
         .target(name: "RModels", dependencies: ["RHome", "RChat"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RStore", dependencies: ["RHome", "RCore", "RChat", .product(name: "GRDB", package: "GRDB.swift")], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RAgents", dependencies: ["RHome", "RCore", "RChat"]),
-        .target(name: "RMeetings", dependencies: ["RHome", "RStore", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "RSources", dependencies: ["RHome", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "RApps", dependencies: ["RHome", "RCore", "RChat", "RTools", "RComputer"], resources: [.copy("AppMaps"), .copy("Playbooks")]),
         .target(name: "RTurn", dependencies: ["RHome", "RCore", "RChat", "RStore", "RToolsCore"]),
@@ -48,12 +47,11 @@ let package = Package(
         .testTarget(name: "RToolsTests", dependencies: ["RTestSupport", "RTools", "RChat", "RHome", "RComputer", "RMCP", "RToolsCore", "RBrowser"]),
         .testTarget(name: "RModelsTests", dependencies: ["RTestSupport", "RModels", "RChat", "RCore", "RHome", "RTools", "RComputer", "RMCP", "RApps", "RStore"], resources: [.copy("evals")]),
         .testTarget(name: "RStoreTests", dependencies: ["RTestSupport", "RStore", "RChat", "RMCP", "RHome"]),
-        .testTarget(name: "RMeetingsTests", dependencies: ["RMeetings", "RHome", "RStore"]),
         .testTarget(name: "RSourcesTests", dependencies: ["RSources", "RHome"]),
         .testTarget(name: "RAppsTests", dependencies: ["RApps", "RTools", "RHome", "RChat", "RComputer"]),
         .testTarget(name: "RAgentsTests", dependencies: ["RTestSupport", "RAgents", "RChat", "RHome"]),
         .executableTarget(name: "RickSoak", dependencies: ["RCLI", "REngine", "RStore", "RChat", "RTools", "RHome", "RMCP"], path: "Stress/RickSoak"),
-        .testTarget(name: "RStressTests", dependencies: ["RStore", "RChat", "RCore", "RHome", "RTools", "RMCP", "REngine", "RMeetings", "RSources", "RComputer", "RModels", "RAgents", "RCLI", "RApps", "RToolsCore", .product(name: "GRDB", package: "GRDB.swift")], path: "Stress/RStressTests"),
+        .testTarget(name: "RStressTests", dependencies: ["RStore", "RChat", "RCore", "RHome", "RTools", "RMCP", "REngine", "RSources", "RComputer", "RModels", "RAgents", "RCLI", "RApps", "RToolsCore", .product(name: "GRDB", package: "GRDB.swift")], path: "Stress/RStressTests"),
         .testTarget(name: "REngineTests", dependencies: ["REngine", "REngineWire", "RPower", "RCLI", "RChat", "RCore", "RHome", "RStore", "RTools", "RAgents", "RMCP"])
     ]
 )

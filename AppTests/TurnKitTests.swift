@@ -68,7 +68,7 @@ final class TurnKitTests: XCTestCase {
         XCTAssertFalse(core.keyedProviders.contains(.openai))
     }
 
-    func testChatSearchGoesOnlyToInteractiveTurnsNeverTasksRoutinesOrOutsideCallers() async throws {
+    func testChatSearchGoesOnlyToInteractiveTurnsNeverTasksWatchesOrOutsideCallers() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         core.chatSearch = SessionManager(database: try RickDatabase.inMemory())
@@ -154,7 +154,7 @@ final class TurnKitTests: XCTestCase {
         let readOnly = await kit(.notch, readOnly: true)
         XCTAssertEqual(readOnly.request.system, notch.request.system, "a read-only request does not change the cached prompt")
         XCTAssertTrue(readOnly.request.turnContext.contains(DesktopRequestPolicy.guidance), "it says the board is refused")
-        let task = await kit(.routine)
+        let task = await kit(.watch)
         XCTAssertFalse(task.everything.map(\.name).contains("board"), "an unattended turn has no board")
     }
 
@@ -181,7 +181,7 @@ final class TurnKitTests: XCTestCase {
     func testALaterMessageCarriesTheAppInFrontButNotAMemoryAnEarlierOneCarried() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await core.toolSystem.memory?.remember("The user cat is named Pixel.", source: "remember cat")
+        _ = try await core.toolSystem.memory?.remember("The user cat is named Pixel.", source: "remember cat", status: .learned)
         core.screenHint = { "App used before Rick, bundleID (JSON): \"com.apple.mail\"\nThis is only the app's identity." }
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func context(_ history: [NeutralMessage], fold: String? = nil) async -> String {
@@ -206,7 +206,7 @@ final class TurnKitTests: XCTestCase {
     func testASpokenTurnRecallsAMatchingFactAndShowsAtMostThreeLessonsAsHintsAndCountsThem() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await core.toolSystem.memory?.remember("The user cat is named Pixel.", source: "remember cat")
+        _ = try await core.toolSystem.memory?.remember("The user cat is named Pixel.", source: "remember cat", status: .learned)
         for rule in ["Keep cat answers short.", "Mention the cat vet first.", "Ask before booking the cat groomer.", "Give the cat age in years.", "Check the cat food stock weekly."] {
             _ = try await core.lessons.remember(rule, source: rule, origin: "chat", status: .tentative)
         }
@@ -258,22 +258,22 @@ final class TurnKitTests: XCTestCase {
         func names(_ source: TurnSource) async -> Set<String> {
             Set(await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: "t_1").tools.map(\.name))
         }
-        let notch = await names(.notch), task = await names(.task), routine = await names(.routine)
+        let notch = await names(.notch), task = await names(.task), watch = await names(.watch)
         XCTAssertEqual(task, notch.subtracting(["task", "agents", "react"]).subtracting(TurnIntent.selfControlTools).union(["ask_user"]), "a background task asks the person but cannot start more tasks, manage agents or change Rick itself")
-        XCTAssertEqual(routine, notch.subtracting(["task", "agents", "ask_user", "board", "walkthrough", "react"]).subtracting(TurnIntent.selfControlTools), "a routine has no one to ask, no one to report to, no screen to mark and no say over Rick's own settings")
+        XCTAssertEqual(watch, notch.subtracting(["task", "agents", "ask_user", "board", "walkthrough", "react", "memory"]).subtracting(TurnIntent.selfControlTools), "a watch has no one to ask, no one to report to, no screen to mark, no memory to write and no say over Rick's own settings")
     }
 
-    func testARoutinesStoredPromptPicksItsIntentEvenThoughItIsNotTheUsersWords() async throws {
+    func testAWatchsStoredInstructionsPickItsIntentEvenThoughTheyAreNotTheUsersWords() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
         func kit(intentWords: String?) async -> TurnKit {
-            await core.turnKit(source: .routine, local: local, localSeesImages: false, messages: [.user("Run the routine.")], turnContext: "", userWords: "", intentWords: intentWords, taskID: "t_r")
+            await core.turnKit(source: .watch, local: local, localSeesImages: false, messages: [.user("Run the watch.")], turnContext: "", userWords: "", intentWords: intentWords, taskID: "t_r")
         }
         let bare = await kit(intentWords: nil), described = await kit(intentWords: "click the save button in Notes")
         XCTAssertNil(bare.request.budget)
         XCTAssertNil(described.request.budget, "the standard budget is already sized for desktop work")
-        XCTAssertEqual(bare.request.system, described.request.system, "a routine's words change only the context")
+        XCTAssertEqual(bare.request.system, described.request.system, "a watch's words change only the context")
     }
 
     func testACommandLineChatIsAConversationTheNotchListsAndContinues() async throws {
@@ -335,11 +335,11 @@ final class TurnKitTests: XCTestCase {
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
-        ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 08e66784ace0"),
-        ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 6f163954cfd4"),
-        ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
-        ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 2e6e92a0a1f4")
+        ("hey", 32_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 1c7ab71b9ba5"),
+        ("what's on my calendar tomorrow", 32_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 7f96f0090d35"),
+        ("open Safari", 32_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 1b34f6b23701"),
+        ("hey", 200_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 1c7ab71b9ba5"),
+        ("what's on my screen?", 200_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 4042ecd19c4c")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.
@@ -480,12 +480,12 @@ final class TurnKitTests: XCTestCase {
                              "a screenshot for a large-window model is not shrunk to the on-device window")
     }
 
-    func testOnlyAnAppGetsTheLaunchNoteAndARoutinesWordsCountToo() async throws {
+    func testOnlyAnAppGetsTheLaunchNoteAndAWatchsWordsCountToo() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
         func context(_ words: String, source: TurnSource = .notch, intentWords: String? = nil) async -> String {
-            await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "", userWords: words, intentWords: intentWords, taskID: source == .routine ? "t_r" : nil).request.turnContext
+            await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user(words)], turnContext: "", userWords: words, intentWords: intentWords, taskID: source == .watch ? "t_r" : nil).request.turnContext
         }
         for words in ["start a timer", "open my calendar", "quit smoking"] {
             let text = await context(words)
@@ -493,8 +493,8 @@ final class TurnKitTests: XCTestCase {
         }
         let safari = await context("open Safari")
         XCTAssertTrue(safari.contains(TurnIntent.appNote))
-        let routine = await context("Run the routine.", source: .routine, intentWords: "open Safari")
-        XCTAssertTrue(routine.contains(TurnIntent.appNote), "a routine's described work picks its notes like its tools")
+        let watch = await context("Run the watch.", source: .watch, intentWords: "open Safari")
+        XCTAssertTrue(watch.contains(TurnIntent.appNote), "a watch's described work picks its notes like its tools")
     }
 
     private func largeKit(_ core: RickCore, window: Int, messages: [NeutralMessage], words: String, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil) async -> TurnKit {
@@ -582,7 +582,7 @@ final class TurnKitTests: XCTestCase {
         XCTAssertFalse(opening.request.turnContext.contains("apps") || opening.request.turnContext.contains("openURL"))
     }
 
-    func testEveryTurnWithAPersonCanAskTheUserAndARoutineOrAnOutsideCallerCannot() async throws {
+    func testEveryTurnWithAPersonCanAskTheUserAndAWatchOrAnOutsideCallerCannot() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
@@ -592,9 +592,9 @@ final class TurnKitTests: XCTestCase {
             XCTAssertTrue(kit.tools.map(\.name).contains("ask_user"), "\(source)")
             XCTAssertNotNil(kit.question, "\(source)")
         }
-        let routine = await core.turnKit(source: .routine, local: local, localSeesImages: false, messages: [.user("go")], turnContext: "", userWords: "", taskID: "t_r")
-        defer { routine.computer.finish() }
-        XCTAssertFalse(routine.tools.map(\.name).contains("ask_user"))
+        let watch = await core.turnKit(source: .watch, local: local, localSeesImages: false, messages: [.user("go")], turnContext: "", userWords: "", taskID: "t_r")
+        defer { watch.computer.finish() }
+        XCTAssertFalse(watch.tools.map(\.name).contains("ask_user"))
     }
 
     func testASpokenTurnCarriesTheVoiceRuleInItsContextAndTheSamePromptAsATypedOne() async throws {
@@ -623,7 +623,7 @@ final class TurnKitTests: XCTestCase {
         let named = line.dropFirst("More tools are available on demand: ".count).prefix { $0 != "." }.components(separatedBy: ", ")
         XCTAssertEqual(named, named.sorted())
         XCTAssertTrue(Set(named).isDisjoint(with: Set(names)), "a tool already listed is not offered again")
-        XCTAssertTrue(Set(["app", "ask_user", "files", "shell", "web", "memory", "update_plan", "find"]).isSubset(of: Set(names)), "\(names)")
+        XCTAssertTrue(Set(["app", "automation", "ask_user", "files", "shell", "web", "memory", "update_plan", "find"]).isSubset(of: Set(names)), "\(names)")
         XCTAssertTrue(Set(names).isDisjoint(with: DriverToolNames.all), "the driver's tools are too large for the on-device window, so they wait behind find")
         XCTAssertTrue(DriverToolNames.core.isSubset(of: Set(kit.everything.map(\.name))), "and find reaches them")
     }

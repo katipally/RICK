@@ -98,6 +98,32 @@
           "name": "set-volume",
           "risk": "write",
           "summary": "Set Music's own volume, 0 to 100. This is not the Mac's output volume."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "query",
+              "required": true,
+              "summary": "Words to look for",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "count",
+              "required": false,
+              "summary": "Tracks to return, default 20, at most 50",
+              "type": "integer"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set n_1 to 20\n    if (item 2 of argv) is not \"\" then set n_1 to (item 2 of argv) as integer\n    if n_1 < 1 then set n_1 to 1\n    if n_1 > 50 then set n_1 to 50\n    tell application id \"com.apple.Music\"\n        set hits_1 to {}\n        try\n            set hits_1 to search library playlist 1 for (item 1 of argv)\n        end try\n        set total_1 to count of hits_1\n        if total_1 is 0 then return \"No tracks found.\"\n        if total_1 < n_1 then set n_1 to total_1\n        set out_1 to \"\"\n        repeat with k_1 from 1 to n_1\n            set t_1 to item k_1 of hits_1\n            set out_1 to out_1 & (name of t_1) & tab & (artist of t_1) & tab & (album of t_1) & linefeed\n        end repeat\n        if total_1 > n_1 then set out_1 to out_1 & \"(\" & (total_1 - n_1) & \" more)\"\n        return out_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "search",
+          "risk": "read",
+          "summary": "Find tracks in the library by name, artist or album. Rows are title, artist and album; play one with the driver tools or a playlist."
         }
       ],
       "name": "playback",

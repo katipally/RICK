@@ -129,13 +129,13 @@ public enum SpokenText {
 
     /// What Rick says before it listens for a yes: every line of the card up to its first blank line, so the command, recipient or destination is heard,
     /// not only the title. Text after the blank line (a mail body, file contents) stays on screen. Code over several lines is never read, so it cannot be approved by voice.
-    /// A routine's prompt will run later on its own, and nothing to read is nothing to approve, so neither is approved by voice. It never says a secret or a full path.
+    /// A watch's instructions will run later on their own, and nothing to read is nothing to approve, so neither is approved by voice. It never says a secret or a full path.
     public static func readBack(tool: String, action: String, summary: String, key: String, limit: Int = 240, home: String = NSHomeDirectory()) -> Line {
         let lines = (summary.components(separatedBy: "\n\n").first ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let parts = lines.map { speakable($0, home: home) }
         let verbatim = lines.first?.hasSuffix(":") == true && lines.count > 2
         let spoken = Line(text: parts.reduce("") { $0.isEmpty ? $1.text : $0 + ($0.hasSuffix(":") ? " " : ". ") + $1.text },
-                          complete: !lines.isEmpty && parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true && tool != "routines" && !(tool == "claude" && action == "edit"))
+                          complete: !lines.isEmpty && parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true && tool != "watch" && !(tool == "claude" && action == "edit"))
         let clipped = clip(spoken.text, to: limit)
         let body = clipped.text.trimmingCharacters(in: CharacterSet(charactersIn: ".:; "))
         guard spoken.complete, !clipped.cut else {

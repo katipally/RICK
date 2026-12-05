@@ -2,7 +2,7 @@ import RDesign
 import RPhone
 import SwiftUI
 
-/// Every source of personal context on this iPhone, with Rick's switch for it, where iOS stands on it and what leaves the phone when it is used. Reached from Settings and from Rick's panel.
+/// Every source of personal context on this iPhone, with Rick's switch for it, where iOS stands on it and what leaves the phone when it is used. Reached from Settings.
 struct WhatRickCanSeeScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var access = ContextAccessModel()

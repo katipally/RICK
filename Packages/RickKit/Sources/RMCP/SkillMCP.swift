@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MCPDependencyStatus: Sendable, Equatable {
-    case configured, connected, missing, disabled
+    case configured, connected, missing, disabled, needsSignIn
     case error(String)
 }
 
@@ -9,12 +9,14 @@ public enum MCPDependencyStatus: Sendable, Equatable {
 public enum MCPTestStatus: Sendable, Equatable {
     case connecting
     case connected(tools: Int)
+    case needsSignIn
     case failed(String)
 
     public var text: String {
         switch self {
         case .connecting: String(localized: "Connecting…", bundle: .module, comment: "MCP server status while a test connection is running")
         case .connected(let tools): String(localized: "Connected · \(tools) tools", bundle: .module, comment: "MCP server status after a successful test; the argument is the number of tools the server offers")
+        case .needsSignIn: String(localized: "Needs sign-in. Choose Test to sign in.", bundle: .module, comment: "MCP server status when the server asked for authorization and the person has not completed the sign-in")
         case .failed(let reason): reason
         }
     }

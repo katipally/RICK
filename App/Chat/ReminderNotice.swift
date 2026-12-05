@@ -2,7 +2,7 @@ import Foundation
 import RHome
 import RStore
 
-/// What one banner says about reminders that came due. A reminder is a routine whose action is `remind`.
+/// What one banner says about reminders and timers that came due.
 struct ReminderNotice: Equatable {
     let title: String
     let body: String
@@ -19,19 +19,19 @@ enum ReminderNotices {
 
     /// One notice per reminder, or a single roll-up when many came due together. A reminder later than `RickLimits.Reminders.lateAfter` after its time says when it was due, which is its `nextAt` as it was claimed.
     /// A timer on time says it is done, and a late one says it ended. O(due).
-    static func make(_ due: [Routine], at now: Date, calendar: Calendar = .current) -> [ReminderNotice] {
+    static func make(_ due: [AgendaItem], at now: Date, calendar: Calendar = .current) -> [ReminderNotice] {
         guard !due.isEmpty else { return [] }
         if due.count > separately {
-            let names = due.prefix(separately).map { clip($0.name, 40) }.joined(separator: ", ")
+            let names = due.prefix(separately).map { clip($0.title, 40) }.joined(separator: ", ")
             return [ReminderNotice(title: String(localized: "\(due.count) reminders came due"), body: String(localized: "\(names) and \(due.count - separately) more"), reminderID: nil)]
         }
         return due.map { reminder in
             var parts: [String] = []
             let slot = reminder.nextAt, late = slot.map { now.timeIntervalSince($0) > RickLimits.Reminders.lateAfter } ?? false
             if late, let slot { parts.append(String(localized: "Missed at \(slot.formatted(date: .omitted, time: .shortened))")) }
-            if !reminder.prompt.isEmpty { parts.append(clip(reminder.prompt, bodyLimit)) }
-            let name = clip(reminder.name, titleLimit)
-            let title = !reminder.timer ? name : late ? String(localized: "Timer ended: \(name)") : String(localized: "Timer done: \(name)")
+            if !reminder.note.isEmpty { parts.append(clip(reminder.note, bodyLimit)) }
+            let name = clip(reminder.title, titleLimit)
+            let title = reminder.kind != .timer ? name : late ? String(localized: "Timer ended: \(name)") : String(localized: "Timer done: \(name)")
             return ReminderNotice(title: title, body: parts.isEmpty ? String(localized: "Due now") : parts.joined(separator: ". "), reminderID: reminder.id, late: late)
         }
     }

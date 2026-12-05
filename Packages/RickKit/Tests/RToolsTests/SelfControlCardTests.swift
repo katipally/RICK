@@ -128,14 +128,6 @@ struct SelfControlCardTests {
         #expect(undo == WidgetAction(tool: "connections", args: ["action": "undo", "id": "s1-t"]))
     }
 
-    @Test func markingAnItemDoneIsANoticeWithUndo() async throws {
-        let h = Harness(journal: true); defer { h.cleanUp() }
-        let tool = MeetingsTool(gate: h.gate, meetings: FakeMeetings(), log: SelfUndoLog(launch: "t"), calendar: testCalendar())
-        _ = try await tool.call(arguments: .init(action: .done, meeting: "m1", item: 1))
-        let undo = try undoAction(#require(cards(h).first))
-        #expect(undo.tool == "meetings")
-    }
-
     @Test func forgettingAndRevisingAMemoryShowNoticesWhoseUndoRevertsThem() async throws {
         var h = Harness([.allowOnce, .allowOnce], journal: true); defer { h.cleanUp() }
         let store = MemoryStore(directory: h.root.appending(path: "memory"), embedder: nil)

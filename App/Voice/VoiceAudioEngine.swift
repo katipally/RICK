@@ -17,7 +17,7 @@ struct VoiceNeed: OptionSet, Sendable {
     static let output = VoiceNeed(rawValue: 1)
     /// The microphone with voice processing where it works, so Rick's own voice is taken out.
     static let input = VoiceNeed(rawValue: 2)
-    /// The microphone without voice processing, which would duck other audio and cost power for as long as a long-running listener holds it. `input` wins when both are wanted.
+    /// The microphone without voice processing, which would duck other audio and cost power. `input` wins when both are wanted.
     static let plainInput = VoiceNeed(rawValue: 4)
 }
 
@@ -26,7 +26,6 @@ enum EchoNeed: Sendable {
     case always
     /// Only if Rick is speaking or about to when the microphone opens: speech is queued or being made, or `replyUnderWay` says a spoken reply has more to come. The choice holds for the lease.
     case whileSpeaking
-    case never
 }
 
 /// Runs on the audio thread, one call at a time, so it may keep state of its own without a lock. The buffer is reused for the next call, so a handler copies what it keeps.
@@ -87,12 +86,12 @@ final class AudioLease: Sendable {
 
 /// The one audio engine in the app. Speech plays through its player node, and the microphone is tapped once and shared, so with voice processing on
 /// the system knows everything Rick plays and takes it out of what the microphone hears.
-/// It runs while a lease is held and stays warm for `warmWindow` after the last is released, so the next press or reply starts at once; then it stops and the microphone indicator goes out.
+/// It runs while a lease is held. The microphone stops, and its indicator goes out, the moment its last user lets go; an engine with speech only stays warm for `warmWindow`, so the next reply starts at once.
 /// When voice processing cannot start it runs without it (`echo` is `.basic`).
 /// When the system reconfigures the audio hardware the engine rebuilds itself, and speech that was still waiting to play goes on from where its buffer began.
 @MainActor @Observable
 final class VoiceAudioEngine {
-    /// How long the engine, and the microphone if it had one, keeps running after its last lease is released.
+    /// How long an engine without the microphone keeps running after its last lease is released.
     static let warmWindow = Duration.seconds(10)
     /// Phonon's rate. Every voice is converted to it, so one player node serves them all.
     static let playbackRate = 24_000.0
@@ -120,11 +119,11 @@ final class VoiceAudioEngine {
         let input: Bool
         let processed: Bool
         let format: AVAudioFormat?
-        /// A processed microphone left warm by dictation is restarted plain, so a long-running listener never keeps voice processing on.
+        /// A processed microphone is restarted plain once only plain users remain, and speech alone never keeps the microphone open.
         func satisfies(_ need: VoiceNeed, processing: Bool) -> Bool {
             if need.contains(.input) { return input && processed == processing }
             if need.contains(.plainInput) { return input && !processed }
-            return true
+            return !input
         }
     }
 
@@ -183,7 +182,7 @@ final class VoiceAudioEngine {
     /// Holds the engine and the microphone and sends each mono buffer to the handler `make` returns. `make` runs again, off the audio thread, if the input format changes.
     /// Throws when the microphone cannot start.
     func listen(echo: EchoNeed = .always, _ make: @escaping (AVAudioFormat) -> InputHandler) async throws -> AudioLease {
-        let processed = echo == .always || echo == .whileSpeaking && (!inflight.isEmpty || wanted.contains(.output) || replyUnderWay())
+        let processed = echo == .always || !inflight.isEmpty || wanted.contains(.output) || replyUnderWay()
         let lease = register(processed ? .input : .plainInput, make: make)
         await settled()
         guard running?.input == true else {
@@ -277,7 +276,7 @@ final class VoiceAudioEngine {
             let wanted = wanted
             if wanted.isEmpty {
                 guard running != nil else { return }
-                guard idleDue else {
+                guard idleDue || running?.input == true else {
                     if idle == nil { idle = Task { await goIdle() } }
                     return
                 }

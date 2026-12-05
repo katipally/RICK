@@ -18,7 +18,7 @@ enum MCPWebAuth {
             let session = ASWebAuthenticationSession(url: url, callback: .customScheme("rick")) { callback, error in
                 Task { @MainActor in active = nil }
                 if let callback { continuation.resume(returning: callback) }
-                else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { continuation.resume(throwing: ChatError.declined("Sign-in was cancelled.")) }
+                else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { continuation.resume(throwing: MCPSignInNeeded("Sign-in was cancelled.", refusedByPerson: true)) }
                 else { continuation.resume(throwing: error ?? CancellationError()) }
             }
             session.presentationContextProvider = presenter

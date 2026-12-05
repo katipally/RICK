@@ -1,4 +1,5 @@
 @testable import Rick
+import RHome
 import XCTest
 
 @MainActor
@@ -10,12 +11,23 @@ final class AwayMonitorTests: XCTestCase {
         return monitor
     }
 
-    func testIdleForLongerThanTenMinutesIsAway() {
-        XCTAssertFalse(monitor(idle: AwayMonitor.idleAfter).isAway)
-        XCTAssertTrue(monitor(idle: AwayMonitor.idleAfter + 1).isAway)
+    private func rule(minutes: Int) -> PhoneSettings {
+        var rule = PhoneSettings()
+        rule.awayIdleMinutes = minutes
+        return rule
+    }
+
+    func testIdleForLongerThanTheSetMinutesIsAway() {
+        XCTAssertFalse(monitor(idle: 600).isAway(rule(minutes: 10)))
+        XCTAssertTrue(monitor(idle: 601).isAway(rule(minutes: 10)))
+        XCTAssertFalse(monitor(idle: 601).isAway(rule(minutes: 30)))
+    }
+
+    func testZeroMinutesTurnsTheIdleRuleOff() {
+        XCTAssertFalse(monitor(idle: 86_400).isAway(rule(minutes: 0)))
     }
 
     func testAnOpenNotchMeansTheyAreHere() {
-        XCTAssertFalse(monitor(idle: AwayMonitor.idleAfter * 3, notchOpen: true).isAway)
+        XCTAssertFalse(monitor(idle: 1_800, notchOpen: true).isAway(rule(minutes: 10)))
     }
 }

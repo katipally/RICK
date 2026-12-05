@@ -62,7 +62,7 @@ enum ThreadRows {
                                           retry: retry(row, reply: reply, thread: thread))
                             if case .unavailable = reply.end { OpenSettingsButton() }
                             else if case .failed = reply.end, isNewest { OpenSettingsButton(untilSetUp: true) }
-                            else if case .limited = reply.end, isNewest { ContinueButton(thread: thread) }
+                            else if case .limited = reply.end, isNewest { ContinueButton(thread: thread, spending: reply.limit == .monthlySpend) }
                         }
                         .padding(.horizontal, RickSpacing.lg)
                         .padding(.vertical, RickSpacing.md)
@@ -146,7 +146,7 @@ enum ThreadRows {
 
         var body: some View {
             if !untilSetUp || !app.settings.canRunTurn {
-                Button { if app.route.last != .settings { app.route.append(.settings) } } label: {
+                Button { app.showPanel(compact: app.compact, page: .settings) } label: {
                     Text("Open Settings")
                         .font(.rickCaptionMedium)
                         .foregroundStyle(Color.rickAccent)
@@ -162,14 +162,17 @@ enum ThreadRows {
     /// Under the newest reply that stopped at its budget, since its work may be unfinished. Hidden while a turn runs, whose own reply replaces this one as the newest.
     private struct ContinueButton: View {
         let thread: ThreadModel
+        /// Stopped at this month's spending limit, which only Continue goes past.
+        let spending: Bool
 
         var body: some View {
             if !thread.status.isRunning {
+                let note: LocalizedStringKey = spending ? "Budget reached: this month's spending limit in Settings > Usage was reached. Continue lets this chat run one more turn." : "Stopped at its limit"
                 VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                    Text("Stopped at its limit")
+                    Text(note)
                         .font(.rickFootnote)
                         .foregroundStyle(Color.rickTextSecondary)
-                    Button { Task { await thread.continueAfterLimit() } } label: {
+                    Button { Task { await thread.continueAfterLimit(passingSpendLimit: true) } } label: {
                         Text("Continue")
                             .font(.rickCaptionMedium)
                             .foregroundStyle(Color.rickAccent)
@@ -193,7 +196,8 @@ enum ThreadRows {
         var body: some View {
             let resend: Bool = if case .failed = row.delivery { thread.canResend(row.id) } else { false }
             let chips = row.kind == .rick && !row.quickReplies.isEmpty && thread.newestReplyID == row.id && !thread.status.isRunning
-            let shown = note != nil || resend || chips || row.rating != nil
+            let browsed = thread.browsedReplyID == row.id
+            let shown = note != nil || resend || chips || row.rating != nil || browsed
             VStack(alignment: .leading, spacing: RickSpacing.hair) {
                 if let note {
                     Text(note)
@@ -210,6 +214,10 @@ enum ThreadRows {
                     .foregroundStyle(Color.rickAccent)
                     .buttonStyle(.plain)
                     .frame(minHeight: RickSize.hitTarget)
+                }
+                if browsed {
+                    BrowserCard(onPhone: thread.browsedOnPhone, working: thread.status.isRunning && thread.newestReplyID == row.id)
+                        .padding(.trailing, ChatTheme.incomingCardGap)
                 }
                 if chips {
                     QuickReplyChips(replies: row.quickReplies) { reply in Task { await thread.send(reply, media: []) } }

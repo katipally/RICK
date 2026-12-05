@@ -8,6 +8,8 @@ import RPhone
 final class WorkModel {
     private(set) var snapshot = MacWorkSnapshot()
     private(set) var mac: MacPresenceView?
+    /// What each Mac shares of its MCP servers, skills and app settings, by Mac id.
+    private(set) var connections: [String: ConnectionsSnapshot] = [:]
     /// A Mac task that has not finished or a Mac request still waiting for an answer, which is when the direct link earns its radio time. The phone's own approvals do not count.
     private(set) var hasLiveMacWork = false
     /// Why the last decision or cancel did not go through, in words the person can read. Cleared by the next one.
@@ -36,6 +38,7 @@ final class WorkModel {
         consumers = [
             Task { for await snapshot in client.snapshots() { self.base = snapshot; self.publish() } },
             Task { for await pending in Observations({ queue.pending }) { self.phone = pending; self.publish() } },
+            Task { for await shared in client.connections() { self.connections = shared } },
         ]
     }
 
@@ -79,10 +82,18 @@ final class WorkModel {
         await attempt { try await $0.cancel(task) }
     }
 
-    func setPreference(stayReachable: Bool?, lidAwake: Bool?) async {
+    /// `awakeUntil` asks the Mac to stay awake until then; a time already past ends that request.
+    func setPreference(stayReachable: Bool?, lidAwake: Bool?, awakeUntil: Date? = nil) async {
         guard let id = mac?.id else { return }
         failure = nil
-        await attempt { try await $0.setPreference(mac: id, stayReachable: stayReachable, lidAwake: lidAwake) }
+        await attempt { try await $0.setPreference(mac: id, stayReachable: stayReachable, lidAwake: lidAwake, awakeUntil: awakeUntil) }
+    }
+
+    /// Asks the Mac to turn one MCP server or skill on or off. It reaches the Mac when it syncs, and the Mac's next snapshot shows the result.
+    func setConnection(_ kind: ConnectionKind, id: String, enabled: Bool) async {
+        guard let mac = mac?.id else { return }
+        failure = nil
+        await attempt { try await $0.setConnection(mac: mac, kind: kind, id: id, enabled: enabled) }
     }
 
     private func attempt(_ work: (any MacWorking) async throws -> Void) async {

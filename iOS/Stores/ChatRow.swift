@@ -36,6 +36,8 @@ struct ChatRow: Identifiable, Equatable, Sendable {
     var rating: MessageRating?
     /// The short replies Rick suggested at the end of this answer, for chips under it. Empty when it suggested none.
     var quickReplies: [String] = []
+    /// The reply used Rick's browser, which can put the browser card under it once the reply has something to draw.
+    var browsed = false
 
     /// A reply that has nothing to draw yet or ended with nothing (a turn of tool calls only). The transcript would measure it at zero height on every layout pass, and the typing dots already stand in for it.
     var drawsNothing: Bool { kind == .rick && text.isEmpty && reply == nil && media.isEmpty && quickReplies.isEmpty && reactions.isEmpty && rating == nil }
@@ -53,10 +55,13 @@ struct ChatRow: Identifiable, Equatable, Sendable {
     mutating func apply(_ streamed: Reply, scanned: inout Int) {
         let text = streamed.text
         let reply = reply != nil || Self.isRich(streamed, text: text, scanned: &scanned) ? streamed : nil
-        guard text != self.text || reply != self.reply else { return }
-        (self.text, self.reply) = (text, reply)
+        let browsed = browsed || streamed.parts.contains(where: Self.isBrowse)
+        guard text != self.text || reply != self.reply || browsed != self.browsed else { return }
+        (self.text, self.reply, self.browsed) = (text, reply, browsed)
         contentVersion += 1
     }
+
+    private static func isBrowse(_ part: ReplyPart) -> Bool { if case .tool(let step) = part { step.name == "browse" } else { false } }
 }
 
 extension ChatRow {
@@ -102,6 +107,7 @@ extension ChatRow {
         for block in message.content {
             switch block {
             case .image(let image): if let file = image.file { rows[0].media.append(Media(source: .image(file: file, width: nil, height: nil))) }
+            case .tool(let step) where step.name == "browse": rows[0].browsed = true
             case .tool(let step) where step.name == "mac" && step.result.hasPrefix("task:") && !step.isTaskReport:
                 let task = String(step.result.dropFirst("task:".count).prefix { !$0.isNewline })
                 rows.append(ChatRow(id: "\(message.id).mac.\(task)", kind: .macWork(task), text: step.argument, sentAt: message.createdAt))

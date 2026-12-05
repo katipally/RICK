@@ -37,6 +37,5 @@ struct LessonsTests {
         let found = await store.recall(matching: "cat", shown: shown, since: .now.addingTimeInterval(-60), characters: 500)
         #expect(!found.contains { $0.id == cat.id })
         #expect(found.map(\.id) == [tea.id])
-        #expect(await store.learned(since: .now.addingTimeInterval(-60)).map(\.id) == [tea.id])
     }
 }

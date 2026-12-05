@@ -122,6 +122,60 @@
           "name": "delete-event",
           "risk": "destructive",
           "summary": "Delete an event by the id from events. A repeating event goes with its whole series. Always asks the user first."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "id",
+              "required": true,
+              "summary": "Event id from events or create-event",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "title",
+              "required": false,
+              "summary": "New title",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "start",
+              "required": false,
+              "summary": "Local time, YYYY-MM-DD or YYYY-MM-DDTHH:MM, no zone",
+              "type": "date"
+            },
+            {
+              "choices": [],
+              "name": "end",
+              "required": false,
+              "summary": "Local time, YYYY-MM-DD or YYYY-MM-DDTHH:MM, no zone",
+              "type": "date"
+            },
+            {
+              "choices": [],
+              "name": "location",
+              "required": false,
+              "summary": "New place",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "notes",
+              "required": false,
+              "summary": "New notes; they replace the old ones",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set dates_1 to {missing value, missing value}\n    repeat with k_1 from 3 to 4\n        set t_1 to item k_1 of argv\n        if t_1 is not \"\" then\n            if not ({10, 16, 19} contains (length of t_1)) then error \"Use local time as YYYY-MM-DD or YYYY-MM-DDTHH:MM, with no zone.\"\n            set clock_1 to \"00:00:00\"\n            if (length of t_1) > 10 then set clock_1 to text 12 thru -1 of t_1\n            if (length of clock_1) is 5 then set clock_1 to clock_1 & \":00\"\n            set item (k_1 - 2) of dates_1 to date ((text 1 thru 10 of t_1) & \" \" & clock_1)\n        end if\n    end repeat\n    set start_1 to item 1 of dates_1\n    set end_1 to item 2 of dates_1\n    tell application id \"com.apple.iCal\"\n        repeat with c_1 in calendars\n            set hits_1 to (every event of c_1 whose uid is (item 1 of argv))\n            if (count of hits_1) > 0 then\n                set ev_1 to item 1 of hits_1\n                if (item 2 of argv) is not \"\" then set summary of ev_1 to item 2 of argv\n                if start_1 is not missing value and end_1 is missing value then set end_1 to start_1 + ((end date of ev_1) - (start date of ev_1))\n                if start_1 is not missing value then\n                    if start_1 > (end date of ev_1) then\n                        set end date of ev_1 to end_1\n                        set start date of ev_1 to start_1\n                    else\n                        set start date of ev_1 to start_1\n                        set end date of ev_1 to end_1\n                    end if\n                else if end_1 is not missing value then\n                    set end date of ev_1 to end_1\n                end if\n                if (item 5 of argv) is not \"\" then set location of ev_1 to item 5 of argv\n                if (item 6 of argv) is not \"\" then set description of ev_1 to item 6 of argv\n                return \"Updated.\"\n            end if\n        end repeat\n    end tell\n    error \"No event has that id.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "update-event",
+          "risk": "write",
+          "summary": "Change an event by the id from events. Empty fields stay as they are; a new start with no end keeps the event's length."
         }
       ],
       "name": "events",

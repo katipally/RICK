@@ -23,16 +23,16 @@ public struct AppMapGenerator: Sendable {
 
         BACKEND is exactly one of:
         {"kind": "appleScript", "source": "on run argv\\n  tell application id \\"\(report.bundleID)\\"\\n    return name of front window\\n  end tell\\nend run"}
-          Rules: the handler is `on run argv`. Read arguments ONLY as `item N of argv`, N counting from 1 in declared arg order; an optional arg that was not given arrives as "". Never build script text from values. Target only `tell application id "\(report.bundleID)"`. Never use System Events, do shell script, run script, keystroke, click, activate, or dialogs. Use only words from the scripting dictionary below plus plain AppleScript grammar (set, to, of, if, repeat, return, and similar), and no other application. Name your own variables with an underscore or digit, like note_title. Return the useful result as text.
+          Rules: the handler is `on run argv`. Read arguments ONLY as `item N of argv`, N counting from 1 in declared arg order; an optional arg that was not given arrives as "". Never build script text from values. Target only `tell application id "\(report.bundleID)"`. Never use System Events, do shell script, run script, keystroke, click, activate, or dialogs. Use only words from the scripting dictionary below plus plain AppleScript grammar (set, to, of, if, repeat, return, make new, delete, move, duplicate, count, exists, current date, text item delimiters set outside the tell block, and similar), and no other application. Give each of your own variables a value with set ... to, repeat with or copy ... to before you use it, and never name one after a command. Return the useful result as text.
         {"kind": "urlScheme", "template": "scheme:///path?key={arg_name}"}
           Rules: only a scheme listed below. Each {placeholder} is a declared arg and is percent-encoded for you.
         {"kind": "cli", "executable": "/full/path/inside/the/app", "argv": ["subcommand", "--flag={arg_name}", "{other_arg}"]}
           Rules: executable inside the app bundle. Each argv element is a literal, exactly {arg}, or --flag={arg}. No shell, no joined placeholders.
 
         Principles:
-        - 5 to 40 commands, grouped by noun (for example tracks, playlists, player). Names are short kebab-case, verb first.
-        - Start with introspection: info, status, list, current, search, get. Then the verbs a person would actually ask for.
-        - Prefer one command per user intent over mirroring every dictionary entry. Skip anything you cannot make reliable.
+        - Commands are grouped by noun (for example tracks, playlists, player). Names are short kebab-case, verb first.
+        - Cover the basics first, for every main noun: list, search, read, create, update, move, delete. Then the other verbs a person would actually ask for.
+        - Prefer one command per user intent over mirroring every dictionary entry.
         - risk is read when nothing changes, write when it changes data and can be undone, destructive when it deletes, sends, quits, overwrites or cannot be undone.
         - Every arg used by a backend must be declared; every declared arg should be used. Use enum with choices when the values are a fixed list.
         - Use only what is shown below. Do not invent classes, properties, schemes or paths.

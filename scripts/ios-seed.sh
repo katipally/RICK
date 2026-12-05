@@ -1,8 +1,9 @@
 #!/bin/zsh
-# Sample data for the iOS UI smoke tests (iOSUITests/RickScreens.swift): chats, a Mac presence, Mac work, an approval, routines and memory.
+# Sample data for the iOS UI smoke tests (iOSUITests/RickScreens.swift): chats, a Mac presence, Mac work, an approval, watches, a reminder and memory.
 # Writes only into the app container of a simulator, never real data. The app must have launched once so the schema exists.
-# Usage: ios-seed.sh [-d DEVICE] [seed [low|resolved|long] | empty]
+# Usage: ios-seed.sh [-d DEVICE] [--due-in MINUTES[:TITLE]]... [seed [low|resolved|long] | empty]
 #   -d DEVICE   simulator UDID or name (default: the booted one)
+#   --due-in    seed only: adds a one-time reminder due MINUTES from now (a whole number, TITLE defaults to Reminder); repeat it for more
 #   seed        default; low: the pending approval is low risk; resolved: it was allowed 100 minutes ago; long: adds 2000 more messages to the main chat
 #   empty       clears the rows and memory files so the empty states show
 # The app is terminated first; relaunch it afterwards. Also persists `RickSync off` in the app's defaults, so a launch the tests did not start stays offline.
@@ -10,7 +11,7 @@
 #   scripts/ios-seed.sh && xcodebuild test -project Rick.xcodeproj -scheme RickIOS -destination "id=<UDID>" -only-testing:RickIOSUITests CODE_SIGNING_ALLOWED=NO
 # Add TEST_RUNNER_RICK_SHOTS=<folder> to also write the screenshots there, TEST_RUNNER_RICK_SUFFIX=<text> to tell runs apart.
 set -euo pipefail
-zparseopts -D -E d:=device
+zparseopts -D -E d:=device -due-in+:=dues
 U=${device[2]:-booted}
 mode=${1:-seed}
 variant=${2:-}
@@ -26,17 +27,17 @@ xcrun simctl spawn "$U" defaults write "$B" RickSync off
 forget() { for k in rick.appearance rick.accent rick.draft.main rick.draft.seg-main; do /usr/libexec/PlistBuddy -c "Delete :$k" "$PL" 2>/dev/null || true; done; }
 
 if [[ $mode == empty ]]; then
-  sqlite3 "$DB" "DELETE FROM message; DELETE FROM segment; DELETE FROM session; DELETE FROM mac_step; DELETE FROM mac_task; DELETE FROM approval_prompt; DELETE FROM presence; DELETE FROM routines;"
+  sqlite3 "$DB" "DELETE FROM message; DELETE FROM segment; DELETE FROM session; DELETE FROM mac_step; DELETE FROM mac_task; DELETE FROM approval_prompt; DELETE FROM presence; DELETE FROM agenda;"
   rm -rf "$ROOT/memory" "$ROOT/settings.json"
   forget
   echo emptied
   exit 0
 fi
-[[ $mode == seed ]] || { echo "usage: ios-seed.sh [-d DEVICE] [seed [low|resolved|long] | empty]" >&2; exit 2; }
+[[ $mode == seed ]] || { echo "usage: ios-seed.sh [-d DEVICE] [--due-in MINUTES[:TITLE]]... [seed [low|resolved|long] | empty]" >&2; exit 2; }
 
 sqlite3 "$DB" <<'SQL'
 PRAGMA foreign_keys=ON;
-DELETE FROM message; DELETE FROM segment; DELETE FROM session; DELETE FROM mac_step; DELETE FROM mac_task; DELETE FROM approval_prompt; DELETE FROM presence; DELETE FROM routines;
+DELETE FROM message; DELETE FROM segment; DELETE FROM session; DELETE FROM mac_step; DELETE FROM mac_task; DELETE FROM approval_prompt; DELETE FROM presence; DELETE FROM agenda;
 INSERT INTO session (id, created_at) VALUES ('s-1', datetime('now','-3 days'));
 INSERT INTO segment (id, session_id, started_at, title, preview, message_count, last_activity_at, source, day, side) VALUES
  ('seg-main', 's-1', datetime('now','-2 hours'), NULL, 'Here is the plan', 6, datetime('now','-5 minutes'), 'phone', date('now','localtime'), 0),
@@ -66,9 +67,10 @@ INSERT INTO mac_step (task_id, n, kind, title, detail, status, ms, at) VALUES
 INSERT INTO approval_prompt (id, task_id, tool, action, summary, truncated, risk, shown_risk, device, device_name, expires_at, created_at, state)
  VALUES ('a-demo', 't-demo', 'mail', 'send', 'To: accounts@example.com. Subject: October invoices. 12 attachments.', 0, 'externalEffect', NULL, 'mac-1', 'Yash''s MacBook',
          strftime('%Y-%m-%d %H:%M:%f','now','+9 minutes'), strftime('%Y-%m-%d %H:%M:%f','now','-1 minutes'), 'pending');
-INSERT INTO routines (id, name, prompt, schedule_json, zone, missed, enabled, next_at, created_at, updated_at, action, status) VALUES
- ('r-1', 'Morning brief', 'Summarize my day and anything urgent.', '{"daily":{"hour":8,"minute":0,"weekdays":[]}}', 'Europe/Lisbon', 'catchUp', 1, datetime('now','+10 hours'), datetime('now','-5 days'), datetime('now','-5 days'), 'prompt', 'open'),
- ('r-2', 'Check disk space', 'Tell me if the disk is nearly full.', '{"every":{"seconds":86400}}', NULL, 'skip', 0, NULL, datetime('now','-3 days'), datetime('now','-3 days'), 'prompt', 'open');
+INSERT INTO agenda (id, kind, title, note, cadence_json, zone, status, next_at, outcome, outcome_note, outcome_at, cost_usd, created_at, updated_at) VALUES
+ ('r-1', 'watch', 'Morning brief', 'Summarize my day and anything urgent.', '{"daily":{"hour":8,"minute":0,"weekdays":[]}}', 'Europe/Lisbon', 'open', datetime('now','+10 hours'), 'progress', 'One urgent mail from accounts.', datetime('now','-14 hours'), 0.04, datetime('now','-5 days'), datetime('now','-5 days')),
+ ('r-2', 'watch', 'Check disk space', 'Tell me if the disk is nearly full.', '{"every":{"seconds":86400}}', NULL, 'paused', NULL, NULL, NULL, NULL, 0, datetime('now','-3 days'), datetime('now','-3 days')),
+ ('r-3', 'reminder', 'Call the dentist', 'Move the Friday appointment.', '{"daily":{"hour":17,"minute":0,"weekdays":[]}}', NULL, 'open', datetime('now','+5 hours'), NULL, NULL, NULL, 0, datetime('now','-1 days'), datetime('now','-1 days'));
 SQL
 case "$variant" in
   low) sqlite3 "$DB" "UPDATE approval_prompt SET risk='reversibleWrite' WHERE id='a-demo'";;
@@ -80,6 +82,14 @@ SELECT 'L'||i, 'seg-main', i, CASE WHEN i % 2 = 0 THEN 'assistant' ELSE 'user' E
 UPDATE segment SET message_count = (SELECT COUNT(*) FROM message WHERE segment_id='seg-main') WHERE id='seg-main';";;
   resolved) sqlite3 "$DB" "UPDATE approval_prompt SET state='allowed', decision='allow', decided_by='This iPhone', created_at=strftime('%Y-%m-%d %H:%M:%f','now','-100 minutes'), decided_at=strftime('%Y-%m-%d %H:%M:%f','now','-99 minutes'), expires_at=strftime('%Y-%m-%d %H:%M:%f','now','-90 minutes') WHERE id='a-demo'";;
 esac
+for spec in ${dues:#--due-in}; do
+  minutes=${spec%%:*}
+  [[ $minutes == <-> ]] || { echo "--due-in takes whole minutes, got '$minutes'" >&2; exit 2; }
+  title=Reminder; [[ $spec == *:* ]] && title=${spec#*:}
+  q=\'
+  at="$(sqlite3 "$DB" "SELECT strftime('%Y-%m-%d %H:%M:%f','now','+$minutes minutes')")"
+  sqlite3 "$DB" "INSERT INTO agenda (id, kind, title, note, cadence_json, status, next_at, created_at, updated_at) VALUES ('r-due-$RANDOM', 'reminder', '${title//$q/$q$q}', '', '{\"once\":{\"_0\":\"${at[1,10]}T${at[12,19]}Z\"}}', 'open', '$at', strftime('%Y-%m-%d %H:%M:%f','now'), strftime('%Y-%m-%d %H:%M:%f','now'))"
+done
 rm -f "$ROOT/settings.json"
 mkdir -p "$ROOT/memory/lessons"
 f() { printf -- '---\ncreated: %s\nsource: "%s"\n%b---\n%s\n' "$(date -u -v-$2d +%Y-%m-%dT%H:%M:%SZ)" "$3" "$4" "$5" > "$ROOT/memory/$1.md"; }

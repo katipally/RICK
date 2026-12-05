@@ -10,6 +10,6 @@ public enum BlockedRun {
         var seen = Set<String>()
         let distinct = asked.filter { seen.insert($0).inserted }
         guard let first = distinct.first else { return nil }
-        return lead + first + (distinct.count > 1 ? " and \(distinct.count - 1) more" : "") + ". Nobody approved it, so it was skipped. Allow it for the routine, or Run now."
+        return lead + first + (distinct.count > 1 ? " and \(distinct.count - 1) more" : "") + ". Nobody approved it, so it was skipped."
     }
 }

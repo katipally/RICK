@@ -154,9 +154,9 @@ final class BackgroundTasksTests: XCTestCase {
         XCTAssertEqual(heard.notices.count, 1)
     }
 
-    func testARoutineRunReportsBackLikeABackgroundTaskAndACommandLineRunDoesNot() async throws {
+    func testABackgroundTaskReportsBackAndACommandLineRunDoesNot() async throws {
         tasks.onChatNote = { [heard] _, step in heard.chatNotes.append(step) }
-        try await begin("r1", goal: "Check the build. Then tell me.", origin: Routine.origin)
+        try await begin("r1", goal: "Check the build. Then tell me.", conversation: "chat1")
         try await begin("cli1", goal: "Tidy Downloads", origin: "cli:ttys001")
         XCTAssertEqual(tasks.items.map(\.id), ["r1"])
         try await end("r1", .completed, outcome: .completed, report: "Build is green.")

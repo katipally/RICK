@@ -18,7 +18,7 @@ struct SpotlightItem: Sendable {
     let detail: String?
     var keywords: [String] = []
     var modified: Date?
-    /// Set for chats, memories and routines, so Siri and Shortcuts know the result is the same thing their intents take.
+    /// Set for chats and memories, so Siri and Shortcuts know the result is the same thing their intents take.
     var entity: (any IndexedEntity)?
 
     init(domain: String, link: URL, title: String, detail: String? = nil, keywords: [String] = [], modified: Date? = nil, entity: (any IndexedEntity)? = nil) {
@@ -60,27 +60,30 @@ actor SpotlightIndex {
 
     /// Adds the items or replaces those with the same link, `pageSize` to a call. O(n).
     func upsert(_ items: [SpotlightItem]) async throws {
+        guard !TestRun.isolated else { return }
         for page in stride(from: 0, to: items.count, by: Self.pageSize) {
             try await index.indexSearchableItems(items[page..<min(page + Self.pageSize, items.count)].map(\.searchable))
         }
     }
 
     func remove(links: [URL]) async throws {
+        guard !TestRun.isolated else { return }
         for page in stride(from: 0, to: links.count, by: Self.pageSize) {
             try await index.deleteSearchableItems(withIdentifiers: links[page..<min(page + Self.pageSize, links.count)].map(\.absoluteString))
         }
     }
 
-    func remove(domain: String) async throws { try await index.deleteSearchableItems(withDomainIdentifiers: [domain]) }
+    func remove(domain: String) async throws { guard !TestRun.isolated else { return }; try await index.deleteSearchableItems(withDomainIdentifiers: [domain]) }
 
     /// Everything Rick indexed, and the version mark with it.
     func removeAll() async throws {
+        guard !TestRun.isolated else { return }
         defaults.removeObject(forKey: Self.versionKey)
         try await index.deleteAllSearchableItems()
     }
 
     /// Whether the index was last filled by a different version of the indexing, or never. Wiping the index clears the mark too.
-    func needsRebuild(version: Data) -> Bool { defaults.data(forKey: Self.versionKey) != version }
+    func needsRebuild(version: Data) -> Bool { !TestRun.isolated && defaults.data(forKey: Self.versionKey) != version }
 
-    func markBuilt(version: Data) { defaults.set(version, forKey: Self.versionKey) }
+    func markBuilt(version: Data) { guard !TestRun.isolated else { return }; defaults.set(version, forKey: Self.versionKey) }
 }

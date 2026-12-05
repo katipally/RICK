@@ -39,7 +39,7 @@ private struct PhoneQuestion: View {
                 HStack(spacing: RickSpacing.sm) {
                     Spacer(minLength: 0)
                     Button("Not now") { declined = true }.accessibilityLabel("Not now: do not take work from my iPhone")
-                    Button("Turn on") { report.perform { try core.settingsFile.update { $0.phoneEnabled = true }; await KeeperControl.ensureRegistered() } }
+                    Button("Turn on") { report.perform { try core.settingsFile.update { $0.phoneEnabled = true } } }
                         .accessibilityLabel("Turn on taking work from my iPhone")
                 }
                 .buttonStyle(.rick(.secondary, size: .compact))
@@ -57,7 +57,7 @@ private struct LoginQuestion: View {
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
             OnboardingFact(symbol: "power", title: "Start Rick at login",
-                           detail: "Rick opens when you log in, and opens again if it quits unexpectedly, so reminders, routines and your iPhone keep working.")
+                           detail: "Rick opens when you log in, and opens again if it quits unexpectedly, so reminders, watches and your iPhone keep working.")
             switch status {
             case .on: StatusLabel(text: "On", tone: .success)
             case .needsApproval: LoginApproval(open: { openPane(loginItemsPane, host: host) })

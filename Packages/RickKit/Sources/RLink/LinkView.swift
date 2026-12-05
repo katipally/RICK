@@ -9,7 +9,8 @@ public enum ViewKind {
     public static let state = "view.state"
 }
 
-public enum ViewTarget: String, Codable, Sendable { case display, task }
+/// `browser` is Rick's own browser on the Mac, sent as stills drawn from its web view.
+public enum ViewTarget: String, Codable, Sendable { case display, task, browser }
 
 /// `snapshot` is `ViewFrame` stills; `video` is `.media` frames, with snapshots as the fallback (`ViewStatus.videoUnavailable`).
 public enum ViewMode: String, Codable, Sendable { case snapshot, video }

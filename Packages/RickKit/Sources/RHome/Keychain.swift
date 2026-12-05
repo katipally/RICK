@@ -3,7 +3,7 @@ import Security
 import Synchronization
 
 /// Generic-password items under one service. API keys live here and nowhere else.
-/// Under XCTest the items live in memory, so a test run never reads or writes the person's login Keychain.
+/// Under XCTest or an isolated debug launch the items live in memory, so the person's login Keychain is never read or written.
 /// A synchronizable Keychain keeps its items in iCloud Keychain, in the group the Mac and iPhone apps share. A build without that entitlement, or a Mac item saved before sync existed, still works from the local Keychain.
 public struct Keychain: Sendable {
     public let service: String
@@ -23,7 +23,7 @@ public struct Keychain: Sendable {
     }
 
     /// `inMemory: false` is for the one opt-in test of the real Keychain.
-    public init(service: String, accessGroup: String? = nil, synchronizable: Bool = false, inMemory: Bool = TestRun.isActive) {
+    public init(service: String, accessGroup: String? = nil, synchronizable: Bool = false, inMemory: Bool = TestRun.isActive || TestRun.isolated) {
         self.service = service
         self.accessGroup = accessGroup
         self.synchronizable = synchronizable

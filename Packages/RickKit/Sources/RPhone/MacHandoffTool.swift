@@ -17,7 +17,7 @@ public struct MacHandoffTool: Tool {
     public static let toolName = "mac"
     /// Part of the cached prompt prefix: changing a word costs every device a cache write.
     public let name = MacHandoffTool.toolName
-    public let description = "Hands work to the user's Mac and returns at once with a task id. Use it for anything that needs the Mac itself: using or looking at apps and windows, files and folders on the Mac, Mail, Messages, running commands, the browser, meetings, or anything your own tools here cannot do. Do not use it for answering questions, remembering, web lookups, notes, plans, the calendar or reminders, which you do yourself. Write a complete brief, because the Mac cannot ask you follow-up questions. After you call it, say in one short sentence what you handed off. The Mac reports back in this chat when it is done, so do not wait, poll or call it again for the same work."
+    public let description = "Hands work to the user's Mac and returns at once with a task id. Use it for anything that needs the Mac itself: using or looking at apps and windows, files and folders on the Mac, Mail, Messages, running commands, the browser, or anything your own tools here cannot do. Do not use it for answering questions, remembering, web lookups, notes, plans, the calendar or reminders, which you do yourself. Write a complete brief, because the Mac cannot ask you follow-up questions. After you call it, say in one short sentence what you handed off. The Mac reports back in this chat when it is done, so do not wait, poll or call it again for the same work."
     static let presenceWait = Duration.seconds(2)
     let gate: ToolGate
     let work: any MacWorking
@@ -39,14 +39,15 @@ public struct MacHandoffTool: Tool {
         }
     }
 
-    /// What the model reads once the record is written. It never says the Mac has begun: only the Mac can say that, in its own report.
+    /// What the model reads once the record is written. It never says the Mac has begun: only the Mac can say that, in its own report. A queued task's card offers to run it on the phone, so the model says so.
     static func result(of mac: MacPresenceView?, task id: String) -> String {
         let task = "Task \(id)."
-        guard let mac else { return "Queued for your Mac. \(task) It starts when the Mac picks it up and reports back here." }
+        let card = "Tell the user it waits for the Mac and that its card here lets them run it on the iPhone instead."
+        guard let mac else { return "Queued for your Mac. \(task) It starts when the Mac picks it up and reports back here. \(card)" }
         switch mac.state {
         case .online, .onBattery, .lowPower: return "Handed to \(mac.name). \(task) It reports back here when it is done."
         case .asleep, .notRunning, .unknown:
-            return "Queued for \(mac.name), which looks asleep (last seen \(mac.lastSeen.formatted(.relative(presentation: .named, unitsStyle: .wide)))). \(task) It starts when the Mac wakes and reports back here."
+            return "Queued for \(mac.name), which looks asleep (last seen \(mac.lastSeen.formatted(.relative(presentation: .named, unitsStyle: .wide)))). \(task) It starts when the Mac wakes and reports back here. \(card)"
         }
     }
 

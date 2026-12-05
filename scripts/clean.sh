@@ -128,7 +128,7 @@ fi
 
 if (( ! yes )); then
   [[ -t 0 ]] || { print -u2 'error: not a terminal, pass -y to confirm.'; exit 1 }
-  (( keep_data )) || print '\nThe data tier is everything Rick remembers: chats, memories, screen history, meeting audio, API keys. It cannot be recovered.'
+  (( keep_data )) || print '\nThe data tier is everything Rick remembers: chats, memories, screen history, backups, API keys. It cannot be recovered.'
   (( reset_permissions )) && print 'Privacy grants for Rick will be reset, so macOS asks again.'
   read -r "answer?Remove all of this? [y/N] "
   [[ $answer == [yY]* ]] || { print 'Cancelled.'; exit 1 }

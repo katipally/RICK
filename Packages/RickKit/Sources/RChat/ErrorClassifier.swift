@@ -72,6 +72,7 @@ public enum ErrorClassifier {
         case is CancellationError: return .cancelled
         case is ModelStall: return .retryable
         case is NetworkOffline: return .offline
+        case _ where cause.isRefusal: return .userDenied
         case let chat as ChatError:
             switch chat {
             case .invalidRequest: return .toolBadArgs

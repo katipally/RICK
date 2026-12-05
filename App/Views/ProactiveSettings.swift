@@ -1,7 +1,7 @@
 import RHome
 import SwiftUI
 
-/// Proactive Rick in Settings: the master switch, how often Rick speaks up and quiet hours. Which sources may speak, Focus and the log sit under Advanced.
+/// Proactive Rick in Settings: the master switch, how often Rick speaks up and quiet hours. Which sources may speak and Focus sit under Advanced.
 struct ProactiveSettingsView: View {
     @Bindable var core: RickCore
     @Environment(\.settingsReport) private var report
@@ -14,7 +14,7 @@ struct ProactiveSettingsView: View {
 
     var body: some View {
         SettingsToggle("Let Rick speak up",
-                       footnote: "Rick may offer a suggestion without being asked, in a pill under the notch. Urgent items, such as a reminder you set coming due, always get through, except while you are in a meeting. Turn this off and Rick says nothing on its own.",
+                       footnote: "Rick may offer a suggestion without being asked, in a pill under the notch. Urgent items, such as a reminder you set coming due, always get through. Turn this off and Rick says nothing on its own.",
                        isOn: binding(\.enabled))
         if settings.enabled {
             volume
@@ -26,16 +26,12 @@ struct ProactiveSettingsView: View {
     @ViewBuilder private var advanced: some View {
         sources
         SettingsToggle("Stay quiet during a Focus",
-                       footnote: "Holds suggestions while a macOS Focus is on, once you allow Rick to see that in the prompt macOS shows. Rick also stays quiet during meetings, in fullscreen apps, while the notch is open and while you type to Rick.",
+                       footnote: "Holds suggestions while a macOS Focus is on, once you allow Rick to see that in the prompt macOS shows. Rick also stays quiet in fullscreen apps, while the notch is open and while you type to Rick.",
                        isOn: Binding(get: { settings.respectFocus }, set: { value in
                            report.attempt { try core.setProactive { $0.respectFocus = value } }
                            if value { ProactiveLive.requestFocusAccess() }
                        }))
         blocked
-        SettingsRow("Try it", footnote: "Shows a test suggestion. Close the notch to see it float below it.") {
-            Button("Show a test suggestion") { core.proactive.submit(Self.test) }
-        }
-        SettingsDisclosure("Recent activity") { history }
     }
 
     private var volume: some View {
@@ -52,7 +48,7 @@ struct ProactiveSettingsView: View {
         SettingsToggle("Promises", footnote: "Something you said you would do.", isOn: binding(\.promises))
         SettingsToggle("Follow-ups", footnote: "A message or task still waiting on you.", isOn: binding(\.followUps))
         SettingsToggle("Side chats", footnote: "Moving a long topic to its own chat.", isOn: binding(\.sideChats))
-        SettingsToggle("Routines", footnote: "A blocked routine, or one Rick spotted from your habits.", isOn: binding(\.routines))
+        SettingsToggle("Watching", footnote: "An update from something you asked Rick to watch.", isOn: binding(\.watching))
         SettingsToggle("Mail, Messages and Calendar", footnote: "A reply you owe, a meeting to prepare for, two meetings that overlap. Uses the sources you turned on under Sources. Judging which replies matter needs a model, and a model off this Mac reads a source only if you allowed it there; otherwise Rick uses simple checks and these wait in your brief.", isOn: binding(\.attention))
     }
 
@@ -69,23 +65,6 @@ struct ProactiveSettingsView: View {
         if count > 0 {
             SettingsRow("Blocked suggestions", footnote: "Things you chose Never for this.") {
                 Button("Reset \(count)") { core.proactive.forgetBlocks() }
-            }
-        }
-    }
-
-    @ViewBuilder private var history: some View {
-        let entries = core.proactive.history.suffix(12).reversed()
-        if entries.isEmpty {
-            RickEmptyState(inline: "Nothing yet.")
-        } else {
-            VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                ForEach(Array(entries)) { entry in
-                    HStack(spacing: RickSpacing.sm) {
-                        Text(entry.title).font(.rickCaption).foregroundStyle(Color.rickTextPrimary).lineLimit(1).truncationMode(.tail)
-                        Spacer(minLength: RickSpacing.sm)
-                        Text(Self.outcome(entry)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1)
-                    }
-                }
             }
         }
     }
@@ -115,17 +94,5 @@ struct ProactiveSettingsView: View {
         case .normal: "A few a day, when Rick is confident. Quiet days show nothing."
         case .high: "More of them, with a lower bar for what is worth saying."
         }
-    }
-
-    private static func outcome(_ entry: ProactiveLogEntry) -> String {
-        entry.response ?? [entry.decision, entry.reason.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")
-    }
-
-    private static var test: Suggestion {
-        Suggestion(id: "test.\(UUID().uuidString)", kind: .other, urgency: .urgent, confidence: 1,
-                   title: String(localized: "This is a test suggestion"),
-                   detail: String(localized: "Yes, Not now and Never for this work the way they do on a real one."),
-                   expires: .now.addingTimeInterval(3_600),
-                   actions: [.init(id: "yes", label: String(localized: "Yes"), role: .primary)])
     }
 }

@@ -113,17 +113,16 @@ private struct StubFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Stores nothing and finds nothing, so the real `schedule` tool refuses a run_now or a cancel by id like the app does for an id nobody has.
+/// Stores nothing and finds nothing, so the real `schedule` tool refuses a cancel or an edit by id like the app does for an id nobody has.
 private struct IdleSchedule: Scheduling {
     func plan(_ request: ScheduleRequest) throws -> ScheduleEntry {
-        ScheduleEntry(id: "r_1", kind: request.kind, title: request.title, summary: request.repeats ?? "once", next: [request.when], repeats: request.repeats == nil ? .once : nil)
+        ScheduleEntry(id: "r_1", kind: request.kind, title: request.title, summary: request.repeats ?? "once", next: [request.when], repeats: request.repeats != nil)
     }
     func add(_ request: ScheduleRequest) async throws -> ScheduleEntry { try plan(request) }
     func list() async throws -> [ScheduleEntry] { [] }
     func entry(_ id: String) async throws -> ScheduleEntry? { nil }
     func cancel(_ id: String) async throws -> ScheduleEntry? { nil }
-    func runs(of id: String) async throws -> [ScheduleRun]? { nil }
-    func setEnabled(_ id: String, _ enabled: Bool) async throws -> ScheduleEntry? { nil }
+    func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? { nil }
 }
 
 /// Satisfies the self-control tools' init; the app builds them over its core, and the tools themselves are always stubbed.
@@ -233,7 +232,7 @@ private final class SandboxProcess: ProcessRunning {
         system.process = process; system.workspace = workspace; system.home = home; system.scratch = root
         system.calendar = Self.calendar; system.now = { Self.now }
         system.webKit = ToolSystem.webKitBrowser(rickHome: rick)
-        system.goals = GoalStore(database: try RickDatabase.inMemory())
+        system.agenda = AgendaStore(writer: try RickDatabase.inMemory().writer)
         self.system = system
     }
 
@@ -320,11 +319,11 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat, a 200K one where the computer and board rules live in the prompt.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
-    ("what's on my calendar tomorrow", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 08e66784ace0"),
-    ("open Safari", 32_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 6f163954cfd4"),
-    ("hey", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find a8889701739a"),
-    ("what's on my screen?", 200_000, "app,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 2e6e92a0a1f4")
+    ("hey", 32_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 1c7ab71b9ba5"),
+    ("what's on my calendar tomorrow", 32_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 7f96f0090d35"),
+    ("open Safari", 32_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 1b34f6b23701"),
+    ("hey", 200_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 1c7ab71b9ba5"),
+    ("what's on my screen?", 200_000, "app,automation,ask_user,files,shell,web,browse,memory,react,update_plan,read_skill,find 4042ecd19c4c")
 ]
 
 // MARK: Models
@@ -420,7 +419,7 @@ private func milliseconds(_ duration: Duration) -> Int { Int(duration.components
         var notes = ""
         if let store = sandbox.system.memory, let facts = turn.memory {
             for fact in facts { try await store.remember(fact, source: words) }
-            let block = await store.standingNote(characters: MemoryStore.snapshotCharacters(contextTokens: backend.contextSize))
+            let block = MemorySnapshot.take(await store.core(instructions: "", limit: MemoryStore.alwaysOnLimit(windowTokens: backend.contextSize)), now: .now).text
             notes = block.isEmpty ? "" : "\n" + block
         }
         sandbox.log.setStubs(turn.stubs ?? [:])

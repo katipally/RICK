@@ -7,15 +7,15 @@ import RPower
     private static let answerWithin = 3.0
     private var connection: NSXPCConnection?
 
-    /// True when the helper confirms the requested state. `lease` is how long the helper keeps it on without another call.
-    func set(_ on: Bool, lease: Int = 0) async -> Bool {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let pending = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: continuation)
-            let answer: @Sendable (Bool) -> Void = { value in pending.withLock { let held = $0; $0 = nil; return held }?.resume(returning: value) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.answerWithin) { answer(false) }
-            let failed: @Sendable (Error) -> Void = { _ in answer(false) }
-            let replied: @Sendable (Bool, String?) -> Void = { ok, _ in answer(ok) }
-            guard let remote = connect().remoteObjectProxyWithErrorHandler(failed) as? any LidHelperProtocol else { return answer(false) }
+    /// `ok` when the helper confirms the requested state, else its refusal if it gave one. `lease` is how long the helper keeps it on without another call.
+    func set(_ on: Bool, lease: Int = 0) async -> (ok: Bool, error: String?) {
+        await withCheckedContinuation { (continuation: CheckedContinuation<(ok: Bool, error: String?), Never>) in
+            let pending = OSAllocatedUnfairLock<CheckedContinuation<(ok: Bool, error: String?), Never>?>(initialState: continuation)
+            let answer: @Sendable (Bool, String?) -> Void = { ok, error in pending.withLock { let held = $0; $0 = nil; return held }?.resume(returning: (ok, error)) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.answerWithin) { answer(false, nil) }
+            let failed: @Sendable (Error) -> Void = { _ in answer(false, nil) }
+            let replied: @Sendable (Bool, String?) -> Void = { ok, error in answer(ok, error) }
+            guard let remote = connect().remoteObjectProxyWithErrorHandler(failed) as? any LidHelperProtocol else { return answer(false, nil) }
             remote.setLidAwake(on, leaseSeconds: lease, reply: replied)
         }
     }

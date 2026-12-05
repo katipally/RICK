@@ -46,46 +46,6 @@ extension SourcesService: PersonalSearching {
         return PersonalHit(kind: entity.kind, origin: nil, time: entity.last, title: String(entity.name.prefix(80)), detail: detail)
     }
 
-    /// The newest row id and the number of rows of Messages or Mail, for `query` when given, as one string that differs when mail or messages arrive or go. The index only: nothing is prompted and nothing is read from the apps.
-    /// O(rows) for the count, a C scan, or O(matches) through full-text search.
-    public func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange {
-        guard let source = PersonalSource(rawValue: origin.rawValue), source == .mail || source == .messages else { return .unavailable(String(localized: "Only Mail and Messages can be watched this way.")) }
-        guard settings().sources.isOn(source) else { return .unavailable(String(localized: "\(source == .mail ? "Mail" : "Messages") is off under Sources, so nothing was checked.")) }
-        let words = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let match = Self.match(words)
-        if !words.isEmpty, match == nil { return .unavailable(String(localized: "The words to watch for have no letters or digits.")) }
-        let table = source.rawValue
-        do {
-            return .token(try await database.writer.read { db in
-                let scope = match == nil ? "" : " WHERE id IN (SELECT rowid FROM \(table)_fts WHERE \(table)_fts MATCH ?)"
-                let row = try Row.fetchOne(db, sql: "SELECT coalesce(max(id), 0) AS top, count(*) AS n FROM \(table)" + scope, arguments: StatementArguments(match.map { [$0] } ?? []))
-                return "\(row?["top"] as Int64? ?? 0):\(row?["n"] as Int? ?? 0)"
-            })
-        } catch { return .unavailable(error.localizedDescription) }
-    }
-
-    /// Up to `newestItems` rows newer than the last id in `token` (the part before the colon), newest first, as short lines: who, and the subject or the words. O(matches) on the id key.
-    public func newItems(origin: PersonalOrigin, query: String?, since token: String?, characters: Int) async -> String? {
-        guard let source = PersonalSource(rawValue: origin.rawValue), source == .mail || source == .messages, settings().sources.isOn(source) else { return nil }
-        let top = token.flatMap { $0.split(separator: ":").first }.flatMap { Int64($0) } ?? 0
-        let words = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let match = Self.match(words)
-        if !words.isEmpty, match == nil { return nil }
-        let table = source.rawValue
-        let line = source == .mail ? "'From ' || sender || ': ' || subject" : "CASE WHEN from_me = 1 THEN 'You to ' ELSE handle || ' in ' END || chat || ': ' || text"
-        let scope = match == nil ? "" : " AND id IN (SELECT rowid FROM \(table)_fts WHERE \(table)_fts MATCH ?)"
-        var arguments: [(any DatabaseValueConvertible)?] = [top]
-        if let match { arguments.append(match) }
-        let wanted = StatementArguments(arguments)
-        let lines = try? await database.writer.read { db in
-            try String.fetchAll(db, sql: "SELECT \(line) FROM \(table) WHERE id > ?" + scope + " ORDER BY id DESC LIMIT \(Self.newestItems)", arguments: wanted)
-        }
-        guard let lines, !lines.isEmpty else { return nil }
-        return String(lines.map { String($0.prefix(300)) }.joined(separator: "\n").prefix(characters))
-    }
-
-    private static let newestItems = 10
-
     /// A query becomes words that must all match, the last one as a prefix. Nil for a query with no letters or digits.
     static func match(_ query: String) -> String? {
         let words = query.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)

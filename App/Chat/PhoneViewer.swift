@@ -2,13 +2,14 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import ImageIO
+import RBrowser
 import RChat
 import RComputer
 import RLink
 import UniformTypeIdentifiers
 
 /// The iPhone's "View screen": stills, or H.264 video when the phone asks for it, of the Mac sent over the link only while a phone asks, one session per phone and at most `maxViewers` in all.
-/// A phone that stops renewing is dropped. Video that cannot run falls back to stills for that session.
+/// A phone that stops renewing is dropped. Video that cannot run falls back to stills for that session. Rick's own browser is always stills, drawn from its web view.
 @MainActor
 final class PhoneViewer {
     private final class Session {
@@ -39,6 +40,7 @@ final class PhoneViewer {
 
     private static let maxViewers = 2
     private static let maxFPS = 2.0
+    private static let maxBrowserFPS = 4.0
     private static let maxEdge = 1600
     private static let lease = Duration.seconds(15)
     /// An unchanged screen is still sent this often, so the phone sees the Mac is live and a change the fingerprint missed does not stay hidden.
@@ -50,15 +52,16 @@ final class PhoneViewer {
     private var positions: [String: (epoch: UInt16, seq: UInt32)] = [:]
     private let send: (LinkControl, String) async throws -> Void
     private let target: () async -> TaskControl.Target?
+    private let browser: () -> (any BrowserPreviewing)?
     private let media: ((MediaFrame, String) -> Void)?
     private let drops: ((String) -> Int)?
     /// A phone's viewing ended or was refused, so control it held goes back (`PhoneControl.viewingEnded`).
     var onEnd: ((String) -> Void)?
 
     /// `media` hands one video frame to the link and `drops` says how many frames the link has dropped for a phone. Without `media`, a phone that asks for video gets stills.
-    init(send: @escaping (LinkControl, String) async throws -> Void, target: @escaping () async -> TaskControl.Target?,
+    init(send: @escaping (LinkControl, String) async throws -> Void, target: @escaping () async -> TaskControl.Target?, browser: @escaping () -> (any BrowserPreviewing)?,
          media: ((MediaFrame, String) -> Void)? = nil, drops: ((String) -> Int)? = nil) {
-        (self.send, self.target, self.media, self.drops) = (send, target, media, drops)
+        (self.send, self.target, self.browser, self.media, self.drops) = (send, target, browser, media, drops)
     }
 
     /// A control message from the phone `device`, which reaches the Mac over `kind`; a kind that is not a view or video one is ignored. Video starts at the high tier on Nearby and medium otherwise.
@@ -99,7 +102,7 @@ final class PhoneViewer {
         if start.target == .display { DisplayWake.shared.keepAwake() }
         session.task = Task {
             guard await report(.streaming, nil, to: device) else { return await finish(session, device, nil) }
-            if start.mode == .video, !(await video(session, device, start)) { return }
+            if start.mode == .video, start.target != .browser, !(await video(session, device, start)) { return }
             await run(session, device, start)
         }
     }
@@ -205,7 +208,7 @@ final class PhoneViewer {
     }
 
     private func run(_ session: Session, _ device: String, _ start: ViewStart) async {
-        let interval = Duration.seconds(1 / min(max(start.fps, 0.2), Self.maxFPS))
+        let interval = Duration.seconds(1 / min(max(start.fps, 0.2), start.target == .browser ? Self.maxBrowserFPS : Self.maxFPS))
         let edge = min(max(start.maxDimension, 64), Self.maxEdge)
         var status = ViewStatus.streaming, seq = 0
         var sent: (fingerprint: UInt64, at: ContinuousClock.Instant)?
@@ -214,12 +217,15 @@ final class PhoneViewer {
             var next = status
             do {
                 let task = await target()
-                let still: ScreenView.Still?
+                let still: (image: CGImage, app: String?, title: String?)?
                 switch start.target {
-                case .display: still = try await ScreenView.display(near: task, maxEdge: edge)
+                case .display: still = try await ScreenView.display(near: task, maxEdge: edge).map { ($0.image, $0.app, $0.title) }
                 case .task:
                     guard let task else { return await finish(session, device, .noTask) }
-                    still = try await ScreenView.window(task, maxEdge: edge)
+                    still = try await ScreenView.window(task, maxEdge: edge).map { ($0.image, $0.app, $0.title) }
+                case .browser:
+                    guard let browser = browser(), let activity = browser.activity else { return await finish(session, device, .noTask) }
+                    still = await browser.preview(maxDimension: edge).map { ($0, String(localized: "Mac browser"), activity.title) }
                 }
                 if let still {
                     next = .streaming
@@ -229,7 +235,7 @@ final class PhoneViewer {
                         guard await report(.streaming, nil, to: device) else { return await finish(session, device, nil) }
                     }
                     let due = sent.map { ContinuousClock.now - $0.at > Self.refresh } ?? true
-                    let (fingerprint, picture) = await Self.encode(still, unlessLike: due ? nil : sent?.fingerprint)
+                    let (fingerprint, picture) = await Self.encode(still.image, unlessLike: due ? nil : sent?.fingerprint)
                     if let picture {
                         seq += 1
                         sent = (fingerprint, ContinuousClock.now)
@@ -273,10 +279,9 @@ final class PhoneViewer {
         return (try? await send(control, device)) != nil
     }
 
-    /// The fingerprint of `still`, and its picture unless the fingerprint equals `previous`. Fingerprint: the image drawn once into a 64 x 64 gray grid, O(pixels), then FNV-1a over its 4096 bytes.
+    /// The fingerprint of `image`, and its picture unless the fingerprint equals `previous`. Fingerprint: the image drawn once into a 64 x 64 gray grid, O(pixels), then FNV-1a over its 4096 bytes.
     /// Picture: HEIC at quality 0.6, then 0.4 and 0.25 while it is over `maxBytes`; JPEG the same way when HEIC cannot be made. At most six encodes of one image.
-    @concurrent private static func encode(_ still: ScreenView.Still, unlessLike previous: UInt64?) async -> (UInt64, Picture?) {
-        let image = still.image
+    @concurrent private static func encode(_ image: CGImage, unlessLike previous: UInt64?) async -> (UInt64, Picture?) {
         var grid = [UInt8](repeating: 0, count: 64 * 64)
         grid.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }

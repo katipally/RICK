@@ -3,8 +3,7 @@ import Foundation
 signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
 
-if CommandLine.arguments.contains("--erase") {
-    KeeperStore().erase()
+if CommandLine.arguments.contains("--release-lid") {
     Task {
         _ = await LidLink().set(false)
         exit(0)

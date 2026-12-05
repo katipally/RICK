@@ -2,7 +2,18 @@ import Foundation
 
 /// Something Rick might tell the person unprompted. Producers build one and hand it to `ProactiveCenter.submit`, which alone decides whether, when and how it is shown.
 public struct Suggestion: Sendable, Equatable, Identifiable {
-    public enum Kind: String, Codable, Sendable, CaseIterable { case reminder, promise, followUp, memory, sideChat, routine, meeting, attention, other }
+    public enum Kind: String, Codable, Sendable, CaseIterable {
+        case reminder, promise, followUp, memory, sideChat, watch, attention, other
+
+        /// Proactive history written before watches calls this kind `routine`.
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            guard let kind = Kind(rawValue: raw == "routine" ? Kind.watch.rawValue : raw) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown suggestion kind \(raw)."))
+            }
+            self = kind
+        }
+    }
     public enum Urgency: Int, Codable, Sendable, Comparable {
         case low, normal, urgent
         public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
@@ -12,11 +23,10 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
 
     public struct Links: Codable, Sendable, Equatable {
         public var chatId: String?
-        public var meetingId: String?
         public var taskId: String?
         public var reminderId: String?
-        public init(chatId: String? = nil, meetingId: String? = nil, taskId: String? = nil, reminderId: String? = nil) {
-            self.chatId = chatId; self.meetingId = meetingId; self.taskId = taskId; self.reminderId = reminderId
+        public init(chatId: String? = nil, taskId: String? = nil, reminderId: String? = nil) {
+            self.chatId = chatId; self.taskId = taskId; self.reminderId = reminderId
         }
     }
 

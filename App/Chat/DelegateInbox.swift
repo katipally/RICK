@@ -23,6 +23,7 @@ final class DelegateInbox {
         var options: [String] = []
     }
 
+    /// How many finished tasks load besides every open one.
     static let limit = 50
     private static let armingSeconds = Double(Risk.armingDelay.components.seconds) + Double(Risk.armingDelay.components.attoseconds) / 1e18
 
@@ -56,11 +57,12 @@ final class DelegateInbox {
     // MARK: Sorting
 
     func section(of record: TaskRecord) -> Section {
-        if !approvals(for: record.id).isEmpty || question(of: record) != nil || holds[record.id]?.reason == .hand { return .needsYou }
+        if !approvals(for: record.id).isEmpty || holds[record.id]?.reason == .hand { return .needsYou }
         switch record.status {
         case .queued, .running, .needsApproval, .paused: return .running
         case .waiting: return .waiting
-        case .needsInput, .completed, .failed, .cancelled: return .done
+        case .needsInput: return .needsYou
+        case .completed, .failed, .cancelled: return .done
         }
     }
 
@@ -89,7 +91,7 @@ final class DelegateInbox {
 
     // MARK: Loading
 
-    /// One pass: the records and their crews' helpers, then the events of each task that has new ones. O(records + helpers + new events), two queries before the events.
+    /// One pass: every open task and the newest finished ones, their crews' helpers, then the events of each task that has new ones. O(records + helpers + new events), three queries before the events.
     func refresh() async {
         guard let recent = try? await journal.list(limit: Self.limit), !Task.isCancelled else { return }
         // A crew's helpers may be older than the newest rows, so they come in one query for every crew shown.

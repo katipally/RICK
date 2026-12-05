@@ -76,12 +76,12 @@ private func add(_ waits: WaitStore, _ task: TaskRecord, now: Date = noon, hours
     let one = try await parked(tasks)
     var ids: [String] = []
     for _ in 0..<WaitStore.perTask { ids.append(try await add(waits, one).id) }
-    await #expect(throws: RoutineError.self) { _ = try await add(waits, one) }
+    await #expect(throws: AgendaError.self) { _ = try await add(waits, one) }
     try await waits.end(ids[0], .cancelled, result: "")
     #expect(try await add(waits, one).state == .pending)
     for _ in 0..<((WaitStore.total - WaitStore.perTask) / WaitStore.perTask) { let other = try await parked(tasks); for _ in 0..<WaitStore.perTask { _ = try await add(waits, other) } }
     let last = try await parked(tasks)
-    await #expect(throws: RoutineError.self) { _ = try await add(waits, last) }
+    await #expect(throws: AgendaError.self) { _ = try await add(waits, last) }
 }
 
 @Test func cancellingAndReconcilingEndOnlyWhatNothingCouldResume() async throws {
@@ -142,25 +142,25 @@ private func add(_ waits: WaitStore, _ task: TaskRecord, now: Date = noon, hours
 
 @Test func aFollowUpKeepsItsTaskParkedAndEndingTheTaskDismissesIt() async throws {
     let database = try RickDatabase.inMemory()
-    let waits = WaitStore(database: database), tasks = TaskStore(database: database), routines = RoutineStore(database: database)
+    let waits = WaitStore(database: database), tasks = TaskStore(database: database), agenda = AgendaStore(writer: database.writer)
     let task = try await parked(tasks)
     #expect(try await waits.parked(on: task.id).isEmpty)
-    let followUp = try await routines.add(RoutineDraft(name: "Ask how it went", prompt: "Ask", schedule: .once(noon.addingTimeInterval(3600)), taskID: task.id), now: noon)
+    let followUp = try await agenda.add(AgendaDraft(kind: .followUp, title: "Ask how it went", note: "Ask", cadence: .once(noon.addingTimeInterval(3600)), taskID: task.id), now: noon)
     let wait = try await add(waits, task)
     #expect(try await waits.parked(on: task.id) == ["a file", "your follow-up: Ask how it went"], "a task with only a follow-up is parked too")
     #expect(try await waits.cancelAll(of: task.id, reason: "stopped", now: noon) == 2)
     #expect(try await waits.parked(on: task.id).isEmpty)
-    #expect(try await routines.routine(followUp.id)?.status == .dismissed)
+    #expect(try await agenda.item(followUp.id)?.status == .dismissed)
     #expect(try await waits.wait(wait.id)?.state == .cancelled)
 }
 
-@Test func reconcileDismissesAFollowUpWhoseTaskEnded() async throws {
+@Test func recoverDismissesAFollowUpWhoseTaskEnded() async throws {
     let database = try RickDatabase.inMemory()
-    let tasks = TaskStore(database: database), routines = RoutineStore(database: database)
+    let tasks = TaskStore(database: database), agenda = AgendaStore(writer: database.writer)
     let alive = try await parked(tasks), ended = try await parked(tasks, status: .completed)
-    let keeps = try await routines.add(RoutineDraft(name: "keeps", prompt: "p", schedule: .once(noon.addingTimeInterval(60)), taskID: alive.id), now: noon)
-    let drops = try await routines.add(RoutineDraft(name: "drops", prompt: "p", schedule: .once(noon.addingTimeInterval(60)), taskID: ended.id), now: noon)
-    try await routines.reconcile(now: noon)
-    #expect(try await routines.routine(keeps.id)?.status == .open)
-    #expect(try await routines.routine(drops.id)?.status == .dismissed)
+    let keeps = try await agenda.add(AgendaDraft(kind: .followUp, title: "keeps", note: "p", cadence: .once(noon.addingTimeInterval(900)), taskID: alive.id), now: noon)
+    let drops = try await agenda.add(AgendaDraft(kind: .followUp, title: "drops", note: "p", cadence: .once(noon.addingTimeInterval(900)), taskID: ended.id), now: noon)
+    _ = try await agenda.recover(now: noon, isLive: { _ in false })
+    #expect(try await agenda.item(keeps.id)?.status == .open)
+    #expect(try await agenda.item(drops.id)?.status == .dismissed)
 }

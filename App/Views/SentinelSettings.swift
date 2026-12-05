@@ -48,8 +48,8 @@ struct SentinelSettingsView: View {
 
     private static func footnote(_ mode: SentinelMode) -> LocalizedStringKey {
         switch mode {
-        case .background: "While a task, routine or outside program (rick mcp serve) runs without you watching, Rick asks before its web pages, browser, MCP servers and shell commands reach a website you have not allowed. A run started unattended cannot ask, so it is declined. Normal chat is not interrupted."
-        case .all: "Rick asks before any reply, task or routine reaches a website you have not allowed."
+        case .background: "While a task, watch or outside program (rick mcp serve) runs without you watching, Rick asks before its web pages, browser, MCP servers and shell commands reach a website you have not allowed. A run started unattended cannot ask, so it is declined. Normal chat is not interrupted."
+        case .all: "Rick asks before any reply, task or watch reaches a website you have not allowed."
         case .off: "Rick does not check which websites a request reaches."
         }
     }

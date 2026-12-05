@@ -3,8 +3,8 @@ import os
 import RHome
 import REngine
 
-/// Has the root helper wake the Mac for the next routine that needs it. `IOPMSchedulePowerEvent` and `pmset schedule` both need root, and an app cannot have it, so the wake goes through
-/// the helper that already runs `pmset` for the lid. Without the helper approved a sleeping Mac stays asleep, and the routine runs on return by its missed policy.
+/// Has the root helper wake the Mac for the next watch or follow-up that needs it. `IOPMSchedulePowerEvent` and `pmset schedule` both need root, and an app cannot have it, so the wake goes through
+/// the helper that already runs `pmset` for the lid. Without the helper approved a sleeping Mac stays asleep, and a missed slot runs once on return.
 @MainActor final class WakeScheduler {
     static let shared = WakeScheduler()
     private static let answerWithin = 3.0
@@ -13,7 +13,7 @@ import REngine
     /// False when the helper is not approved, cannot be reached, or refused the time. Nothing is retried: the scheduler sends the next time after its next tick.
     @discardableResult
     func schedule(_ at: Date?) async -> Bool {
-        guard LidHelperControl.service.status == .enabled else { return false }
+        guard !TestRun.isolated, LidHelperControl.service.status == .enabled else { return false }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let pending = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: continuation)
             let answer: @Sendable (Bool) -> Void = { value in pending.withLock { let held = $0; $0 = nil; return held }?.resume(returning: value) }

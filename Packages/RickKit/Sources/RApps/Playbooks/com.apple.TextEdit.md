@@ -22,4 +22,4 @@ Pitfalls:
 - Rich text saves as .rtf by default; use a .txt path for plain text.
 - Never adopt a restored window (Untitled N) or save over another document; Cmd-N makes a new one.
 - document 1 fails when none is open; count first.
-- automation_not_granted: use the driver tools, never ask for the grant.
+- automation_not_granted: Rick's card asks the user; meanwhile use driver tools.

@@ -12,12 +12,10 @@ import Foundation
 ///     rick://task/ID           that Mac task
 ///     rick://approval[/ID]     the request of that task, or the newest waiting one
 ///     rick://memory[/ID]       Memory
-///     rick://routines          Routines (also rick://reminders)
-///     rick://routine/ID        Routines, scrolled to that routine and open
-///     rick://goals             Goals
+///     rick://activity          Activity (also rick://reminders)
 ///     rick://settings[/model|appearance|devices]
 enum DeepLink: Equatable {
-    case open, newChat, voice, camera, photos, chat(String), task(String), approval(task: String?), memory(fact: String?), routines, routine(String), goals, settings(Section?)
+    case open, newChat, voice, camera, photos, chat(String), task(String), approval(task: String?), memory(fact: String?), activity, settings(Section?)
 
     enum Section: String { case model, appearance, devices }
 
@@ -37,9 +35,7 @@ enum DeepLink: Equatable {
         case "task": self = id.map(DeepLink.task) ?? .open
         case "approval": self = .approval(task: id)
         case "memory": self = .memory(fact: id)
-        case "reminders", "routines": self = .routines
-        case "routine": self = id.map(DeepLink.routine) ?? .routines
-        case "goals": self = .goals
+        case "activity", "reminders": self = .activity
         case "settings": self = .settings(id.flatMap { Section(rawValue: $0.lowercased()) })
         default: self = .open
         }
@@ -63,9 +59,7 @@ enum DeepLink: Equatable {
         case .task(let id): Self.url("task", id)
         case .approval(let task): Self.url("approval", task)
         case .memory(let fact): Self.url("memory", fact)
-        case .routines: Self.url("routines")
-        case .routine(let id): Self.url("routine", id)
-        case .goals: Self.url("goals")
+        case .activity: Self.url("activity")
         case .settings(let section): Self.url("settings", section?.rawValue)
         }
     }

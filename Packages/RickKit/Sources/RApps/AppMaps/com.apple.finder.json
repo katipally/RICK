@@ -144,6 +144,51 @@
           "name": "move-to-folder",
           "risk": "write",
           "summary": "Move a file or folder into another folder. Fails if an item of that name is already there."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "path",
+              "required": true,
+              "summary": "Absolute path or ~ path of the item to rename",
+              "type": "path"
+            },
+            {
+              "choices": [],
+              "name": "name",
+              "required": true,
+              "summary": "New name, without / or :",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set name_1 to item 2 of argv\n    if name_1 is \"\" or name_1 contains \"/\" or name_1 contains \":\" then error \"A name cannot be empty or contain / or :.\"\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    tell application id \"com.apple.finder\"\n        set name of item hfs_1 to name_1\n    end tell\n    set text item delimiters to \"/\"\n    set parts_1 to text items of path_1\n    set item -1 of parts_1 to name_1\n    set new_1 to parts_1 as text\n    set text item delimiters to \"\"\n    return new_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "rename",
+          "risk": "write",
+          "summary": "Rename a file or folder in place. Returns its new path. Fails if an item of that name is already there."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "path",
+              "required": true,
+              "summary": "Absolute path or ~ path of the item to move to the Trash",
+              "type": "path"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    tell application id \"com.apple.finder\"\n        delete item hfs_1\n    end tell\n    return \"Moved to the Trash.\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "trash",
+          "risk": "destructive",
+          "summary": "Move a file or folder to the Trash, where it stays until the Trash is emptied. Always asks the user first."
         }
       ],
       "name": "files",

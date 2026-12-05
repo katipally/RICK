@@ -1,5 +1,6 @@
 import AppKit
 import RApps
+import RTools
 import SwiftUI
 
 /// The one switch for Rick using your apps, then every app on this Mac: those with a CLI Rick made, and those Rick could make one for.
@@ -16,6 +17,7 @@ struct AppsPane: View {
                                footnote: "Rick can use your apps for you. Turn this off and Rick will not operate any app. Unless you let Rick act freely until you quit, it asks before it deletes or sends something.",
                                isOn: Binding(get: { control }, set: { value in report.attempt { try core.setAppControl(value) } }))
             }
+            SettingsSection { SafariRow(core: core) }
             HStack(spacing: RickSpacing.sm) {
                 RickTextField("Search apps", text: $query)
                 Button { Task { await connector.refreshInstalled(force: true) } } label: { Image(systemName: "arrow.clockwise") }
@@ -58,6 +60,55 @@ struct AppsPane: View {
         } else {
             RickLoading(slow: String(localized: "Finding your apps is taking a while.")) { Task { await connector.refreshInstalled(force: true) } }
         }
+    }
+}
+
+/// "Use my Safari": the switch, then what macOS and Safari must allow for it, each with its state and the way to turn it on.
+private struct SafariRow: View {
+    let core: RickCore
+    @Environment(\.settingsReport) private var report
+    @State private var granted = false
+    /// What Safari last said about the setting; nil until Rick has run a script there.
+    @State private var javaScript: Bool?
+
+    var body: some View {
+        let on = core.settingsFile.value.safariConnector
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            SettingsToggle("Use my Safari",
+                           footnote: "Rick can use your own Safari, where you are signed in, in tabs it opens itself. It asks before it opens a page there, never types passwords, codes or card numbers, and leaves your other tabs alone.",
+                           isOn: Binding(get: { on }, set: { value in report.attempt { try core.settingsFile.update { $0.safariConnector = value } } }))
+            if on {
+                SettingsRow("Automation for Safari", footnote: "macOS asks once whether Rick may control Safari.") {
+                    if granted {
+                        StatusLabel(text: "Allowed", tone: .success)
+                    } else {
+                        Button("Allow") {
+                            Task {
+                                granted = await AutomationConsent.grant(SafariConnector.bundleID)
+                                if !granted { NSWorkspace.shared.open(AutomationConsent.settingsURL) }
+                            }
+                        }
+                        .buttonStyle(.rick(.secondary, size: .compact)).accessibilityLabel("Let Rick control Safari")
+                    }
+                }
+                SettingsRow("Allow JavaScript from Apple Events",
+                            footnote: "In Safari, open Settings > Advanced and turn on Show features for web developers, then turn on Settings > Developer > Allow JavaScript from Apple Events.") {
+                    switch javaScript {
+                    case true?: StatusLabel(text: "On", tone: .success)
+                    case false?: StatusLabel(text: "Off", tone: .warning)
+                    case nil: Text("Checked on first use").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
+                    }
+                }
+            }
+        }
+        .task(id: on) { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: SafariConnector.javaScriptNeeded)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        granted = AutomationConsent.isGranted(SafariConnector.bundleID)
+        javaScript = core.toolSystem.safari?.javaScriptAllowed
     }
 }
 
@@ -175,6 +226,10 @@ private struct ConnectedAppRow: View {
     let core: RickCore
     @Environment(\.settingsReport) private var report
     @State private var open = false
+    /// What this version changed against the one before it, shown under View changes; nil there means no earlier version is kept.
+    @State private var changes: AppMapDiff?
+    @State private var showsChanges = false
+    @State private var granted = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
@@ -196,16 +251,70 @@ private struct ConnectedAppRow: View {
                 actions
             }
             if let phase { BuildStatus(name: map.appName, phase: phase) { core.appConnector.cancel(bundleID: map.bundleID) } }
-            if open { commands }
+            if open { details; commands }
         }
         .rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
         .rickAnimation(.reveal, value: open)
+        .task(id: open) { if open { granted = AutomationConsent.isGranted(map.bundleID) } }
+        .onChange(of: map.version) { showsChanges = false }
+    }
+
+    private var versionLine: String {
+        let made = map.generatedAt.formatted(date: .abbreviated, time: .omitted)
+        return map.appVersion.isEmpty ? String(localized: "CLI version \(map.version), made \(made)")
+            : String(localized: "CLI version \(map.version), made \(made) for app version \(map.appVersion)", comment: "Under a connected app: which version of its CLI this is, when Rick made it, and for which version of the app")
+    }
+
+    /// Scripts need macOS Automation for the app; URL schemes and command-line tools do not.
+    private var needsGrant: Bool { !granted && map.commands.contains { $0.backend.route == .appleScript } }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            Text(versionLine).settingsFootnote()
+            if needsGrant { StatusLabel(text: "macOS Automation permission is missing, so Rick drives \(map.appName) by hand.", tone: .warning) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: RickSpacing.sm) { buttons }
+                VStack(alignment: .leading, spacing: RickSpacing.xs) { buttons }
+            }
+            .buttonStyle(.rick(.ghost, size: .compact))
+            if showsChanges { changeList }
+        }
+        .padding(.top, RickSpacing.xs)
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button("Regenerate") { if let path { Task { _ = try? await core.connectApp(at: URL(fileURLWithPath: path)) } } }
+            .disabled(path == nil || phase?.isRunning == true).accessibilityLabel("Regenerate the CLI for \(map.appName)")
+        Button(showsChanges ? "Hide changes" : "View changes") {
+            if showsChanges { showsChanges = false } else { Task { changes = await core.appConnector.changes(bundleID: map.bundleID); showsChanges = true } }
+        }
+        if needsGrant {
+            Button("Grant") {
+                Task {
+                    granted = await AutomationConsent.grant(map.bundleID)
+                    if !granted { NSWorkspace.shared.open(AutomationConsent.settingsURL) }
+                }
+            }
+            .accessibilityLabel("Let Rick control \(map.appName)")
+        }
+    }
+
+    @ViewBuilder private var changeList: some View {
+        if let changes, !changes.isEmpty {
+            changeRow("Added", changes.added)
+            changeRow("Changed", changes.changed)
+            changeRow("Removed", changes.removed)
+        } else {
+            Text(changes == nil ? "No earlier version" : "No changes from the version before").settingsFootnote()
+        }
+    }
+
+    @ViewBuilder private func changeRow(_ title: LocalizedStringResource, _ names: [String]) -> some View {
+        if !names.isEmpty { Text("\(String(localized: title)): \(names.joined(separator: ", "))").settingsFootnote().textSelection(.enabled) }
     }
 
     private var actions: some View {
         Menu {
-            Button("Regenerate") { if let path { Task { _ = try? await core.connectApp(at: URL(fileURLWithPath: path)) } } }
-                .disabled(path == nil || phase?.isRunning == true)
             Button("Remove", role: .destructive) { report.perform { try await core.disconnectApp(bundleID: map.bundleID) } }
         } label: { Image(systemName: "ellipsis.circle") }
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.rick(.ghost, size: .bare)).fixedSize().accessibilityLabel("Actions for \(map.appName)")

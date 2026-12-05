@@ -39,8 +39,8 @@ import RTestSupport
 
     @Test func anUnattendedRunStillDeclinesIt() async throws {
         let approver = Approver(settings: try settings(mode: .askOnce), presenter: Presenter(.allowOnce), sessionPass: .declined)
-        approver.setUnattended("routine-1", true)
-        let ask = approver.approval(tool: "computer", action: "act", risk: .system, askEveryTime: true, taskID: "routine-1")
+        approver.setUnattended("watch-1", true)
+        let ask = approver.approval(tool: "computer", action: "act", risk: .system, askEveryTime: true, taskID: "watch-1")
         #expect(await !ask("Act in Example"))
     }
 }
@@ -78,8 +78,8 @@ import RTestSupport
     @Test func anUnattendedRunDeclinesIt() async throws {
         let presenter = Presenter(.allowOnce)
         let approver = try approver(presenter)
-        approver.setUnattended("routine-2", true)
-        let ask = approver.approval(tool: "apps", action: "act", risk: .destructive, askEveryTime: true, taskID: "routine-2")
+        approver.setUnattended("watch-2", true)
+        let ask = approver.approval(tool: "apps", action: "act", risk: .destructive, askEveryTime: true, taskID: "watch-2")
         #expect(await !ApprovalScope.$alwaysAsk.withValue(true) { await ask("Quits Pages with unsaved changes") })
         #expect(presenter.asked.isEmpty)
     }

@@ -16,16 +16,14 @@ private func date(_ day: Int, _ hour: Int, _ minute: Int = 0, in calendar: Calen
 private final class Fakes: @unchecked Sendable {
     var events: [BriefEvent] = []
     var reminders: [BriefReminder] = []
-    var meetings: [BriefItem] = []
     var tasks: [BriefItem] = []
     var followUps: [BriefItem] = []
-    var activity = BriefActivity()
     var reads = 0
     var eventRanges: [DateInterval] = []
 
     var sources: BriefSources {
-        BriefSources(events: { [self] interval in reads += 1; eventRanges.append(interval); return events }, reminders: { [self] _ in reminders }, meetingItems: { [self] _ in meetings },
-                     tasks: { [self] in tasks }, followUps: { [self] _ in followUps }, activity: { [self] _ in activity })
+        BriefSources(events: { [self] interval in reads += 1; eventRanges.append(interval); return events }, reminders: { [self] _ in reminders },
+                     tasks: { [self] in tasks }, followUps: { [self] _ in followUps })
     }
 
     func builder(calendar: Calendar = utc) -> BriefBuilder { BriefBuilder(sources: sources, calendar: calendar, locale: Locale(identifier: "en_US_POSIX")) }
@@ -94,15 +92,13 @@ private extension Brief {
     #expect(brief.sectionIDs == ["loose"])
     #expect(brief.rows("loose").first?.actions.map(\.id) == ["task:task-3"])
 
-    fakes.tasks = [item("t1", source: .task, task: "task-9")]
-    fakes.meetings = [item("m1", source: .meeting)]
+    fakes.tasks = [item("t1", source: .task, task: "task-9"), item("p1")]
     brief = await morning(fakes)
     #expect(brief.sectionIDs == ["loose"])
-    #expect(brief.rows("loose").map(\.actions.count) == [0, 1], "the meeting item has nowhere to open")
+    #expect(brief.rows("loose").map(\.actions.count) == [1, 0], "a promise with no chat or task has nowhere to open")
     #expect(brief.count == 2)
 
     fakes.tasks = []
-    fakes.meetings = []
     fakes.followUps = [item("f1", "Sam has not replied", source: .followUp)]
     brief = await morning(fakes)
     #expect(brief.sectionIDs == ["followups"])
@@ -111,18 +107,6 @@ private extension Brief {
     brief = await morning(fakes, queued: [held("remembered")])
     #expect(brief.sectionIDs == ["noticed"])
     #expect(brief.rows("noticed").first?.actions.map(\.id) == ["memory"])
-}
-
-@Test func yesterdayAloneIsNotWorthABrief() async {
-    let fakes = Fakes()
-    fakes.activity = BriefActivity(meetings: 2)
-    let brief = await morning(fakes)
-    #expect(!brief.hasContent, "a summary of the day before is not a reason to interrupt")
-    fakes.events = [BriefEvent(id: "e1", title: "Standup", start: date(10, 9))]
-    let full = await morning(fakes)
-    #expect(full.sectionIDs == ["today", "yesterday"], "with something to say, yesterday goes last")
-    #expect(full.rows("yesterday").first?.title == "2 meetings")
-    #expect(full.count == 1, "the summary line is not counted")
 }
 
 @Test func theMorningListsOverdueRemindersFirstAndMarksThem() async {
@@ -134,33 +118,24 @@ private extension Brief {
     #expect(rows[1].detail?.plain == "7:30 AM")
 }
 
-@Test func allDayEventsComeFirstAndPrepHintsShowUnderTheTime() async {
+@Test func allDayEventsComeFirst() async {
     let fakes = Fakes()
-    fakes.events = [BriefEvent(id: "b", title: "Review", start: date(10, 9), prep: "Last time: ship the beta"), BriefEvent(id: "a", title: "Holiday", start: date(10, 0), allDay: true)]
+    fakes.events = [BriefEvent(id: "b", title: "Review", start: date(10, 9)), BriefEvent(id: "a", title: "Holiday", start: date(10, 0), allDay: true)]
     let rows = await morning(fakes).rows("today")
     #expect(rows.map(\.title) == ["Holiday", "Review"])
     #expect(rows[0].detail == "All day")
-    #expect(rows[1].detail?.plain == "9:00 AM · Last time: ship the beta")
+    #expect(rows[1].detail?.plain == "9:00 AM")
 }
 
-@Test func eveningShowsTheDaySoFarAndWhatIsLeft() async {
+@Test func eveningShowsWhatIsLeft() async {
     let fakes = Fakes()
-    fakes.activity = BriefActivity(meetings: 1, topics: ["invoices", "design review"])
-    var brief = await evening(fakes)
-    #expect(brief.sectionIDs == ["today"], "an evening with only the day's summary still has something to say")
-    #expect(brief.rows("today").first?.title == "1 meeting")
-    #expect(brief.rows("today").first?.detail == "invoices, design review")
-    #expect(brief.count == 1)
-    #expect(brief.title == "Your day: 1 thing")
-
-    fakes.meetings = [item("s1", "Send the deck")]
-    fakes.tasks = [item("t1", "Approve the plan", source: .task, task: "t")]
+    fakes.tasks = [item("s1", "Send the deck"), item("t1", "Approve the plan", source: .task, task: "t")]
     fakes.reminders = [reminder("r1", due: date(11, 9))]
-    brief = await evening(fakes, queued: [held("q1")])
-    #expect(brief.sectionIDs == ["today", "left", "noticed"])
+    let brief = await evening(fakes, queued: [held("q1")])
+    #expect(brief.sectionIDs == ["left", "noticed"])
     #expect(brief.rows("left").map(\.id) == ["item.s1", "item.t1", "reminder.r1"])
-    #expect(brief.count == 5)
-    #expect(brief.title == "Your day: 5 things")
+    #expect(brief.count == 4)
+    #expect(brief.title == "Your day: 4 things")
     #expect(brief.leftovers.map(\.id) == ["s1", "t1"], "reminders already are reminders")
 }
 
@@ -174,7 +149,7 @@ private extension Brief {
     #expect(brief.rows("tomorrow")[1].detail?.plain == "2:00 PM")
     #expect(brief.title == "Your day: 2 things")
 
-    fakes.meetings = [item("s1", "Send the deck")]
+    fakes.tasks = [item("s1", "Send the deck")]
     fakes.reminders = [reminder("r1", due: date(11, 9))]
     brief = await evening(fakes)
     #expect(brief.sectionIDs == ["left", "tomorrow"])
@@ -189,32 +164,12 @@ private extension Brief {
     #expect(brief.sectionIDs == ["today"])
 }
 
-@Test func withoutMeetingsKeepsCalendarRemindersAndTasksOnly() async {
-    let fakes = Fakes()
-    fakes.events = [BriefEvent(id: "e", title: "Standup", start: date(10, 9), prep: "Last time: ship it")]
-    fakes.reminders = [reminder("r", due: date(10, 10))]
-    fakes.meetings = [item("m", "From a meeting", source: .meeting)]
-    fakes.tasks = [item("t", "Approve the plan", source: .task, task: "t")]
-    fakes.activity = BriefActivity(meetings: 2)
-    let builder = fakes.builder().withoutMeetings()
-    let brief = builder.build(await builder.gather(.morning, now: date(10, 7)), queued: [])
-    #expect(brief.sectionIDs == ["today", "due", "loose"], "no yesterday summary either")
-    #expect(brief.rows("today").first?.detail?.plain == "9:00 AM")
-    #expect(brief.rows("loose").map(\.title) == ["Approve the plan"])
-}
-
-@Test func aDayWithNoMeetingsSaysNothingInTheEvening() async {
-    let fakes = Fakes()
-    fakes.activity = BriefActivity(topics: ["invoices"])
-    #expect(await !evening(fakes).hasContent)
-}
-
 // MARK: - Caps and shape
 
 @Test func moreThanFiveRowsBecomeFiveAndAMoreRowThatOpensTheTab() async {
     let fakes = Fakes()
     fakes.reminders = (1...8).map { reminder("r\($0)", due: date(10, 8 + $0)) }
-    fakes.meetings = (1...7).map { item("s\($0)") }
+    fakes.tasks = (1...7).map { item("s\($0)") }
     let brief = await morning(fakes)
     #expect(brief.rows("due").count == 6)
     let more = brief.rows("due").last
@@ -228,7 +183,7 @@ private extension Brief {
 
 @Test func exactlyFiveRowsGetNoMoreRow() async {
     let fakes = Fakes()
-    fakes.meetings = (1...5).map { item("s\($0)") }
+    fakes.tasks = (1...5).map { item("s\($0)") }
     let brief = await morning(fakes)
     #expect(brief.rows("loose").count == 5)
     #expect(!brief.rows("loose").contains { $0.id.hasSuffix(".more") })
@@ -236,7 +191,7 @@ private extension Brief {
 
 @Test func longTextIsClippedAndTheSameThingFromTwoSourcesShowsOnce() async {
     let fakes = Fakes()
-    fakes.meetings = [item("s1", String(repeating: "word ", count: 80)), item("s2", "Send the deck"), item("m1", "  send  THE deck ", source: .meeting), item("m2", "   ")]
+    fakes.tasks = [item("s1", String(repeating: "word ", count: 80)), item("s2", "Send the deck"), item("t1", "  send  THE deck ", source: .task), item("m2", "   ")]
     let rows = await morning(fakes).rows("loose")
     #expect(rows.count == 2)
     #expect(rows[0].title.count == BriefBuilder.textLimit && rows[0].title.hasSuffix("…"))
@@ -264,7 +219,7 @@ private extension Brief {
 @Test func rowAndActionIDsAreUniqueAcrossTheCard() async {
     let fakes = Fakes()
     fakes.reminders = (1...3).map { reminder("r\($0)", due: date(10, 8 + $0)) }
-    fakes.meetings = (1...3).map { item("s\($0)") }
+    fakes.tasks = (1...3).map { item("s\($0)") }
     fakes.events = [BriefEvent(id: "e", title: "Sync", start: date(10, 9))]
     let ids = await morning(fakes).card.sections.flatMap(\.rows).map(\.id)
     #expect(Set(ids).count == ids.count)

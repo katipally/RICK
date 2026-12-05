@@ -6,7 +6,7 @@ import RPhone
 import RSync
 import UIKit
 
-/// Keeps Rick's one Live Activity, which shows whatever matters most right now and rotates by updating itself: a request waiting on the person, then a voice conversation, then a running Mac task (a phone task, a routine run),
+/// Keeps Rick's one Live Activity, which shows whatever matters most right now and rotates by updating itself: a request waiting on the person, then a voice conversation, then a running Mac task (a phone task, a watch run),
 /// then Rick's latest reply, streaming or with the answers it suggested. A second activity is never started; a finished task's outcome stays on the lock screen for a while once nothing else is left.
 /// The app updates it from the work snapshot, the open thread and the voice session while it runs, and from a CloudKit push that wakes it. With no push server, nothing updates it while the app is suspended and no push arrives,
 /// so it carries a stale date and says so.
@@ -241,7 +241,7 @@ enum TaskActivityCenter {
 
     private static func pick(_ snapshot: MacWorkSnapshot) -> MacTaskView? {
         let asking = Set(snapshot.approvals.filter { $0.state == .pending }.compactMap(\.taskID))
-        let live = snapshot.tasks.filter { !$0.state.isTerminal && ($0.origin == "phone" || $0.origin == "routine" || asking.contains($0.id)) }
+        let live = snapshot.tasks.filter { !$0.state.isTerminal && ($0.origin == "phone" || $0.origin == "watch" || asking.contains($0.id)) }
         return live.first { asking.contains($0.id) } ?? live.first
     }
 
@@ -270,7 +270,7 @@ enum TaskActivityCenter {
                      stepsDone: ahead == 0 ? max(task.stepCount, past.count) : past.filter { $0.status == .ok }.count,
                      stepsTotal: ahead == 0 ? 0 : past.count + ahead, stopping: task.cancelRequested && !task.state.isTerminal,
                      approvalID: asked?.id, approvalInPlace: asked.map { RemoteApprovalPolicy.way(for: $0) == .direct },
-                     kind: task.origin == "routine" ? .routine : .task, ref: task.id, title: String(task.title.prefix(RickTaskAttributes.maxTitle)), macName: task.deviceName)
+                     kind: task.origin == "watch" ? .watch : .task, ref: task.id, title: String(task.title.prefix(RickTaskAttributes.maxTitle)), macName: task.deviceName)
     }
 
     // MARK: showing
@@ -288,7 +288,7 @@ enum TaskActivityCenter {
 
     private static func key(_ state: State) -> String { "\(state.kind.rawValue):\(state.ref)" }
 
-    private static func isOutcome(_ state: State) -> Bool { (state.kind == .task || state.kind == .routine) && state.phase.isFinished }
+    private static func isOutcome(_ state: State) -> Bool { (state.kind == .task || state.kind == .watch) && state.phase.isFinished }
 
     /// The system's rule: an activity starts with the app in front, or from a `LiveActivityIntent`. One that streams a reply starts only as the person leaves, since they are reading it.
     private static func canStart(_ state: State) -> Bool {
@@ -301,7 +301,7 @@ enum TaskActivityCenter {
         if state.approvalID != nil { return 100 }
         return switch state.kind {
         case .voice: 75
-        case .task, .routine: 50
+        case .task, .watch: 50
         case .reply: 40
         }
     }
@@ -326,7 +326,7 @@ enum TaskActivityCenter {
             let orphan = switch state.kind {
             case .voice: true
             case .reply: explicitEnd || (current.content.staleDate ?? .distantPast) < .now
-            case .task, .routine: workRead
+            case .task, .watch: workRead
             }
             guard orphan else { return false }
             await end(current, nil, .immediate)
@@ -338,14 +338,14 @@ enum TaskActivityCenter {
             guard let current else { return false }
             let final = ActivityContent(state: state, staleDate: nil)
             // An end cannot alert, so the island opens on an update that lands just before it.
-            if let alert = alert(from: current.content.state, to: state) { await current.update(final, alertConfiguration: alert) }
+            if let alert = await alert(from: current.content.state, to: state) { await current.update(final, alertConfiguration: alert) }
             await end(current, final, .after(want.since.addingTimeInterval(lingerAfter)))
             return true
         }
         let content = ActivityContent(state: state, staleDate: staleDate(of: want), relevanceScore: relevance(state))
         if let current {
             guard current.content.state != state else { return false }
-            await current.update(content, alertConfiguration: alert(from: current.content.state, to: state))
+            await current.update(content, alertConfiguration: await alert(from: current.content.state, to: state))
             return true
         }
         guard canStart(state), !dismissed.contains(key(state)) else { return false }
@@ -360,23 +360,27 @@ enum TaskActivityCenter {
     }
 
     /// Opens the island for a moment, like a banner, for the two changes that need the person: a request newly waiting on them, and a task newly done or failed. Nothing else alerts.
-    private static func alert(from old: State, to new: State) -> AlertConfiguration? {
+    /// A finished or failed task waits for the end of quiet hours and comes as a notification then; a request waiting on the person is urgent and opens the island at once.
+    private static func alert(from old: State, to new: State) async -> AlertConfiguration? {
         if let approval = new.approvalID, approval != old.approvalID, !new.phase.isFinished {
             return AlertConfiguration(title: "Rick needs your OK", body: LocalizedStringResource(stringLiteral: new.title), sound: .default)
         }
-        guard new.kind == .task || new.kind == .routine, old.phase != new.phase || old.ref != new.ref else { return nil }
+        guard new.kind == .task || new.kind == .watch, old.phase != new.phase || old.ref != new.ref else { return nil }
+        let title: LocalizedStringResource
         switch new.phase {
-        case .done: return AlertConfiguration(title: "Rick finished", body: LocalizedStringResource(stringLiteral: new.title), sound: .default)
-        case .failed: return AlertConfiguration(title: "Rick could not finish", body: LocalizedStringResource(stringLiteral: new.title), sound: .default)
+        case .done: title = "Rick finished"
+        case .failed: title = "Rick could not finish"
         default: return nil
         }
+        if await ReplyNotifier.shared.hold(title: String(localized: title), body: new.title, id: "rick.held.\(new.ref)") { return nil }
+        return AlertConfiguration(title: title, body: LocalizedStringResource(stringLiteral: new.title), sound: .default)
     }
 
     private static func staleDate(of source: Source) -> Date? {
         switch source.state.kind {
         case .voice: nil
         case .reply: source.expires
-        case .task, .routine: .now.addingTimeInterval(staleAfter)
+        case .task, .watch: .now.addingTimeInterval(staleAfter)
         }
     }
 

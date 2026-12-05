@@ -15,10 +15,11 @@ enum LoginItem {
     /// Only follows the app when its bundle moves. Nothing registers until the person turns it on in setup or Settings.
     /// An enabled item with no recorded path predates this key and is adopted, since unregistering it could stop the job that is running this process.
     static func ensureRegistered() async {
+        guard !TestRun.isolated else { return }
         let seen = UserDefaults.standard.string(forKey: registeredPathKey), here = Bundle.main.bundleURL.path
         switch service.status {
         case .enabled where seen == nil: UserDefaults.standard.set(here, forKey: registeredPathKey); return
-        case .enabled where seen != here: try? await service.unregister()
+        case .enabled where seen != here: try? await unregister()
         default: return
         }
         do { try register() } catch { RickLog.error("Could not register the login item: \(error.localizedDescription)") }
@@ -38,10 +39,16 @@ enum LoginItem {
 
     /// The person's answer from setup or Settings.
     static func set(_ on: Bool) async throws {
-        if on { try register() } else if service.status != .notRegistered { try await service.unregister() }
+        if on { try register() } else if service.status != .notRegistered { try await unregister() }
+    }
+
+    private static func unregister() async throws {
+        guard !TestRun.isolated else { return }
+        try await service.unregister()
     }
 
     private static func register() throws {
+        guard !TestRun.isolated else { return }
         try service.register()
         UserDefaults.standard.set(Bundle.main.bundleURL.path, forKey: registeredPathKey)
     }
@@ -50,7 +57,7 @@ enum LoginItem {
         switch action {
         case .status: return await describe()
         case .disable:
-            do { try await service.unregister() } catch { return failed("turn off", error) }
+            do { try await unregister() } catch { return failed("turn off", error) }
             return "Start at login is off."
         case .enable:
             do { try register() } catch { return failed("turn on", error) }

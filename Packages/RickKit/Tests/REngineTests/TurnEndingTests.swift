@@ -34,10 +34,10 @@ private struct FoldingModel: ChatModel {
     #expect(chat.goal == "remember my cat" && chat.request == "remember my cat" && chat.end == .complete && chat.reply == "Done." && chat.conversation == opened.segmentID)
 
     _ = await runner.run(TurnJob(taskID: nil, source: .task, prompt: "A brief the chat model wrote", userWords: ""), in: nil, recorder: nil) { _ in }
-    _ = await runner.run(TurnJob(taskID: nil, source: .routine, prompt: "Summarise my inbox", userWords: "", storedPrompt: true), in: nil, recorder: nil) { _ in }
+    _ = await runner.run(TurnJob(taskID: nil, source: .watch, prompt: "Summarise my inbox", userWords: "", storedPrompt: true), in: nil, recorder: nil) { _ in }
     let later = endings.withLock { Array($0.dropFirst()) }
     #expect(later.map(\.request) == [nil, "Summarise my inbox"] && later.allSatisfy { $0.goal == nil })
-    #expect(seen.withLock { $0.last } == MemoryWriter(path: .tool, surface: "routine"))
+    #expect(seen.withLock { $0.last } == MemoryWriter(path: .tool, surface: "watch"))
 }
 
 @Test func theAppIsToldOnceAConversationsFoldIsSaved() async throws {

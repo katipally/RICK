@@ -31,19 +31,6 @@ struct OpenMemoryIntent: OpenIntent {
     }
 }
 
-struct OpenRoutineIntent: OpenIntent {
-    static let title: LocalizedStringResource = "Show Routine"
-    static let description = IntentDescription("Opens one of Rick's routines.")
-    static let supportedModes: IntentModes = .background
-
-    @Parameter(title: "Routine", requestValueDialog: "Which routine?") var target: RoutineEntity
-
-    @MainActor func perform() async throws -> some IntentResult {
-        try await open(.routine(target.id))
-        return .result()
-    }
-}
-
 struct FindChatsIntent: AppIntent {
     static let title: LocalizedStringResource = "Find Chats"
     static let description = IntentDescription("Finds your past chats with Rick by what was said or what they are called.")
@@ -71,23 +58,5 @@ struct FindMemoryIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<[MemoryEntity]> {
         .result(value: try await MemoryEntityQuery.find(text, in: RickRuntime.shared.memory()))
-    }
-}
-
-struct RunRoutineIntent: AppIntent {
-    static let title: LocalizedStringResource = "Run Routine"
-    static let description = IntentDescription("Starts one of Rick's routines now, as its scheduled run with no check and without moving its schedule. Anything that needs your approval waits in the notch and on your iPhone.")
-    static let supportedModes: IntentModes = .background
-    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
-
-    @Parameter(title: "Routine", requestValueDialog: "Which routine should Rick run?") var routine: RoutineEntity
-
-    static var parameterSummary: some ParameterSummary { Summary("Run \(\.$routine)") }
-
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        do { try await RickRuntime.shared.startRoutine(routine.id) }
-        catch let error as RickIntentError { throw error }
-        catch { throw RickIntentError.failed(error.localizedDescription) }
-        return .result(dialog: "Started \(routine.name).")
     }
 }

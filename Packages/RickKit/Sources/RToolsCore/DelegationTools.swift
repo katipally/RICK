@@ -192,7 +192,6 @@ public struct TaskTool: Tool, RepeatTolerant {
     @Guide(description: "create: research, mail or mac, the kind of helper it is built on; default research.") public var role: String?
     @Guide(description: "create, edit: its standing instructions, such as who it is and how it works.") public var prompt: String?
     @Guide(description: "create, edit: the tools it may use out of its role's tools; empty keeps them all. It can never get more than its role.") public var tools: [String]?
-    @Guide(description: "edit: the id of a routine that runs as this agent, or empty to clear it.") public var routine: String?
 }
 
 /// The user's named agents: a base role with its own prompt, memory and folder. Changes ask; deleting keeps the agent's files and memories on disk.
@@ -233,7 +232,7 @@ public struct AgentsTool: Tool, ReadOnlyCall {
         case .list:
             let all = file.value
             guard !all.isEmpty else { return "No agents yet. Create one with create." }
-            return all.prefix(listed).map { "\($0.name) (\($0.id)), \($0.baseRoleID)" + ($0.routineID.map { ", routine \($0)" } ?? "") }.joined(separator: "\n") + (all.count > listed ? "\nand \(all.count - listed) more" : "")
+            return all.prefix(listed).map { "\($0.name) (\($0.id)), \($0.baseRoleID)" }.joined(separator: "\n") + (all.count > listed ? "\nand \(all.count - listed) more" : "")
         case .create:
             let base = a.role.nonEmpty?.lowercased() ?? "research"
             guard let role = WorkerRole(id: base), !role.handsOff, !role.tools.isEmpty else { throw ChatError.invalidRequest("An agent is built on research, mail or mac.") }
@@ -244,7 +243,7 @@ public struct AgentsTool: Tool, ReadOnlyCall {
             try AgentProfiles.update(file) { try AgentProfiles.rename(&$0, key, to: a.newName ?? "") }
             return "Renamed."
         case .edit:
-            try AgentProfiles.update(file) { try AgentProfiles.edit(&$0, key, prompt: a.prompt, toolAllowlist: a.tools, routineID: a.routine.map { $0.nonEmpty }) }
+            try AgentProfiles.update(file) { try AgentProfiles.edit(&$0, key, prompt: a.prompt, toolAllowlist: a.tools) }
             return "Updated."
         case .delete:
             try AgentProfiles.update(file) { try AgentProfiles.remove(&$0, key) }

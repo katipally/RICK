@@ -64,10 +64,6 @@ public final class SourcesService: Sendable {
     static let debounce: TimeInterval = 60
     /// Minutes between passes of a watched job when no change arrives, which only catches what a watch missed.
     static let watchedFallback = 60
-    /// A habit that was offered and not answered comes back no sooner than this.
-    static let reoffer: TimeInterval = 21 * 86_400
-    /// Ten weekdays, which the detector counts, reach back at most this far.
-    static let habitLookback: TimeInterval = 15 * 86_400
     /// Entities asked about in Contacts per pass.
     static let contactsPerPass = 20
     /// The newest sent texts and sent-mail subjects the style job reads, and the fewest characters one must have to say anything about how the person writes.
@@ -347,7 +343,7 @@ public final class SourcesService: Sendable {
                 try await HealthIndexer(database: database).run(since: first ? cutoff : .now.addingTimeInterval(-Double(HealthIndexer.recentDays) * 86_400))
                 try await database.setCursor("health:last", SourceDatabase.seconds(.now))
             case .graph:
-                try await learnFromCalendarAndMeetings(retention: cutoff)
+                try await learnFromCalendar(retention: cutoff)
                 await resolveContacts()
             case .style:
                 guard let leavesMac = await environment.modelLeavesMac() else { break }
@@ -368,8 +364,8 @@ public final class SourcesService: Sendable {
 
     // MARK: Graph feeds
 
-    /// Calendar events with a place and meetings, each from where the last pass stopped. Every feed reads only what is new, O(new events + new meetings).
-    private func learnFromCalendarAndMeetings(retention: Date) async throws {
+    /// Calendar events with a place, from where the last pass stopped. Reads only what is new, O(new events).
+    private func learnFromCalendar(retention: Date) async throws {
         let now = Date.now
         let calendarFrom = try await database.cursor("calendar").map(SourceDatabase.date) ?? max(retention, now.addingTimeInterval(-30 * 86_400))
         var groups: [[Mention]] = []
@@ -383,14 +379,9 @@ public final class SourcesService: Sendable {
             if let topic = Self.topic(event.title) { group.append(Mention(kind: .topic, key: Identifier.name(topic, kind: "topic"), name: topic, origin: .calendar, at: event.start)) }
             groups.append(group)
         }
-        let meetingsFrom = try await database.cursor("meetings").map(SourceDatabase.date) ?? max(retention, now.addingTimeInterval(-30 * 86_400))
-        for meeting in await environment.meetings(meetingsFrom) {
-            if let topic = Self.topic(meeting.title) { groups.append([Mention(kind: .topic, key: Identifier.name(topic, kind: "topic"), name: topic, origin: .meetings, at: meeting.start)]) }
-        }
         try await graph.record(groups)
         try await database.writer.write { db in
             try SourceDatabase.setCursor(db, "calendar", SourceDatabase.seconds(now))
-            try SourceDatabase.setCursor(db, "meetings", SourceDatabase.seconds(now))
         }
     }
 
@@ -428,58 +419,6 @@ public final class SourcesService: Sendable {
                     .map { WritingSample(origin: .mail, text: $0) }
             }
             return samples
-        }
-    }
-
-    // MARK: Habits
-
-    /// Habits found in the last three weeks of browser visits, minus the ones already offered, accepted or dismissed. Also keeps each one in the graph.
-    public func habitCandidates(now: Date = .now, calendar: Calendar = .autoupdatingCurrent) async -> [Habit] {
-        let s = settings()
-        guard s.sources.habits else { return [] }
-        var uses: [Use] = []
-        if s.sources.isOn(.browser) { uses += (try? await siteUses(now: now)) ?? [] }
-        let found = HabitDetector.detect(uses, now: now, calendar: calendar)
-        if s.sources.graph {
-            for habit in found.prefix(20) {
-                let name = habit.label + " " + HabitDetector.sentence(habit, calendar: calendar)
-                try? await graph.setHabit(key: "habit:" + habit.key, name: name, days: habit.days, origins: [.browser], at: now)
-            }
-        }
-        let offers = (try? await habitOffers()) ?? [:]
-        return found.filter { habit in
-            guard let offer = offers[habit.key] else { return true }
-            return offer.state == "offered" && now.timeIntervalSince(offer.at) > Self.reoffer
-        }
-    }
-
-    public func markHabit(_ key: String, _ state: String) async {
-        try? await database.writer.write { db in
-            try db.execute(sql: "INSERT INTO habit_offers (key, state, at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET state = excluded.state, at = excluded.at",
-                           arguments: [key, state, SourceDatabase.seconds(.now)])
-        }
-    }
-
-    private func habitOffers() async throws -> [String: (state: String, at: Date)] {
-        try await database.writer.read { db in
-            try Row.fetchAll(db, sql: "SELECT key, state, at FROM habit_offers").reduce(into: [String: (state: String, at: Date)]()) { offers, row in
-                if let (key, offer) = row.readable("habit offer", { (try $0.decode(forColumn: "key") as String, (try $0.decode(forColumn: "state") as String, SourceDatabase.date(try $0.decode(forColumn: "at")))) }) { offers[key] = offer }
-            }
-        }
-    }
-
-    /// First visit to each site on each day it had at least three visits. O(visits in three weeks), once a day.
-    private func siteUses(now: Date) async throws -> [Use] {
-        let since = SourceDatabase.seconds(now.addingTimeInterval(-Self.habitLookback))
-        return try await database.writer.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT host, min(ts) AS first FROM browser WHERE ts >= ? GROUP BY host, date(ts, 'unixepoch', 'localtime') HAVING count(*) >= 3
-                """, arguments: [since]).compactMap { row in
-                row.readable("site visit") { row in
-                    let host: String = try row.decode(forColumn: "host")
-                    return Use(key: "site:" + host, label: host, at: SourceDatabase.date(try row.decode(forColumn: "first")))
-                }
-            }
         }
     }
 

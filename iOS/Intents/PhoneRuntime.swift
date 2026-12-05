@@ -24,7 +24,6 @@ final class RickRuntime {
 extension RickRuntime {
     func sessions() async throws -> SessionManager { try await services().sessions }
     func memory() async throws -> MemoryStore? { try await services().memory }
-    func routines() async throws -> RoutineStore { try await services().routines }
     func spotlight() async throws -> SpotlightSync { try await graph().spotlight }
 }
 

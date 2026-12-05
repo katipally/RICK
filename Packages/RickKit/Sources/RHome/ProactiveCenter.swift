@@ -6,8 +6,6 @@ import Observation
 public struct ProactiveEnvironment {
     public var now: @MainActor () -> Date = { .now }
     public var calendar: Calendar = .autoupdatingCurrent
-    /// A meeting is recording or being offered.
-    public var inMeeting: @MainActor () -> Bool = { false }
     public var fullscreen: @MainActor () -> Bool = { false }
     /// A notch panel is open, so the person is already looking at Rick.
     public var notchOpen: @MainActor () -> Bool = { false }
@@ -27,7 +25,7 @@ public struct ProactiveEnvironment {
 public final class ProactiveCenter {
     public typealias Handler = @MainActor @Sendable (_ actionID: String) async -> Void
 
-    /// A suggestion waiting for a calmer moment: an urgent one, a snoozed one, or one a meeting or fullscreen app pushed back off the screen.
+    /// A suggestion waiting for a calmer moment: an urgent one, a snoozed one, or one a fullscreen app pushed back off the screen.
     struct Held: Equatable {
         var suggestion: Suggestion
         var notBefore: Date?
@@ -52,7 +50,7 @@ public final class ProactiveCenter {
     @ObservationIgnored public var onShown: ((Suggestion) -> Void)?
 
     @ObservationIgnored private let settings: @MainActor () -> ProactiveSettings
-    /// Set by the app once the notch, meetings and chat exist.
+    /// Set by the app once the notch and chat exist.
     @ObservationIgnored public var environment: ProactiveEnvironment
     @ObservationIgnored private let store: ProactiveStore
     @ObservationIgnored private let log: ProactiveLog
@@ -198,7 +196,7 @@ public final class ProactiveCenter {
 
     // MARK: - Time
 
-    /// Re-judges what waits: drops what expired, sends an unanswered pill to the held list, parks what a meeting or fullscreen app pushed off the screen,
+    /// Re-judges what waits: drops what expired, sends an unanswered pill to the held list, parks what a fullscreen app pushed off the screen,
     /// and shows what the next allowed moment lets through. Called on a timer and whenever the world or the settings change.
     public func tick() {
         defer { rearm() }
@@ -231,7 +229,7 @@ public final class ProactiveCenter {
         }
     }
 
-    /// Ticks until `stop()`; the app starts it once. While anything is on show or parked it ticks every `interval`, because a meeting, Focus or fullscreen app can change under it;
+    /// Ticks until `stop()`; the app starts it once. While anything is on show or parked it ticks every `interval`, because Focus or a fullscreen app can change under it;
     /// otherwise it sleeps until the next expiry or snooze, and with nothing pending until a mutator wakes it.
     public func start(every interval: Duration = .seconds(15)) {
         guard ticker == nil else { return }
@@ -391,7 +389,7 @@ public final class ProactiveCenter {
 
     // MARK: - The world
 
-    /// Why background work that nobody asked for right now may not start: quiet hours, or a moment the person is busy (a meeting, a full screen, Focus, typing). Nil when it may. It shows nothing and counts against no budget.
+    /// Why background work that nobody asked for right now may not start: quiet hours, or a moment the person is busy (a full screen, Focus, typing). Nil when it may. It shows nothing and counts against no budget.
     public enum WorkHold: Sendable { case quietHours, busy }
 
     public func workHold() -> WorkHold? {
@@ -401,7 +399,6 @@ public final class ProactiveCenter {
 
     private func blockers() -> [ProactiveSuppression] {
         var found: [ProactiveSuppression] = []
-        if environment.inMeeting() { found.append(.meeting) }
         if environment.fullscreen() { found.append(.fullscreen) }
         if settings().respectFocus, environment.focus() { found.append(.focus) }
         if environment.notchOpen() { found.append(.notchOpen) }

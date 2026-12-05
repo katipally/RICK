@@ -9,7 +9,7 @@ struct AdaptiveShell: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// True from the browser sheet opening until it has fully left, so the keep-alive never takes the web view while the sheet animates out.
     @State private var browserSheetShown = false
-    /// Set by setup's "Open Rick settings": the push waits for the cover to leave, since one made while it leaves is dropped.
+    /// Set by setup's "Open Rick settings": Settings opens once the cover has left, since a change made while it leaves is dropped.
     @State private var settingsAfterSetup = false
 
     var body: some View {
@@ -25,7 +25,10 @@ struct AdaptiveShell: View {
                 PushCardShell { pages }
             }
         }
-        .onChange(of: sizeClass) { app.openSide = nil }
+        .onChange(of: sizeClass, initial: true) {
+            app.openSide = nil
+            app.compact = sizeClass != .regular
+        }
         .background {
             if let browser = app.browser, browser.isOpen, !browserSheetShown { BrowserKeepAlive(browser: browser.browser) }
         }
@@ -38,16 +41,7 @@ struct AdaptiveShell: View {
     }
 
     private var pages: some View {
-        @Bindable var app = app
-        return NavigationStack(path: $app.route) {
-            HomeScreen()
-                .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: AppModel.Route.self) { route in
-                    switch route {
-                    case .settings: SettingsScreen()
-                    }
-                }
-        }
+        NavigationStack { HomeScreen().toolbar(.hidden, for: .navigationBar) }
     }
 
     /// Wide layouts keep the sidebar as a column, and the header's button shows and hides it.
@@ -70,7 +64,7 @@ struct AdaptiveShell: View {
     private func openSettingsAfterSetup() {
         guard settingsAfterSetup else { return }
         settingsAfterSetup = false
-        if app.route.last != .settings { app.route.append(.settings) }
+        app.showPanel(compact: app.compact, page: .settings)
     }
 
     @ViewBuilder
@@ -79,7 +73,6 @@ struct AdaptiveShell: View {
         case .yourMac: YourMacSheet()
         case .macWork(let task): MacWorkSheet(task: task)
         case .approval(let id): ApprovalSheet(approvalID: id)
-        case .routine(let id): RoutineSheet(routineID: id)
         case .rickPanel: RickPanel().presentationBackground(Color.rickSolid).presentationDragIndicator(.visible)
         case .browser: BrowserSheet()
         case .voice: VoiceScreen()

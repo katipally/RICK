@@ -4,6 +4,8 @@ import RCore
 
 public enum WorkLimits {
     public static let stepCoalesce = Duration.milliseconds(1500)
+    /// How long after a local task change the Mac's task list is written for the iPhone, so a burst of events is one write.
+    public static let projectionSettle = Duration.seconds(1)
     public static let stepsPerBatch = 25
     public static let maxStepsPerTask = 200
     public static let titleMax = 200, detailMax = 1_024, progressMax = 500, summaryMax = 6_144, reportMax = 8_192
@@ -15,6 +17,10 @@ public enum WorkLimits {
     public static let heartbeatHolding: TimeInterval = 300
     public static let staleWhileHolding: TimeInterval = 12 * 60, staleOtherwise: TimeInterval = 3 * 3600
     public static let projectionPresenceWindow: TimeInterval = 14 * 86_400
+    /// A Connections toggle older than this is dropped unapplied: a Mac that wakes hours later must not turn something on or off from a choice the person has forgotten.
+    public static let connectionRequestWindow: TimeInterval = 15 * 60
+    /// What the Mac shares of its Connections, capped so the record stays far under CloudKit's 1 MB.
+    public static let connectionSkillsMax = 300, connectionSummaryMax = 160
     /// Phone foreground polling while a Mac task or approval is active: first element is the start, multiply index by backoff after 3 empty fetches. Low Power Mode doubles each.
     public static let phonePoll: [Duration] = [.seconds(5), .seconds(8), .seconds(12), .seconds(20)]
     /// Mac fetch cadence while a phone-origin task or pending approval exists.
@@ -43,7 +49,7 @@ public enum MacTaskState: String, Codable, Sendable, CaseIterable {
 
 public struct MacTaskView: Identifiable, Sendable, Equatable {
     public let id: TaskID
-    public var origin: String                 // phone, mac, routine, crew
+    public var origin: String                 // phone, mac, watch, crew
     public var conversation: String?
     public var title: String, goal: String, doneWhen: String?
     public var state: MacTaskState
@@ -109,9 +115,9 @@ enum ApprovalScopes {
     }
 }
 
-/// Why a Mac's awake hold is not running although the person wants it. The raw values are what the presence record carries.
+/// Why a Mac's awake hold is not running although something wants it. The raw values are what the presence record carries; one this build does not know reads as nil.
 public enum HoldRelease: String, Sendable, Equatable {
-    case batteryLow = "battery_low", thermal, lowPower = "low_power", timeCap = "time_cap", helperUnavailable = "helper_unavailable"
+    case batteryLow = "battery_low", thermal, critical = "thermal_critical", lidOnBattery = "lid_on_battery", conflict, timeCap = "time_cap", helperUnavailable = "helper_unavailable"
 }
 
 public struct MacPresenceView: Identifiable, Sendable, Equatable {
@@ -123,13 +129,18 @@ public struct MacPresenceView: Identifiable, Sendable, Equatable {
     /// `lidAwake` is true only while the Mac's helper holds the lid lease; `lidWanted` is the setting.
     public var lidAwake: Bool, lidWanted: Bool
     public var holdRelease: HoldRelease?
+    /// What the Mac is held awake for and until when, while it holds.
+    public var holdReason: String?, holdUntil: Date?
+    /// The newest message the Mac's memory learner has read, which tells the iPhone whether to learn by itself.
+    public var learnedThrough: Date?
     public var activeTaskTitle: String?
     public var lastSeen: Date
 
     public init(id: String, name: String, model: String? = nil, state: State, plugged: Bool? = nil, holding: Bool = false, lidHelperReady: Bool = false, stayReachable: Bool = false, lidAwake: Bool = false,
-                lidWanted: Bool = false, holdRelease: HoldRelease? = nil, activeTaskTitle: String? = nil, lastSeen: Date) {
+                lidWanted: Bool = false, holdRelease: HoldRelease? = nil, holdReason: String? = nil, holdUntil: Date? = nil, learnedThrough: Date? = nil, activeTaskTitle: String? = nil, lastSeen: Date) {
         self.id = id; self.name = name; self.model = model; self.state = state; self.plugged = plugged; self.holding = holding; self.lidHelperReady = lidHelperReady; self.stayReachable = stayReachable
-        self.lidAwake = lidAwake; self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.activeTaskTitle = activeTaskTitle; self.lastSeen = lastSeen
+        self.lidAwake = lidAwake; self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.holdReason = holdReason; self.holdUntil = holdUntil; self.learnedThrough = learnedThrough
+        self.activeTaskTitle = activeTaskTitle; self.lastSeen = lastSeen
     }
 }
 
@@ -143,7 +154,12 @@ public protocol MacWorking: Sendable {
     func request(goal: String, doneWhen: String?, conversation: String) async throws -> TaskID
     func cancel(_ task: TaskID) async throws
     func decide(_ approval: String, _ decision: ApprovalDecision, holdMs: Int) async throws
-    func setPreference(mac: String, stayReachable: Bool?, lidAwake: Bool?) async throws
+    /// A nil value is left as it is. `awakeUntil` asks the Mac to stay awake until then; a time already past ends an earlier request.
+    func setPreference(mac: String, stayReachable: Bool?, lidAwake: Bool?, awakeUntil: Date?) async throws
+    /// Asks `mac` to turn one MCP server or skill on or off. The Mac applies it when it next syncs, if it is still recent then; the newest request for an item wins.
+    func setConnection(mac: String, kind: ConnectionKind, id: String, enabled: Bool) async throws
+    /// Each Mac's shared Connections by Mac id. Newest-wins (`bufferingNewest(1)`): one value on subscribe and one per change.
+    func connections() -> AsyncStream<[String: ConnectionsSnapshot]>
     func steps(of task: TaskID, limit: Int) async -> [MacStepView]
     /// Newest-wins (`bufferingNewest(1)`); yields on every local change of the work tables.
     func snapshots() -> AsyncStream<MacWorkSnapshot>
@@ -160,11 +176,16 @@ public struct MacDeviceInfo: Sendable {
 
 public struct PresenceInputs: Sendable {
     public var plugged: Bool?, holding: Bool, lowPower: Bool, lidHelperReady: Bool, stayReachable: Bool, lidAwake: Bool, lidWanted: Bool, holdRelease: HoldRelease?, activeTask: String?
+    public var holdReason: String?, holdUntil: Date?, learnedThrough: Date?
     public init(plugged: Bool? = nil, holding: Bool = false, lowPower: Bool = false, lidHelperReady: Bool = false, stayReachable: Bool = false, lidAwake: Bool = false, lidWanted: Bool = false,
-                holdRelease: HoldRelease? = nil, activeTask: String? = nil) {
+                holdRelease: HoldRelease? = nil, activeTask: String? = nil, holdReason: String? = nil, holdUntil: Date? = nil, learnedThrough: Date? = nil) {
         self.plugged = plugged; self.holding = holding; self.lowPower = lowPower; self.lidHelperReady = lidHelperReady; self.stayReachable = stayReachable; self.lidAwake = lidAwake
-        self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.activeTask = activeTask
+        self.lidWanted = lidWanted; self.holdRelease = holdRelease; self.activeTask = activeTask; self.holdReason = holdReason; self.holdUntil = holdUntil; self.learnedThrough = learnedThrough
     }
 }
 
-public protocol SettingsApplying: Sendable { func applyMacPreference(stayReachable: Bool?, lidAwake: Bool?) async }
+public protocol SettingsApplying: Sendable {
+    func applyMacPreference(stayReachable: Bool?, lidAwake: Bool?, awakeUntil: Date?) async
+    /// Turns MCP servers and skills on or off as the Mac's own Connections panes do. A name this Mac does not have is ignored.
+    func applyConnections(_ changes: [ConnectionChange]) async
+}

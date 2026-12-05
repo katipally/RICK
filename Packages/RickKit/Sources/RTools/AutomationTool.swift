@@ -37,7 +37,7 @@ public struct AutomationTool: Tool, ReadOnlyCall {
             guard let app = a.app.nonEmpty, let script = a.script.nonEmpty else { return Self.reply(.refused, hint: "Provide app and script.") }
             if let reason = ScriptFilter.violation(script, app: app) { return Self.reply(.refused, reason == UIDriving.hint ? UIDriving.marker : "", hint: reason) }
             if let reason = Hardline.violation(tool: name, text: script) { return Self.reply(.refused, hint: "Blocked: Rick never does this (\(reason)). Nothing was changed.") }
-            guard granted(app) else { return AutomationConsent.notGrantedReply(app) }
+            guard granted(app) else { return AutomationConsent.notGrantedReply(app, bundleID: app) }
             if await hasSheet(app) { return Self.reply(.refused, hint: "\(app) has a sheet or dialog open, so it would not answer a script. " + UIDriving.documentHint(app)) }
             return try await gate.run(name, "script", app, ask: {
                 let always = await alwaysAsk(script, app: app)
@@ -97,7 +97,7 @@ public struct AutomationTool: Tool, ReadOnlyCall {
         guard let result = try await attempt(ProcessSpec("/usr/bin/osascript", ["-e", wrapped], timeout: .seconds(Self.appleEventSeconds + 3), grace: Self.killGrace)) else { return Self.reply(.failed, hint: "Could not start osascript.") }
         if result.timedOut || result.output.contains("-1712") { return Self.unanswered(app, seconds: Self.appleEventSeconds) }
         guard result.status == 0 else {
-            if result.output.contains("-1743") || result.output.contains("-1744") { return AutomationConsent.notGrantedReply(app) }
+            if result.output.contains("-1743") || result.output.contains("-1744") { return AutomationConsent.notGrantedReply(app, bundleID: app) }
             return Self.reply(.failed, hint: Page.clip(result.output.nonEmpty ?? "exit \(result.status)", 300))
         }
         return Self.reply(.done, Page.text(result.output.trimmingCharacters(in: .whitespacesAndNewlines), offset: nil, limit: gate.window))

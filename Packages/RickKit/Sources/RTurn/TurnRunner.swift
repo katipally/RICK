@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RCore
 import RHome
 import RStore
 import RToolsCore
@@ -12,9 +13,9 @@ public struct TurnJob: Sendable {
     public var prompt: String
     /// The message the model answers: the prompt, and any pictures or mentions that came with it.
     public var content: [ContentBlock]
-    /// What the person typed for this turn, and nothing a model, a card, a wait or a routine wrote. It alone widens the workspace and lets `memory save` skip a prompt.
+    /// What the person typed for this turn, and nothing a model, a card, a wait or a watch wrote. It alone widens the workspace and lets `memory save` skip a prompt.
     public var userWords: String
-    /// What decides the turn's kind and the memories it reads when `userWords` is empty, as a background task's brief or a routine's prompt does. It widens nothing.
+    /// What decides the turn's kind and the memories it reads when `userWords` is empty, as a background task's brief or a watch's instructions do. It widens nothing.
     public var intentWords: String?
     /// The messages before this one. A turn that belongs to a conversation has them filled in by the runner.
     public var history: [NeutralMessage]
@@ -28,7 +29,7 @@ public struct TurnJob: Sendable {
     public var revealed: @Sendable () async -> [Int: String]?
     /// Messages sent to this task while it runs. The turn loop drains it between rounds.
     public var steer: SteerQueue
-    /// The prompt was written earlier by someone else, as a routine's is, so it cannot count as the user's words in this turn: it names no folder as theirs and asks for no memory.
+    /// The prompt was written earlier by someone else, as a watch's is, so it cannot count as the user's words in this turn: it names no folder as theirs and asks for no memory.
     public var storedPrompt: Bool
     /// The skill the message picked, by name.
     public var skill: String?
@@ -62,8 +63,14 @@ public struct TurnJob: Sendable {
     public var explain = false
     /// The medium the message arrived on. A phone turn is a `.notch` turn in every other respect.
     public var channel = TurnChannel.notch
-    /// The stored message of the person this turn answers, filled by the surface after `open`. Nil for routines, tasks and continuations.
+    /// The stored message of the person this turn answers, filled by the surface after `open`. Nil for watches, tasks and continuations.
     public var messageID: String?
+    /// What the turn's cost is charged to, and the `provider:model-id` priced when the model that answered is not known. Nil charges nothing.
+    public var spend: (tag: SpendTag, model: String)?
+    /// Told what the turn cost in US dollars, once it is priced and before `beforeEnd`.
+    public var charged: (@Sendable (Double) async -> Void)?
+    /// How a watch run's `watch_report` reaches whoever runs it. The surface that builds the tools hands it to `ToolSystem.watchReport`.
+    public var watchReport: (@Sendable (WatchOutcome, String, String?) async -> Void)?
 
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
                 model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, role: String? = nil) {
@@ -73,8 +80,8 @@ public struct TurnJob: Sendable {
 }
 
 extension TurnSource {
-    /// The source of a task by where it came from: a background task, a routine, or anything a client started.
-    public init(origin: String) { self = origin == TaskRecord.backgroundOrigin || origin == TaskRecord.crewOrigin ? .task : origin == Routine.origin ? .routine : .cli }
+    /// The source of a task by where it came from: a background task, a watch, or anything a client started. A run of a retired routine reads as a background task.
+    public init(origin: String) { self = [TaskRecord.backgroundOrigin, TaskRecord.crewOrigin, "routine"].contains(origin) ? .task : origin == TurnSource.watch.rawValue ? .watch : .cli }
 }
 
 /// What a turn shows a surface as it goes. Updates arrive in order, on the caller's actor.
@@ -101,7 +108,7 @@ public struct TurnResult: Sendable {
     public var outcome: TurnOutcome?
 }
 
-/// The one loop every surface runs a turn through: the Notch, the voice, the command line, background tasks and routines. It owns the conversation's history (with the summary a local turn wrote for it),
+/// The one loop every surface runs a turn through: the Notch, the voice, the command line, background tasks and watches. It owns the conversation's history (with the summary a local turn wrote for it),
 /// stores the messages, drives the model, records the task, parks a turn that set a wait or asked a question, and ends it the same way for all of them.
 /// A surface supplies only what is its own: how it shows the updates, and a `prepare` that builds the model and tools.
 public final class TurnRunner: Sendable {
@@ -181,9 +188,12 @@ public final class TurnRunner: Sendable {
     private let store: TaskStore
     private let waits: WaitStore?
     private let prepare: Prepare
+    private let spend: SpendLedger?
+    /// The owner's price file, which wins over `PriceTable`.
+    private let prices: URL?
 
-    public init(store: TaskStore, waits: WaitStore?, sessions: SessionManager? = nil, prepare: @escaping Prepare) {
-        self.store = store; self.waits = waits; self.prepare = prepare
+    public init(store: TaskStore, waits: WaitStore?, sessions: SessionManager? = nil, spend: SpendLedger? = nil, prices: URL? = nil, prepare: @escaping Prepare) {
+        self.store = store; self.waits = waits; self.prepare = prepare; self.spend = spend; self.prices = prices
         state = OSAllocatedUnfairLock(initialState: State(sessions: sessions))
     }
 
@@ -481,6 +491,10 @@ public final class TurnRunner: Sendable {
         if let running, !(await running.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after the turn ended; continuing without it.") }
         await prepared?.cleanup()
         await recorder?.flush()
+        if let charge = job.spend, let cost = PriceTable.cost(billed, model: answered.map { "\($0.provider):\($0.model)" } ?? charge.model, overrides: prices) {
+            spend?.add(cost, charge.tag)
+            await job.charged?(cost)
+        }
         if let beforeEnd, !(await beforeEnd(failure != nil, limit, billed)) { return TurnResult(end: .interrupted, failure: nil, saveError: nil, replyStored: live != nil) }
 
         // Stop cancels the caller's task, so cancellation is read once, here.
@@ -522,7 +536,7 @@ public final class TurnRunner: Sendable {
             do { try await save.value } catch { saveError = "Couldn’t save the response: " + error.localizedDescription }
             remember(transcriptMessage(role: .assistant, content: blocks, status: status))
         }
-        // A person's own words are what a learned skill may come from; a task or routine request is not theirs. A mention holds text from a window title or a contact, not the person's.
+        // A person's own words are what a learned skill may come from; a task or watch request is not theirs. A mention holds text from a window title or a contact, not the person's.
         let typed = job.source.isPersonsOwnRequest && !job.userWords.isEmpty && !job.content.contains(where: { if case .mention = $0 { true } else { false } })
         // A turn that failed hard is offered too: the reviewer takes it only to patch a skill it read.
         let reviewable = switch end {

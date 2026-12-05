@@ -6,9 +6,8 @@ public struct PowerSnapshot: Equatable, Sendable {
     public var percent: Int?
     public var onBattery: Bool
     public var lowPower: Bool
-    /// The system's thermal state is serious or worse.
-    public var thermalHot: Bool
-    public init(percent: Int?, onBattery: Bool, lowPower: Bool, thermalHot: Bool = false) { self.percent = percent; self.onBattery = onBattery; self.lowPower = lowPower; self.thermalHot = thermalHot }
+    public var thermal: ProcessInfo.ThermalState
+    public init(percent: Int?, onBattery: Bool, lowPower: Bool, thermal: ProcessInfo.ThermalState = .nominal) { self.percent = percent; self.onBattery = onBattery; self.lowPower = lowPower; self.thermal = thermal }
 }
 
 /// Watches the battery, Low Power Mode and thermal state and reports a snapshot at start and on every change, on the main actor.
@@ -31,8 +30,7 @@ public struct PowerSnapshot: Equatable, Sendable {
                 if let current = description[kIOPSCurrentCapacityKey] as? Int, let full = description[kIOPSMaxCapacityKey] as? Int, full > 0 { percent = min(100, current * 100 / full) }
             }
         }
-        return PowerSnapshot(percent: percent, onBattery: onBattery, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                             thermalHot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+        return PowerSnapshot(percent: percent, onBattery: onBattery, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, thermal: ProcessInfo.processInfo.thermalState)
     }
 
     /// Attaches to the main run loop and reports the current state at once. Calling it again does nothing.

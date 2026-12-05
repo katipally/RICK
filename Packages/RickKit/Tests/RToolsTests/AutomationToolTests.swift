@@ -140,9 +140,18 @@ struct AutomationToolTests {
         #expect(gate("com.t.A", .granted) && !gate("com.t.A", .undetermined) && !gate("com.t.A", .unknown), "a reset drops it too")
     }
 
-    @Test func theNotGrantedResultNamesTheAppAndTheNextStep() {
-        #expect(AutomationConsent.notGrantedReply("Mail") == "effect: automation_not_granted\nhint: Per-app control of Mail is off, so nothing was run. Do this with the driver tools on Mail; it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Do not ask them to mid-task.")
-        #expect(AutomationConsent.notGrantedReply("System Events", use: "System Settings").contains("driver tools on System Settings;"))
+    @Test func theNotGrantedResultNamesTheAppTheCardAndTheNextStep() {
+        let asked = OSAllocatedUnfairLock(initialState: [[String]]())
+        let observer = NotificationCenter.default.addObserver(forName: AutomationConsent.needed, object: nil, queue: nil) { note in
+            let info = note.userInfo as? [String: String] ?? [:]
+            asked.withLock { $0.append([info[AutomationConsent.bundleIDKey] ?? "", info[AutomationConsent.nameKey] ?? ""]) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        #expect(AutomationConsent.notGrantedReply("Mail", bundleID: "com.apple.mail") == "effect: automation_not_granted\nhint: Per-app control of Mail is off, so nothing was run. Do this with the driver tools on Mail; it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Rick now shows the user a card to allow it: tell them, and wait for them before scripting Mail again, or go on with the driver tools.")
+        #expect(AutomationConsent.notGrantedReply("System Events", bundleID: "com.apple.systemevents", use: "System Settings").contains("driver tools on System Settings;"))
+        let seen = asked.withLock { $0 }
+        #expect(seen.contains(["com.apple.mail", "Mail"]) && seen.contains(["com.apple.systemevents", "System Events"]))
+        #expect(!AutomationConsent.notGrantedHint("Mail").contains("Do not ask"))
     }
 
     private struct Throwing: ProcessRunning {

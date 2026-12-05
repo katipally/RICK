@@ -295,33 +295,27 @@ final class NotchScreenManager {
 
     var isNotchOpen: Bool { panels.values.contains { $0.vm.state == .open } }
 
-    /// A notch is open on Chats, which shows approvals, questions and the task strip, or on Routines, which holds Activity.
-    var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && ($0.vm.selectedTab == .chats || $0.vm.selectedTab == .routines) } }
+    /// A notch is open on Chats, which shows approvals, questions and the task strip, or on Activity.
+    var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && ($0.vm.selectedTab == .chats || $0.vm.selectedTab == .activity) } }
 
     /// No notch is open or can float a pill (none is shown), so an offer needs a notification to be seen. A compact handle floats pills too.
     var needsBanner: Bool { !isNotchOpen && panels.values.allSatisfy { !$0.window.isVisible } }
 
     func openTask(_ id: String) {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .routines)
+        vm.open(on: .activity)
         if !vm.isOnboarding { vm.taskFocus = id }
     }
 
-    func openRoutine(_ id: String) {
+    func openActivity() {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .routines)
-        if !vm.isOnboarding { vm.taskFocus = ActivityView.routineFocus + id }
-    }
-
-    func openRoutines() {
-        guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .routines)
-        if !vm.isOnboarding { vm.routinesRequested = true }
+        vm.open(on: .activity)
+        if !vm.isOnboarding { vm.activityRequested = true }
     }
 
     func openMemory() {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .routines)
+        vm.open(on: .activity)
         if !vm.isOnboarding { vm.memoryRequested = true }
     }
 

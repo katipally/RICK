@@ -1,14 +1,14 @@
 import Foundation
 
 /// A moment when Rick must not interrupt.
-public enum ProactiveSuppression: String, Codable, Sendable, CaseIterable { case meeting, fullscreen, notchOpen, typing, focus }
+public enum ProactiveSuppression: String, Codable, Sendable, CaseIterable { case fullscreen, notchOpen, typing, focus }
 
 public struct ProactiveDecision: Equatable, Sendable {
     /// `deferred` is an urgent (or snoozed) item waiting for the next allowed moment; it is never shown during a suppression.
     public enum Outcome: String, Codable, Sendable { case silent, briefOnly, pill, pillAndNotification, deferred }
     public enum Reason: String, Codable, Sendable {
         case off, source, empty, expired, declined, snoozed, duplicate, lowConfidence, fyi, volume, boot, quiet
-        case meeting, fullscreen, notchOpen, typing, focus, cooldown, budget, confident, urgent
+        case fullscreen, notchOpen, typing, focus, cooldown, budget, confident, urgent
     }
     public var outcome: Outcome
     public var reason: Reason
@@ -24,7 +24,6 @@ public struct ProactiveDecision: Equatable, Sendable {
 extension ProactiveSuppression {
     var reason: ProactiveDecision.Reason {
         switch self {
-        case .meeting: .meeting
         case .fullscreen: .fullscreen
         case .notchOpen: .notchOpen
         case .typing: .typing
@@ -70,9 +69,8 @@ public enum ProactivePolicy {
     static func cooldown(_ kind: Suggestion.Kind) -> TimeInterval {
         switch kind {
         case .reminder: 600
-        case .promise, .followUp, .sideChat, .routine, .attention, .other: 1_800
+        case .promise, .followUp, .sideChat, .watch, .attention, .other: 1_800
         case .memory: 2_700
-        case .meeting: 0
         }
     }
 

@@ -16,11 +16,11 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
     try home.prepare()
-    for folder in [home.skills, home.memory, home.models, home.logs, home.data, home.attachments, home.history, home.meetings] {
+    for folder in [home.skills, home.memory, home.models, home.logs, home.data, home.attachments, home.history] {
         var isDirectory: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue)
     }
-    #expect(try FileManager.default.attributesOfItem(atPath: home.meetings.path)[.posixPermissions] as? Int == 0o700)
+    #expect(try FileManager.default.attributesOfItem(atPath: home.history.path)[.posixPermissions] as? Int == 0o700)
     #expect(RickHome.resolved(environment: ["RICK_HOME": home.root.path]) == home)
     #expect(RickHome.resolved(environment: [:]).root.path == NSHomeDirectory() + "/.rick")
     #expect(home.relativePath(home.attachments) == "data/attachments")

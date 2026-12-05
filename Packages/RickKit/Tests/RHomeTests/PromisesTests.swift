@@ -16,7 +16,7 @@ private func candidate(_ what: String = "Send the deck to Sam", quote: String = 
 
 @Suite struct PromisesTests {
     @Test func theSameCommitmentFromTwoSourcesIsOneWhateverTheWording() {
-        let found = [candidate(source: .chat), candidate("send deck to Sam by Friday", source: .meeting), candidate("Send the SAM deck!", source: .meeting)]
+        let found = [candidate(source: .chat), candidate("send deck to Sam by Friday", source: .messages), candidate("Send the SAM deck!", source: .messages)]
         let kept = Promises.unique(found, now: now, calendar: utcCalendar)
         #expect(kept.count == 1 && kept[0].source == .chat, "the first source to offer it wins")
     }

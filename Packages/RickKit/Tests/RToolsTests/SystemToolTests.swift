@@ -36,8 +36,7 @@ private final class FakeTimers: Scheduling, @unchecked Sendable {
         entries.removeAll { $0.id == id }
         return found
     }
-    func runs(of id: String) async throws -> [ScheduleRun]? { nil }
-    func setEnabled(_ id: String, _ enabled: Bool) async throws -> ScheduleEntry? { nil }
+    func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? { nil }
 }
 
 @MainActor

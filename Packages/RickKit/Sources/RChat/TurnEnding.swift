@@ -7,7 +7,7 @@ public struct TurnEnding: Sendable {
     public var channel: TurnChannel
     /// The person's own typed or spoken words (`isPersonsOwnRequest`, no mention), else nil.
     public var goal: String?
-    /// `job.userWords` when not empty, else a routine's stored prompt (`storedPrompt`), else nil: never a brief a model wrote.
+    /// `job.userWords` when not empty, else a stored prompt such as a watch's instructions (`storedPrompt`), else nil: never a brief a model wrote.
     public var request: String?
     public var steps: [ToolStep]
     public var reply: String

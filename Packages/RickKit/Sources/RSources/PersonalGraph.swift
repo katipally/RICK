@@ -56,16 +56,6 @@ final class PersonalGraph: Sendable {
         }
     }
 
-    /// Sets a habit's own count, since a habit is detected again every day and must not grow by being seen again.
-    func setHabit(key: String, name: String, days: Int, origins: [PersonalOrigin], at: Date) async throws {
-        try await database.writer.write { db in
-            var cache: [String: Int64] = [:]
-            let id = try Self.resolve(Mention(kind: .habit, key: key, name: name, origin: origins.first ?? .browser, at: at, weight: 0), db, &cache)
-            try db.execute(sql: "UPDATE entities SET count = ?, name = ?, origins = origins | ?, last_ts = ? WHERE id = ?", arguments: [days, name, PersonalOrigin.mask(origins), SourceDatabase.seconds(at), id])
-            try Self.index(names: name, of: id, db)
-        }
-    }
-
     private static func resolve(_ mention: Mention, _ db: Database, _ cache: inout [String: Int64]) throws -> Int64 {
         let keys = [mention.key] + mention.aliases
         var found: [Int64] = []

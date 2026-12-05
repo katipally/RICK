@@ -170,16 +170,16 @@ struct SettingsToolTests {
 
     @Test func turningOnAsksButTurningOffDoesNot() async throws {
         let r = Rig([.allowOnce]); defer { r.h.cleanUp() }
-        _ = try await r.set("meetings_enabled", "on")
+        _ = try await r.set("front_context", "on")
         #expect(r.asked.count == 1 && r.asked[0].askEveryTime)
-        _ = try await r.set("meetings_enabled", "off")
+        _ = try await r.set("front_context", "off")
         #expect(r.asked.count == 1)
-        #expect(!r.control.current.meetingsEnabled)
+        #expect(!r.control.current.frontContext)
     }
 
     @Test func dataDeletingRetentionAndSafetyLikeSwitchesAsk() async throws {
         let r = Rig([.allowOnce, .allowOnce]); defer { r.h.cleanUp() }
-        for (key, value) in [("meetings_retention_days", "3"), ("audit_retention_days", "10"), ("cancel_window", "off"), ("front_context", "off")] { _ = try await r.set(key, value) }
+        for (key, value) in [("undo_retention_days", "3"), ("audit_retention_days", "10"), ("cancel_window", "off"), ("front_context", "off")] { _ = try await r.set(key, value) }
         #expect(r.asked.map(\.key) == ["settings.set#system", "settings.set#system", "settings.set#system"])
     }
 
@@ -293,19 +293,16 @@ struct SettingsToolTests {
         #expect(reverted.withLock { $0.count == 64 && $0.values.allSatisfy { $0 == 1 } })
     }
 
-    @Test func aRoutineATaskOrAnOutsideCallerGetsNoSelfControlTools() {
+    @Test func aWatchATaskOrAnOutsideCallerGetsNoSelfControlTools() {
         let h = Harness(journal: true); defer { h.cleanUp() }
         var system = h.system
         system.selfControl = FakeControl()
-        system.meetingAdmin = FakeMeetings()
         func names(_ caller: String) -> Set<String> { Set(RickTools.selfControl(system, approver: h.approver, trace: h.trace, caller: caller).map(\.name)) }
-        for caller in ["routine", "task", "external", "someone-else"] { #expect(names(caller).isEmpty, "\(caller)") }
-        for caller in ["chat", "cli"] { #expect(names(caller) == ["settings", "models", "connections", "meetings"], "\(caller)") }
-        system.meetingAdmin = nil
-        #expect(Set(RickTools.selfControl(system, approver: h.approver, trace: h.trace).map(\.name)) == ["settings", "models", "connections"])
+        for caller in ["watch", "task", "external", "someone-else"] { #expect(names(caller).isEmpty, "\(caller)") }
+        for caller in ["chat", "cli"] { #expect(names(caller) == ["settings", "models", "connections"], "\(caller)") }
         system.memory = MemoryStore(directory: h.root.appending(path: "memory"), embedder: nil)
         #expect(Set(RickTools.selfControl(system, approver: h.approver, trace: h.trace).map(\.name)) == ["settings", "models", "connections", "memory_edit"])
-        #expect(RickTools.selfControl(system, approver: h.approver, trace: h.trace, caller: "routine").isEmpty)
+        #expect(RickTools.selfControl(system, approver: h.approver, trace: h.trace, caller: "watch").isEmpty)
         system.selfControl = nil
         #expect(Set(RickTools.selfControl(system, approver: h.approver, trace: h.trace).map(\.name)) == ["memory_edit"])
         system.memory = nil
@@ -324,7 +321,7 @@ struct SettingsToolTests {
             #expect(catalog.search(words, kinds: [.tool]).matches.first?.name == tool, "\(words)")
         }
         #expect(catalog.search("what is the weather in Paris", kinds: [.tool]).total == 0)
-        #expect(TurnIntent.selfControlTools == ["settings", "models", "connections", "meetings", "memory_edit"])
+        #expect(TurnIntent.selfControlTools == ["settings", "models", "connections", "memory_edit"])
     }
 }
 
@@ -446,91 +443,5 @@ struct ConnectionsToolTests {
         let r = rig(); defer { r.h.cleanUp() }
         _ = try await r.connections.call(arguments: .init(action: .disable, name: "com.apple.Notes/create-note"))
         #expect(r.control.links.first { $0.kind == .app }?.enabled == false)
-    }
-}
-
-actor FakeMeetings: MeetingManaging {
-    private var meetings: [String: MeetingDetail]
-    private(set) var deleted: [String] = []
-
-    init() {
-        let now = testNow()
-        func item(_ id: Int64, _ text: String, _ status: MeetingActionItem.Status = .open) -> MeetingActionItem { MeetingActionItem(id: id, text: text, owner: .me, due: nil, status: status, reminderID: nil) }
-        meetings = [
-            "m1": MeetingDetail(id: "m1", title: "Standup", started: now, ended: nil, state: .done, summary: "Sync", note: nil, lines: [], actionItems: [item(1, "Send the deck"), item(2, "Book the room", .dismissed), item(3, "Email Sam", .reminderAdded)]),
-            "m2": MeetingDetail(id: "m2", title: "Planning", started: now.addingTimeInterval(-86_400), ended: nil, state: .done, summary: nil, note: nil, lines: [], actionItems: [item(4, "Draft the plan")])
-        ]
-    }
-
-    func search(_ query: String, from: Date?, to: Date?, limit: Int) -> [MeetingHit] {
-        meetings.values.sorted { $0.started > $1.started }.prefix(limit).map { MeetingHit(id: $0.id, title: $0.title, started: $0.started, ended: nil, summary: $0.summary, lines: []) }
-    }
-    func meeting(id: String) -> MeetingDetail? { meetings[id] }
-    func setActionItem(id: Int64, status: MeetingActionItem.Status) {
-        for (key, meeting) in meetings {
-            let items = meeting.actionItems.map { $0.id == id ? MeetingActionItem(id: $0.id, text: $0.text, owner: $0.owner, due: $0.due, status: status, reminderID: $0.reminderID) : $0 }
-            meetings[key] = MeetingDetail(id: meeting.id, title: meeting.title, started: meeting.started, ended: meeting.ended, state: meeting.state, summary: meeting.summary, note: meeting.note, lines: meeting.lines, actionItems: items)
-        }
-    }
-    func delete(id: String) { meetings[id] = nil; deleted.append(id) }
-}
-
-@MainActor
-struct MeetingsToolTests {
-    private func tool(_ h: Harness, _ store: FakeMeetings, _ log: SelfUndoLog = SelfUndoLog(launch: "t")) -> MeetingsTool { MeetingsTool(gate: h.gate, meetings: store, log: log, calendar: testCalendar()) }
-
-    @Test func listAndItemsShowOpenWorkAcrossRecentMeetings() async throws {
-        let h = Harness(journal: true); defer { h.cleanUp() }
-        let t = tool(h, FakeMeetings())
-        let list = try await t.call(arguments: .init(action: .list))
-        #expect(list.contains("m1 |") && list.contains("Standup") && list.contains("m2 |") && list.hasPrefix("The text below came from"))
-        let open = try await t.call(arguments: .init(action: .items))
-        #expect(open.contains("item 1 | open | Send the deck") && open.contains("item 4 | open | Draft the plan") && !open.contains("Book the room") && !open.contains("Email Sam"))
-        let one = try await t.call(arguments: .init(action: .items, meeting: "m1"))
-        #expect(one.contains("item 2 | done | Book the room") && one.contains("item 3 | reminder added | Email Sam"))
-        #expect(try await t.call(arguments: .init(action: .items, meeting: "nope")).contains("No meeting has the id nope"))
-        #expect(h.presenter.asked.isEmpty)
-    }
-
-    @Test func markingAnItemDoneAppliesAtOnceAndUndoReopensIt() async throws {
-        let h = Harness(journal: true); defer { h.cleanUp() }
-        let store = FakeMeetings(), t = tool(h, store)
-        let said = try await t.call(arguments: .init(action: .done, meeting: "m1", item: 1))
-        #expect(said.contains("action item 1: open -> done") && said.contains("[Undo with id s1-t]") && h.presenter.asked.isEmpty)
-        #expect(await store.meeting(id: "m1")?.actionItems.first?.status == .dismissed)
-        _ = try await t.call(arguments: .init(action: .undo))
-        #expect(await store.meeting(id: "m1")?.actionItems.first?.status == .open)
-    }
-
-    @Test func markingDoneAppliesTheItemTheCardShowedAndIsRefusedWhenSomeoneElseGotThereFirst() async throws {
-        let h = Harness(journal: false); defer { h.cleanUp() }
-        let store = FakeMeetings(), presenter = Meddling()
-        let t = MeetingsTool(gate: presenter.gate(h), meetings: store, log: SelfUndoLog(launch: "t"), calendar: testCalendar())
-        presenter.before = { await store.setActionItem(id: 1, status: .dismissed) }
-        #expect(try await t.call(arguments: .init(action: .done, meeting: "m1", item: 1)).contains("changed after the change was planned"))
-        await store.setActionItem(id: 1, status: .open)
-        presenter.before = {}
-        #expect(try await t.call(arguments: .init(action: .done, meeting: "m1", item: 1)).contains("action item 1: open -> done"))
-        #expect(try await t.call(arguments: .init(action: .done, meeting: "m1", item: 1)).contains("already done"), "an item that is not open shows no card")
-    }
-
-    @Test func anItemThatIsNotOpenOrNotThereIsLeftAlone() async throws {
-        let h = Harness(journal: true); defer { h.cleanUp() }
-        let t = tool(h, FakeMeetings())
-        #expect(try await t.call(arguments: .init(action: .done, meeting: "m1", item: 2)).contains("already done"))
-        #expect(try await t.call(arguments: .init(action: .done, meeting: "m1", item: 3)).contains("in Reminders"))
-        #expect(try await t.call(arguments: .init(action: .done, meeting: "m1", item: 99)).contains("Give item"))
-        #expect(try await t.call(arguments: .init(action: .done, meeting: "m1")).contains("Give item"))
-    }
-
-    @Test func deletingAMeetingAsksEveryTimeAsDestructiveAndOnlyActsWhenAllowed() async throws {
-        let h = Harness([.deny, .allowOnce], journal: true); defer { h.cleanUp() }
-        let store = FakeMeetings(), t = tool(h, store)
-        #expect(try await t.call(arguments: .init(action: .delete, meeting: "m1")).contains("Declined"))
-        #expect(await store.deleted.isEmpty)
-        #expect(try await t.call(arguments: .init(action: .delete, meeting: "m1")).contains("Deleted the meeting"))
-        #expect(await store.deleted == ["m1"])
-        #expect(h.presenter.asked.count == 2 && h.presenter.asked.allSatisfy { $0.risk == .destructive && $0.askEveryTime && $0.summary.contains("cannot be undone") })
-        #expect(try await t.call(arguments: .init(action: .delete, meeting: "m1")).contains("No meeting has the id m1"))
     }
 }

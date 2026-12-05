@@ -6,7 +6,7 @@ import RSync
 import SwiftUI
 import UIKit
 
-/// The Mac behind the header capsule: whether it is reachable, what it is doing now, and the two settings that change on the Mac itself.
+/// The Mac behind the header capsule: whether it is reachable, what it is doing now, the two settings that change on the Mac itself, and its MCP servers, skills and apps.
 struct YourMacSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openURL) private var openURL
@@ -146,7 +146,8 @@ struct YourMacSheet: View {
         if let task = rightNow { rightNowCard(task) }
         settings(mac)
         facts
-        Text("Works on power and on battery. On battery it stops at 30%, when the Mac is hot, or after 2 hours.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+        Text("Works on power and on battery. On battery it lets go at 30% and when the Mac gets too hot; a closed lid on battery stays awake only for a running task, up to 30 minutes.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+        MacConnections()
     }
 
     private func header(_ mac: MacPresenceView) -> some View {
@@ -230,7 +231,14 @@ struct YourMacSheet: View {
             Toggle("Keep awake with the lid closed", isOn: Binding { lidOn } set: { change(lid: $0) })
                 .disabled(!mac.lidHelperReady && !lidOn)
             if !mac.lidHelperReady, !lidOn { Text("Needs a one-time setup on your Mac.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+            if let reason = mac.holdReason, let until = mac.holdUntil, until > .now, !mac.state.isAway {
+                Text("Awake for \(reason) until \(until.formatted(date: .omitted, time: .shortened))").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+            }
             if let note = holdNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+            Button { save(stayReachable: nil, lidAwake: nil, awakeUntil: .now.addingTimeInterval(3_600)) } label: {
+                Text("Keep Mac awake for 1 hour").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+            }
+            .buttonStyle(.rick(.secondary))
             if let note = applyNote(mac) { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             SheetFailure(text: failure)
         }
@@ -250,9 +258,9 @@ struct YourMacSheet: View {
         save(stayReachable: nil, lidAwake: on)
     }
 
-    private func save(stayReachable: Bool?, lidAwake: Bool?) {
+    private func save(stayReachable: Bool?, lidAwake: Bool?, awakeUntil: Date? = nil) {
         Task {
-            await app.work.setPreference(stayReachable: stayReachable, lidAwake: lidAwake)
+            await app.work.setPreference(stayReachable: stayReachable, lidAwake: lidAwake, awakeUntil: awakeUntil)
             failure = app.work.failure
             if failure != nil {
                 if stayReachable != nil { stay = nil }
@@ -270,9 +278,11 @@ struct YourMacSheet: View {
         guard !mac.state.isAway else { return nil }
         return switch mac.holdRelease {
         case .batteryLow: "Paused: the battery is at 30% or lower."
-        case .thermal: "Paused: your Mac is too hot."
-        case .lowPower: "Paused: Low Power Mode is on."
-        case .timeCap: "Paused: the time limit was reached."
+        case .thermal: "Closed lid paused: your Mac is too hot."
+        case .critical: "Paused: your Mac is far too hot."
+        case .lidOnBattery: "Closed lid paused after 30 minutes on battery."
+        case .conflict: "Closed lid paused: another app turned sleep back on."
+        case .timeCap: "Paused after one day awake."
         case .helperUnavailable: mac.lidHelperReady ? "The closed-lid hold is not responding on your Mac." : nil
         case nil: nil
         }
@@ -336,7 +346,7 @@ struct YourMacSheet: View {
     }
 }
 
-private extension MacPresenceView.State {
+extension MacPresenceView.State {
     var isAway: Bool {
         switch self {
         case .asleep, .notRunning, .unknown: true

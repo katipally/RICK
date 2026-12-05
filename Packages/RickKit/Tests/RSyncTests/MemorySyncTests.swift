@@ -68,6 +68,27 @@ struct MemorySyncTests {
         #expect(MemoryFiles.slot(of: name) == nil && MemoryFiles.slot(of: "mem-.hidden") == nil)
     }
 
+    @Test func aRemoteTombstoneKeepsTheFileAndHidesTheFact() async throws {
+        let root = TestScratch.url("memory-root-\(UUID().uuidString)")
+        let store = MemoryStore(directory: root.appending(path: "memory"), embedder: nil)
+        let device = try Device(extra: { _ in [MemoryItemCodec(root: root, memory: store)] })
+        await device.coordinator.apply(modifications: [record("mem-tea", body: body)], deletions: [])
+        #expect(await store.fact(id: "tea") != nil)
+        let tombstone = "---\nforgotten: 2026-11-28T10:00:00Z\nforgotten_by: \"iPhone\"\nforgotten_reason: \"\"\n---\n"
+        await device.coordinator.apply(modifications: [record("mem-tea", body: tombstone, body: 200)], deletions: [])
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "memory/tea.md").path), "the tombstone stays, so the forget reaches every device")
+        let left = await store.list()
+        #expect(await store.fact(id: "tea") == nil && left.isEmpty)
+    }
+
+    @Test func aMissingFileIsNeverSentAsADelete() async throws {
+        let (device, root) = try device()
+        let codec = MemoryItemCodec(root: root, memory: MemoryStore(directory: root.appending(path: "memory"), embedder: nil))
+        let key = SyncKey(.memoryItem, "mem-gone")
+        let outcome = try await device.database.reader.read { db in try codec.encode(key, into: CKRecord(recordType: SyncType.memoryItem.rawValue, recordID: key.recordID), in: db) }
+        #expect({ if case .wait = outcome { true } else { false } }())
+    }
+
     @Test func aBodyOverSixteenKilobytesIsNeitherSentNorApplied() async throws {
         let (device, root) = try device()
         let huge = String(repeating: "a", count: MemoryFiles.maxBytes + 1)

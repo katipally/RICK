@@ -25,14 +25,12 @@ public struct ApprovalRequest: Sendable, Equatable {
     public var taskLabel: String?
     /// Who asked: the chat, a task, or an external agent's name.
     public var caller: String
-    /// The routine whose run asked, set by the approver from the run it knows.
-    public var routineID: String?
     public var badge: Risk { shownRisk ?? risk }
     /// `tool.action`, then `#risk` unless it is a reversible write, then `@scope`. The risk is the classified one a card shows, so an answer about a harmless call never covers a dangerous one under the same name.
     public var key: String { "\(tool).\(action)" + (badge == .reversibleWrite ? "" : "#" + badge.rawValue) + (scope.map { "@" + $0 } ?? "") }
 
-    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, askEveryTime: Bool = false, alwaysAsk: Bool = false, taskID: TaskID? = nil, caller: String = "chat", taskLabel: String? = nil, parentTaskID: TaskID? = nil, routineID: String? = nil, shownRisk: Risk? = nil) {
-        self.routineID = routineID; self.shownRisk = shownRisk
+    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, askEveryTime: Bool = false, alwaysAsk: Bool = false, taskID: TaskID? = nil, caller: String = "chat", taskLabel: String? = nil, parentTaskID: TaskID? = nil, shownRisk: Risk? = nil) {
+        self.shownRisk = shownRisk
         self.tool = tool; self.action = action; self.summary = summary; self.risk = risk; self.inWorkspace = inWorkspace
         self.scope = scope; self.askEveryTime = askEveryTime || alwaysAsk; self.alwaysAsk = alwaysAsk; self.taskID = taskID; self.caller = caller; self.taskLabel = taskLabel; self.parentTaskID = parentTaskID
     }
@@ -139,12 +137,6 @@ public final class Approver {
     private var observers: [@MainActor (Change) -> Void] = []
     private var unattended: Set<TaskID> = []
     private var refused: [TaskID: [String]] = [:]
-    private var refusedGrants: [TaskID: [BlockedGrant]] = [:]
-    /// A routine's run and what the routine may already do; `save` writes a grant given during the run onto the routine.
-    private struct BoundRoutine { let routine: String; let name: String?; var grants: [ApprovalGrant]; let save: @Sendable (ApprovalGrant) async -> Void }
-    /// Unattended runs that wait for an answer instead of declining, and how long they wait. A card shows on this Mac and goes to the iPhone like any other; a timeout declines it.
-    private var parking: [TaskID: Duration] = [:]
-    private var routineRuns: [TaskID: BoundRoutine] = [:]
     private var taskGrants: [TaskID: [ApprovalGrant]] = [:]
     /// Each crew helper and the crew it belongs to, so a grant for "this task" on the crew covers every helper and a card shows under the crew.
     private var crewRoots: [TaskID: TaskID] = [:]
@@ -181,26 +173,19 @@ public final class Approver {
         self.settings = settings; self.presenter = presenter; self.audit = audit; self.tasks = tasks; self.timeout = timeout
     }
 
-    /// Marks a task that nobody watches, such as a routine or `rick run --unattended`. In `askOnce` mode its approvals, and those of the sub-agents it starts, are declined
+    /// Marks a task that nobody watches, such as a watch run or `rick run --unattended`. In `askOnce` mode its approvals, and those of the sub-agents it starts, are declined
     /// at once, and no standing "always allow" answers for it. In `auto` mode they are allowed like any other, except Sentinel's question about a new website, which is always declined.
-    /// With `parkFor` the run parks on what it may not do without asking: the approval waits that long for an answer from the notch or an iPhone, and is declined when none comes. `askOnce` and `auto` apply as before.
     /// `keepingRefusals` carries what the task was refused into its next turn, so a long job's final report covers every turn.
-    public func setUnattended(_ id: TaskID, _ on: Bool, parkFor: Duration? = nil, keepingRefusals: Bool = false) {
-        if !keepingRefusals { refused[id] = nil; refusedGrants[id] = nil }
+    public func setUnattended(_ id: TaskID, _ on: Bool, keepingRefusals: Bool = false) {
+        if !keepingRefusals { refused[id] = nil }
         if on { unattended.insert(id) } else { unattended.remove(id) }
-        parking[id] = on ? parkFor : nil
-    }
-
-    /// Tells the approver which routine a task is running for, so the routine's own grants apply to it, attended or not. `save` stores a grant the person gives during the run.
-    public func bindRoutine(_ id: TaskID, routine: String, name: String? = nil, grants: [ApprovalGrant], save: @escaping @Sendable (ApprovalGrant) async -> Void) {
-        routineRuns[id] = BoundRoutine(routine: routine, name: name, grants: grants, save: save)
     }
 
     /// Tells the approver that `worker` is a helper of crew `root`: its requests are made as a sub-agent of the crew.
     public func bindCrew(_ worker: TaskID, root: TaskID) { crewRoots[worker] = root }
 
-    /// The task is over for good: what was allowed only for it, its routine binding, and what it was refused, go. A task that only parks keeps them.
-    public func endTask(_ id: TaskID) { taskGrants[id] = nil; routineRuns[id] = nil; parking[id] = nil; crewRoots[id] = nil; refused[id] = nil; refusedGrants[id] = nil }
+    /// The task is over for good: what was allowed only for it and what it was refused go. A task that only parks keeps them.
+    public func endTask(_ id: TaskID) { taskGrants[id] = nil; crewRoots[id] = nil; refused[id] = nil }
 
     /// Keeps the time-limited and standing grants in `url` from now on. The file is read when a grant is first needed. A file that cannot be read starts empty.
     public func keepGrants(in url: URL) {
@@ -219,12 +204,6 @@ public final class Approver {
         granted = Dictionary(grouping: all.filter { if case .until = $0.lifetime { $0.isLive(at: now) } else { false } }, by: \.key)
         if granted.values.reduce(0, { $0 + $1.count }) != all.count { saveGranted() }
     }
-
-    /// The grants a single request could have been allowed by, for the run's routine: what an unattended run declined and the person may now allow for it. Skips what can never be granted.
-    public func blockedGrants(of id: TaskID) -> [BlockedGrant] { refusedGrants[id] ?? [] }
-
-    /// The routine a task runs for, if any.
-    public func routine(of id: TaskID?) -> String? { id.flatMap { routineRuns[$0]?.routine } }
 
     /// Time-limited and standing grants that are still live, for a surface that lists them.
     public var standingGrants: [ApprovalGrant] {
@@ -261,34 +240,26 @@ public final class Approver {
         !(request.risk == .reversibleWrite && request.inWorkspace) && !(!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) && grantAllows(request)
     }
 
-    /// The audit's "decided by", with the routine that asked: `grant:r_1a2b3c4d`.
-    private func tagged(_ by: String, _ request: ApprovalRequest) -> Surface { Surface(rawValue: by + (request.routineID.map { ":" + $0 } ?? "")) }
-
     private func grantAllows(_ request: ApprovalRequest) -> Bool {
         guard request.isGrantable else { return false }
         let task = request.parentTaskID ?? request.taskID, now = Date.now
         loadGrants()
         func allows(_ pool: [ApprovalGrant]) -> Bool { pool.contains { $0.isLive(at: now) && $0.covers(request) } }
-        return allows(standing(request.tool + "." + request.action, now: now)) || allows(task.flatMap { taskGrants[$0] } ?? []) || allows(task.flatMap { routineRuns[$0]?.grants } ?? [])
+        return allows(standing(request.tool + "." + request.action, now: now)) || allows(task.flatMap { taskGrants[$0] } ?? [])
     }
 
-    /// Keeps what a person allowed beyond this once, where its lifetime says: with the task, on the routine, or in the standing list.
-    private func remember(_ decision: ApprovalDecision, for request: ApprovalRequest) async {
+    /// Keeps what a person allowed beyond this once, where its lifetime says: with the task or in the standing list.
+    private func remember(_ decision: ApprovalDecision, for request: ApprovalRequest) {
         let task = request.parentTaskID ?? request.taskID
         let lifetime: ApprovalGrant.Lifetime
         switch decision {
         case .allowTask: lifetime = .thisTask
-        case .allowRoutine: lifetime = request.routineID.map(ApprovalGrant.Lifetime.thisRoutine) ?? .once
         case .allowHour: lifetime = .until(.now.addingTimeInterval(ApprovalGrant.hour))
         default: return
         }
         guard let grant = ApprovalGrant(for: request, lifetime: lifetime, source: "card") else { return }
         switch lifetime {
         case .thisTask: if let task { taskGrants[task, default: []].append(grant) }
-        case .thisRoutine:
-            guard let task, let bound = routineRuns[task] else { return }
-            routineRuns[task]?.grants.append(grant)
-            await bound.save(grant)
         case .until:
             loadGrants()
             granted[grant.key, default: []].removeAll { $0.id == grant.id }
@@ -331,17 +302,17 @@ public final class Approver {
     private static func settled(_ decision: ApprovalDecision, for request: ApprovalRequest, by surface: Surface) -> ApprovalDecision {
         switch decision {
         case .allowOnce, .deny: decision
-        case .allowTask, .allowRoutine, .allowHour, .alwaysAllow: surface.isSpoken || !request.scopes.contains(decision) ? .allowOnce : decision
+        case .allowTask, .allowHour, .alwaysAllow: surface.isSpoken || !request.scopes.contains(decision) ? .allowOnce : decision
         }
     }
 
-    /// Auto covers the app-control cards too, since "Let Rick control apps" is the switch for those. Every other ask-every-time card (settings, routines, delegation) still shows, and so does an `alwaysAsk` one.
+    /// Auto covers the app-control cards too, since "Let Rick control apps" is the switch for those. Every other ask-every-time card (settings, reminders, watches, delegation) still shows, and so does an `alwaysAsk` one.
     private func isAuto(_ request: ApprovalRequest) -> Bool { settings.value.approvalMode == .auto && !request.alwaysAsk && (!request.askEveryTime || Self.appControlTools.contains(request.tool)) }
 
     private static let appControlTools: Set<String> = ["computer", "apps"]
 
-    /// The tools that change how Rick itself runs: settings, models, connections, routines, memory and delegation.
-    private static let selfConfigTools: Set<String> = ["settings", "models", "connections", "schedule", "memory", "memory_edit", "task", "agents"]
+    /// The tools that change how Rick itself runs: settings, models, connections, reminders, watches, memory and delegation.
+    private static let selfConfigTools: Set<String> = ["settings", "models", "connections", "schedule", "watch", "memory", "memory_edit", "task", "agents"]
 
     /// The session pass covers every card but an `alwaysAsk` one, an ask-every-time one that edits Rick itself, one the turn's trust ledger keeps outside it (`ApprovalScope.outsidePass`),
     /// and one that no turn's ledger checked (`ApprovalScope.turnChecked`, see `OutsideCall`).
@@ -362,7 +333,7 @@ public final class Approver {
     private func askSessionPass(for taskID: TaskID?) async throws {
         if let shared = passQuestion.current { return try await shared.task.value }
         let asked = SubAgentContext.detached { Task<Void, any Error> { @MainActor in
-            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for what it does, including deleting and sending, until you quit Rick. It still asks before sending to anyone you did not name, and once it has read a web page, mail or other outside content, for as long as that content is in the conversation, it asks before every action except one that reaches only people and places you named. Payments, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines and delegation still ask, and so do memory changes while outside content is in the conversation. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
+            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for what it does, including deleting and sending, until you quit Rick. It still asks before sending to anyone you did not name, and once it has read a web page, mail or other outside content, for as long as that content is in the conversation, it asks before every action except one that reaches only people and places you named. Payments, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, reminders, watches and delegation still ask, and so do memory changes while outside content is in the conversation. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
         } }
         let id = UUID()
         passQuestion.current = (id, asked)
@@ -379,8 +350,6 @@ public final class Approver {
         if request.caller == "task", request.taskLabel == nil, let owner = parent, let record = try? await tasks?.task(owner), record.origin == TaskRecord.backgroundOrigin { request.taskLabel = String(record.goal.prefix(60)) }
         if let child = SubAgentContext.taskID { request.parentTaskID = parent; request.taskID = child; request.caller = "subagent" }
         if let helper = request.parentTaskID ?? request.taskID, let root = crewRoots[helper] { request.parentTaskID = root; request.caller = "subagent" }
-        request.routineID = routine(of: parent)
-        if request.taskLabel == nil, let parent, let name = routineRuns[parent]?.name { request.taskLabel = name }
         if let reason = Hardline.violation(tool: request.tool, text: request.summary) {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
@@ -388,7 +357,7 @@ public final class Approver {
         let auto = isAuto(request)
         if allowsWithoutCard(request, unattended: nobodyHere) {
             try await holdForCancel(request, nobodyHere: nobodyHere)
-            let ref = try await record(request, .allowed, by: auto ? .auto : byGrant(request, unattended: nobodyHere) ? tagged("grant", request) : .policy)
+            let ref = try await record(request, .allowed, by: auto ? .auto : byGrant(request, unattended: nobodyHere) ? Surface(rawValue: "grant") : .policy)
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
         }
@@ -399,21 +368,19 @@ public final class Approver {
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
         }
-        let parked = nobodyHere ? parent.flatMap { parking[$0] } : nil
-        let wait = parked ?? timeout
         let id = Self.newID()
-        let expiresAt = Date.now.addingTimeInterval(Double(wait.components.seconds))
+        let expiresAt = Date.now.addingTimeInterval(Double(timeout.components.seconds))
         let requested = RickEvent.approvalRequested(id: id, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, expiresAt: expiresAt)
-        if nobodyHere, parked == nil {
+        if nobodyHere {
             var shown = request
             shown.taskID = parent
             await emit(shown, requested)
             await emit(shown, .approvalResolved(id: id, decision: .deny, by: .policy))
-            await log(request, .denied, by: tagged("policy", request))
+            await log(request, .denied, by: .policy)
             refuse(request, of: parent)
             throw ChatError.declined("No one is here to answer, because this run is unattended, so it was declined. Nothing was changed. Do not retry unless asked.")
         }
-        RickLog.info("Approval \(id, privacy: .public) is waiting for \(request.tool, privacy: .public).\(request.action, privacy: .public) from \(request.caller, privacy: .public) and expires in \(wait.components.seconds) s")
+        RickLog.info("Approval \(id, privacy: .public) is waiting for \(request.tool, privacy: .public).\(request.action, privacy: .public) from \(request.caller, privacy: .public) and expires in \(timeout.components.seconds) s")
         let clock = TurnClock.current
         clock?.pause()
         var announced: Task<Void, Never>?
@@ -426,8 +393,8 @@ public final class Approver {
                     let answer = await presenter.present(request)
                     self.answer(id, answer, by: .notch)
                 }
-                let expiry = Task { [wait] in
-                    try? await Task.sleep(for: wait)
+                let expiry = Task { [timeout] in
+                    try? await Task.sleep(for: timeout)
                     self.answer(id, .deny, by: .timeout)
                 }
                 waiting[id] = Waiting(request: request, expiresAt: expiresAt, continuation: continuation, helpers: [shown, expiry])
@@ -444,14 +411,13 @@ public final class Approver {
         if request.tool == Self.passTool { sessionPass = decision == .deny ? (surface == .timeout || surface == .policy ? .notAsked : .declined) : .granted }
         guard decision != .deny else {
             await log(request, surface == .timeout ? .timedOut : .denied, by: surface)
-            if parked != nil { refuse(request, of: parent) }
             throw ChatError.declined(surface == .timeout ? "No one answered in time, so it was declined. Nothing was changed. Do not retry unless asked."
                                                          : "Declined by the user. Nothing was changed. Do not retry unless asked.")
         }
         let ref = try await record(request, .allowed, by: surface)
         if request.tool != Self.passTool { approvedCards += 1 }
         try await markOutward(request)
-        await remember(decision, for: request)
+        remember(decision, for: request)
         if decision == .alwaysAllow {
             do { try settings.update { if !$0.alwaysAllow.contains(request.key) { $0.alwaysAllow.append(request.key) } } }
             catch { RickLog.error("Could not save always-allow for \(request.tool, privacy: .public).\(request.action, privacy: .public): \(error.localizedDescription) [\(RickLog.kind(error), privacy: .public)]") }
@@ -459,15 +425,14 @@ public final class Approver {
         return Authorization(request: request, ref: ref)
     }
 
-    /// Remembers what an unattended run was refused, so the run's report says so and the person can allow it for the routine.
+    /// Remembers what an unattended run was refused, so the run's report says so.
     private func refuse(_ request: ApprovalRequest, of parent: TaskID?) {
         guard let parent else { return }
         let headline = String(Redaction.redact(request.headline).prefix(BlockedRun.headlineLimit))
         refused[parent, default: []].append(headline)
-        if let routine = request.routineID, let grant = ApprovalGrant(for: request, lifetime: .thisRoutine(routine), source: "blocked") { refusedGrants[parent, default: []].append(BlockedGrant(summary: headline, grant: grant)) }
     }
 
-    /// Gives the person the cancel window to call off an outward action that no card asked about. Only the chat is watched: tasks, routines, the CLI and external agents have no one to cancel,
+    /// Gives the person the cancel window to call off an outward action that no card asked about. Only the chat is watched: tasks, watch runs, the CLI and external agents have no one to cancel,
     /// and a reversible write or a read is not worth the wait. A cancel is a soft failure, so the model does not retry.
     private func holdForCancel(_ request: ApprovalRequest, nobodyHere: Bool) async throws {
         guard let cancelWindow, settings.value.cancelWindow, !nobodyHere, request.caller == "chat", request.tool != Self.passTool, request.risk == .externalEffect || request.risk == .destructive else { return }
@@ -480,7 +445,7 @@ public final class Approver {
     /// Puts an action another gate already approved on the audit log, without asking. Fails closed like `authorize`: when the row cannot be written, the action must not run.
     public func note(_ request: ApprovalRequest) async throws -> Authorization { Authorization(request: request, ref: try await record(request, .allowed, by: noted(request))) }
 
-    private func noted(_ request: ApprovalRequest) -> Surface { sessionPass == .granted ? .sessionPass : tagged("policy", request) }
+    private func noted(_ request: ApprovalRequest) -> Surface { sessionPass == .granted ? .sessionPass : .policy }
 
     /// Closes the audit trail of an allowed action. `result` says what happened in place of `ok` or the error, for an action whose outcome is a verdict. A failure here is logged: the action already happened, and the `decided` row stands.
     public func finish(_ authorization: Authorization, error: String?, undo: String?, result: String? = nil) async {

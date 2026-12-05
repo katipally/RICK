@@ -1049,7 +1049,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
 
     @Test func aChatTurnIsOnlyWarnedWhileATaskIsHalted() async throws {
         #expect(!TurnSource.notch.haltsOnLoop && !TurnSource.voice.haltsOnLoop && !TurnSource.cli.haltsOnLoop)
-        #expect(TurnSource.task.haltsOnLoop && TurnSource.routine.haltsOnLoop)
+        #expect(TurnSource.task.haltsOnLoop && TurnSource.watch.haltsOnLoop)
         let model = ToolScriptModel(rounds: Array(repeating: [call("c", "again")], count: 8) + [[.say("Done.")]])
         let chat = ProbeTool()
         let chatted = try await run(loop(model, [chat], halts: TurnSource.notch.haltsOnLoop))
@@ -1088,7 +1088,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
 
     @Test func aSendThatKeepsGivingANewResultIsRefusedAtTheRepeatLimitInEverySource() async throws {
         #expect(TurnLoop.repeatLimit == 3)
-        for source in [TurnSource.notch, .voice, .cli, .task, .routine] {
+        for source in [TurnSource.notch, .voice, .cli, .task, .watch] {
             let sent = OSAllocatedUnfairLock(initialState: 0)
             let send = ProbeTool(name: "mail", behavior: { _ in "Sent, id \(sent.withLock { $0 += 1; return $0 })" }).acting()
             let model = ToolScriptModel(rounds: Array(repeating: [call("c", "same body", tool: "mail")], count: 6) + [[.say("Done.")]])

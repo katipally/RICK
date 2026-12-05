@@ -206,6 +206,9 @@ public final class SourceDatabase: Sendable {
                 CREATE INDEX mail_conversation ON mail (conversation_id, ts) WHERE conversation_id IS NOT NULL;
                 """)
         }
+        migrator.registerMigration("v5_drop_habit_offers") { db in
+            try db.execute(sql: "DROP TABLE IF EXISTS habit_offers")
+        }
         return migrator
     }
 }
@@ -235,7 +238,6 @@ extension SourceDatabase {
             for (table, column) in Self.timed.values { try db.execute(sql: "DELETE FROM \(table) WHERE \(column) < ?", arguments: [at]) }
             try db.execute(sql: "DELETE FROM health_days WHERE day < ?", arguments: [at])
             try db.execute(sql: "DELETE FROM entities WHERE last_ts < ?", arguments: [at])
-            try db.execute(sql: "DELETE FROM habit_offers WHERE at < ?", arguments: [at])
             try db.execute(sql: "DELETE FROM attention_matters WHERE last_ts < ?", arguments: [at])
             try db.execute(sql: """
                 DELETE FROM entities WHERE id IN (SELECT id FROM entities ORDER BY count ASC, last_ts ASC LIMIT max((SELECT count(*) FROM entities) - ?, 0))
@@ -263,7 +265,7 @@ extension SourceDatabase {
     /// Deletes every row of every table, the cursors included, so the next pass starts over.
     func wipeAll() async throws {
         try await writer.write { db in
-            for table in ["browser", "messages", "mail", "visits", "health_days", "edges", "entity_names", "entity_keys", "entities", "habit_offers", "attention_matters", "cursors"] {
+            for table in ["browser", "messages", "mail", "visits", "health_days", "edges", "entity_names", "entity_keys", "entities", "attention_matters", "cursors"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
         }

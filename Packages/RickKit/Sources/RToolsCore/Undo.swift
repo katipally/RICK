@@ -13,7 +13,7 @@ public struct UndoEntry: Codable, Sendable, Equatable, Identifiable {
         case removeReminder(id: String), revertReminder(ReminderItem), recreateReminder(ReminderItem)
         case restoreClipboard(String)
         case revertMemory(entry: String)
-        /// A reminder, follow-up or routine the `schedule` tool added.
+        /// A reminder or follow-up the `schedule` tool added.
         case cancelScheduled(id: String)
     }
     public let id: String

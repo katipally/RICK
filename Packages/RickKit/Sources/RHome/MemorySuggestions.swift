@@ -7,7 +7,7 @@ public struct MemorySuggestion: Sendable, Equatable, Identifiable {
     public let fact: String
     public let source: String
     public var kind: MemoryKind = .fact
-    public var status: MemoryStatus = .stated
+    public var status: MemoryStatus = .confirmed
     public var on: String?
     public var until: String?
     /// The fact this one replaces, archived once it is saved.
@@ -20,7 +20,7 @@ public struct MemorySuggestion: Sendable, Equatable, Identifiable {
     public var did: String? = nil
     public var writer: MemoryWriter? = nil
 
-    public init(fact: String, source: String, kind: MemoryKind = .fact, status: MemoryStatus = .stated, on: String? = nil, until: String? = nil, replacing: String? = nil,
+    public init(fact: String, source: String, kind: MemoryKind = .fact, status: MemoryStatus = .confirmed, on: String? = nil, until: String? = nil, replacing: String? = nil,
                 archives: [String] = [], reason: MemoryArchiveReason = .superseded, about: String? = nil, did: String? = nil, writer: MemoryWriter? = nil) {
         self.fact = fact; self.source = source; self.kind = kind; self.status = status; self.on = on; self.until = until; self.replacing = replacing
         self.archives = archives; self.reason = reason; self.about = about; self.did = did; self.writer = writer
@@ -34,12 +34,20 @@ public enum MemorySuggestions {
     public static let groundedShare = 0.6
     static let knownShare = 0.75
 
-    /// Health, money, legal, belief, home location, and private details of other people: a fact like this is never saved without asking, however it was found.
-    private static let sensitiveShape = NSRegularExpression.constant(#"(?i)\b(?:health|medical|medication|medicine|prescri\w*|diagnos\w*|therap\w*|psychiatr\w*|depress\w*|anxi\w*|allerg\w*|cancer|diabet\w*|pregnan\w*|surgery|disabilit\w*|illness|disease|disorder|hiv|salary|income|debt|loan|mortgage|bank|credit|taxes|savings|net worth|lawsuit|lawyer|attorney|court|divorc\w*|custody|arrest\w*|convict\w*|visa|immigra\w*|religio\w*|politic\w*|sexual\w*|gay|lesbian|address|apartment|zip ?code|postcode|ssn|passport|birthday|born|phone|email)\b|\blives? (?:at|in|near)\b|\bhome is\b|\$\s?\d|\b\d{1,5}\s+\w+\s+(?:street|st|avenue|ave|road|rd|lane|ln|drive|dr|blvd)\b"#)
+    /// Health, money, legal, belief, ID numbers, and private details of other people: a fact like this is never saved without asking, however it was found.
+    private static let askFirstShape = NSRegularExpression.constant(#"(?i)\b(?:health|medical|medication|medicine|prescri\w*|diagnos\w*|therap\w*|psychiatr\w*|depress\w*|anxi\w*|allerg\w*|cancer|diabet\w*|pregnan\w*|surgery|disabilit\w*|illness|disease|disorder|hiv|salary|income|debt|loan|mortgage|bank|credit|taxes|savings|net worth|lawsuit|lawyer|attorney|court|divorc\w*|custody|arrest\w*|convict\w*|visa|immigra\w*|religio\w*|politic\w*|sexual\w*|gay|lesbian|ssn|passport)\b|\$\s?\d"#)
+    /// Where the person lives, their birthday, their own email or phone: saved when they said it outright, but kept out of what is always in mind and away from a model off this device unless pinned.
+    private static let personalShape = NSRegularExpression.constant(#"(?i)\b(?:address|apartment|zip ?code|postcode|birthday|born|phone|email)\b|\blives? (?:at|in|near)\b|\bhome is\b|\b\d{1,5}\s+\w+\s+(?:street|st|avenue|ave|road|rd|lane|ln|drive|dr|blvd)\b"#)
     private static let fillers: Set<String> = ["the", "user", "users", "said", "that", "this", "with", "from", "have", "they", "their", "which", "also"]
 
-    /// Whether saving this fact needs the person's say, because it touches a category that is not low-stakes. Matched on the `plain` text without accents, so a full-width, accented or zero-width-split word reads as the plain one. O(length).
-    public static func isSensitive(_ fact: String) -> Bool { sensitiveShape.hasMatch(in: plain(fact).folding(options: .diacriticInsensitive, locale: nil)) }
+    /// Whether the fact touches a category that is not low-stakes, personal details included: it stays out of what is always in mind and away from a model off this device unless pinned.
+    /// Matched on the `plain` text without accents, so a full-width, accented or zero-width-split word reads as the plain one. O(length).
+    public static func isSensitive(_ fact: String) -> Bool { asksFirst(fact) || personalShape.hasMatch(in: folded(fact)) }
+
+    /// Whether saving the fact needs the person's say even when they said it outright. O(length).
+    public static func asksFirst(_ fact: String) -> Bool { askFirstShape.hasMatch(in: folded(fact)) }
+
+    private static func folded(_ text: String) -> String { plain(text).folding(options: .diacriticInsensitive, locale: nil) }
 
     /// NFKC, without format characters (zero-width spaces and joiners, bidi controls, soft hyphens), for matching only, never for storing. O(length).
     /// Letters that only look alike across scripts, such as a Cyrillic а for a Latin a, stay distinct.

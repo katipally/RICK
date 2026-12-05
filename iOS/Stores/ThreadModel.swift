@@ -22,8 +22,13 @@ final class ThreadModel {
     private(set) var notReady: (id: String, reason: String)?
     /// The newest reply in the thread, which is the only one a setup problem can still be about. Stored, so a row reading it does not rebuild with every token.
     private(set) var newestReplyID: String?
+    /// The newest reply that used Rick's browser, which carries the browser card, and whether it ran here (the person's message before it came from this iPhone) or on the Mac.
+    private(set) var browsedReplyID: String?
+    private(set) var browsedOnPhone = false
     /// Replies that came in since `trackUnseen` was given a time. Zero while nothing is tracked.
     private(set) var unseen = 0
+    /// Counts the person's messages sent from anywhere, the composer or a card's button, so the transcript follows each one to the bottom.
+    private(set) var sent = 0
     /// The thread's last row is not a reply that has begun, so typing dots stand in for it while a turn runs.
     private var lastIsPending = true
     /// Messages sent while the turn runs that it has not taken in yet. Empty in a thread the turn is not running in.
@@ -179,6 +184,7 @@ final class ThreadModel {
         flushDraft()
         segmentID = id
         draftText = Self.savedDraft(for: id)
+        if let id, AppFocus.isActive { Task { await ReplyNotifier.shared.withdraw(thread: id) } }
         seqs = page.seqs
         overlayCount = 0
         hasOlder = page.fetched == Self.firstPage
@@ -275,6 +281,7 @@ final class ThreadModel {
                 stillReplacing = nil
             }
             append(pending)
+            sent += 1
             let segment = if let known = segmentID { known } else { try await backing.sessions.beginUserTurn(source: "phone").segmentID }
             segmentID = segment
             turnSegment = segment
@@ -433,11 +440,11 @@ final class ThreadModel {
     }
 
     /// Goes on from a reply that stopped at its limit: the new reply streams in after it, with no message from the person between.
-    func continueAfterLimit() async {
+    func continueAfterLimit(passingSpendLimit: Bool = false) async {
         guard let backing = await ready(), let segment = segmentID else { return }
         notReady = nil
         turnSegment = segment
-        do { try await backing.turns.continueAfterLimit(in: segment) } catch {
+        do { try await backing.turns.continueAfterLimit(in: segment, passingSpendLimit: passingSpendLimit) } catch {
             turnSegment = nil
             status = .failed(error.localizedDescription)
             await reloadTail(force: true)
@@ -680,6 +687,10 @@ final class ThreadModel {
         syncVisible()
         let newest = rows.last { $0.kind == .rick }?.id
         if newest != newestReplyID { newestReplyID = newest }
+        let browsed = rows.lastIndex { $0.browsed && !$0.drawsNothing }
+        if browsed.map({ rows[$0].id }) != browsedReplyID { browsedReplyID = browsed.map { rows[$0].id } }
+        let onPhone = browsed.map { at in rows[..<at].last { $0.kind == .user }?.via == .phone } ?? false
+        if onPhone != browsedOnPhone { browsedOnPhone = onPhone }
         let pending = rows.last.map { $0.kind != .rick || ($0.text.isEmpty && $0.reply == nil) } ?? true
         if pending != lastIsPending { lastIsPending = pending }
         recountUnseen()

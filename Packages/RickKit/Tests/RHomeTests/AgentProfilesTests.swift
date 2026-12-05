@@ -66,10 +66,8 @@ private func store(_ home: RickHome) -> MemoryStore {
     let made = try AgentProfiles.add(&list, name: "Scout", baseRoleID: "research", prompt: "", toolAllowlist: [], home: home)
     try AgentProfiles.rename(&list, "scout", to: "Ranger")
     #expect(list[0].name == "Ranger" && list[0].id == made.id && list[0].memoryNamespace == made.memoryNamespace && list[0].folder == made.folder)
-    try AgentProfiles.edit(&list, "Ranger", prompt: "Be brief.", toolAllowlist: ["web"], routineID: "r_1")
-    #expect(list[0].prompt == "Be brief." && list[0].toolAllowlist == ["web"] && list[0].routineID == "r_1")
-    try AgentProfiles.edit(&list, "Ranger", routineID: .some(nil))
-    #expect(list[0].routineID == nil)
+    try AgentProfiles.edit(&list, "Ranger", prompt: "Be brief.", toolAllowlist: ["web"])
+    #expect(list[0].prompt == "Be brief." && list[0].toolAllowlist == ["web"])
     try AgentProfiles.remove(&list, "ranger")
     #expect(list.isEmpty && FileManager.default.fileExists(atPath: made.folder))
     #expect(throws: AgentProfileError.self) { try AgentProfiles.remove(&list, "ranger") }
@@ -90,9 +88,9 @@ private func store(_ home: RickHome) -> MemoryStore {
     #expect(seenByB.contains { $0.contains("food orders") } && !seenByB.contains { $0.contains("vet visits") })
     let shared = await memory.search("Pixel", limit: 10).map(\.text)
     #expect(shared.count == 1 && shared[0].contains("cat is called"), "the shared memory holds no agent's facts")
-    let snapshot = await memory.standingNote(characters: 2_000, namespace: "agent:a")
-    #expect(snapshot.contains("vet visits") && !snapshot.contains("food orders"))
-    #expect(!(await memory.standingNote(characters: 2_000)).contains("vet visits"))
+    let inMind = await memory.core(instructions: "", limit: 2_000, namespace: "agent:a").facts.map(\.text).joined(separator: "\n")
+    #expect(inMind.contains("vet visits") && !inMind.contains("food orders"))
+    #expect(!(await memory.core(instructions: "", limit: 2_000).facts.map(\.text).joined(separator: "\n")).contains("vet visits"))
     let recalled = await memory.recall(matching: "Pixel", shown: "", since: .distantPast, characters: 2_000, namespace: "agent:a").map(\.text)
     #expect(recalled.contains { $0.contains("vet visits") } && !recalled.contains { $0.contains("food orders") })
 }
@@ -246,7 +244,7 @@ private func store(_ home: RickHome) -> MemoryStore {
     #expect(!FileManager.default.fileExists(atPath: folder.directory.path))
 }
 
-@Test func anAgentRevisesOnlyItsOwnFactsAndLearnedHidesPrivateOnes() async throws {
+@Test func anAgentRevisesOnlyItsOwnFactsAndTheListHidesPrivateOnes() async throws {
     let home = tempHome()
     defer { discard(home) }
     let memory = store(home)
@@ -256,9 +254,8 @@ private func store(_ home: RickHome) -> MemoryStore {
     await #expect(throws: MemoryError.self) { try await memory.revise(id: global.id, text: "The user likes coffee.", namespace: "agent:a") }
     await #expect(throws: MemoryError.self) { try await memory.revise(id: theirs.id, text: "Changed.", namespace: "agent:a") }
     #expect(try await memory.revise(id: mine.id, text: "Agent A keeps two lists.", namespace: "agent:a").text == "Agent A keeps two lists.")
-    let since = Date(timeIntervalSince1970: 0)
-    let shared = await memory.learned(since: since)
-    let visibleToA = await memory.learned(since: since, namespace: "agent:a")
+    let shared = await memory.list()
+    let visibleToA = await memory.list(namespace: "agent:a")
     #expect(shared.map(\.id) == [global.id])
     #expect(Set(visibleToA.map(\.id)) == [global.id, mine.id])
 }

@@ -31,4 +31,12 @@ final class AccessNeededTests: XCTestCase {
         XCTAssertEqual(PillState.resolve(.init(approval: true, access: .accessibility)), .approval)
         XCTAssertEqual(PillState.resolve(.init(responding: true, access: .screenRecording)), .thinking)
     }
+
+    func testAnAppToAllowRaisesTheMacOSPromptFromThePill() {
+        let need = AccessNeeded.automation(bundleID: "com.apple.Notes", name: "Notes")
+        XCTAssertEqual(PillState.resolve(.init(access: need)), .access(need))
+        XCTAssertEqual(need.action.grant, "com.apple.Notes")
+        XCTAssertTrue(need.title.contains("Notes"))
+        XCTAssertNil(AccessNeeded.screenRecording.action.grant)
+    }
 }

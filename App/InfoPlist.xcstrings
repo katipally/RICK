@@ -36,18 +36,6 @@
         }
       }
     },
-    "NSAudioCaptureUsageDescription" : {
-      "comment" : "Privacy - Audio Capture Usage Description",
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac."
-          }
-        }
-      }
-    },
     "NSCalendarsFullAccessUsageDescription" : {
       "comment" : "Privacy - Calendars Full Access Usage Description",
       "localizations" : {

@@ -8,7 +8,7 @@ import RModels
 import RStore
 import XCTest
 
-/// What a typed Notch turn costs to prepare on a home the size of a real one: a cloud route with a key, a long conversation, memory, routines, skills and several MCP servers that would take 30 s to answer.
+/// What a typed Notch turn costs to prepare on a home the size of a real one: a cloud route with a key, a long conversation, memory, reminders, skills and several MCP servers that would take 30 s to answer.
 /// Skipped unless `TEST_RUNNER_RICK_LATENCY_BENCH=1` is set for xcodebuild. Each line starts with `BENCH`; the spans inside a turn are collected with `Perf.observe` and asserted against `RickLimits.Budget`.
 @MainActor
 final class TurnPreparationBenchTests: XCTestCase {
@@ -55,7 +55,7 @@ final class TurnPreparationBenchTests: XCTestCase {
         let servers = (1...5).map { #""slow\#($0)": {"command": "/bin/sleep", "args": ["30"]}"# }.joined(separator: ",")
         try await core.addMCPs(#"{"mcpServers": {\#(servers)}}"#)
         try await core.load()
-        for n in 0..<12 { _ = try await core.routineStore.add(RoutineDraft(name: "Routine \(n)", prompt: "Check on item \(n) and tell me briefly.", schedule: .daily(hour: 6 + n, minute: 0, weekdays: [2, 3, 4, 5, 6]))) }
+        for n in 0..<12 { _ = try await core.agendaStore.add(AgendaDraft(kind: .reminder, title: "Reminder \(n)", note: "Check on item \(n).", cadence: .daily(hour: 6 + n, minute: 0, weekdays: [2, 3, 4, 5, 6])), now: .now) }
         let memory = try XCTUnwrap(core.toolSystem.memory)
         for n in 0..<facts { _ = try await memory.remember("The user's note number \(n) is about \(Self.topics[n % 5]) on day \(n).", source: "bench \(n)") }
         try core.setModel(.cloud(.anthropic, id: "claude-sonnet-5-5"))
@@ -177,7 +177,7 @@ final class TurnPreparationBenchTests: XCTestCase {
         for round in 0..<3 {
             var opened: Bool?
             started.append(await Self.milliseconds {
-                let service = await Perf.measure(.launchSources) { await SourcesLive.start(core: core, home: home, meetings: nil) }
+                let service = await Perf.measure(.launchSources) { await SourcesLive.start(core: core, home: home) }
                 opened = service != nil
                 await service?.shutdown()
             })

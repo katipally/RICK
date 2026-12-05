@@ -32,17 +32,33 @@ public enum KeeperReply: Codable, Sendable, Equatable {
     case ok
 }
 
+/// One thing Rick is doing that needs the Mac awake, and when it stops needing it. Every reason ends: the keeper drops it at `until` whatever the app does.
+public struct HoldReason: Codable, Sendable, Hashable {
+    public enum Kind: String, Codable, Sendable { case task, phone, scheduled, manual }
+    public var id: String
+    public var kind: Kind
+    /// What the person reads, such as a task's title.
+    public var label: String
+    public var until: Date
+
+    public init(id: String, kind: Kind, label: String, until: Date) { self.id = id; self.kind = kind; self.label = label; self.until = until }
+}
+
 /// App to keeper.
 public enum KeeperPush: Codable, Sendable, Equatable {
-    /// Start the awake hold again, for another full stretch.
-    case rearm
+    /// Every reason the app has now. It replaces the set before, so sending it again changes nothing.
+    case reasons([HoldReason])
 }
 
 public struct KeeperStatus: Codable, Sendable, Equatable {
-    public enum Release: String, Codable, Sendable, Equatable { case battery, lowPower, thermal, timer, off }
+    /// `idle` is no live reason; the rest are cutoffs: low battery, heat (serious drops only a closed lid), critical heat, a closed lid on battery past its cap or without a task,
+    /// another app turning sleep back on, and the 24 hour ceiling.
+    public enum Release: String, Codable, Sendable, Equatable { case battery, thermal, critical, lidOnBattery, conflict, ceiling, idle }
     public enum Hold: Codable, Sendable, Equatable { case holding(since: Date?), released(Release) }
 
     public var hold: Hold
+    /// The live reason that lasts longest, while holding.
+    public var reason: HoldReason?
     /// True only while the root helper has confirmed the closed-lid lease.
     public var lidAwake: Bool
     /// The hold is up and the lid lease was wanted, but the helper did not confirm it.
@@ -51,7 +67,7 @@ public struct KeeperStatus: Codable, Sendable, Equatable {
     public var onBattery: Bool
     public var lowPower: Bool
 
-    public init(hold: Hold, lidAwake: Bool = false, lidFailed: Bool = false, batteryPercent: Int? = nil, onBattery: Bool = false, lowPower: Bool = false) {
-        self.hold = hold; self.lidAwake = lidAwake; self.lidFailed = lidFailed; self.batteryPercent = batteryPercent; self.onBattery = onBattery; self.lowPower = lowPower
+    public init(hold: Hold, reason: HoldReason? = nil, lidAwake: Bool = false, lidFailed: Bool = false, batteryPercent: Int? = nil, onBattery: Bool = false, lowPower: Bool = false) {
+        self.hold = hold; self.reason = reason; self.lidAwake = lidAwake; self.lidFailed = lidFailed; self.batteryPercent = batteryPercent; self.onBattery = onBattery; self.lowPower = lowPower
     }
 }

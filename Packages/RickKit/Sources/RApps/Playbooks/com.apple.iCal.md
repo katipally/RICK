@@ -13,11 +13,11 @@ The tool does not cover these, so use a script:
 - Show a day or view: `view calendar at date "..."`, `switch view to week view` (also day view, month view).
 Event properties: summary, start date, end date, allday event, location, description, url, status, recurrence, uid.
 Goals:
-- Add or change an event: calendar create or update. done_when none needed; list the day to confirm.
+- Add or change an event: calendar create or update; without the calendar tool, app run create-event, or update-event with the id. done_when none needed; list the day to confirm.
 - Check a day: calendar list with start and end.
 - Add an alarm, invitee or repeat: calendar create, then the script above on the new id.
 Pitfalls:
 - Invitees receive real invitations when the event is saved; invite only people the user named.
 - A calendar with `writable` false cannot take events; pick another.
 - Scripts that loop every event are slow; always filter with whose.
-- automation_not_granted: use the driver tools, never ask for the grant.
+- automation_not_granted: Rick shows the user a card to allow it; tell them, or use the driver tools.

@@ -22,7 +22,7 @@ private struct SayModel: LanguageModel {
 
 private func backend(saying text: String) -> LocalBackend { LocalBackend(model: SayModel(text: text), contextSize: 4096) { _, _ in 0 } }
 
-private func ending(_ end: ReplyEnd, source: TurnSource = .routine, steps: [ToolStep] = [ToolStep(name: "launch_app", argument: "Notes", status: .done), ToolStep(name: "type_text", argument: "hello", status: .failed)],
+private func ending(_ end: ReplyEnd, source: TurnSource = .watch, steps: [ToolStep] = [ToolStep(name: "launch_app", argument: "Notes", status: .done), ToolStep(name: "type_text", argument: "hello", status: .failed)],
                     request: String? = "Add today's note", reply: String = "Done.") -> TurnEnding {
     TurnEnding(end: end, source: source, channel: .notch, goal: nil, request: request, steps: steps, reply: reply, conversation: "c1", taskID: "t1")
 }
@@ -33,13 +33,14 @@ private func lessonStore() -> MemoryStore {
 
 @Test func onlyARunThatWentWrongQualifies() {
     let chatOnly = [ToolStep(name: "web", argument: "search a", status: .done), ToolStep(name: "files", argument: "read a", status: .failed)]
-    #expect(Retrospective.qualifies(ending(.failed("x"))))
-    #expect(Retrospective.qualifies(ending(.limited, source: .task)))
+    #expect(Retrospective.qualifies(ending(.failed("x"), source: .notch)))
+    #expect(!Retrospective.qualifies(ending(.failed("x"))), "a failed watch saves no lesson")
+    #expect(!Retrospective.qualifies(ending(.limited, source: .task)), "a failed background task saves no lesson")
     #expect(!Retrospective.qualifies(ending(.failed("x"), source: .notch, steps: chatOnly)))
     #expect(Retrospective.qualifies(ending(.stopped, source: .notch)))
-    #expect(!Retrospective.qualifies(ending(.complete)))
-    #expect(!Retrospective.qualifies(ending(.unavailable("x"))))
-    #expect(!Retrospective.qualifies(ending(.failed("x"), steps: [ToolStep(name: "click", argument: "OK", status: .failed)])))
+    #expect(!Retrospective.qualifies(ending(.complete, source: .notch)))
+    #expect(!Retrospective.qualifies(ending(.unavailable("x"), source: .notch)))
+    #expect(!Retrospective.qualifies(ending(.failed("x"), source: .notch, steps: [ToolStep(name: "click", argument: "OK", status: .failed)])))
 }
 
 @Test func theDigestHoldsOnlyWhatTheHostRecorded() {
@@ -108,7 +109,7 @@ private func lessonStore() -> MemoryStore {
     let saved = try #require(try await Retrospective.run(ending(.complete), plan: PlanState(), correction: "no, bring the Notes window to the front before typing",
                                                          backend: backend(saying: "LESSON: Bring the Notes window to the front before typing."), lessons: store))
     #expect(saved.text == "Bring the Notes window to the front before typing.")
-    #expect(saved.status == .tentative && saved.writer?.path == .retrospective && saved.writer?.surface == "routine")
+    #expect(saved.status == .tentative && saved.writer?.path == .retrospective && saved.writer?.surface == "watch")
     #expect(saved.did?.hasPrefix("Ended corrected after: launch_app, type_text") == true)
     let group = try #require(await store.journal().first?.group)
     #expect(group.hasPrefix("retro-"))

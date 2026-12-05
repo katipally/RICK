@@ -11,4 +11,13 @@ public enum TestRun {
         false
         #endif
     }()
+
+    /// A debug launch with `RICK_ISOLATED=1` leaves the person's login items, Rick Keeper, admin helper, Keychain, Spotlight index and notification permission alone, so it can run beside their real Rick.
+    public static let isolated: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["RICK_ISOLATED"] == "1"
+        #else
+        false
+        #endif
+    }()
 }

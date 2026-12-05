@@ -13,6 +13,7 @@ struct LinkViewTests {
     @Test func everyViewBodySurvivesTheWire() throws {
         try roundTrip(ViewKind.start, ViewStart(target: .task, maxDimension: 1280, fps: 1.5))
         try roundTrip(ViewKind.start, ViewStart(target: .display, maxDimension: 1920, fps: 30, mode: .video))
+        try roundTrip(ViewKind.start, ViewStart(target: .browser, maxDimension: 1280, fps: 4))
         try roundTrip(ViewKind.renew, ViewRenew())
         try roundTrip(ViewKind.stop, ViewStop())
         try roundTrip(ViewKind.frame, ViewFrame(seq: 3, width: 1600, height: 900, format: "heic", data: Data(repeating: 9, count: 5000), app: "Safari", title: nil))
@@ -30,6 +31,11 @@ struct LinkViewTests {
     @Test func aStatusFromAnOlderMacThatThisBuildDoesNotKnowReadsAsLocked() throws {
         let old = Data(#"{"status":"sensitive"}"#.utf8)
         #expect(try Wire.decode(ViewState.self, from: old).status == .locked)
+    }
+
+    @Test func aBrowserStartKeepsItsWireName() throws {
+        let start = Data(#"{"target":"browser","maxDimension":1280,"fps":4}"#.utf8)
+        #expect(try Wire.decode(ViewStart.self, from: start).target == .browser)
     }
 
     @Test func aStartWithoutAModeIsASnapshotStart() throws {

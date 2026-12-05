@@ -19,14 +19,12 @@ enum ModelCheck: Equatable {
     case untested, testing, passed, failed(ModelFailure)
 }
 
-/// The slices of settings that the sources and meetings services act on, so a write to anything else leaves them alone.
+/// The slice of settings that the sources service acts on, so a write to anything else leaves it alone.
 struct ServiceSettings: Equatable {
     let sources: SourcesSettings
-    let meetings: [Int]
 
     init(_ settings: RickSettings) {
         sources = settings.sources
-        meetings = [settings.meetingsEnabled ? 1 : 0, settings.meetingsRetentionDays]
     }
 }
 
@@ -58,10 +56,16 @@ final class RickCore {
     let taskJournal: AgentTaskJournal
     let taskStore: TaskStore
     let waitStore: WaitStore
-    let routineStore: RoutineStore
-    /// The routine files in `~/.rick/routines` and HEARTBEAT.md. The engine starts it next to the scheduler.
-    let routineFiles: RoutineFiles
-    let goalStore: GoalStore
+    /// Reminders, timers, follow-ups and watches.
+    let agendaStore: AgendaStore
+    /// Dollars spent this month, in all, on background work and per watch.
+    let spend: SpendLedger
+    /// Set by Continue after a chat stopped at the monthly spending limit: the next chat turn may run past it.
+    @ObservationIgnored var spendPass = false
+    /// The copies in ~/.rick/backups, newest first, as Settings lists them.
+    private(set) var backups: [Backup.Entry] = []
+    private(set) var backingUp = false
+    @ObservationIgnored private var upkeep: Task<Void, Never>?
     /// Set by the engine once it exists. Chat turns read it when they start, so a turn before then simply has no `task` tool.
     var delegate: (any TaskDelegating)? { didSet { backgroundTasks.delegate = delegate } }
     let backgroundTasks: BackgroundTasks
@@ -76,6 +80,7 @@ final class RickCore {
     /// What Memory > Lessons lists: rules kept from the person's corrections, one file each in `memory/lessons`.
     /// Counts what Rick learned or unlearned, so the Memory lists reload.
     var memoryChanges = 0
+    @ObservationIgnored private var memorySignalPending = false
     @ObservationIgnored private(set) lazy var lessons = MemoryStore(directory: home.memory.appendingPathComponent(Lessons.folderName, isDirectory: true))
     /// Routes learned from verified runs, which Settings > Connections lists and `rick routes` reads.
     @ObservationIgnored private(set) lazy var routes = LearnedRoutes(file: home.routes)
@@ -100,7 +105,7 @@ final class RickCore {
     /// Runs a turn for every surface, so a conversation continued from the Notch or the command line sees the other's messages.
     @ObservationIgnored private(set) lazy var runner: TurnRunner = {
         runnerMade = true
-        let made = TurnRunner(store: taskStore, waits: waitStore) { [unowned self] job in try await self.prepareTurn(job) }
+        let made = TurnRunner(store: taskStore, waits: waitStore, spend: spend, prices: home.prices) { [unowned self] job in try await self.prepareTurn(job) }
         made.whenTaskEnds { [approver] id in await approver.endTask(id) }
         made.whenFolded { [weak self] _ in await MainActor.run { self?.memoryPass?.folded() } }
         return made
@@ -149,7 +154,7 @@ final class RickCore {
     func onQuiesce(_ work: @escaping @MainActor () async -> Void) { quiescers.append(work) }
     var onVoiceChange: (() -> Void)?
     /// Surfaces reminders that came due, set by the app. The scheduler calls it once per reminder; nothing else tells the person a reminder is due, so this is the one place to route it through something else.
-    @ObservationIgnored var fireReminders: @MainActor @Sendable ([Routine], Date) async -> Void = { _, _ in }
+    @ObservationIgnored var fireReminders: @MainActor @Sendable ([AgendaItem], Date) async -> Void = { _, _ in }
     /// A follow-up's time came and its task is about to continue with its note, set by the app so it can offer a draft when that turn ends.
     @ObservationIgnored var followUpResumed: @MainActor @Sendable (TaskID, String) async -> Void = { _, _ in }
     /// Stops everything Rick is doing, set by the app.
@@ -163,11 +168,6 @@ final class RickCore {
     var onSourcesChange: (() -> Void)?
     /// Set by the app once attention starts; told of every settings change so the switches take effect at once.
     @ObservationIgnored var onAttentionChange: (@MainActor () -> Void)?
-    /// Set by the app once the meetings store opens; nil when it could not. Settings changes reach the service through `onMeetingsChange`.
-    @ObservationIgnored var meetings: MeetingController?
-    @ObservationIgnored var onMeetingsChange: (() -> Void)?
-    /// Set by the app once voice exists, so Settings can show what the wake word is doing.
-    @ObservationIgnored var wakeWord: WakeWord?
     @ObservationIgnored private var servicesSeen = ServiceSettings(RickSettings())
     @ObservationIgnored private var voiceSeen = VoiceSettings(RickSettings())
     /// What `chat_search` reads, set once the conversation store exists.
@@ -192,7 +192,7 @@ final class RickCore {
     var modelOffline: Bool { modelBlocker?.kind == .offline }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
 
-    init(database: RickDatabase, home: RickHome, meetings: (any MeetingManaging)? = nil, onDeviceGate: OnDeviceGate = .shared, appMapDefaults: [AppMap] = AppMapStore.bundled) {
+    init(database: RickDatabase, home: RickHome, onDeviceGate: OnDeviceGate = .shared, appMapDefaults: [AppMap] = AppMapStore.bundled) {
         self.database = database
         self.appMapDefaults = appMapDefaults
         self.onDeviceGate = onDeviceGate
@@ -200,12 +200,10 @@ final class RickCore {
         voiceModel = NeuralVoiceModel(folder: home.models.appendingPathComponent("phonon", isDirectory: true))
         let tasks = TaskStore(database: database)
         taskStore = tasks
-        let (waits, routines) = (WaitStore(database: database), RoutineStore(database: database))
-        (waitStore, routineStore) = (waits, routines)
-        routineFiles = RoutineFiles(store: routines, database: database, home: home, system: { .autoupdatingCurrent }, now: { Date() })
-        goalStore = GoalStore(database: database)
+        let (waits, agenda) = (WaitStore(database: database), AgendaStore(writer: database.writer))
+        (waitStore, agendaStore) = (waits, agenda)
+        spend = SpendLedger(url: home.spend)
         backgroundTasks = BackgroundTasks(store: tasks)
-        backgroundTasks.routines = routines
         taskJournal = AgentTaskJournal(store: tasks)
         audit = AuditStore(database: database)
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
@@ -219,9 +217,9 @@ final class RickCore {
                             allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
                             agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
         system.cancelScheduled = { id in
-            try await ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: nil).undo(id)
+            try await ScheduleService(waits: waits, agenda: agenda, tasks: tasks, taskID: nil).undo(id)
         }
-        system.scheduler = ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: nil)
+        system.scheduler = ScheduleService(waits: waits, agenda: agenda, tasks: tasks, taskID: nil)
         system.search = WebSearch(online: { ModelRouter.isOnline })
         system.extensionAllowed = { await MainActor.run { Set(settings.value.browserExtension) } }
         let webKit = ToolSystem.webKitBrowser(rickHome: home)
@@ -230,10 +228,7 @@ final class RickCore {
         system.browserData = BrowserDataStore(database: database)
         system.browserEngine = { await MainActor.run { settings.value.browserEngine } }
         system.agreeToExtension = { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "own browser", summary: card, risk: .system, caller: "browser")) }
-        system.goals = goalStore
-        system.meetings = meetings
-        system.meetingAdmin = meetings
-        system.meetingsEnabled = { await MainActor.run { settings.value.meetingsEnabled } }
+        system.safari = SafariConnector()
         toolSystem = system
         do { try system.extensionBridge?.start() } catch { RickLog.error("Browser extension link: \(error.localizedDescription)") }
         cardSources = CardSources(system, tasks: tasks)
@@ -262,11 +257,29 @@ final class RickCore {
         return [request.taskID, request.parentTaskID].contains { $0.map(running.contains) ?? false }
     }
 
+    /// One bump after a burst of memory writes (a pass that learns many facts, Forget all), so the Memory lists reload once with everything in.
+    private func signalMemoryChange() {
+        guard !memorySignalPending else { return }
+        memorySignalPending = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            memorySignalPending = false
+            memoryChanges += 1
+        }
+    }
+
     func load() async throws {
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
         Keychain.syncsKeys = settingsFile.value.phoneEnabled
+        if let safari = toolSystem.safari {
+            // The tool list is built off the main actor, so the connector keeps its own copy of "Use my Safari".
+            let edits = settingsFile.changes()
+            safari.enabled = settingsFile.value.safariConnector
+            BrowserWindow.shared.safari = (safari, { [settingsFile] in settingsFile.value.safariConnector })
+            Task { [settingsFile] in for await _ in edits { safari.enabled = settingsFile.value.safariConnector } }
+        }
         applyRetention(settingsFile.value)
         pruneUnusedAttachments()
         FileSearch.apply(settingsFile.value)
@@ -276,6 +289,9 @@ final class RickCore {
         mcpFile.start()
         await mcp.configure(mcpServers)
         Task { _ = await probes.refresh() }
+        let changed: @Sendable (String) -> Void = { [weak self] _ in Task { @MainActor in self?.signalMemoryChange() } }
+        await toolSystem.memory?.whenChanged(changed)
+        await lessons.whenChanged(changed)
         await refreshSkills()
         refreshModelStatus()
     }
@@ -520,21 +536,6 @@ final class RickCore {
         return await router().sideBackend(local: deferredModel().backend)
     }
 
-    /// The model for a routine step that asks once with no tools: the selected one, or the routine's own choice. Nil when it cannot start, and the step fails.
-    func stepModel(_ choice: ModelArgument?) async -> (any StepModel)? {
-        await keysReady()
-        return await router(choice: choice).sideBackend(local: deferredModel().backend).map(BackendStepModel.init)
-    }
-
-    /// Set by the engine once it exists, so a screen can ask for the card of a routine file's commands without holding the engine.
-    @ObservationIgnored var approveRoutine: (@Sendable (String) async throws -> Void)?
-
-    /// Shows the card for a routine file's shell commands and allowances as they are now, and records the answer. Throws what the engine says when there is nothing to approve or the file is broken.
-    func approveRoutineFile(_ id: String) async throws {
-        guard let approveRoutine else { throw ChatError.invalidRequest("Routines are not ready yet.") }
-        try await approveRoutine(id)
-    }
-
     /// What background learning may spend now: the unattended limit per day, the shared day count, and the network.
     func sideAllowance() -> SideAllowance {
         SideAllowance(background: backgroundUsage, backgroundLimit: settingsFile.value.unattendedUsageLimit, day: usage, dayLimit: settingsFile.value.dailyUsageLimit, online: ModelRouter.isOnline)
@@ -620,20 +621,13 @@ final class RickCore {
         try settingsFile.update { change(&$0.sources) }
         reachServices(settingsFile.value)
     }
-    /// Tells the sources and meetings services only about what they act on changing.
+    /// Tells the sources service only about what it acts on changing.
     private func reachServices(_ latest: RickSettings) {
         let next = ServiceSettings(latest)
         let before = servicesSeen
         servicesSeen = next
         onAttentionChange?()
         if next.sources != before.sources { onSourcesChange?() }
-        if next.meetings != before.meetings { onMeetingsChange?() }
-    }
-    func setMeetingsEnabled(_ enabled: Bool) throws { try updateMeetings { $0.meetingsEnabled = enabled } }
-    func setMeetingsRetentionDays(_ days: Int) throws { try updateMeetings { $0.meetingsRetentionDays = min(max(days, 1), 365) } }
-    private func updateMeetings(_ change: (inout RickSettings) -> Void) throws {
-        try settingsFile.update(change)
-        reachServices(settingsFile.value)
     }
     func setProactive(_ change: (inout ProactiveSettings) -> Void) throws {
         try settingsFile.update { change(&$0.proactive) }
@@ -649,7 +643,9 @@ final class RickCore {
     func setBrowserEngine(_ engine: BrowserEngine) throws { try settingsFile.update { $0.browserEngine = engine } }
 
     /// Brings up the window that shows Rick's browser, where the person can watch and take over.
-    func showBrowser() { if let webKit = toolSystem.webKit { BrowserWindow.shared.show(webKit) } }
+    func showBrowser(from request: String? = nil) { if let webKit = toolSystem.webKit { BrowserWindow.shared.show(webKit, from: request) } }
+    /// Rick's browser for the chat's browser card and the iPhone's view of it.
+    var browser: (any BrowserPreviewing)? { toolSystem.webKit }
 
     /// Consent to start Rick's browser from a copy of the user's browser logins. Turning it off deletes the copy.
     func setBrowserUseRealProfile(_ enabled: Bool) async throws {
@@ -706,6 +702,39 @@ final class RickCore {
         Task.detached(priority: .utility) { [database, store] in
             do { try await store.removeOrphans(from: database) } catch { RickLog.error("Could not remove unused attachments: \(error.localizedDescription)") }
         }
+    }
+    /// How often the upkeep runs: hourly, so a Mac that slept through a day catches up within the hour.
+    static let upkeepEvery = Duration.seconds(3_600)
+    /// From launch on: tasks stuck waiting on an answer expire, and a backup is made once the newest copy is a day old. O(open tasks + backups) a pass, plus the copy when one is due.
+    func keepUp() {
+        guard upkeep == nil else { return }
+        upkeep = Task(priority: .utility) { [weak self] in
+            while let self, !Task.isCancelled {
+                do { _ = try await self.taskStore.expireStale() } catch { RickLog.error("Could not expire stuck tasks: \(error.localizedDescription)") }
+                if Backup.isDue(self.home) {
+                    do { try await self.backUp(Backup.daily) } catch { RickLog.error("The daily backup failed: \(error.localizedDescription)") }
+                }
+                // Messages from the iPhone arrive by sync with no turn ending here, so the learner also looks hourly; that keeps the published mark fresh for the iPhone's 24-hour rule.
+                await self.memoryPass?.reflect()
+                try? await Task.sleep(for: Self.upkeepEvery)
+            }
+        }
+        onQuiesce { [weak self] in self?.upkeep?.cancel() }
+    }
+    func readBackups() { backups = Backup.list(home) }
+    /// Copies the data into ~/.rick/backups off the main actor, the live database through SQLite's online backup. A call while one runs does nothing.
+    func backUp(_ reason: String = Backup.manual) async throws {
+        guard !backingUp else { return }
+        backingUp = true
+        defer { backingUp = false; readBackups() }
+        let (home, database) = (home, database)
+        _ = try await Task.detached(priority: .utility) { try Backup.make(home, reason: reason) { try database.copy(to: $0) } }.value
+    }
+    /// Marks `entry` to be put back and restarts Rick. The next launch backs up what is there now, then restores, before the database opens.
+    func restore(_ entry: Backup.Entry) throws {
+        try Backup.requestRestore(home, name: entry.name)
+        guard AppRestart.afterExit() else { throw ChatError.unavailable(String(localized: "Quit Rick and open it again to finish restoring the backup.")) }
+        AppDelegate.requestQuit()
     }
     func setInstructions(_ text: String) async throws { try settingsFile.update { $0.customInstructions = text } }
     var enabledSkills: [RickSkill] { skillCatalog.filter { !disabledSkills.contains($0.name) } }
@@ -794,7 +823,7 @@ final class RickCore {
         mcpStatus[name] = .connecting
         await mcp.disconnect(name)
         do { mcpStatus[name] = .connected(tools: try await mcp.tools(server: name).count) }
-        catch { mcpStatus[name] = .failed(error.localizedDescription) }
+        catch { mcpStatus[name] = error is MCPSignInNeeded ? .needsSignIn : .failed(error.localizedDescription) }
         await refreshDependencyStatus()
     }
 }

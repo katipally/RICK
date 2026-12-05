@@ -21,6 +21,7 @@ final class AppEngine {
     private let core: RickCore
     private let server: EngineServer
     private let awake = StayAwake()
+    private let reasons: HoldReasons?
     private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
     private var networkReturns: Task<Void, Never>?
 
@@ -36,26 +37,28 @@ final class AppEngine {
         var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { try await core.prepareTurn($0) }
         host.runner = core.runner
         host.skillEnabled = { name in await MainActor.run { core.enabledSkills.contains { $0.name == name } } }
-        host.routines = core.routineStore
-        host.routineFiles = core.routineFiles
-        host.stepRuns = StepRunStore(database: core.database)
-        host.heartbeatStore = HeartbeatStore(database: core.database)
-        host.stepModel = { choice in await core.stepModel(choice) }
+        host.agenda = core.agendaStore
         host.waits = core.waitStore
         host.fireReminders = { due, now in await core.fireReminders(due, now) }
         host.followUpResumed = { id, note in await core.followUpResumed(id, note) }
-        host.routineBlocked = { routine, asked in await core.routineBlocked(routine, asked) }
+        // A watch's update goes through the nudge engine, which waits for a calm moment and keeps quiet hours.
+        host.deliver = { suggestion in await MainActor.run { _ = core.proactive.submit(suggestion) } }
+        host.spend = core.spend
+        host.spendCap = { await MainActor.run { core.settingsFile.value.spendMonthlyCap } }
         host.fanOutLimit = { await core.fanOutLimit }
         host.modelOffline = { await core.modelOffline }
+        host.watchModel = { await MainActor.run { ModelArgument(core.settingsFile.value.backgroundModel) } }
         host.home = core.home
-        host.goalGate = { await MainActor.run { core.proactive.workHold().map { $0 == .quietHours ? RunSkip.quietHours : .notIdle } } }
+        host.proactiveVolume = { await MainActor.run { core.settingsFile.value.proactive.volume } }
+        // The nudge engine's history logs each watch ping it decided on, which outlives a relaunch. O(history), at most a few hundred lines.
+        host.watchPingsSince = { day in await MainActor.run { core.proactive.history.count(where: { $0.kind == .watch && $0.decision != nil && $0.at >= day }) } }
+        host.quietGate = { await MainActor.run { core.proactive.workHold().map { $0 == .quietHours ? RunSkip.quietHours : .notIdle } } }
         host.scheduleWake = { _ = await WakeScheduler.shared.schedule($0) }
-        host.confirmSlot = { routine, slot in await core.phone?.confirmSlot(routine: routine, slot: slot) ?? true }
         host.longJobMinutes = { await core.settingsFile.value.longJobMinutes }
         AgentProfiles.open(home: core.home)
         host.crewBackend = { await core.crewBackend() }
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
-        host.routineProbe = RoutineProbe(personal: { await core.sources })
+        host.watchProbe = WatchProbe(fetcher: core.toolSystem.fetcher)
         host.tools = tools
         host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)
         host.undo = { id in
@@ -98,31 +101,38 @@ final class AppEngine {
         host.peers = policy.description
         DriverHost.shared.onLocked = { Self.lockedLine }
         engine = Engine(host: host)
-        core.approveRoutine = { [engine] id in _ = try await engine.perform(.routineApprove(id: id)) }
         let delegate = EngineTaskDelegate(engine: engine, store: core.taskStore, waits: core.waitStore)
         core.delegate = delegate
-        Task { [goals = core.goalStore] in await goals.stopRuns { task in try await delegate.stop(task) } }
         server = EngineServer(location: try SocketLocation.resolve(home: core.home), policy: policy, keeperPolicy: keeper?.policy, keeper: keeper?.hub, backend: engine)
         keeper?.hub.sender = { [server] seq, push in server.pushToKeeper(seq: seq, push) }
+        reasons = keeper.map { HoldReasons(core: core, hub: $0.hub) }
         core.onQuiesce { [weak self] in await self?.stop() }
     }
 
     /// Starts accepting clients, then reruns tasks the restart policy queued and starts the scheduler. Throws when another Rick already serves, before anything runs.
-    /// Any other socket failure is thrown at the end instead, so routines and reminders still fire without clients.
+    /// Any other socket failure is thrown at the end instead, so watches and reminders still fire without clients.
     func start() async throws {
         var socketFailure: (any Error)?
         do { try server.start() } catch let error as EngineError where error.message == EngineServer.alreadyRunning { throw error } catch { socketFailure = error }
         core.backgroundTasks.start()
-        await core.routineFiles.start(stopping: { [engine] task in _ = try await engine.perform(.stop(task: task)) })
+        reasons?.start()
         await engine.resumeQueued()
         await engine.startScheduler()
-        // Sleep, wake and a changed clock or zone are read from the clock at every tick; these only make the next check come at once.
+        // Sleep, wake and a changed clock are read from the clock at every tick; these only make the next check come at once.
         let nudge: @Sendable (Notification) -> Void = { [engine] _ in Task { await engine.tick() } }
+        // A daily time is a clock time in the system zone, so a new zone first moves those items onto it.
+        let rezone: @Sendable (Notification) -> Void = { [engine, agenda = core.agendaStore] _ in
+            Task {
+                do { try await agenda.rezone(now: .now) } catch { RickLog.error("Could not move schedules to the new time zone: \(error.localizedDescription)") }
+                await engine.tick()
+            }
+        }
         let workspace = NSWorkspace.shared.notificationCenter, center = NotificationCenter.default
-        observers = [(workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: nudge))]
-            + [NSNotification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange].map { (center, center.addObserver(forName: $0, object: nil, queue: nil, using: nudge)) }
+        observers = [(workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: nudge)),
+                     (center, center.addObserver(forName: .NSSystemClockDidChange, object: nil, queue: nil, using: nudge)),
+                     (center, center.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: nil, using: rezone))]
             + ScreenAway.watch().map { (workspace, $0) }
-        // Routines that came due while the model was offline run as soon as the network is back.
+        // Watches and follow-ups that came due while the model was offline run as soon as the network is back.
         networkReturns = Task { [engine] in for await _ in ModelRouter.networkReturns() { await engine.tick() } }
         if let socketFailure { throw socketFailure }
     }
@@ -133,6 +143,7 @@ final class AppEngine {
         observers = []
         networkReturns?.cancel()
         awake.off()
+        reasons?.stop()
         server.stop()
         await engine.shutdown()
     }

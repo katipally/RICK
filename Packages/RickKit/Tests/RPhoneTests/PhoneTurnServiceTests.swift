@@ -53,11 +53,11 @@ private struct ScriptedModel: ChatModel {
         let tasks = TaskStore(database: database)
         sessions = SessionManager(database: database)
         let tools = PhoneTools.Services(
-            memory: MemoryStore(directory: home.memory, embedder: nil), chats: sessions, scheduler: PhoneScheduler(routines: RoutineStore(database: database)),
+            memory: MemoryStore(directory: home.memory, embedder: nil), chats: sessions, scheduler: PhoneScheduler(agenda: AgendaStore(writer: database.writer)),
             events: EventKitStore.shared, fetcher: PhoneFetcher(), search: WebSearch(online: { false }), searchPath: { .unavailable(reason: "test") },
             undo: UndoJournal(directory: home.undo), work: MacWorkClient(sync: FakeSync(), database: database, deviceID: "phone"))
         let kit = PhoneTurnKit(database: database, home: home, settings: settings, tasks: tasks, approver: Approver(settings: settings, presenter: SilentPresenter(), sessionPass: .declined),
-                               services: tools, usage: TokenLedger(url: nil))
+                               services: tools, usage: TokenLedger(url: nil), spend: SpendLedger(url: nil))
         let log = prompts
         let runner = TurnRunner(store: tasks, waits: nil, sessions: sessions) { job in
             log.add(job.prompt)

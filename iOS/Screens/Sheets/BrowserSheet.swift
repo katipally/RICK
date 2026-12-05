@@ -10,7 +10,7 @@ struct BrowserSheet: View {
     var body: some View {
         Group {
             if let browser = app.browser {
-                BrowserWatchView(browser: browser.browser) { dismiss() }
+                BrowserWatchView(browser: browser.browser, origin: (title: String(localized: "iPhone browser"), symbol: "iphone")) { dismiss() }
             } else {
                 RickEmptyState(symbol: "globe", title: "Nothing open")
             }

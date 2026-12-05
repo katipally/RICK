@@ -18,4 +18,4 @@ Pitfalls:
 - Subtasks and tags are not in the dictionary; do them with the driver tools only if asked.
 - Scripts that loop every reminder are slow; filter with whose.
 - The x-apple-reminderkit scheme is internal; do not open it.
-- automation_not_granted means per-app control of Reminders is off: use the driver tools on Reminders, never ask the user to grant it.
+- automation_not_granted means per-app control of Reminders is off: Rick shows the user a card to allow it; tell them, or use the driver tools on Reminders.

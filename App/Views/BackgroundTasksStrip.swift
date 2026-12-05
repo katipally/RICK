@@ -6,7 +6,7 @@ struct BackgroundTasksStrip: View {
     let tasks: BackgroundTasks
     /// The chat on screen: only the tasks it handed off show, so a new chat starts clean.
     let chat: String?
-    /// Opens Routines > Activity, on the given task when one was clicked.
+    /// Opens Activity, on the given task when one was clicked.
     var onOpen: (TaskID?) -> Void = { _ in }
 
     static let keepFinished: TimeInterval = 300
@@ -33,7 +33,7 @@ struct BackgroundTasksStrip: View {
                 ForEach(rows) { row($0) }
                 if hiddenCount > 0 {
                     Button("+\(hiddenCount) more") { onOpen(nil) }
-                        .buttonStyle(.rick(.ghost, size: .compact)).accessibilityHint("Shows every task in Routines")
+                        .buttonStyle(.rick(.ghost, size: .compact)).accessibilityHint("Shows every task in Activity")
                 }
             }
             .accessibilityElement(children: .contain)
@@ -53,7 +53,7 @@ struct BackgroundTasksStrip: View {
             .accessibilityElement(children: .combine)
             if tasks.dismissed.contains(task.id), task.question != nil { Button("Answer") { tasks.reopen(task.id) }.accessibilityHint("Shows this task's question again") }
             if task.isActive { Button("Stop") { tasks.stop(task.id) }.accessibilityHint("Stops this background task") }
-            Button("Open") { onOpen(task.id) }.accessibilityHint("Shows this task in Routines")
+            Button("Open") { onOpen(task.id) }.accessibilityHint("Shows this task in Activity")
         }
         .controlSize(.small)
         .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xs)

@@ -215,7 +215,7 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL")
         }
         migrator.registerMigration("v11_routines_waits") { db in
-            try RoutineStore.install(in: db)
+            try LegacySchema.installRoutines(in: db)
             try WaitStore.install(in: db)
         }
         migrator.registerMigration("v12_tasks_approving") { db in
@@ -267,8 +267,8 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "ALTER TABLE tasks ADD COLUMN role TEXT")
             try db.execute(sql: "CREATE INDEX tasks_root ON tasks (root_id) WHERE root_id IS NOT NULL")
         }
-        migrator.registerMigration("routines_absorb_reminders_follow_ups") { db in try RoutineMerge.run(in: db) }
-        migrator.registerMigration("routines_zone_index") { db in try RoutineStore.indexZoneFollowers(in: db) }
+        migrator.registerMigration("routines_absorb_reminders_follow_ups") { db in try LegacySchema.absorbRemindersAndFollowUps(in: db) }
+        migrator.registerMigration("routines_zone_index") { db in try LegacySchema.indexRoutineZoneFollowers(in: db) }
         migrator.registerMigration("message_turn_context") { db in
             try db.execute(sql: "ALTER TABLE message ADD COLUMN context TEXT")
         }
@@ -295,7 +295,7 @@ public final class RickDatabase: Sendable {
                 )
                 """)
         }
-        migrator.registerMigration("routine_held_offline") { db in try RoutineStore.addHeldOffline(in: db) }
+        migrator.registerMigration("routine_held_offline") { db in try LegacySchema.addRoutineHeldOffline(in: db) }
         migrator.registerMigration("sync_v1") { try SyncSchema.install(in: $0) }
         migrator.registerMigration("work_v1") { try WorkSchema.install(in: $0) }
         migrator.registerMigration("telegram_turns_are_chat_turns") { db in
@@ -337,7 +337,7 @@ public final class RickDatabase: Sendable {
             try SyncSchema.installRatingTriggers(in: db)
         }
         migrator.registerMigration("goals_v1") { db in
-            try GoalStore.install(in: db)
+            try LegacySchema.installGoals(in: db)
             try SyncSchema.installGoalTriggers(in: db)
         }
         migrator.registerMigration("browser_data_v1") { try BrowserDataStore.install(in: $0) }
@@ -349,7 +349,7 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "ALTER TABLE message ADD COLUMN quick_replies TEXT")
         }
         migrator.registerMigration("routines_v2_options") { db in
-            try RoutineStore.addRunOptions(in: db)
+            try LegacySchema.addRoutineRunOptions(in: db)
             try SyncSchema.installRunOptionTriggers(in: db)
         }
         migrator.registerMigration("review_fix_ask_every_time") { db in
@@ -371,8 +371,24 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "CREATE INDEX approval_prompt_created ON approval_prompt (created_at)")
         }
         migrator.registerMigration("routine_files_v1") { db in
-            try RoutineStore.addFileColumns(in: db)
+            try LegacySchema.addRoutineFileColumns(in: db)
             try SyncSchema.installRoutineFileTriggers(in: db)
+        }
+        migrator.registerMigration("goals_retired") { db in
+            // Dropping the table drops its sync triggers too, so nothing new is queued for a goal.
+            try db.execute(sql: "DROP TABLE IF EXISTS goals")
+            try db.execute(sql: "DELETE FROM sync_outbox WHERE record_type = 'Goal'")
+            try db.execute(sql: "DELETE FROM sync_record WHERE record_type = 'Goal'")
+        }
+        migrator.registerMigration("agenda_v1") { db in try LegacySchema.installAgenda(in: db) }
+        migrator.registerMigration("presence_hold_reason") { db in
+            try db.execute(sql: "ALTER TABLE presence ADD COLUMN hold_reason TEXT")
+            try db.execute(sql: "ALTER TABLE presence ADD COLUMN hold_until DATETIME")
+            try db.execute(sql: "ALTER TABLE presence ADD COLUMN learned_through DATETIME")
+        }
+        migrator.registerMigration("mac_connections") { db in
+            // A rowid table, so a GRDB observation sees a Mac's snapshot arrive (see `WorkSchema.presence`).
+            try db.execute(sql: "CREATE TABLE mac_connections (device TEXT PRIMARY KEY, payload BLOB NOT NULL)")
         }
         return migrator
     }

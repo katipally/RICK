@@ -4,36 +4,6 @@ import RHome
 import Testing
 @testable import RSources
 
-private var calendar: Calendar {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "UTC")!
-    return calendar
-}
-
-private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
-    calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute))!
-}
-
-@Test func aSiteOpenedAtAboutTheSameTimeOnThreeWeekdaysIsAHabit() {
-    let uses = [Use(key: "site:linear", label: "Linear", at: at(2, 9, 5)), Use(key: "site:linear", label: "Linear", at: at(3, 9, 20)),
-                Use(key: "site:linear", label: "Linear", at: at(4, 9, 40)), Use(key: "site:mail", label: "Mail", at: at(2, 9)), Use(key: "site:mail", label: "Mail", at: at(3, 15))]
-    let found = HabitDetector.detect(uses, now: at(6, 12), calendar: calendar)
-    #expect(found.map(\.key) == ["site:linear"])
-    #expect(found.first?.days == 3)
-}
-
-@Test func weekendsAndSpreadOutTimesAreNotHabits() {
-    let weekend = [Use(key: "a", label: "A", at: at(7, 9)), Use(key: "a", label: "A", at: at(8, 9)), Use(key: "a", label: "A", at: at(1, 9))]
-    #expect(HabitDetector.detect(weekend, now: at(9, 12), calendar: calendar).isEmpty)
-    let spread = [Use(key: "b", label: "B", at: at(2, 8)), Use(key: "b", label: "B", at: at(3, 12)), Use(key: "b", label: "B", at: at(4, 16))]
-    #expect(HabitDetector.detect(spread, now: at(6, 12), calendar: calendar).isEmpty)
-}
-
-@Test func onlyTheLastTenWeekdaysCount() {
-    let old = (0..<3).map { Use(key: "c", label: "C", at: at(2 + $0, 9)) }
-    #expect(HabitDetector.detect(old, now: at(30, 12), calendar: calendar).isEmpty)
-}
-
 @Test func anArchivedMessageGivesItsString() {
     var data = Data([0x04, 0x0B]) + Data("streamtyped".utf8) + Data([0x81, 0xE8, 0x03, 0x84, 0x01, 0x40, 0x84, 0x84, 0x84, 0x12]) + Data("NSAttributedString".utf8)
     data += Data([0x00, 0x84, 0x84, 0x08]) + Data("NSObject".utf8) + Data([0x00, 0x85, 0x92, 0x84, 0x84, 0x84, 0x08]) + Data("NSString".utf8)
@@ -50,7 +20,7 @@ private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
 
 @Test func aSourceIsReadableOffThisMacOnlyAsTheCloudChoiceSays() {
     var sources = SourcesSettings()
-    #expect(sources.readable(leavesMac: false, askedFirst: true) == [.calendar, .meetings])
+    #expect(sources.readable(leavesMac: false, askedFirst: true) == [.calendar])
     sources.set(.messages, on: true)
     sources.set(.mail, on: true)
     sources.cloud["mail"] = .allowed
@@ -178,5 +148,5 @@ private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
     let both = try await SourcesService.writingSamples(from: database, readable: [.messages, .mail])
     #expect(both == [WritingSample(origin: .messages, text: "See you at the park at five!"), WritingSample(origin: .mail, text: "Re: Lunch on Friday")])
     #expect(try await SourcesService.writingSamples(from: database, readable: [.mail]).map(\.origin) == [.mail])
-    #expect(try await SourcesService.writingSamples(from: database, readable: [.calendar, .meetings]).isEmpty)
+    #expect(try await SourcesService.writingSamples(from: database, readable: [.calendar]).isEmpty)
 }

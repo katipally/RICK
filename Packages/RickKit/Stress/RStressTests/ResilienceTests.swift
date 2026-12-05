@@ -4,7 +4,6 @@ import os
 import RChat
 import RCore
 import RHome
-import RMeetings
 import RStore
 import Testing
 @testable import REngine
@@ -55,16 +54,16 @@ struct ResilienceTests {
         defer { try? FileManager.default.removeItem(at: home.root) }
         try home.prepare()
         let database = try await RickDatabase.open(directory: home.data)
-        let routines = RoutineStore(database: database), tasks = TaskStore(database: database), sessions = SessionManager(database: database)
-        for index in 0..<5 { _ = try await routines.add(reminder("good \(index)", at: noon.addingTimeInterval(Double(60 + index))), now: noon, system: TimeZone(identifier: "UTC")!) }
+        let agenda = AgendaStore(writer: database.writer), tasks = TaskStore(database: database), sessions = SessionManager(database: database)
+        for index in 0..<5 { _ = try await agenda.add(reminder("good \(index)", at: noon.addingTimeInterval(Double(60 + index))), now: noon) }
         let segment = try await sessions.createSideChat(title: "Chat", brief: "hello there")
         _ = try await sessions.append(role: .assistant, content: [.text("good reply")], status: .complete, to: segment)
         let task = try await tasks.create(TaskRecord(origin: "cli", goal: "good"), events: [.taskCreated(goal: "good", origin: "cli"), .textDelta(text: "a")])
         try await database.writer.write { db in
-            let id = try String.fetchOne(db, sql: "SELECT id FROM routines LIMIT 1")!
-            try db.execute(sql: "UPDATE routines SET schedule_json = '{\"nope\":', next_at = 'banana', status = 'weird' WHERE id = ?", arguments: [id])
-            try db.execute(sql: "INSERT INTO routines (id, name, prompt, schedule_json, missed, enabled, next_at, created_at, updated_at, action, status) VALUES ('r_bad2', 'x', 'y', 'zzz', 'run', 1, 0, 0, 0, 'prompt', 'open')")
-            try db.execute(sql: "INSERT INTO routine_runs (routine_id, slot_at, started_at, kind, note) VALUES ('r_bad2', 'x', 'y', 'martian', 'n')")
+            let id = try String.fetchOne(db, sql: "SELECT id FROM agenda LIMIT 1")!
+            try db.execute(sql: "UPDATE agenda SET cadence_json = '{\"nope\":', next_at = 'banana', check_json = '{{' WHERE id = ?", arguments: [id])
+            try db.execute(sql: "INSERT INTO agenda (id, kind, title, cadence_json, next_at, created_at, updated_at) VALUES ('a_bad2', 'watch', 'x', 'zzz', 0, 0, 0)")
+            try db.execute(sql: "INSERT INTO agenda_runs (item_id, slot_at, started_at, state, outcome) VALUES ('a_bad2', 'x', 'y', 'finished', 'martian')")
             try db.execute(sql: "UPDATE message SET content_json = '[{\"type\":\"image\"' WHERE role = 'assistant'")
             try db.execute(sql: "INSERT INTO message (id, segment_id, seq, role, status, content_json, created_at, active) VALUES ('m_bad', ?, 99, 'assistant', 'complete', '{}', 'yesterday', 1)", arguments: [segment])
             try db.execute(sql: "UPDATE task_events SET event_json = '{\"not\":\"an event\"}' WHERE task_id = ? AND seq = (SELECT MAX(seq) FROM task_events WHERE task_id = ?)", arguments: [task.id, task.id])
@@ -74,14 +73,12 @@ struct ResilienceTests {
         defer { Task { await rig.cleanUp() } }
         var failures: [String] = []
         func attempt(_ label: String, _ body: () async throws -> Void) async { do { try await body() } catch { failures.append("\(label): \(error.localizedDescription.prefix(120))") } }
-        await attempt("tryawaitroutines.list") { _ = try await routines.list() }
-        await attempt("tryawaitroutines.page") { _ = try await routines.page(.due, now: noon.addingTimeInterval(86_400), limit: 50, offset: 0) }
-        await attempt("tryawaitroutines.page") { _ = try await routines.page(.upcoming, now: noon, limit: 50, offset: 0) }
-        await attempt("tryawaitroutines.due") { _ = try await routines.due(now: noon.addingTimeInterval(86_400)) }
-        await attempt("tryawaitroutines.dueReminders") { _ = try await routines.dueReminders(now: noon.addingTimeInterval(86_400)) }
-        await attempt("tryawaitroutines.counts") { _ = try await routines.counts(now: noon) }
-        await attempt("tryawaitroutines.runs") { _ = try await routines.runs(of: "r_bad2") }
-        await attempt("tryawaitroutines.nextDue") { _ = try await routines.nextDue() }
+        await attempt("tryawaitagenda.list") { _ = try await agenda.list(Set(AgendaKind.allCases)) }
+        await attempt("tryawaitagenda.listEnded") { _ = try await agenda.list(Set(AgendaKind.allCases), includeEnded: true) }
+        await attempt("tryawaitagenda.due") { _ = try await agenda.due(at: noon.addingTimeInterval(86_400), limit: 50) }
+        await attempt("tryawaitagenda.item") { _ = try await agenda.item("a_bad2") }
+        await attempt("tryawaitagenda.runs") { _ = try await agenda.runs(of: "a_bad2", limit: 50) }
+        await attempt("tryawaitagenda.nextDue") { _ = try await agenda.nextDue(after: noon) }
         await attempt("tryawaitsessions.messages") { _ = await sessions.messages(inSegment: segment) }
         await attempt("tryawaitsessions.resumeConversation") { _ = try await sessions.resumeConversation(segment) }
         await attempt("tryawaitsessions.search") { _ = try await sessions.search("good") }
@@ -90,7 +87,7 @@ struct ResilienceTests {
         await attempt("tryawaittasks.newestEvents") { _ = try await tasks.newestEvents(of: task.id) }
         await attempt("tryawaittasks.recoverInterrupted") { _ = try await tasks.recoverInterrupted() }
         #expect(failures.isEmpty, "corrupt rows must not fail a read: \(failures)")
-        let good = try await routines.list()
+        let good = try await agenda.list(Set(AgendaKind.allCases))
         #expect(good.count >= 4, "readable rows still list, got \(good.count)")
         try await database.close()
     }
@@ -102,9 +99,9 @@ struct ResilienceTests {
             try FileManager.default.createDirectory(at: home.data, withIntermediateDirectories: true)
             try bytes.write(to: home.database)
             let database = try await withDeadline(30) { try await RickDatabase.open(directory: home.data) }
-            let routines = RoutineStore(database: database)
-            _ = try await routines.add(reminder("after \(label)", at: noon.addingTimeInterval(120)), now: noon, system: TimeZone(identifier: "UTC")!)
-            #expect(try await routines.list().count == 1)
+            let agenda = AgendaStore(writer: database.writer)
+            _ = try await agenda.add(reminder("after \(label)", at: noon.addingTimeInterval(120)), now: noon)
+            #expect(try await agenda.list(Set(AgendaKind.allCases)).count == 1)
             let aside = try FileManager.default.contentsOfDirectory(atPath: home.data.path).filter { $0.contains(".corrupt-") }
             if !bytes.isEmpty { #expect(!aside.isEmpty, "\(label): the unreadable file stays recoverable") }
             try await database.close()
@@ -114,15 +111,15 @@ struct ResilienceTests {
     @Test func theDatabaseFileDeletedUnderARunningStore() async throws {
         let rig = try await StressRig("res-deleted")
         defer { Task { await rig.cleanUp() } }
-        let store = rig.routines
-        for index in 0..<20 { _ = try await store.add(reminder("before \(index)", at: noon.addingTimeInterval(3600)), now: noon, system: TimeZone(identifier: "UTC")!) }
+        let store = rig.agenda
+        for index in 0..<20 { _ = try await store.add(reminder("before \(index)", at: noon.addingTimeInterval(3600)), now: noon) }
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: rig.home.database.path + suffix) }
         let outcomes = OSAllocatedUnfairLock(initialState: (ok: 0, failed: 0))
         try await withDeadline(60) {
             for index in 0..<50 {
                 do {
-                    _ = try await store.add(reminder("after \(index)", at: noon.addingTimeInterval(3600)), now: noon, system: TimeZone(identifier: "UTC")!)
-                    _ = try await store.list()
+                    _ = try await store.add(reminder("after \(index)", at: noon.addingTimeInterval(3600)), now: noon)
+                    _ = try await store.list(Set(AgendaKind.allCases))
                     outcomes.withLock { $0.ok += 1 }
                 } catch { outcomes.withLock { $0.failed += 1 } }
             }
@@ -130,9 +127,9 @@ struct ResilienceTests {
         }
         Stress.report("database deleted mid-run", "\(outcomes.withLock { $0.ok }) ops ok, \(outcomes.withLock { $0.failed }) refused, no crash or hang")
         let reopened = try await RickDatabase.open(directory: rig.home.data)
-        let fresh = RoutineStore(database: reopened)
-        #expect(try await fresh.list().isEmpty, "a new launch starts from an empty database")
-        _ = try await fresh.add(reminder("new life", at: noon.addingTimeInterval(120)), now: noon, system: TimeZone(identifier: "UTC")!)
+        let fresh = AgendaStore(writer: reopened.writer)
+        #expect(try await fresh.list(Set(AgendaKind.allCases)).isEmpty, "a new launch starts from an empty database")
+        _ = try await fresh.add(reminder("new life", at: noon.addingTimeInterval(120)), now: noon)
         try await reopened.close()
     }
 
@@ -141,8 +138,8 @@ struct ResilienceTests {
         defer { try? FileManager.default.removeItem(at: home.root) }
         try home.prepare()
         let database = try await RickDatabase.open(directory: home.data)
-        let routines = RoutineStore(database: database)
-        _ = try await routines.add(reminder("seed", at: noon.addingTimeInterval(600)), now: noon, system: TimeZone(identifier: "UTC")!)
+        let agenda = AgendaStore(writer: database.writer)
+        _ = try await agenda.add(reminder("seed", at: noon.addingTimeInterval(600)), now: noon)
         for hold in [3, 13] {
             let process = Process(), input = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
@@ -152,9 +149,9 @@ struct ResilienceTests {
             input.fileHandleForWriting.write(Data("PRAGMA busy_timeout=0;\nBEGIN EXCLUSIVE;\n.system sleep \(hold)\nCOMMIT;\n".utf8))
             try input.fileHandleForWriting.close()
             try await Task.sleep(for: .milliseconds(700))
-            let readSpeed = try await timed { _ = try await routines.list(); _ = try await routines.nextDue() }.seconds
+            let readSpeed = try await timed { _ = try await agenda.list(Set(AgendaKind.allCases)); _ = try await agenda.nextDue(after: noon) }.seconds
             let (outcome, seconds) = await timed { () async -> String in
-                do { _ = try await withDeadline(40) { try await routines.add(reminder("during \(hold)", at: noon.addingTimeInterval(900)), now: noon, system: TimeZone(identifier: "UTC")!) }; return "waited and wrote" }
+                do { _ = try await withDeadline(40) { try await agenda.add(reminder("during \(hold)", at: noon.addingTimeInterval(900)), now: noon) }; return "waited and wrote" }
                 catch { return "refused: \(error.localizedDescription.prefix(60))" }
             }
             process.waitUntilExit()
@@ -163,7 +160,7 @@ struct ResilienceTests {
             if hold == 3 { #expect(outcome == "waited and wrote" && seconds < 8, "a short lock is waited out, not failed: \(outcome)") }
             else { #expect(seconds < 20, "a long lock gives up or finishes, never hangs: \(seconds) s") }
         }
-        #expect(try await routines.list().count >= 2)
+        #expect(try await agenda.list(Set(AgendaKind.allCases)).count >= 2)
         let check = try await database.reader.read { try String.fetchOne($0, sql: "PRAGMA integrity_check")! }
         #expect(check == "ok")
         try await database.close()
@@ -174,9 +171,8 @@ struct ResilienceTests {
         defer { try? FileManager.default.removeItem(at: home.root) }
         try home.prepare()
         let database = try await RickDatabase.open(directory: home.data)
-        let routines = RoutineStore(database: database), tasks = TaskStore(database: database), sessions = SessionManager(database: database)
-        let zone = TimeZone(identifier: "UTC")!
-        for index in 0..<30 { _ = try await routines.add(reminder("seed \(index)", at: noon.addingTimeInterval(600)), now: noon, system: zone) }
+        let agenda = AgendaStore(writer: database.writer), tasks = TaskStore(database: database), sessions = SessionManager(database: database)
+        for index in 0..<30 { _ = try await agenda.add(reminder("seed \(index)", at: noon.addingTimeInterval(600)), now: noon) }
         let segment = try await sessions.createSideChat(title: "Chat")
         try await database.writer.write { db in
             let pages = try Int.fetchOne(db, sql: "PRAGMA page_count")!
@@ -185,7 +181,7 @@ struct ResilienceTests {
         var refusals = 0, wrote = 0
         for index in 0..<400 {
             do {
-                _ = try await routines.add(reminder(String(repeating: "full \(index) ", count: 15), at: noon.addingTimeInterval(700)), now: noon, system: zone); wrote += 1
+                _ = try await agenda.add(reminder(String(repeating: "full \(index) ", count: 15), at: noon.addingTimeInterval(700)), now: noon); wrote += 1
                 try await sessions.append(role: .user, content: [.text(String(repeating: "x", count: 4_000))], status: .complete, to: segment); wrote += 1
                 _ = try await tasks.create(TaskRecord(origin: "cli", goal: String(repeating: "g", count: 2_000)), events: [.textDelta(text: String(repeating: "e", count: 4_000))]); wrote += 1
             } catch {
@@ -196,9 +192,9 @@ struct ResilienceTests {
         #expect(refusals > 0, "the simulated disk filled")
         let intact = try await database.reader.read { try String.fetchOne($0, sql: "PRAGMA integrity_check")! }
         #expect(intact == "ok")
-        _ = try await routines.list()
+        _ = try await agenda.list(Set(AgendaKind.allCases))
         try await database.writer.write { try $0.execute(sql: "PRAGMA max_page_count = 1073741823") }
-        _ = try await routines.add(reminder("room again", at: noon.addingTimeInterval(900)), now: noon, system: zone)
+        _ = try await agenda.add(reminder("room again", at: noon.addingTimeInterval(900)), now: noon)
         try await database.close()
 
         let settingsHome = try Stress.home("res-full-settings")

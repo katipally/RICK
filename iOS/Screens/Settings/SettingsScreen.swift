@@ -26,13 +26,12 @@ struct SettingsScreen: View {
                 VoiceSettingsSection()
                 NotificationsSettingsSection()
                 Section {
-                    NavigationLink { WhatRickCanSeeScreen() } label: { Label("What Rick can see", systemImage: "eye") }
+                    NavigationLink(value: AppModel.PanelPage.whatRickCanSee) { Label("What Rick can see", systemImage: "eye") }
                 } footer: {
                     Text("Calendar, location, contacts, health and more, each off until you turn it on.")
                 }
                 .listRowBackground(Color.rickSurface)
                 devicesSection
-                BrowserDataSection()
                 Section { Text(privacy).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) } header: { header("Privacy") }
                     .listRowBackground(Color.rickSurface)
                 Section { LabeledContent("Version") { Text(verbatim: Self.version) } } header: { header("About") }
@@ -86,7 +85,6 @@ struct SettingsScreen: View {
             if let provider = settings.selectedProvider {
                 APIKeyEntry(provider: provider)
             }
-            LabeledContent("Used today") { Text("\(settings.usageToday) tokens") }
         } header: { header("Model") } footer: {
             if settings.selectedProvider == nil { Text("Pick a model to add its key.") }
         }
@@ -187,8 +185,8 @@ struct SettingsScreen: View {
     // MARK: about
 
     private var privacy: LocalizedStringKey {
-        if let company = app.settings.selectedProvider?.company { "Chats, memory and routines sync through your own iCloud. Rick sends your messages to \(company) to answer, and only with your OK." }
-        else { "Chats, memory and routines sync through your own iCloud." }
+        if let company = app.settings.selectedProvider?.company { "Chats, memory, reminders and watches sync through your own iCloud. Rick sends your messages to \(company) to answer, and only with your OK." }
+        else { "Chats, memory, reminders and watches sync through your own iCloud." }
     }
 
     private static let version: String = {

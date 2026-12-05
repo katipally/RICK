@@ -43,6 +43,32 @@ import RTools
     #expect(tight.truncated && tight.text.count <= 120 && tight.text.hasPrefix("suite Music Suite"))
 }
 
+@Test func sdefIncludesAreMergedOnceSoMakeAndDeleteAreKnown() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sdef-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try """
+    <dictionary xmlns:xi="http://www.w3.org/2003/XInclude"><suite name="Extra Suite"><class name="tag"/></suite>
+    <xi:include href="Extra.sdef"/></dictionary>
+    """.write(to: dir.appendingPathComponent("Extra.sdef"), atomically: true, encoding: .utf8)
+    try "<dictionary><suite name=\"Verbs Suite\"><command name=\"tidy\"/><command name=\"save\"/></suite></dictionary>".write(to: dir.appendingPathComponent("Verbs.sdef"), atomically: true, encoding: .utf8)
+    let xml = """
+    <dictionary xmlns:xi="http://www.w3.org/2003/XInclude">
+    <xi:include href="file://localhost/System/Library/ScriptingDefinitions/CocoaStandard.sdef" xpointer="xpointer(/dictionary/suite)"/>
+    <xi:include href="Extra.sdef"/><xi:include href="https://example.com/remote.sdef"/><xi:include href="Missing.sdef"/>
+    <xi:include href="Verbs.sdef" xpointer="xpointer(/dictionary/suite/node()[not(self::command and @name = 'save')])"/>
+    <suite name="Notes Suite"><class name="note" plural="notes"><property name="name" type="text"/></class></suite></dictionary>
+    """
+    let suites = SdefParser.parse(xml, base: dir.appendingPathComponent("Fake.sdef"))
+    #expect(suites.filter { $0.name == "Extra Suite" }.count == 1, "Extra.sdef includes itself; it is read once")
+    #expect(suites.contains { $0.name == "Notes Suite" })
+    #expect(suites.first { $0.name == "Verbs Suite" }?.commands.map(\.name) == ["tidy"], "a command the xpointer leaves out stays out")
+    if FileManager.default.fileExists(atPath: "/System/Library/ScriptingDefinitions/CocoaStandard.sdef") {
+        #expect(Set(suites.flatMap(\.commands).map(\.name)).isSuperset(of: ["make", "delete", "move", "duplicate", "count", "exists"]))
+    }
+    #expect(SdefParser.parse(xml).contains { $0.name == "Notes Suite" } && !SdefParser.parse(xml).contains { $0.name == "Extra Suite" }, "a relative include needs a base")
+}
+
 @Test func probesScriptableSystemApp() async throws {
     let finder = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
     try #require(FileManager.default.fileExists(atPath: finder.path))

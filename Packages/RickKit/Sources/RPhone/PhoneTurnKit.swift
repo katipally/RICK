@@ -18,6 +18,8 @@ public final class PhoneTurnKit: Sendable {
         let browser = hasBrowser ? " You do have a browser, the browse tool, which runs on this phone and stops when the app goes to the background." : ""
         return "This message came from the Rick app on the user's iPhone. Reads are on a small screen: short plain answers, no wide tables. You run on the phone, so the Mac tools named in your instructions (list_apps, get_window_state, run_steps, launch_app, app, shell, files, mail, messages, searching for more tools) are not yours here; the mac tool is how you act on the Mac.\(browser) Anything about the Mac's apps, windows, files, desktop browser sessions or commands, such as closing an app or listing what is open, goes to the mac tool with a complete brief, called in the same reply. Never say you cannot, or tell the user to ask on the Mac, while the mac tool is there to call. Say plainly when you handed work to it."
     }
+    /// Rides the context of a turn whose only tool is `mac`, since that model's instructions say it can only chat.
+    static let macOnlyNote = "On this model your one tool is mac. When the user wants something done on the Mac, hand it to mac with a complete brief instead of saying you can only chat."
     /// Phone turns are watched; long work is what the `mac` tool is for.
     static let wallClock = Duration.seconds(10 * 60)
     /// The voice budget the Mac uses: embeddings never delay the first token.
@@ -35,13 +37,23 @@ public final class PhoneTurnKit: Sendable {
     private let approver: Approver
     private let services: PhoneTools.Services
     private let usage: TokenLedger
+    private let spend: SpendLedger
+    /// Set by Continue while this month's spending limit is reached: the next turn runs past it once.
+    private let spendPass = OSAllocatedUnfairLock(initialState: false)
     private let consent = ConsentLedger()
     private let session: URLSession
     /// Mac tasks the model has been told ended. Memory only, so a relaunch repeats a line once; it is cleared when it outgrows `toldCap`.
     private let told = OSAllocatedUnfairLock(initialState: Set<String>())
 
-    public init(database: RickDatabase, home: RickHome, settings: ConfigFile<RickSettings>, tasks: TaskStore, approver: Approver, services: PhoneTools.Services, usage: TokenLedger, session: URLSession = PhoneFetcher.session) {
-        self.database = database; self.sessions = SessionManager(database: database); self.home = home; self.settings = settings; self.tasks = tasks; self.approver = approver; self.services = services; self.usage = usage; self.session = session
+    public init(database: RickDatabase, home: RickHome, settings: ConfigFile<RickSettings>, tasks: TaskStore, approver: Approver, services: PhoneTools.Services, usage: TokenLedger, spend: SpendLedger, session: URLSession = PhoneFetcher.session) {
+        self.database = database; self.sessions = SessionManager(database: database); self.home = home; self.settings = settings; self.tasks = tasks; self.approver = approver; self.services = services; self.usage = usage; self.spend = spend; self.session = session
+    }
+
+    /// Continue after a reply stopped: while this month's spending limit is reached, the next turn may run one more turn past it.
+    public func passSpendLimit() async {
+        let cap = await settings.value.spendMonthlyCap
+        let reached = !spend.allows(.chat, cap: cap)
+        spendPass.withLock { $0 = reached }
     }
 
     public func prepare(_ job: TurnJob) async throws -> PreparedTurn {
@@ -57,14 +69,20 @@ public final class PhoneTurnKit: Sendable {
         let capabilities = await router.capabilities(local: local.contextSize, localSeesImages: false)
         let window = capabilities?.window ?? local.contextSize
         let chatOnly = capabilities?.canUseTools == false
+        // A model whose window is too small for the whole list, such as the on-device one, still calls tools: it keeps `mac` while a Mac is known.
+        let macOnly = if chatOnly, capabilities?.tools == true { await hasMac() } else { false }
 
-        async let standing = memoryNote(contextTokens: window)
+        // The person's own "remember", "from now on", "call me" or "forget" is done before the model reads it, so it never hangs on the model calling a tool.
+        let captured = if job.source.isPersonsOwnRequest, let id = job.messageID {
+            await MemoryCapture.apply(job.userWords, to: services.memory, writer: MemoryWriter(path: .tool, messageID: id, surface: "phone"), device: "iPhone") ?? ""
+        } else { "" }
+        async let remembered = memoryNote(instructions: limits.customInstructions, windowTokens: window, conversation: conversation)
         async let finished = finishedWork(in: conversation)
-        let notes = await standing
+        let (notes, delta) = await remembered
         let earlier = job.foldSummary == nil ? job.history.compactMap(\.context) : []
         let recall = await recalled(for: job, shown: ([notes] + earlier).joined(separator: "\n"), contextTokens: window)
         let (work, workIDs) = await finished
-        let context = [Self.nowLine(services.calendar, services.now()), Self.phoneNote(hasBrowser: services.browser != nil), job.thread?.note ?? "", job.pinnedNotes ?? "", work, recall].filter { !$0.isEmpty }.joined(separator: "\n")
+        let context = [Self.nowLine(services.calendar, services.now()), Self.phoneNote(hasBrowser: services.browser != nil && !chatOnly), macOnly ? Self.macOnlyNote : "", job.thread?.note ?? "", job.pinnedNotes ?? "", captured, work, delta, recall].filter { !$0.isEmpty }.joined(separator: "\n")
         told.withLock { if $0.count + workIDs.count > Self.toldCap { $0.removeAll() }; $0.formUnion(workIDs) }
 
         var system = SystemPrompt.text(customInstructions: limits.customInstructions, chatOnly: chatOnly)
@@ -74,13 +92,17 @@ public final class PhoneTurnKit: Sendable {
         if job.budget == nil { budget.wallClock = Self.wallClock }
         request.budget = budget
         request.haltsOnLoop = false
-        request.allowance = TokenAllowance(turn: max(0, limits.turnUsageLimit - job.spentBefore), day: limits.dailyUsageLimit, ledger: usage)
+        // Every phone turn is a chat, so it stops at the monthly spending limit unless Continue let this one past it.
+        let pastLimit = spendPass.withLock { passed in defer { passed = false }; return passed }
+        request.allowance = TokenAllowance(turn: max(0, limits.turnUsageLimit - job.spentBefore), day: limits.dailyUsageLimit, ledger: usage,
+                                           monthly: pastLimit ? nil : (ledger: spend, cap: limits.spendMonthlyCap))
 
         let (trace, question) = (ToolTrace(), QuestionBox())
         let results = ResultBudget(contextTokens: window, spill: ResultSpill(folder: home.results))
-        let tools = chatOnly ? [] : PhoneTools.make(services, approver: approver, trace: trace, results: results, userWords: job.userWords, taskID: job.taskID, conversation: conversation, question: question, plan: PlanState(), react: reaction(to: job.messageID))
+        let tools = chatOnly && !macOnly ? [] : PhoneTools.make(services, approver: approver, trace: trace, results: results, userWords: job.userWords, taskID: job.taskID, conversation: conversation, question: question, plan: PlanState(),
+                                                                react: reaction(to: job.messageID), macOnly: macOnly)
         let steer = job.steer
-        let model = await RoutedChatModel.make(router: router, local: local, notices: capabilities?.chatOnlyNotice.map { [$0] } ?? []) {
+        let model = await RoutedChatModel.make(router: router, local: local, notices: tools.isEmpty ? capabilities?.chatOnlyNotice.map { [$0] } ?? [] : []) {
             FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(tools), trace: trace, steer: steer)
         }
         if router.selection?.leavesMac == true { request.maxTokens = ModelRouter.cloudReplyTokens }
@@ -117,12 +139,18 @@ public final class PhoneTurnKit: Sendable {
         }) ?? false
     }
 
+    /// Whether any Mac has ever shown presence on this account. One read of the presence table, which holds a row per device.
+    func hasMac() async -> Bool {
+        (try? await database.reader.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM presence WHERE platform = 'mac')") }) == true
+    }
+
     private static func nowLine(_ calendar: Calendar, _ now: Date) -> String { "Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)." }
 
-    /// The profile and preferences, newline first and sized to the window. They sit in the system text like the Mac's, so the cached prefix is the same.
-    private func memoryNote(contextTokens: Int) async -> String {
-        let block = await services.memory.standingNote(characters: MemoryStore.standingCharacters(contextTokens: contextTokens))
-        return block.isEmpty ? "" : "\n" + block
+    /// The thread's memory note, newline first, and what changed since it was taken, as the Mac builds them: the note sits in the system text and holds still until it goes stale, so the cached prefix does too.
+    private func memoryNote(instructions: String, windowTokens: Int, conversation: String) async -> (note: String, delta: String) {
+        let core = await services.memory.core(instructions: instructions, limit: MemoryStore.alwaysOnLimit(windowTokens: windowTokens))
+        let (snapshot, delta) = await sessions.memoryNote(for: conversation, core: core)
+        return (snapshot.text.isEmpty ? "" : "\n" + snapshot.text, delta ?? "")
     }
 
     /// The facts that fit this message and the ones saved recently, none that `shown` already lists. Keyword and cached-vector ranking past `recallBudget`.

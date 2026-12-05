@@ -15,18 +15,11 @@ final class DemoSession {
 
     enum Phase { case idle, recording, reviewing }
 
-    struct Schedule: Equatable {
-        var time = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: .now) ?? .now
-        var weekdaysOnly = false
-        var runOnceNow = false
-    }
-
     private(set) var phase = Phase.idle
     private(set) var stepCount = 0
     private(set) var reachedLimit = false
     private(set) var typingBlind = false
     var draft = DemoDraft(name: "", description: "", instructions: "")
-    var schedule: Schedule?
     var error: String?
 
     @ObservationIgnored private var recorder: DemoRecorder?
@@ -68,7 +61,6 @@ final class DemoSession {
         guard !steps.isEmpty else { phase = .idle; error = String(localized: "Nothing was recorded."); return }
         draft = DemoSkillDrafter.draft(from: steps)
         procedure = DemoProcedure(from: steps)
-        schedule = nil
         error = nil
         phase = .reviewing
         review.show(session: self)
@@ -85,44 +77,21 @@ final class DemoSession {
         stepCount = 0
     }
 
-    /// Installs the reviewed skill, and the routine when the person asked for one. The window stays open with the reason when either fails.
+    /// Installs the reviewed skill. The window stays open with the reason when it fails.
     func save() async {
         guard phase == .reviewing, let core else { return }
         error = nil
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-demo-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let installed: RickSkill
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try draft.source.write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
             if let procedure, !procedure.steps.isEmpty { try procedure.write(to: folder) }
-            installed = try await core.skillLibrary.install(from: folder)
+            _ = try await core.skillLibrary.install(from: folder)
             await core.refreshSkills()
         } catch {
             self.error = (error as? ChatError)?.userMessage ?? error.localizedDescription
             return
-        }
-        if let schedule {
-            let calendar = Calendar.current
-            let days = schedule.weekdaysOnly ? [2, 3, 4, 5, 6] : []
-            let routine = RoutineDraft(name: String(localized: "Demo: \(installed.name)"), prompt: "$\(installed.name) Do this task now.",
-                                       schedule: .daily(hour: calendar.component(.hour, from: schedule.time), minute: calendar.component(.minute, from: schedule.time), weekdays: days),
-                                       options: RoutineOptions(managed: true))
-            do { _ = try await RoutineStore(database: core.database).add(routine) } catch {
-                self.error = String(localized: "The skill is saved, but the routine was not: \(error.localizedDescription)")
-                self.schedule = nil
-                return
-            }
-            if schedule.runOnceNow {
-                do {
-                    guard let delegate = core.delegate else { throw ChatError.unavailable(String(localized: "Rick cannot start a task right now.")) }
-                    _ = try await delegate.start(brief: routine.prompt, userWords: "", history: [], from: nil)
-                } catch {
-                    self.error = String(localized: "The routine is saved, but the run did not start: \(error.localizedDescription)")
-                    self.schedule = nil
-                    return
-                }
-            }
         }
         cancel()
     }

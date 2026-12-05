@@ -12,7 +12,7 @@ struct MacWorkCard: View {
 
     var body: some View {
         if let task = app.work.snapshot.tasks.first(where: { $0.id == taskID }) {
-            Content(task: task, lastSeen: app.work.mac?.lastSeen)
+            Content(task: task, mac: app.work.mac)
         } else {
             Text(verbatim: fallback).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
         }
@@ -20,32 +20,42 @@ struct MacWorkCard: View {
 
     private struct Content: View {
         let task: MacTaskView
-        let lastSeen: Date?
+        let mac: MacPresenceView?
         @Environment(AppModel.self) private var app
         @Environment(\.displayScale) private var displayScale
         @Environment(\.dynamicTypeSize) private var typeSize
         @State private var steps = Steps()
         @State private var width: CGFloat = 0
+        @State private var moving = false
+        @State private var moveFailure: String?
+        /// This task's last still, kept while another running task's card holds the one still the viewer keeps.
+        @State private var picture: CGImage?
 
         /// The most finished steps the card lists. The full list is the sheet.
         private nonisolated static let visibleSteps = 3
+        /// How often a running task's card asks for a fresh still, the same pace as the browser card's.
+        private static let poll = Duration.seconds(3)
 
         var body: some View {
             VStack(alignment: .leading, spacing: RickSpacing.md) {
                 header
                 titleRow
-                if task.queued { waiting }
+                if waitsForMac { waiting }
                 if !steps.shown.isEmpty { stepList } else if !task.state.isTerminal, !task.progress.isEmpty { Text(verbatim: task.progress).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) }
                 if let fraction = steps.fraction { ProgressView(value: fraction).tint(Color.rickAccent) }
                 if running { live }
-                if !task.state.isTerminal { action }
+                if !task.state.isTerminal, !withdrawn { action }
             }
             .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text(verbatim: "\(String(localized: "On your Mac")), \(task.look.title), \(task.title)"))
             .task(id: running && app.viewer.linkUp && width > 0 ? app.viewer.wakes : -1) {
-                if running { app.viewer.requestStill(of: task.id, longSide: width, scale: displayScale) }
+                while running, app.viewer.linkUp, !Task.isCancelled {
+                    app.viewer.requestStill(of: task.id, longSide: width, scale: displayScale)
+                    try? await Task.sleep(for: Self.poll)
+                    if let still = app.viewer.still, still.task == task.id { picture = still.image }
+                }
             }
             .task(id: task.updatedAt) {
                 let loaded = Steps(await app.work.steps(of: task.id))
@@ -58,18 +68,36 @@ struct MacWorkCard: View {
         /// On the Mac now, not waiting for it.
         private var running: Bool { !task.state.isTerminal && task.state != .requested && !task.queued }
 
-        /// One small frame from when the card appeared, and the way into the live view.
+        /// Cancelled before any Mac claimed it, so no Mac will run it.
+        private var withdrawn: Bool { task.state == .requested && task.cancelRequested }
+
+        /// No Mac has picked the request up yet, whether the Mac looks asleep or has simply not answered, so the card says so and offers the iPhone.
+        private var waitsForMac: Bool { task.state == .requested && !task.cancelRequested }
+
+        /// A small frame redrawn every few seconds while the Mac is reachable, and the way into the live view.
         private var live: some View {
             let reason = app.viewer.unreachable
             return VStack(alignment: .leading, spacing: RickSpacing.sm) {
-                if let still = app.viewer.still, still.task == task.id {
-                    Image(decorative: still.image, scale: 1)
+                if let image = app.viewer.still.flatMap({ $0.task == task.id ? $0.image : nil }) ?? picture {
+                    Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFit()
                         .frame(maxWidth: .infinity)
-                        .aspectRatio(min(max(CGFloat(still.image.width) / CGFloat(still.image.height), 0.75), 2), contentMode: .fit)
+                        .aspectRatio(min(max(CGFloat(image.width) / CGFloat(image.height), 0.75), 2), contentMode: .fit)
                         .background(Color.rickWell)
                         .clipShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
+                        .overlay(alignment: .topTrailing) {
+                            if reason == nil {
+                                Label { Text("Live") } icon: { Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(RickTone.success.color) }
+                                    .font(.rickCaptionMedium)
+                                    .foregroundStyle(Color.rickTextPrimary)
+                                    .padding(.horizontal, RickSpacing.sm)
+                                    .padding(.vertical, RickSpacing.hair)
+                                    .rickBarGlass(Capsule())
+                                    .padding(RickSpacing.sm)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         .accessibilityLabel(Text("Latest view of the task"))
                 }
                 Button { app.watch(.task, task: task.id) } label: {
@@ -116,21 +144,36 @@ struct MacWorkCard: View {
             .accessibilityHint(Text("Opens the task"))
         }
 
-        /// The Mac is not answering, so the task waits. Nothing failed.
+        /// No Mac has taken the task, so it waits. Nothing failed, and the person can move it to the iPhone instead.
         private var waiting: some View {
-            HStack(alignment: .top, spacing: RickSpacing.sm) {
-                Image(systemName: "moon.zzz").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
-                VStack(alignment: .leading, spacing: RickSpacing.hair) {
-                    Text("Waiting for your Mac.")
-                    if let lastSeen {
-                        HStack(spacing: RickSpacing.xxs) {
-                            Text("Last seen")
-                            RelativeTimeText(date: lastSeen)
+            let name = mac?.name ?? String(localized: "your Mac")
+            return VStack(alignment: .leading, spacing: RickSpacing.sm) {
+                HStack(alignment: .top, spacing: RickSpacing.sm) {
+                    Image(systemName: task.queued ? "moon.zzz" : "clock").font(.rickCaption).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: RickSpacing.hair) {
+                        if task.queued { Text("Queued for \(name). Runs when it wakes.") } else { Text("Waiting for \(name) to pick it up.") }
+                        if task.queued, let lastSeen = mac?.lastSeen {
+                            HStack(spacing: RickSpacing.xxs) {
+                                Text("Last seen")
+                                RelativeTimeText(date: lastSeen)
+                            }
                         }
                     }
+                    .font(.rickCaption)
+                    .foregroundStyle(Color.rickTextSecondary)
                 }
-                .font(.rickCaption)
-                .foregroundStyle(Color.rickTextSecondary)
+                Button {
+                    moving = true
+                    Task {
+                        moveFailure = await app.runOnPhone(task)
+                        moving = false
+                    }
+                } label: {
+                    Label("Run on iPhone instead", systemImage: "iphone").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.secondary))
+                .disabled(moving)
+                if let moveFailure { Text(verbatim: moveFailure).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             }
         }
 

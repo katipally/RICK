@@ -39,7 +39,9 @@ struct MemoryUsedNote: View {
 private struct MemoryUsedList: View {
     let use: MemoryUse
     let store: MemoryStore
-    @State private var model: MemoryPaneModel
+    /// The last forget, so it can be undone here.
+    @State private var undoable: (entry: String, text: String)?
+    @State private var error: String?
     @State private var live: [String: MemoryFact] = [:]
     @State private var loaded = false
     @Environment(\.historyUI) private var historyUI
@@ -52,30 +54,25 @@ private struct MemoryUsedList: View {
         use.ids.compactMap { id in (use.texts[id] ?? live[id]?.text).map { (id, $0) } }
     }
 
-    init(use: MemoryUse, store: MemoryStore) {
-        self.use = use; self.store = store
-        _model = State(initialValue: MemoryPaneModel(store: store))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             if !loaded {
                 ProgressView().controlSize(.small)
-            } else if live.isEmpty && model.undoable == nil {
+            } else if live.isEmpty && undoable == nil {
                 Text("These memories have been forgotten.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
             }
             ForEach(entries.prefix(Self.rowLimit), id: \.id) { row($0.id, $0.text) }
             if entries.count > Self.rowLimit {
                 Text("\(entries.count - Self.rowLimit) more in Memory.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
-            if let undoable = model.undoable {
+            if let undoable {
                 HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
                     Text("Forgot “\(undoable.text)”").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(2)
                     Spacer(minLength: 0)
-                    Button("Undo") { Task { await model.undo(); await reload() } }
+                    Button("Undo") { Task { await undo(undoable.entry) } }
                 }
             }
-            if let error = model.error { Text(error).font(.rickFootnote).foregroundStyle(Color.rickError) }
+            if let error { Text(error).font(.rickFootnote).foregroundStyle(Color.rickError) }
             Button("Open Memory") { historyUI?.showMemory() }.accessibilityHint("Shows everything Rick remembers")
         }
         .controlSize(.small)
@@ -101,9 +98,24 @@ private struct MemoryUsedList: View {
             }
             Spacer(minLength: 0)
             if !forgotten, let fact = live[id] {
-                Button("Forget") { Task { await model.forget(fact); await reload() } }.accessibilityLabel("Forget \(text)")
+                Button("Forget") { Task { await forget(fact) } }.accessibilityLabel("Forget \(text)")
             }
         }
+    }
+
+    private func forget(_ fact: MemoryFact) async {
+        do {
+            try await store.forget(id: fact.id, device: "Mac")
+            undoable = await store.lastChange(of: fact.id).map { ($0.id, fact.text) }
+            error = nil
+        } catch { self.error = error.localizedDescription }
+        await reload()
+    }
+
+    private func undo(_ entry: String) async {
+        do { try await store.undo(entry); error = nil } catch { self.error = error.localizedDescription }
+        undoable = nil
+        await reload()
     }
 
     private func reload() async {

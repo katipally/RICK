@@ -42,17 +42,6 @@ import RHome
         #expect(gate.isOpen)
     }
 
-    @Test func aSuccessRestartsTheWait() {
-        let clock = Clock()
-        let gate = gate(clock)
-        gate.failed(Refused())
-        gate.failed(Refused())
-        gate.succeeded()
-        gate.failed(Refused())
-        clock.advance(.seconds(31))
-        #expect(gate.isOpen)
-    }
-
     @Test func aCancelledCallOrARefusedPromptSaysNothingAboutTheSystem() {
         let gate = gate(Clock())
         gate.failed(CancellationError())

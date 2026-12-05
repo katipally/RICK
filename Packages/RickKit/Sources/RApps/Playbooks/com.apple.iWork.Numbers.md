@@ -19,4 +19,4 @@ Pitfalls:
 - Sheet and table names must match exactly; list first.
 - A formula starts with = and uses the document's own function names.
 - Reading the whole table is slow; pass a range.
-- automation_not_granted: use the driver tools, never ask for the grant.
+- automation_not_granted: Rick shows the user a card to allow it; tell them, or use the driver tools.

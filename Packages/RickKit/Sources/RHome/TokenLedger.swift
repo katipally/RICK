@@ -7,7 +7,7 @@ public struct TokenAllowance: Sendable {
     public static let turnDefault = 2_000_000
     /// About ten long computer-use turns or a few hundred chat turns, most of it cache reads at a tenth of the input price.
     public static let dayDefault = 20_000_000
-    /// A routine, background task or phone message runs with nobody watching, so it stops at about a dozen rounds of a 40k context.
+    /// A watch run, background task or phone message runs with nobody watching, so it stops at about a dozen rounds of a 40k context.
     public static let unattendedDefault = 500_000
     /// The smallest and largest limit Settings takes, so a typo can neither stop every turn at once nor remove the ceiling.
     public static let range = 50_000...1_000_000_000
@@ -15,7 +15,9 @@ public struct TokenAllowance: Sendable {
     public var turn: Int
     public var day: Int
     public var ledger: TokenLedger
-    public init(turn: Int, day: Int, ledger: TokenLedger) { self.turn = turn; self.day = day; self.ledger = ledger }
+    /// The month's spending and its limit in US dollars, for a chat turn held to it; nil for every other turn.
+    public var monthly: (ledger: SpendLedger, cap: Double)?
+    public init(turn: Int, day: Int, ledger: TokenLedger, monthly: (ledger: SpendLedger, cap: Double)? = nil) { self.turn = turn; self.day = day; self.ledger = ledger; self.monthly = monthly }
 }
 
 /// What background learning may spend: its own day count and cap (the unattended limit), the shared day ledger, and whether the network is up.

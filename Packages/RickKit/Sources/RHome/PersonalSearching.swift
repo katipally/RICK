@@ -2,10 +2,10 @@ import Foundation
 
 /// Where a fact about the person came from. The first five are indexed on this Mac only when the person turns them on; the rest are read from Rick's own stores.
 public enum PersonalOrigin: String, Codable, Sendable, CaseIterable {
-    case browser, messages, mail, location, health, calendar, meetings
+    case browser, messages, mail, location, health, calendar
 
-    /// One bit per origin, so a stored entity can say every origin that taught Rick about it in one integer. Bit 64 is retired and must not be reused: stored masks may still carry it.
-    public var bit: Int { self == .meetings ? 128 : 1 << (Self.allCases.firstIndex(of: self) ?? 0) }
+    /// One bit per origin, so a stored entity can say every origin that taught Rick about it in one integer. Bits 64 and 128 are retired and must not be reused: stored masks may still carry them.
+    public var bit: Int { 1 << (Self.allCases.firstIndex(of: self) ?? 0) }
     public static func mask(_ origins: some Sequence<PersonalOrigin>) -> Int { origins.reduce(0) { $0 | $1.bit } }
 }
 
@@ -38,19 +38,4 @@ public protocol PersonalSearching: Sendable {
     func search(_ query: String, kinds: Set<PersonalKind>, allowed: Set<PersonalOrigin>, from: Date?, to: Date?, limit: Int) async throws -> [PersonalHit]
     /// A few lines about the known people and places named in `words`, at most `characters` long, or nil when none is named.
     func about(_ words: String, allowed: Set<PersonalOrigin>, characters: Int) async -> String?
-    /// A short string that differs when what `origin` holds for `query` (every row when nil) has changed, for a routine's quiet check. Never prompts: a source that is off answers `unavailable`.
-    func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange
-    /// The new items of Mail or Messages since the state `token` a change check returned, for `query` when given, newest first, one per line, at most `characters` long. Nil when there are none or it cannot say.
-    func newItems(origin: PersonalOrigin, query: String?, since token: String?, characters: Int) async -> String?
-}
-
-extension PersonalSearching {
-    public func changeToken(origin: PersonalOrigin, query: String?) async -> PersonalChange { .unavailable("This source cannot be watched.") }
-    public func newItems(origin: PersonalOrigin, query: String?, since token: String?, characters: Int) async -> String? { nil }
-}
-
-public enum PersonalChange: Sendable, Equatable {
-    case token(String)
-    /// The source cannot be read now, with the reason in a sentence.
-    case unavailable(String)
 }

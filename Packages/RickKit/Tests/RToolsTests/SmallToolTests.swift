@@ -60,8 +60,6 @@ struct SmallToolTests {
         #expect(models.isReadOnly(.init(action: .show)) && [ModelsAction.set, .effort, .undo].allSatisfy { !models.isReadOnly(.init(action: $0)) })
         let connections = ConnectionsTool(gate: h.gate, control: control, log: log)
         #expect(connections.isReadOnly(.init(action: .list)) && [ConnectionsAction.enable, .disable, .undo].allSatisfy { !connections.isReadOnly(.init(action: $0)) })
-        let meetings = MeetingsTool(gate: h.gate, meetings: FakeMeetings(), log: log, calendar: testCalendar())
-        #expect([MeetingsAction.list, .items].allSatisfy { meetings.isReadOnly(.init(action: $0)) } && [MeetingsAction.done, .delete, .undo].allSatisfy { !meetings.isReadOnly(.init(action: $0)) })
     }
 
     @Test func onlyTheReadingActionsOfMemoryAreReadOnlyCallsAndTheLookupToolsAlwaysAre() async throws {
@@ -74,8 +72,6 @@ struct SmallToolTests {
         #expect(edit.isReadOnly(.init(action: .list)) && [MemoryEditAction.revise, .undo, .delete_all].allSatisfy { !edit.isReadOnly(.init(action: $0)) })
         #expect(h.webTool.isReadOnly(.init(action: .fetch, url: "https://example.com")) && h.webTool.isReadOnly(.init(action: .search, query: "tea")))
         #expect(ContactsTool(gate: h.gate, store: h.contacts).isReadOnly(.init(query: "Sam")))
-        let search = MeetingSearchTool(gate: h.gate, meetings: FakeMeetings(), enabled: { true }, calendar: h.system.calendar, now: h.system.now)
-        #expect(search.isReadOnly(.init(query: "budget")))
     }
 
     @Test func notifyNeedsNoApproval() async throws {

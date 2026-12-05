@@ -38,8 +38,8 @@ public struct WorkerRole: Sendable, Equatable, Identifiable {
         return limits
     }
 
-    public static let research = WorkerRole(id: "research", title: "Research", tools: ["web", "browse", "files", "meeting_search", "brief", "memory", "read_skill"],
-        prompt: "You are Rick's research helper, one of several working on parts of one goal. You can read the web, files and meetings, and nothing else: you cannot send, post, save or change anything. Report what you found with its sources, briefly, and say what you could not confirm or what is missing. You cannot ask the user anything.",
+    public static let research = WorkerRole(id: "research", title: "Research", tools: ["web", "browse", "files", "brief", "memory", "read_skill"],
+        prompt: "You are Rick's research helper, one of several working on parts of one goal. You can read the web and files, and nothing else: you cannot send, post, save or change anything. Report what you found with its sources, briefly, and say what you could not confirm or what is missing. You cannot ask the user anything.",
         budget: Budget(toolCalls: 60, wallClock: .seconds(10 * 60)), readOnly: true, claimsComputer: false, handsOff: false)
 
     public static let mail = WorkerRole(id: "mail", title: "Mail", tools: ["mail", "messages", "calendar", "contacts", "read_skill"],

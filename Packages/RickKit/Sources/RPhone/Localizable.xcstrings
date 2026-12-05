@@ -12,30 +12,6 @@
         }
       }
     },
-    "It had nothing to say." : {
-      "comment" : "Why a routine run on the iPhone has no result",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "It had nothing to say."
-          }
-        }
-      }
-    },
-    "It ran out of background time on the phone." : {
-      "comment" : "Why a routine stopped on the iPhone",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "It ran out of background time on the phone."
-          }
-        }
-      }
-    },
     "Needs iCloud to avoid answering twice" : {
       "comment" : "Shown when a synced thread cannot reach iCloud to claim it",
       "localizations" : {
@@ -76,18 +52,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick is still replying. Wait for it to finish."
-          }
-        }
-      }
-    },
-    "The phone was busy with a chat." : {
-      "comment" : "Why a routine did not run on the iPhone",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The phone was busy with a chat."
           }
         }
       }

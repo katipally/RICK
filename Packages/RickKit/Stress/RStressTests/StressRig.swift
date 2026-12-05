@@ -39,35 +39,43 @@ final class StressClock: Sendable {
     let home: RickHome
     let database: RickDatabase
     let store: TaskStore
-    let routines: RoutineStore
+    let agenda: AgendaStore
     let waits: WaitStore
     let engine: Engine
     let clock: StressClock
     let started = OSAllocatedUnfairLock(initialState: 0)
-    let fired = OSAllocatedUnfairLock(initialState: [Routine]())
 
     init(_ name: String, hold: Duration = .milliseconds(5), clock: StressClock = StressClock(), room: @escaping @Sendable () async -> Bool = { true }) async throws {
         home = try Stress.home(name)
         try home.prepare()
         database = try await RickDatabase.open(directory: home.data)
         store = TaskStore(database: database)
-        routines = RoutineStore(database: database)
+        agenda = AgendaStore(writer: database.writer)
         waits = WaitStore(database: database)
         self.clock = clock
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         let approver = Approver(settings: settings, presenter: NeverAsks(), audit: nil, tasks: store, sessionPass: .declined)
-        let started = started, fired = fired
+        let started = started
         var host = EngineHost(store: store, approver: approver, audit: AuditStore(database: database), skills: SkillLibrary(directory: home.skills)) { job in
             started.withLock { $0 += 1 }
             return PreparedTurn(model: StressModel(hold: hold), request: ModelRequest(messages: job.history + [.user(job.prompt)]))
         }
-        host.routines = routines
+        host.agenda = agenda
         host.waits = waits
         host.now = { [clock] in clock.now }
         host.systemZone = { [clock] in clock.zone }
-        host.fireReminders = { (surfaced: [Routine], _: Date) in fired.withLock { $0 += surfaced } }
         engine = Engine(host: host)
         _ = await engine.makeScheduler()
+    }
+
+    /// Reminders the scheduler has surfaced, read from the rows it marked.
+    func surfaced() async throws -> Int {
+        try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM agenda WHERE kind = 'reminder' AND (notified_at IS NOT NULL OR status = 'done')")! }
+    }
+
+    /// Watch runs the scheduler holds open right now.
+    func runningRuns() async throws -> Int {
+        try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM agenda_runs WHERE state IN ('claimed', 'running')")! }
     }
 
     func cleanUp() async {
@@ -77,10 +85,10 @@ final class StressClock: Sendable {
     }
 }
 
-func reminder(_ title: String, at date: Date) -> RoutineDraft {
-    RoutineDraft(name: title, prompt: "why: " + title, schedule: .once(date), zone: "UTC", action: .remind)
+func reminder(_ title: String, at date: Date) -> AgendaDraft {
+    AgendaDraft(kind: .reminder, title: title, note: "why: " + title, cadence: .once(date), zone: "UTC")
 }
 
-func prompt(_ name: String, every seconds: Int = 3600, zone: String? = "UTC", missed: MissedPolicy = .run) -> RoutineDraft {
-    RoutineDraft(name: name, prompt: "do " + name, schedule: .every(seconds: seconds), zone: zone, missed: missed)
+func watch(_ name: String, every seconds: Int = 3600, zone: String? = "UTC") -> AgendaDraft {
+    AgendaDraft(kind: .watch, title: name, note: "do " + name, cadence: .every(seconds: seconds), zone: zone)
 }

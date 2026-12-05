@@ -1,5 +1,6 @@
 import AppKit
 import os
+import RBrowser
 import RChat
 import RComputer
 import RStore
@@ -80,11 +81,16 @@ private final class Readings {
     var pinned = false
     var repinTask: Task<Void, Never>?
     var landingTask: Task<Void, Never>?
+    /// The landing check a viewport edge change asks for, run after the layout pass: it may scroll, and a scroll made inside the pass moves the edge again in the same frame.
+    var edgeTask: Task<Void, Never>?
     var flashTask: Task<Void, Never>?
     /// How tall the transcript's viewport was at the panel's resting height, which the filler under the turn keeps while the panel grows to browse, so growing changes no row's place.
     var restingLength: CGFloat = 0
     /// The viewport's bottom edge in the transcript's own coordinates, as last seen while the panel was open.
     var bottomEdge: CGFloat = 0
+    /// The transcript's length when `bottomEdge` was seen.
+    var contentEnd: CGFloat = 0
+    var atContentEnd: Bool { bottomEdge > 0 && contentEnd - bottomEdge <= 1 }
     /// Scrolls to the latest turn spent since the viewport last showed it, so a transcript that cannot be settled stops being chased and shows the pill instead.
     var heals = 0
     /// The pill is up because the viewport sits above the latest turn although nobody scrolled there.
@@ -203,7 +209,8 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if messages.isEmpty {
                     GreetingView()
-                        .containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
+                        // Fills exactly what the stack's padding leaves, so an idle greeting never scrolls.
+                        .containerRelativeFrame(.vertical) { length, _ in max(0, length - RickSpacing.xxs - RickSpacing.md) }
                         .frame(maxWidth: .infinity)
                         .measuringAbove(hidden: hidden, steady: readings.steadyAbove, report: ui.measured(above:))
                 } else {
@@ -224,7 +231,7 @@ struct HomeView: View {
                         // Browsing grows the viewport, and the filler keeps the length it had at rest, so the panel's growth never changes what the rows lay out in.
                         Color.clear.containerRelativeFrame(.vertical) { [readings = self.readings, browsing = ui.historyExtra > 0] length, _ in
                             if !browsing { readings.restingLength = length }
-                            return max(0, readings.restingLength - 14)
+                            return max(0, readings.restingLength - RickSpacing.xxs - RickSpacing.md)
                         }
                         NaturalWidth {
                             VStack(alignment: .leading, spacing: RickSpacing.md) {
@@ -299,6 +306,8 @@ struct HomeView: View {
                 ui.setBrowsing(true)
             } else if phase == .idle && wasUserScrolling {
                 ui.setBrowsing(!readings.atBottom)
+            } else if phase == .idle && readings.atContentEnd {
+                ui.setBrowsing(false)
             }
         }
         // Out of sight the rows are still being resized by a send, and following every pass only makes the handlers cycle.
@@ -323,7 +332,14 @@ struct HomeView: View {
             hidden ? .zero : CGSize(width: (geo.contentOffset.y + geo.containerSize.height).rounded(), height: geo.contentSize.height.rounded())
         } action: { _, edge in
             readings.bottomEdge = edge.width
-            checkLanding()
+            readings.contentEnd = edge.height
+            // A gesture that ends in a bounce reaches no user idle phase, so being back at the end is what clears browsing.
+            if !readings.userScrolling, readings.atContentEnd { ui.setBrowsing(false) }
+            readings.edgeTask?.cancel()
+            readings.edgeTask = Task {
+                await Task.yield()
+                if !Task.isCancelled { checkLanding() }
+            }
         }
         .onChange(of: scrollToLatestTick) { _, _ in
             readings.lost = false
@@ -339,6 +355,11 @@ struct HomeView: View {
         let idle = chat.phase == .idle
         let all = chat.messages
         let joined = readings.joined(in: all)
+        let browser = chat.core.browser
+        // The newest reply that browsed carries the browser card while a page is open. O(messages x parts) in the worst case, and only while a page is open.
+        let browsedAt = browser?.activity == nil ? nil : all.lastIndex { $0.role == .assistant && $0.reply.parts.contains { if case .tool(let step) = $0 { step.name == "browse" } else { false } } }
+        let browsed = browsedAt.map { all[$0].id }
+        let request = browsedAt.flatMap { at in all[..<at].last { $0.role == .user }?.text.split(whereSeparator: \.isNewline).first.map(String.init) }
         ForEach(messages) { message in
             let runs = joined.contains(message.id)
             MessageRow(message: message,
@@ -363,6 +384,9 @@ struct HomeView: View {
                 .padding(.bottom, (runs ? RickSpacing.hair : RickSpacing.sm) - RickSpacing.md)
                 .id(message.id)
                 .transition(message.id == newestUser ? (reduceMotion ? .opacity : .opacity.combined(with: .offset(y: RickSpacing.sm))) : .identity)
+            if message.id == browsed, let browser {
+                BrowserCard(browser: browser, working: message.isStreaming) { chat.core.showBrowser(from: request) }
+            }
         }
     }
 
@@ -461,9 +485,9 @@ private struct HomeAccessories: View, Equatable {
         let hasContent = replying != nil || chat.editing != nil || deleting != nil || chat.errorText != nil || blocker != nil || notice != nil || drawn || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
-                vm.routinesRequested = true
+                vm.activityRequested = true
                 vm.taskFocus = id
-                vm.select(.routines)
+                vm.select(.activity)
             })
             if let notice {
                 Label(notice, systemImage: "info.circle")
@@ -780,6 +804,8 @@ struct MessageRow: View, @MainActor Equatable {
             case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "stop.circle")
             case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors", tone: .warning)
             // A stored reply has no limit, so after a relaunch the Continue the chat offers for a spent day is what says it stopped at its budget.
+            case .limited where message.reply.limit == .monthlySpend:
+                ReplyNote("Budget reached: this month's spending limit in Settings > Usage was reached. Continue lets this chat run one more turn.", symbol: "gauge.with.needle", tone: .warning, action: "Continue", onRetry: onContinue)
             case .limited where message.reply.limit?.isTokens == true || onContinue != nil:
                 ReplyNote("Budget reached: this work used its token limit in Settings > Usage. Continue lets it use one more turn of tokens.", symbol: "gauge.with.needle", tone: .warning, action: "Continue", onRetry: onContinue)
             case .limited: ReplyNote("Stopped at its limit before finishing. Say continue to pick up from there.", symbol: "exclamationmark.circle", tone: .warning)
@@ -787,9 +813,12 @@ struct MessageRow: View, @MainActor Equatable {
             case .complete, nil: EmptyView()
             }
         }
-        if let need = AccessWatch.shared.need(talkKey: false, latest: message.reply.parts) {
-            ReplyNote("\(need.title)", symbol: "exclamationmark.circle", tone: .warning, action: "Open System Settings") { _ = NSWorkspace.shared.open(need.action.url) }
-                .help(need.action.help)
+        if let need = AccessWatch.shared.need(talkKey: false, latest: message.reply.parts) ?? AccessWatch.shared.scripting(in: message.reply.parts) {
+            let action = need.action
+            ReplyNote("\(need.title)", symbol: "exclamationmark.circle", tone: .warning, action: "\(action.title)") {
+                if let bundleID = action.grant { Task { await AccessWatch.shared.grant(bundleID) } } else { _ = NSWorkspace.shared.open(action.url) }
+            }
+            .help(action.help)
         }
     }
 

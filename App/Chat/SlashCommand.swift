@@ -1,17 +1,15 @@
 import Foundation
 import RCore
-import RStore
 
 /// A command the composer's `/` list offers. The list, the parser and the opener all read `all`, so another command is one entry here and one case in the composer that opens it.
 struct SlashCommand: Equatable {
     let name: String
     let detail: String
 
-    static let routine = SlashCommand(name: "routine", detail: String(localized: "Set a reminder for a time you pick", comment: "What the /routine command does, in the list that `/` opens"))
     static let reply = SlashCommand(name: "reply", detail: String(localized: "Draft a reply in the field you are using", comment: "What the /reply command does, in the list that `/` opens"))
     static let proofread = SlashCommand(name: "proofread", detail: String(localized: "Fix spelling and grammar in the selected text", comment: "What the /proofread command does, in the list that `/` opens"))
     static let explain = SlashCommand(name: "explain", detail: String(localized: "Walk across your screen and point at each part", comment: "What the /explain command does, in the list that `/` opens"))
-    static let all = [routine, reply, proofread, explain]
+    static let all = [reply, proofread, explain]
 
     /// The rows the shared picker draws for `query`: the matched letters of each name, best first.
     static func rows(for query: String) -> [MentionRow] {
@@ -36,44 +34,4 @@ struct SlashTrigger: Equatable {
 
     /// Typing or deleting inside one word keeps it; a rewritten word is a new one.
     func isSameToken(as other: SlashTrigger) -> Bool { query.hasPrefix(other.query) || other.query.hasPrefix(query) }
-}
-
-/// What the `/routine` form holds, and the `schedule add` call it stands for: a reminder. Creating runs that call through the gate with no model turn, as a card's button does.
-/// A routine that runs a prompt is a file, which Rick writes when asked.
-struct RoutineSlashForm: Equatable {
-    enum Pattern: String, CaseIterable, Identifiable {
-        case daily, weekdays, weekly
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .daily: String(localized: "Every day", comment: "Routine form: repeat pattern")
-            case .weekdays: String(localized: "Weekdays", comment: "Routine form: repeat pattern")
-            case .weekly: String(localized: "Weekly", comment: "Routine form: repeat pattern")
-            }
-        }
-    }
-
-    var what = ""
-    var when = Date.now.addingTimeInterval(3600)
-    var repeats = false
-    var pattern = Pattern.daily
-
-    var canCreate: Bool { !what.allSatisfy(\.isWhitespace) }
-
-    /// What the chat shows as the person's line: the command and its words, so the next turn reads what was set up.
-    var line: String { "/routine " + what.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    /// `when` is read in `calendar`'s zone, which is the tool's own, and the date of a weekly repeat is the day it first runs.
-    func action(calendar: Calendar = .current) -> WidgetAction {
-        let words = what.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = String((words.split(whereSeparator: \.isNewline).first ?? "").prefix(RoutineStore.maxTitle))
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: when)
-        var args: [String: WidgetAction.Value] = [
-            "action": "add", "does": "remind", "title": .text(name),
-            "when": .text(String(format: "%04d-%02d-%02dT%02d:%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)),
-        ]
-        if repeats { args["repeats"] = .text(pattern.rawValue) }
-        if words != name { args["note"] = .text(String(words.prefix(RoutineStore.maxWhy))) }
-        return WidgetAction(tool: "schedule", args: args)
-    }
 }

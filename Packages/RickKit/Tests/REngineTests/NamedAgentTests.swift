@@ -53,23 +53,6 @@ private final class Seen: Sendable {
 
 /// The profile list is process-wide, so tests that publish into it run one at a time.
 @Suite(.serialized) struct AgentThreadTests {
-    @Test @MainActor func aRoutineRunsAsTheAgentThatNamesIt() async throws {
-        let time = TestTime(start), roles = Roles(), rig = try longJobRig(time)
-        _ = await rig.engine.makeScheduler()
-        let file = AgentProfiles.open(home: rig.home)
-        guard case .routine(let routine) = try await rig.engine.perform(.routineAdd(RoutineDraft(name: "Morning", prompt: "Read my calendar", schedule: .daily(hour: 8, minute: 0, weekdays: []), zone: "UTC", missed: .run, check: nil))) else { throw EngineError(.internalError, "no routine") }
-        try AgentProfiles.update(file) { list in
-            try AgentProfiles.add(&list, name: "Scout", baseRoleID: "research", prompt: "", toolAllowlist: [], home: rig.home)
-            try AgentProfiles.edit(&list, "scout", routineID: routine.id)
-        }
-        rig.script("This is a scheduled routine") { job, _, c in roles.add(job.role); c.yield(.textSnapshot("Done.")); c.yield(.stop(.endTurn)) }
-        _ = try await rig.engine.perform(.routineRun(id: routine.id))
-        #expect(await waitUntil { !roles.all.isEmpty })
-        #expect(roles.all == [AgentProfiles.namespace(of: "scout")])
-        try AgentProfiles.update(file) { _ = try AgentProfiles.remove(&$0, "scout") }
-        await rig.stop()
-    }
-
     @Test @MainActor func anAgentTaskJoinsItsThreadAndSeesTheChatItStartedFrom() async throws {
         let time = TestTime(start), rig = try longJobRig(time), seen = Seen()
         let file = AgentProfiles.open(home: rig.home)

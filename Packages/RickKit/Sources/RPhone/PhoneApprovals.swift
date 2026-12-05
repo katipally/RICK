@@ -40,6 +40,7 @@ public final class PhoneApprovals {
     private let database: RickDatabase
     private let relay: MacWorkRelay
     private let away: @MainActor () -> Bool
+    private let rules: @MainActor () -> PhoneSettings
     private let device: MacDeviceInfo
     private let notices: NoticeWriter
     private var published: [String: Published] = [:]
@@ -47,10 +48,11 @@ public final class PhoneApprovals {
     private var chain: Task<Void, Never>?
     private var running = false
 
-    /// `notify` says whether the person wants task updates (`notifyTaskUpdates`); the approval itself is published either way.
-    public init(approver: Approver, sync: any Syncing, database: RickDatabase, relay: MacWorkRelay, away: @escaping @MainActor () -> Bool, device: MacDeviceInfo, notify: @escaping @MainActor () -> Bool = { true }) {
-        self.approver = approver; self.sync = sync; self.database = database; self.relay = relay; self.away = away; self.device = device
-        notices = NoticeWriter(sync: sync, database: database, enabled: notify, away: away)
+    /// `notify` says whether the person wants task updates (`notifyTaskUpdates`); the approval itself is published either way, unless `rules` says the iPhone may not approve.
+    public init(approver: Approver, sync: any Syncing, database: RickDatabase, relay: MacWorkRelay, away: @escaping @MainActor () -> Bool, device: MacDeviceInfo, notify: @escaping @MainActor () -> Bool = { true },
+                rules: @escaping @MainActor () -> PhoneSettings = { PhoneSettings() }) {
+        self.approver = approver; self.sync = sync; self.database = database; self.relay = relay; self.away = away; self.rules = rules; self.device = device
+        notices = NoticeWriter(sync: sync, database: database, enabled: notify, away: away, rules: rules)
     }
 
     public func start() {
@@ -105,13 +107,13 @@ public final class PhoneApprovals {
         await notices.needsYou(title: request.taskLabel ?? request.tool, task: request.parentTaskID ?? request.taskID, approval: id, way: way)
     }
 
-    /// The task is one a phone started, a routine run parked on this approval, or the person is away from the Mac and an iPhone has been seen lately.
+    /// The iPhone may approve, and the task is one a phone started or the person is away from the Mac and an iPhone has been seen lately.
     private func eligible(_ request: ApprovalRequest) async -> Bool {
+        guard rules().canApprove else { return false }
         for task in [request.taskID, request.parentTaskID].compactMap({ $0 }) {
             if await relay.owns(task) { return true }
         }
-        // A parked routine run waits for an answer wherever the person is, so its card always goes out when an iPhone is known.
-        guard request.routineID != nil || (request.caller == "task" && away()) else { return false }
+        guard request.caller == "task", away() else { return false }
         let cutoff = Date.now.addingTimeInterval(-WorkLimits.projectionPresenceWindow)
         return (try? await database.reader.read { db in
             try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM presence WHERE platform = 'ios' AND heartbeat_at > ?)", arguments: [cutoff])
@@ -142,6 +144,10 @@ public final class PhoneApprovals {
             return
         }
         if decision != .deny {
+            guard rules().canApprove else {
+                RickLog.error("Ignored a phone approval: approving from the iPhone is turned off")
+                return
+            }
             // The decision record does not say whether it came from the card or a banner button, so an askEveryTime request is kept out of banners and the Island on the phone (`RemoteApprovalPolicy`), not refused here.
             let same = answer.tool == shown.tool && answer.action == shown.action && answer.summary == shown.summary && answer.risk == shown.risk && answer.shownRisk == shown.shownRisk && answer.truncated == shown.truncated
             guard same, !shown.truncated, now < shown.expiresAt else {

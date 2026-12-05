@@ -26,7 +26,7 @@ final class TaskNotificationTests: XCTestCase {
         XCTAssertTrue(decide(ended(.completed))?.body.contains("Sent to alex.") == true)
     }
 
-    func testARoutineThatWasRefusedAnApprovalNotifiesAsNotFinishedAndNamesTheAction() {
+    func testAWatchRunThatWasRefusedAnApprovalNotifiesAsNotFinishedAndNamesTheAction() {
         let blocked = BlockedRun.note(["Send mail to Bob"]) ?? ""
         let note = decide(ended(.completed, outcome: .completed, summary: blocked))
         XCTAssertEqual(note?.kind, .failed)

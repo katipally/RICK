@@ -8,12 +8,17 @@ import WebKit
 public struct BrowserWatchView: View {
     private let browser: WebKitBrowser
     private let onClose: @MainActor () -> Void
+    private let useMySafari: (@MainActor (URL) -> Void)?
+    private let origin: (title: String, symbol: String)?
     @State private var facts = PageFacts()
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// `onClose` runs after the browsing session has ended, so the host can dismiss itself.
-    public init(browser: WebKitBrowser, onClose: @escaping @MainActor () -> Void) {
+    /// `onClose` runs after the browsing session has ended, so the host can dismiss itself. `useMySafari`, when given, opens the current page in the person's own Safari.
+    /// `origin`, when given, is a chip beside the page title: where this browser runs, or the chat that opened it.
+    public init(browser: WebKitBrowser, origin: (title: String, symbol: String)? = nil, useMySafari: (@MainActor (URL) -> Void)? = nil, onClose: @escaping @MainActor () -> Void) {
         self.browser = browser
+        self.origin = origin
+        self.useMySafari = useMySafari
         self.onClose = onClose
     }
 
@@ -21,6 +26,14 @@ public struct BrowserWatchView: View {
         let presence = browser.presence
         VStack(spacing: 0) {
             bar(presence)
+            if presence.pausedBy == .user {
+                Text("On Give back, Rick takes a fresh look before acting.")
+                    .font(.rickFootnote)
+                    .foregroundStyle(Color.rickTextSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, RickSpacing.md)
+                    .padding(.bottom, RickSpacing.sm)
+            }
             if let kind = presence.handoff { banner(kind) }
             page(presence)
             toolbar(presence)
@@ -33,7 +46,18 @@ public struct BrowserWatchView: View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: RickSpacing.sm)) : AnyLayout(HStackLayout(spacing: RickSpacing.md))
         return layout {
             VStack(alignment: .leading, spacing: RickSpacing.hair) {
-                Text(facts.title.isEmpty ? "Rick's browser" : facts.title).font(.rickCaptionMedium).lineLimit(1)
+                HStack(spacing: RickSpacing.sm) {
+                    Text(facts.title.isEmpty ? "Rick's browser" : facts.title).font(.rickCaptionMedium).lineLimit(1).layoutPriority(1)
+                    if let origin {
+                        Label(origin.title, systemImage: origin.symbol)
+                            .font(.rickFootnote)
+                            .foregroundStyle(Color.rickTextSecondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, RickSpacing.sm)
+                            .padding(.vertical, RickSpacing.hair)
+                            .background(Color.rickWell, in: Capsule())
+                    }
+                }
                 if !facts.url.isEmpty {
                     HStack(spacing: RickSpacing.xxs) {
                         if facts.secure { Image(systemName: "lock.fill").accessibilityLabel(Text("Secure connection")) }
@@ -49,7 +73,12 @@ public struct BrowserWatchView: View {
                 Label("\(presence.tabCount)", systemImage: "square.on.square").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                     .accessibilityLabel("\(presence.tabCount) tabs")
             }
-            Button(presence.isPaused ? "Give back" : "Take over") { if presence.isPaused { browser.resume() } else { browser.pause() } }
+            if let useMySafari, let url = presence.webView?.url, ["http", "https"].contains(url.scheme) {
+                Button("Use my Safari") { useMySafari(url) }
+                    .buttonStyle(.rick(.ghost, size: .compact))
+                    .help(Text("Open this page in your own Safari, where you are signed in"))
+            }
+            Button(presence.isPaused ? "Give back" : "Take over") { if presence.isPaused { browser.giveBack() } else { browser.takeOver() } }
                 .buttonStyle(.rick(presence.isPaused ? .primary : .secondary, size: .compact))
             Button("End browsing") {
                 Task { await browser.close(); onClose() }

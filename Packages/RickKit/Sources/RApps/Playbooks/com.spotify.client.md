@@ -18,4 +18,4 @@ Pitfalls:
 - Spotify must be running and signed in; open it first and wait.
 - Do not change the user's library or playlists unasked.
 - Ads and Connect devices can change what is playing; read current track back to verify.
-- automation_not_granted means per-app control is off: use the driver tools (Space toggles playback), never ask the user to grant it.
+- automation_not_granted means per-app control is off: Rick shows the user a card to allow it; meanwhile use the driver tools (Space toggles playback).

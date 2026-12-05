@@ -12,25 +12,25 @@ private func plan(_ facts: [MemoryFact]) -> [MemoryLint.Action] { MemoryLint.pla
 
 struct MemoryLintTests {
     @Test func anExpiredFactIsArchivedEvenWhenStated() {
-        #expect(plan([fact("a", status: .stated, until: "2020-01-01"), fact("b", status: .stated, until: "2999-01-01")]) == [.archive(id: "a", reason: .expired, by: "lint")])
+        #expect(plan([fact("a", status: .confirmed, until: "2020-01-01"), fact("b", status: .confirmed, until: "2999-01-01")]) == [.archive(id: "a", reason: .expired, by: "lint")])
     }
 
     @Test func aTentativeChatFactNeverConfirmedGoesStaleAfterSixtyDays() {
         #expect(plan([fact("a", seen: old(61))]) == [.archive(id: "a", reason: .stale, by: "lint")])
         #expect(plan([fact("a", seen: old(59))]).isEmpty)
         #expect(plan([fact("a", confirmations: 2, seen: old(90))]).isEmpty)
-        #expect(plan([fact("a", status: .observed, seen: old(90))]).isEmpty)
+        #expect(plan([fact("a", status: .learned, seen: old(90))]).isEmpty)
         #expect(plan([fact("a", created: old(90))]) == [.archive(id: "a", reason: .stale, by: "lint")], "no seen date falls back to created")
     }
 
     @Test func aPlanWithoutConfirmationGoesStaleByItsDateOrWhenItWasSeen() {
-        #expect(plan([fact("a", kind: .plan, status: .observed, seen: old(70))]) == [.archive(id: "a", reason: .stale, by: "lint")])
-        #expect(plan([fact("a", kind: .plan, status: .observed, seen: old(1), on: "2020-01-01")]) == [.archive(id: "a", reason: .stale, by: "lint")])
-        #expect(plan([fact("a", kind: .plan, status: .observed, confirmations: 3, seen: old(70))]).isEmpty)
+        #expect(plan([fact("a", kind: .plan, status: .learned, seen: old(70))]) == [.archive(id: "a", reason: .stale, by: "lint")])
+        #expect(plan([fact("a", kind: .plan, status: .learned, seen: old(1), on: "2020-01-01")]) == [.archive(id: "a", reason: .stale, by: "lint")])
+        #expect(plan([fact("a", kind: .plan, status: .learned, confirmations: 3, seen: old(70))]).isEmpty)
     }
 
     @Test func duplicatesKeepTheHigherStatusThenConfirmationsThenTheNewerAndMergeConfirmations() {
-        let actions = plan([fact("a", "Likes tea.", status: .tentative, confirmations: 2), fact("b", "The user likes tea", status: .observed), fact("c", "likes TEA!", status: .observed, confirmations: 3, created: old(1))])
+        let actions = plan([fact("a", "Likes tea.", status: .tentative, confirmations: 2), fact("b", "The user likes tea", status: .learned), fact("c", "likes TEA!", status: .learned, confirmations: 3, created: old(1))])
         #expect(actions == [.archive(id: "b", reason: .duplicate, by: "c"), .archive(id: "a", reason: .duplicate, by: "c"), .confirm(id: "c", confirmations: 6)])
         let sameStatus = plan([fact("a", "Likes tea.", created: old(2)), fact("b", "Likes tea.", created: old(1))])
         #expect(sameStatus == [.archive(id: "a", reason: .duplicate, by: "b"), .confirm(id: "b", confirmations: 2)])
@@ -38,10 +38,10 @@ struct MemoryLintTests {
     }
 
     @Test func handWrittenStatedAndOtherNamespacesAreLeftAlone() {
-        let hand = fact("h", "Likes tea.", origin: "", status: .stated, seen: old(400), until: "2020-01-01")
-        let stated = fact("s", "Likes tea.", status: .stated, seen: old(400))
-        #expect(plan([hand, stated, fact("t", "Likes tea.", status: .observed)]) == [.archive(id: "t", reason: .duplicate, by: "s")], "a stated fact is never touched, and no confirmations are merged into it")
-        #expect(plan([fact("a", "Likes tea.", origin: "agent:a", status: .observed), fact("b", "Likes tea.", origin: "agent:b", status: .observed)]).isEmpty)
+        let hand = fact("h", "Likes tea.", origin: "", status: .confirmed, seen: old(400), until: "2020-01-01")
+        let stated = fact("s", "Likes tea.", status: .confirmed, seen: old(400))
+        #expect(plan([hand, stated, fact("t", "Likes tea.", status: .learned)]) == [.archive(id: "t", reason: .duplicate, by: "s")], "a confirmed fact is never touched, and no confirmations are merged into it")
+        #expect(plan([fact("a", "Likes tea.", origin: "agent:a", status: .learned), fact("b", "Likes tea.", origin: "agent:b", status: .learned)]).isEmpty)
         #expect(plan([hand]).isEmpty)
     }
 

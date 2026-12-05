@@ -20,8 +20,7 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
 }
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
-/// The microphone opens once the key has stood alone for `listenAheadGrace`, so the first words are kept and a shortcut that starts with this key never opens it. It is let go, with what it heard thrown away unheard, the moment the press turns out to be a tap or a shortcut.
-/// It opens with voice processing while Rick speaks or a spoken reply is under way, so Rick's own voice never reaches the transcript, and plain otherwise (`SpeechAnalyzerEngine.listenAhead`).
+/// The microphone opens only once the hold is decided, never on a tap or a shortcut, so the macOS mic indicator stays off while the key is used as a modifier.
 /// Keys the system swallows never reach the monitors, so before listening the live modifier state must still be this key alone and no key may have gone down since the press.
 /// Any other key or a mouse click during the hold abandons it, so Option+letter shortcuts keep working.
 /// A release before `holdDelay` with no other key is a tap: it never listens, and calls `onTap`.
@@ -30,8 +29,8 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
 @MainActor
 final class PushToTalkMonitor {
     static let escapeKeyCode: UInt16 = 53
-    /// Long enough for the other modifier of a chord to land after this one; chords pressed slower than this are caught by the checks before listening.
-    static let listenAheadGrace = Duration.milliseconds(70)
+    /// Long enough for the other modifier of a chord to land after this one before `onPress` warms up; chords pressed slower than this are caught by the checks before listening.
+    static let prewarmGrace = Duration.milliseconds(70)
     private static let tracked: NSEvent.ModifierFlags = [.shift, .control, .option, .command, .function]
 
     private let voice: VoiceController
@@ -92,7 +91,6 @@ final class PushToTalkMonitor {
     private var canStart: Bool { !holding && (voice.phase == .idle || voice.phase == .notice) }
 
     /// The mic button: the same warm-up and the same session as a hold, with no key to release, so it ends by `voice.finish()` from the pill's Stop.
-    /// There is no hold to decide, so nothing listens ahead of the session.
     func startByClick() {
         guard canStart else { return }
         onPress?()
@@ -105,12 +103,11 @@ final class PushToTalkMonitor {
         syncDetailMonitors()
         let keyDowns = keyDownCount()
         holdTask = Task { [weak self, holdDelay, sleep] in
-            try? await sleep(Self.listenAheadGrace)
+            try? await sleep(Self.prewarmGrace)
             guard let self, !Task.isCancelled, holding else { return }
             guard standsAlone(since: keyDowns) else { return abandon() }
-            voice.listenAhead()
             onPress?()
-            try? await sleep(holdDelay - Self.listenAheadGrace)
+            try? await sleep(holdDelay - Self.prewarmGrace)
             guard !Task.isCancelled, holding else { return }
             guard standsAlone(since: keyDowns) else { return abandon() }
             listen()
@@ -139,7 +136,7 @@ final class PushToTalkMonitor {
         let wasListening = listeningByHold
         (holding, listeningByHold) = (false, false)
         syncDetailMonitors()
-        guard wasListening else { return voice.discardAhead() }
+        guard wasListening else { return }
         if send { voice.finish() } else { voice.cancel() }
     }
 

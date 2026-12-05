@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import RBrowser
 import RChat
 import RComputer
 import RCore
@@ -9,6 +10,7 @@ import RLink
 
 /// Who drives this Mac while an iPhone views it: nobody, a task, one phone, or the person at the Mac. A phone takes control only from an open "View screen"; it pauses the tasks that drive the screen
 /// (`TaskControl` hold, reason `person`), and gives them back when it lets go, which makes each read the screen again. The person's own keyboard or mouse ends it for the phone at once and leaves the tasks held.
+/// Rick's own browser is taken over instead (`BrowserPreviewing`): its window is Rick's, which the driver refuses, so taps, scrolls and typing reach the page as page events, and letting go makes Rick read the page again.
 @MainActor
 final class PhoneControl {
     private static let idleLimit = Duration.seconds(300)
@@ -21,6 +23,7 @@ final class PhoneControl {
     private let send: (LinkControl, String) async throws -> Void
     private let frame: (String, ViewTarget) async -> CGRect?
     private let target: () async -> TaskControl.Target?
+    private let browser: () -> (any BrowserPreviewing)?
     private let tasks: () -> [TaskID]
     private let peers: () -> Set<String>
     private let driving: (Bool) -> Void
@@ -43,8 +46,8 @@ final class PhoneControl {
     private var stopped = false
 
     init(send: @escaping (LinkControl, String) async throws -> Void, frame: @escaping (String, ViewTarget) async -> CGRect?, target: @escaping () async -> TaskControl.Target?,
-         tasks: @escaping () -> [TaskID], peers: @escaping () -> Set<String>, driving: @escaping (Bool) -> Void) {
-        (self.send, self.frame, self.target, self.tasks, self.peers, self.driving) = (send, frame, target, tasks, peers, driving)
+         browser: @escaping () -> (any BrowserPreviewing)?, tasks: @escaping () -> [TaskID], peers: @escaping () -> Set<String>, driving: @escaping (Bool) -> Void) {
+        (self.send, self.frame, self.target, self.browser, self.tasks, self.peers, self.driving) = (send, frame, target, browser, tasks, peers, driving)
         watchPeers()
     }
 
@@ -68,7 +71,7 @@ final class PhoneControl {
 
     /// A task or chat turn started, ended or looked at a window, which changes whether the agent is driving. One that begins while a phone holds or takes control is held too.
     func refresh() {
-        if holder != nil || taking != nil { holdTasks() }
+        if taking != nil || holder.map({ viewing[$0] != .browser }) == true { holdTasks() }
         changed()
     }
 
@@ -96,6 +99,7 @@ final class PhoneControl {
 
     private func take(_ device: String) async {
         guard let shown = viewing[device], holder != device, taking == nil else { return }
+        if shown == .browser { return takeBrowser(device) }
         guard await frame(device, shown) != nil else { return push(ControlState(driver: state(for: device).driver, reason: String(localized: "The window Rick was using is gone")), to: device) }
         DisplayWake.shared.wake()
         guard holder == nil, taking == nil else { return push(state(for: device), to: device) }
@@ -117,6 +121,31 @@ final class PhoneControl {
             changed()
             return push(ControlState(driver: state(for: device).driver, reason: String(localized: "Allow Input Monitoring on the Mac so the person there can take back control")), to: device)
         }
+        hold(for: device)
+    }
+
+    private func takeBrowser(_ device: String) {
+        guard holder == nil else { return push(state(for: device), to: device) }
+        guard let browser = browser(), browser.activity != nil else {
+            return push(ControlState(driver: state(for: device).driver, reason: String(localized: "Nothing is open in Rick's browser")), to: device)
+        }
+        browser.takeOver()
+        hold(for: device)
+        watchBrowser(generation)
+    }
+
+    /// Ends the phone's hold once the page goes back to Rick from the Mac (Give back, or its window closed), so the phone shows Rick in control again.
+    private func watchBrowser(_ issued: Int) {
+        guard generation == issued, let browser = browser() else { return }
+        withObservationTracking { _ = browser.activity?.holder } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.generation == issued else { return }
+                if self.browser()?.activity?.holder == .person { self.watchBrowser(issued) } else { self.relinquish() }
+            }
+        }
+    }
+
+    private func hold(for device: String) {
         holder = device
         generation += 1
         local = false
@@ -133,7 +162,8 @@ final class PhoneControl {
 
     /// The phone lets go, its viewing ended, or it left, or it was idle too long. The tasks it held go on and read the screen again.
     private func relinquish(handedToPerson: Bool = false) {
-        guard holder != nil else { return }
+        guard let held = holder else { return }
+        if viewing[held] == .browser { browser()?.giveBack() }
         holder = nil
         generation += 1
         idleWatch?.cancel()
@@ -229,6 +259,14 @@ final class PhoneControl {
 
     private func pointer(_ input: PointerInput, from device: String) {
         guard accepts(device) else { return }
+        if viewing[device] == .browser {
+            let event: BrowserInput? = switch input.action {
+            case .click, .doubleClick: .tap(x: input.x, y: input.y)
+            case .scroll: .scroll(dx: input.dx, dy: input.dy)
+            case .move, .down, .up, .rightClick: nil
+            }
+            return browse(event, from: device)
+        }
         guard input.action != .move else { return move(input, from: device) }
         DisplayWake.shared.wake()
         let modifiers = input.modifiers.map(\.driverName)
@@ -282,6 +320,7 @@ final class PhoneControl {
 
     private func key(_ input: KeyInput, from device: String) {
         guard accepts(device) else { return }
+        if viewing[device] == .browser { return browse(input.key.map { .key($0.domName) } ?? input.text.map { .text($0) }, from: device) }
         DisplayWake.shared.wake()
         let modifiers = input.modifiers.map(\.driverName)
         act(for: device) { target in
@@ -295,6 +334,17 @@ final class PhoneControl {
         }
     }
 
+    /// Queues `input` for the page after everything before it, under the hold it came in.
+    private func browse(_ input: BrowserInput?, from device: String) {
+        guard let input else { return }
+        let previous = queue, issued = generation
+        queue = Task { [self] in
+            await previous?.value
+            guard holder == device, generation == issued, !Task.isCancelled else { return }
+            await browser()?.deliver(input)
+        }
+    }
+
     /// Runs `work` after everything before it, on the device's current target. A refusal goes to the phone as the reason, except that a hover over Rick's own window or off the target is dropped silently, since moves arrive about once per frame.
     /// A hover job that cannot reach `work` still empties the `hover` slot, so the next move queues a job again.
     private func act(for device: String, isHover: Bool = false, _ work: @escaping @MainActor (RemoteHand.Target) async throws -> Void) {
@@ -305,7 +355,7 @@ final class PhoneControl {
             let remote: RemoteHand.Target? = switch viewing[device] {
             case .display: .display
             case .task: await target().map { .window($0) }
-            case nil: nil
+            case .browser, nil: nil
             }
             do {
                 guard let remote else {
@@ -335,6 +385,26 @@ private extension KeyModifier {
 }
 
 private extension SpecialKey {
+    /// The DOM `KeyboardEvent.key` value, for Rick's browser.
+    var domName: String {
+        switch self {
+        case .returnKey: "Enter"
+        case .escape: "Escape"
+        case .tab: "Tab"
+        case .delete: "Backspace"
+        case .forwardDelete: "Delete"
+        case .left: "ArrowLeft"
+        case .right: "ArrowRight"
+        case .up: "ArrowUp"
+        case .down: "ArrowDown"
+        case .home: "Home"
+        case .end: "End"
+        case .pageUp: "PageUp"
+        case .pageDown: "PageDown"
+        case .space: " "
+        }
+    }
+
     var driverName: String {
         switch self {
         case .returnKey: "return"

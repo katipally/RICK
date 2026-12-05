@@ -111,6 +111,7 @@ struct HomeScreen: View {
             replying = nil
             flights = []
         }
+        .onChange(of: thread.sent) { sends += 1 }
         .background { LiveWorkInterest() }
         .background { shortcuts }
         .rickToast($toast)
@@ -154,14 +155,14 @@ private struct MarksCovered: ViewModifier {
     @Environment(AppModel.self) private var app
 
     func body(content: Content) -> some View {
-        content.environment(\.rickMarkCovered, sheetCovers || !app.route.isEmpty || app.viewer.isOpen)
+        content.environment(\.rickMarkCovered, sheetCovers || app.viewer.isOpen)
     }
 
     /// `RickSheet` opens as tall as its content, so the header and its mark stay on screen above it; every other sheet is large.
     private var sheetCovers: Bool {
         switch app.sheet {
         case nil, .yourMac, .macWork, .approval: false
-        case .routine, .firstRun, .rickPanel, .browser, .voice: true
+        case .firstRun, .rickPanel, .browser, .voice: true
         }
     }
 }

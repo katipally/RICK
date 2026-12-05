@@ -39,14 +39,12 @@ public final class OnDeviceGate: Sendable {
             state.reopens = now().advanced(by: wait)
         }
     }
-
-    public func succeeded() { state.withLock { $0.failures = 0 } }
 }
 
 /// Why a background job may not run now. A job that gets one returns quietly: it moves no mark and counts no failure.
 public enum SideJobRefusal: Error, Equatable, Sendable { case noModel, budgetSpent, offline }
 
-/// Where a side job (spotting, memory suggestions, meeting summaries) runs: the model the person selected, and nowhere while none is selected.
+/// Where a side job (spotting, memory suggestions) runs: the model the person selected, and nowhere while none is selected.
 /// The app points `use` at it once. A job that gets nil does not run, and nothing else answers in its place.
 /// Background learning on a billed model also has a budget: its own day count, capped at the unattended limit, which counts toward the shared day as well.
 public enum SideModel {

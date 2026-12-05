@@ -7,14 +7,14 @@ import SwiftUI
 final class NotchViewModel {
     enum State { case closed, open }
     enum Tab: String, CaseIterable, Identifiable {
-        case chats, routines, connections, settings
+        case chats, activity, connections, settings
         var id: String { rawValue }
         var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
         var symbol: String {
-            switch self { case .chats: "bubble.left.and.text.bubble.right"; case .routines: "repeat"; case .connections: "puzzlepiece.extension"; case .settings: "gearshape" }
+            switch self { case .chats: "bubble.left.and.text.bubble.right"; case .activity: "repeat"; case .connections: "puzzlepiece.extension"; case .settings: "gearshape" }
         }
         var label: String {
-            switch self { case .chats: String(localized: "Chats"); case .routines: String(localized: "Routines"); case .connections: String(localized: "Connections"); case .settings: String(localized: "Settings") }
+            switch self { case .chats: String(localized: "Chats"); case .activity: String(localized: "Activity"); case .connections: String(localized: "Connections"); case .settings: String(localized: "Settings") }
         }
     }
     /// The Chats tab shows the current conversation or the switcher between the main chat and the side chats.
@@ -35,12 +35,12 @@ final class NotchViewModel {
     /// The last change of tab moved to a later one, which the content swap slides toward.
     private(set) var tabForward = true
     private(set) var chatsMode = ChatsMode.live { didSet { if chatsMode != oldValue { endTextInput() } } }
-    /// A task a notification asked to see; Routines > Activity takes it and clears it.
+    /// A task a notification asked to see; Activity takes it and clears it.
     var taskFocus: String?
-    /// Something outside the panel, such as a suggestion, asked to see Routines > Memory; the panel shows it and clears this.
+    /// Something outside the panel, such as a suggestion, asked to see Activity > Memory; the panel shows it and clears this.
     var memoryRequested = false
-    /// Something outside the panel, such as a reminder's notification, asked to see the routines list; the Routines tab shows it and clears this.
-    var routinesRequested = false
+    /// Something outside the panel, such as a reminder's notification, asked to see Activity; the Activity tab shows it and clears this.
+    var activityRequested = false
     private(set) var closedNotchSize: CGSize
     private(set) var screenFrame: CGRect
     private(set) var visibleFrame: CGRect
@@ -146,7 +146,7 @@ final class NotchViewModel {
             let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Panel.homeMinWidth...homeMaxWidth)
             return CGSize(width: width, height: height)
         case .chats: return CGSize(width: clamp(w, Panel.chatsWidth), height: min(clamp(h * Panel.chatsHeightShare, Panel.chatsHeight), panelMaxHeight))
-        case .routines, .connections, .settings: return CGSize(width: clamp(w, Panel.paneWidth), height: min(clamp(h * Panel.paneHeightShare, Panel.paneHeight), panelMaxHeight))
+        case .activity, .connections, .settings: return CGSize(width: clamp(w, Panel.paneWidth), height: min(clamp(h * Panel.paneHeightShare, Panel.paneHeight), panelMaxHeight))
         }
     }
     var currentOpenContentSize: CGSize { openContentSize(for: selectedTab) }

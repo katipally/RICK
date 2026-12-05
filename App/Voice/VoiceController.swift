@@ -33,10 +33,6 @@ final class VoiceController {
     @ObservationIgnored private var session: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var engine: (any TranscriberEngine)?
-    /// The engine a key press opened the microphone on, waiting to learn whether the press is a hold.
-    @ObservationIgnored private var armed: (any TranscriberEngine)?
-    /// The session's engine was listening before `begin`, so a release while it is still starting has audio to transcribe.
-    @ObservationIgnored private var heardAhead = false
     @ObservationIgnored private var capture: Capture?
     /// A session ended without sending, by Esc, silence or a failure.
     @ObservationIgnored var onCancel: (() -> Void)?
@@ -84,22 +80,8 @@ final class VoiceController {
         return loudest
     }
 
-    /// A key press that may become a hold opens the microphone, so the first words are kept. Only `begin(source: .hold)` takes that audio into a session; `discardAhead` throws it away unheard.
-    func listenAhead() {
-        guard armed == nil, phase == .idle || phase == .notice else { return }
-        let engine = makeEngine()
-        engine.listenAhead()
-        armed = engine
-    }
-
-    func discardAhead() {
-        guard let engine = armed else { return }
-        armed = nil
-        Task { await engine.discard() }
-    }
-
     func begin(source: Source = .click) {
-        guard phase == .idle || phase == .notice else { return discardAhead() }
+        guard phase == .idle || phase == .notice else { return }
         noticeTask?.cancel()
         self.source = source
         displayID = Self.displayUnderMouse()
@@ -109,9 +91,7 @@ final class VoiceController {
         queued.removeAll()
         phase = .preparing
         onCue?(.listenStart)
-        let engine: any TranscriberEngine
-        if source == .hold, let armed { engine = armed; heardAhead = true } else { discardAhead(); engine = makeEngine(); heardAhead = false }
-        armed = nil
+        let engine = makeEngine()
         self.engine = engine
         session = Task { [weak self] in
             for await event in engine.start(locale: .current) {
@@ -122,13 +102,13 @@ final class VoiceController {
         }
     }
 
-    /// Sends what was heard. Releasing before the microphone is live just cancels, unless it was already listening ahead of the hold and the speech model is ready: then what it kept is sent.
+    /// Sends what was heard. Releasing before the microphone is live just cancels.
     func finish() { finish(note: nil) }
 
     /// `note` is shown once the words went out, so a session a limit ended does not just vanish.
     private func finish(note: String?) {
         switch phase {
-        case .preparing: guard heardAhead, modelProgress == nil else { return cancel() }
+        case .preparing: return cancel()
         case .listening: break
         default: return
         }

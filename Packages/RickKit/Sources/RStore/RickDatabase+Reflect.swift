@@ -7,25 +7,25 @@ import RHome
 extension RickDatabase {
     static let priorLookback = 200
 
-    /// The person's own typed chat messages after `mark` (segments whose source is `notch` or `voice` only), oldest first, at most `limit`, each with its surface
+    /// The person's own typed chat messages after `mark` (segments whose source is one of `sources`), oldest first, at most `limit`, each with its surface
     /// (`message_via.channel`, else the segment source) and Rick's reply just before it in the same segment (`prior`), or `priorWithheld` when anything the model that wrote
     /// that reply still had in context held outside content: the newest fold's summary, a reply since it with a tool step that `readsOutsideContent`, or a user message since it that `carriesOutside`.
     /// A message from before the newest fold is always withheld, since the summary its reply was written over is gone.
-    /// Replies, summaries, replaced rows, a task report and every other source's conversations (tasks, routines, the command line, evals, agents) are left out as the person's words.
+    /// Replies, summaries, replaced rows, a task report and every other source's conversations (tasks, watches and old routines, the command line, evals, agents) are left out as the person's words.
     /// A message that carries an image, file, photo or window is returned with `hasAttachments` set, so the caller can step past it.
     /// O(log M + limit) for the messages on the `(created_at, id)` order of M messages, plus, per segment in the window, O(log M + K) on the `(segment_id, seq)` key for the K rows
     /// from the newest fold to the newest message asked, each decoded once: no more than the model itself still reads.
-    public func userMessages(after mark: ReflectMark?, limit: Int) async throws -> [MemoryOps.Message] {
+    public func userMessages(after mark: ReflectMark?, limit: Int, sources: [String] = ["notch", "voice", "phone"]) async throws -> [MemoryOps.Message] {
         // A mark that went through a file can sit a hair under the millisecond the database stored; half a millisecond more keeps the mark's own message from coming back.
         let from = mark?.createdAt.addingTimeInterval(0.0005) ?? .distantPast
         return try await reader.read { db -> [MemoryOps.Message] in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT m.id, m.created_at, m.content_json, m.segment_id, m.seq, v.channel, s.source FROM message m JOIN segment s ON s.id = m.segment_id
                 LEFT JOIN message_via v ON v.message_id = m.id
-                WHERE m.role = 'user' AND m.kind = 'chat' AND m.active = 1 AND s.source IN ('notch', 'voice')
+                WHERE m.role = 'user' AND m.kind = 'chat' AND m.active = 1 AND s.source IN (\(databaseQuestionMarks(count: sources.count)))
                   AND (m.created_at, m.id) > (?, ?)
                 ORDER BY m.created_at, m.id LIMIT ?
-                """, arguments: [from, mark?.messageID ?? "", max(limit, 0)])
+                """, arguments: StatementArguments(sources) + [from, mark?.messageID ?? "", max(limit, 0)])
             var messages = rows.map { row -> MemoryOps.Message in
                 let blocks = decodeContent(row["content_json"])
                 let attached = blocks.contains { block in

@@ -102,10 +102,10 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
 @Test func anUngrantedAppIsSentToTheDriverNeverToldToBeSkipped() {
     let c = CapabilityCatalog([Capability(kind: .tool, name: "files", summary: "x")])
     let chrome = c.blockedLine(ungranted: ["Google Chrome"])
-    #expect(chrome == "Not working right now: per-app scripting of Google Chrome is off, so drive it with the driver tools and never ask the user to grant it.")
+    #expect(chrome == "Not working right now: per-app scripting of Google Chrome is off, so drive it with the driver tools until the user allows it.")
     #expect(!chrome.contains("Say so instead of trying"))
     let both = c.blockedLine(accessibilityOff: true, ungranted: ["Mail", "Numbers"])
-    #expect(both == "Not working right now: computer: Accessibility is off for Rick. Say so instead of trying them. per-app scripting of Mail, Numbers is off, so drive it with the driver tools and never ask the user to grant it.")
+    #expect(both == "Not working right now: computer: Accessibility is off for Rick. Say so instead of trying them. per-app scripting of Mail, Numbers is off, so drive it with the driver tools until the user allows it.")
     #expect(!both.contains("\n"), "one line, so the turn context's change check reads it whole")
 }
 
@@ -365,7 +365,7 @@ private func block(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
     #expect(split.deferred.map(\.name).contains("notify") && split.deferred.map(\.name).contains("mail"))
     #expect(split.direct.count + split.deferred.count == all.count && Set(split.direct.map(\.name)).isDisjoint(with: split.deferred.map(\.name)))
     #expect(ToolDeferral.split(all.reversed()).direct.map(\.name) == split.direct.map(\.name), "the order the tools were given in does not matter")
-    #expect(ToolDeferral.core.count == 12 && ToolDeferral.core.last == "find")
+    #expect(ToolDeferral.core.count == 13 && ToolDeferral.core.last == "find" && ToolDeferral.core.firstIndex(of: "automation") == ToolDeferral.core.firstIndex(of: "app")! + 1)
     #expect(Set(ToolDeferral.core).isDisjoint(with: DriverToolNames.all), "the driver's schemas do not fit the on-device window, so they are found, not listed")
 }
 
@@ -373,7 +373,7 @@ private func block(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
     let h = Harness()
     let all = tools(h) + [RickTools.plan(approver: h.approver, trace: h.trace)]
     let split = ToolDeferral.split(all, core: ToolDeferral.cloud)
-    let daily = ["calendar", "reminders", "contacts", "schedule", "brief", "goals"]
+    let daily = ["calendar", "schedule", "watch", "reminders", "contacts", "brief"]
     #expect(Array(ToolDeferral.cloud.filter { !ToolDeferral.core.contains($0) && !DriverToolNames.core.contains($0) }) == daily && ToolDeferral.cloud.last == "find" && DriverToolNames.core.isSubset(of: ToolDeferral.cloud))
     #expect(split.direct.map(\.name) == ToolDeferral.cloud.filter { name in all.contains { $0.name == name } })
     #expect(["calendar", "reminders", "contacts"].allSatisfy(split.direct.map(\.name).contains) && split.deferred.map(\.name).contains("mail"))

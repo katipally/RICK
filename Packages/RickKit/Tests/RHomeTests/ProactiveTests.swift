@@ -7,7 +7,7 @@ import Testing
 private final class World {
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var settings = ProactiveSettings()
-    var meeting = false, fullscreen = false, notchOpen = false, typing = false, focus = false, pillVisible = true
+    var fullscreen = false, notchOpen = false, typing = false, focus = false, pillVisible = true
     var fullscreenReads = 0
     var notified: [String] = []
     var retracted: [String] = []
@@ -21,7 +21,6 @@ private final class World {
         var environment = ProactiveEnvironment()
         environment.now = { [unowned self] in now }
         environment.calendar = calendar
-        environment.inMeeting = { [unowned self] in meeting }
         environment.fullscreen = { [unowned self] in fullscreenReads += 1; return fullscreen }
         environment.notchOpen = { [unowned self] in notchOpen }
         environment.typing = { [unowned self] in typing }
@@ -54,9 +53,9 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     var shown: [String] = []
     center.onShown = { shown.append($0.id) }
     center.submit(suggestion("due", kind: .reminder, urgency: .urgent))
-    world.meeting = true
+    world.fullscreen = true
     center.submit(suggestion("later", kind: .followUp, urgency: .normal))
-    #expect(shown == ["due"], "a meeting holds back the second one, so it is never read out")
+    #expect(shown == ["due"], "a fullscreen app holds back the second one, so it is never read out")
 }
 
 // MARK: - Urgent bypass
@@ -149,7 +148,6 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     #expect(ProactivePolicy.kindCooldown(.reminder, spacing: 1, streak: 3) == 1_200)
     #expect(ProactivePolicy.kindCooldown(.reminder, spacing: 1, streak: 5) == 4_800)
     #expect(ProactivePolicy.kindCooldown(.reminder, spacing: 1, streak: 40) == ProactivePolicy.longestCooldown)
-    #expect(ProactivePolicy.kindCooldown(.meeting, spacing: 1, streak: 9) == 0)
     let world = World()
     let center = world.center()
     world.settle()
@@ -265,7 +263,6 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
 
 @MainActor @Test func eachSuppressionKeepsNonUrgentOutOfTheWayAndMakesUrgentWait() {
     let cases: [(ProactiveDecision.Reason, (World) -> Void, (World) -> Void)] = [
-        (.meeting, { $0.meeting = true }, { $0.meeting = false }),
         (.fullscreen, { $0.fullscreen = true }, { $0.fullscreen = false }),
         (.notchOpen, { $0.notchOpen = true }, { $0.notchOpen = false }),
         (.typing, { $0.typing = true }, { $0.typing = false }),
@@ -322,18 +319,18 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     #expect(center.submit(suggestion("a")).outcome == .pill)
 }
 
-@MainActor @Test func aPillAlreadyUpIsParkedWhenAMeetingStartsAndReturnsWhenItEnds() {
+@MainActor @Test func aPillAlreadyUpIsParkedWhileAFullscreenAppIsUpAndReturnsWhenItLeaves() {
     let world = World()
     let center = world.center()
     world.settle()
     center.submit(suggestion("a"))
-    world.meeting = true
+    world.fullscreen = true
     center.tick()
     #expect(center.current == nil && center.more == 0)
     world.advance(600)
     center.tick()
     #expect(center.current == nil)
-    world.meeting = false
+    world.fullscreen = false
     center.tick()
     #expect(center.current?.id == "a")
 }
@@ -395,9 +392,9 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     let center = world.center()
     world.settle()
     #expect(center.submit(suggestion("s", kind: .sideChat)) == .silent(.source))
-    #expect(center.submit(suggestion("r", kind: .routine)).outcome == .pill)
-    world.settings.routines = false
-    #expect(center.submit(suggestion("r2", kind: .routine)) == .silent(.source))
+    #expect(center.submit(suggestion("r", kind: .watch)).outcome == .pill)
+    world.settings.watching = false
+    #expect(center.submit(suggestion("r2", kind: .watch)) == .silent(.source))
 }
 
 @MainActor @Test func theHeldQueueIsBoundedAndLapsesAfterADay() {
@@ -440,13 +437,13 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     #expect(center.submit(suggestion("old", expires: world.now.addingTimeInterval(-1))) == .silent(.expired))
     center.submit(suggestion("shown", expires: world.now.addingTimeInterval(60)))
     center.submit(suggestion("brief", confidence: 0.6, expires: world.now.addingTimeInterval(60)))
-    world.meeting = true
+    world.fullscreen = true
     center.submit(suggestion("held", kind: .reminder, urgency: .urgent, expires: world.now.addingTimeInterval(60)))
     #expect(center.current?.id == "shown" && center.briefQueue.count == 1)
     world.advance(61)
     center.tick()
     #expect(center.current == nil && center.briefQueue.isEmpty && center.held.isEmpty)
-    world.meeting = false
+    world.fullscreen = false
     center.tick()
     #expect(center.current == nil, "the urgent one expired while it waited, so it never shows")
 }
@@ -472,12 +469,12 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     world.settle()
     center.submit(suggestion("a"))
     center.submit(suggestion("b", confidence: 0.6))
-    world.meeting = true
+    world.fullscreen = true
     center.submit(suggestion("u", kind: .reminder, urgency: .urgent))
     center.clearPending()
     #expect(center.current == nil && center.queue.isEmpty && center.held.map(\.suggestion.id) == ["u"] && !center.isExpanded, "a reminder the person set is not cleared")
     #expect(center.briefQueue.map(\.id) == ["b"])
-    world.meeting = false
+    world.fullscreen = false
     #expect(center.submit(suggestion("z", kind: .reminder, urgency: .urgent)).outcome == .pillAndNotification, "nothing was declined")
 }
 
@@ -586,7 +583,7 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
 
 @Test func proactiveSettingsDefaultOnAndRoundTripAsSnakeCase() throws {
     let defaults = try RickSettings.decode(Data("{}".utf8)).proactive
-    #expect(defaults.enabled && defaults.volume == .normal && defaults.sideChats && defaults.routines && !defaults.quietHours)
+    #expect(defaults.enabled && defaults.volume == .normal && defaults.sideChats && defaults.watching && !defaults.quietHours)
     var chosen = RickSettings()
     chosen.proactive.volume = .low
     chosen.proactive.followUps = false
@@ -620,5 +617,5 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
 @Test func attentionIsOnByDefaultAndOldSettingsFilesStillDecode() throws {
     #expect(ProactiveSettings().attention)
     let old = try JSONDecoder().decode(ProactiveSettings.self, from: Data(#"{"routines": false}"#.utf8))
-    #expect(old.attention && !old.routines)
+    #expect(old.attention && old.watching, "the retired routines switch is dropped, not carried over")
 }

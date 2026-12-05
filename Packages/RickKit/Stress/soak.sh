@@ -21,25 +21,20 @@ run() { "$BIN" "$@" >"$RICK_HOME/last.out" 2>"$RICK_HOME/last.err"; local code=$
 t0=$(now_ms)
 for i in $(seq 1 "$ITER"); do
   s=$(now_ms)
-  run routines list
-  run routines add "soak $i" "note $i" --remind --once 2030-01-01T09:00
-  id=$(grep -o 'r_[0-9a-f]*' "$RICK_HOME/last.out" | head -1)
-  run routines list --json
   run mcp list
   run skills list
   run audit -n 5
   run tools list
   run waits list
-  [[ -n "$id" ]] && run routines rm "$id" || { fails=$((fails+1)); echo "no id from add at $i" }
+  run waits list --json
   e=$(( $(now_ms) - s ))
   (( i <= 100 )) && lat_first=$(( lat_first + e ))
   (( i > ITER - 100 )) && lat_last=$(( lat_last + e ))
   (( i % 250 == 0 )) && echo "iteration $i: server rss $(rss) KB, last loop ${e} ms"
 done
 t1=$(now_ms)
-echo "SOAK iterations=$ITER commands=$((ITER*9)) failures=$fails exitcodes=$(print -r -- ${(kv)codes}) total=$(( (t1-t0)/1000 )) s"
+echo "SOAK iterations=$ITER commands=$((ITER*6)) failures=$fails exitcodes=$(print -r -- ${(kv)codes}) total=$(( (t1-t0)/1000 )) s"
 echo "SOAK loop latency first 100 avg $((lat_first/ (ITER<100?ITER:100) )) ms, last 100 avg $((lat_last/ (ITER<100?ITER:100) )) ms; server rss start ${start_rss} KB end $(rss) KB"
-echo "SOAK leftover routines: $("$BIN" routines list | tail -n +2 | wc -l | tr -d ' ')"
 kill $(pgrep -P $$ tail) 2>/dev/null
 wait $SERVER 2>/dev/null
 rm -rf "$RICK_HOME"

@@ -20,7 +20,7 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     let memory = store(folder)
     #expect(await memory.facts().isEmpty)
     #expect(await memory.find("anything").isEmpty)
-    #expect(await memory.standingNote(characters: 1_000) == "")
+    #expect(await memory.core(instructions: "", limit: 1_000) == MemoryCore(limit: 1_000))
     #expect(await memory.journal().isEmpty)
     #expect(!FileManager.default.fileExists(atPath: folder.path))
 }
@@ -217,7 +217,7 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
         await agrees("a save by another store")
         try await memory.updateProfile("Name: Ada")
         await agrees("a profile change")
-        #expect(await memory.facts().count == min(seeded + 2, MemoryStore.scanLimit))
+        #expect(await memory.facts().count == min(seeded + 2, MemoryStore.scanLimit - 1), "the forget's tombstone is one of the newest files")
     }
 }
 
@@ -261,54 +261,6 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     #expect(await memory.find("What is my cat called?").map(\.text) == ["The user's cat is named Pixel."])
     #expect(await memory.find("which pets are named?").map(\.text) == ["The user's dog is named Rex.", "The user's cat is named Pixel."])
     #expect(await memory.find("zzz").isEmpty)
-}
-
-@Test func theStandingNoteHoldsTheProfileAndStatedPreferencesInIdOrder() async throws {
-    let folder = tempDirectory()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = store(folder)
-    try await memory.updateProfile("Name: Sam")
-    try await memory.remember("The user's cat is named Pixel.", source: "q")
-    try await memory.remember("The user prefers short replies.", source: "q", kind: .preference)
-    try await memory.remember("The user guesses they like tea.", source: "q", kind: .preference, status: .tentative)
-    let note = await memory.standingNote(characters: 1_000)
-    #expect(note == MemoryStore.header + "\n[profile] Name: Sam\n- The user prefers short replies.")
-    #expect(await memory.standingNote(characters: 1_000) == note, "the same bytes on every read")
-    #expect(!MemoryStore.header.contains("without a tool"))
-}
-
-@Test func theStandingNoteDoesNotChangeWhenAFactThatIsNotAPreferenceIsAdded() async throws {
-    let folder = tempDirectory()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = store(folder)
-    try await memory.remember("The user prefers short replies.", source: "q", kind: .preference)
-    let before = await memory.standingNote(characters: 1_000)
-    try await memory.remember("The user's cat is named Pixel.", source: "q")
-    try await memory.remember("The user flies to Oslo.", source: "q", kind: .plan, until: "2999-01-01")
-    #expect(await memory.standingNote(characters: 1_000) == before)
-    try await memory.remember("The user wants answers in English.", source: "q", kind: .preference)
-    #expect(await memory.standingNote(characters: 1_000) != before)
-}
-
-@Test func theStandingNoteNeverExceedsItsBudgetAndSkipsLinesThatDoNotFit() async throws {
-    let folder = tempDirectory()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = store(folder)
-    for index in 0..<50 { try await memory.remember("Preference \(index) " + String(repeating: "x", count: 40), source: "q", kind: .preference) }
-    for budget in [0, 50, MemoryStore.header.count, 300, 720, 4_000] {
-        #expect(await memory.standingNote(characters: budget).count <= budget)
-    }
-    try await memory.remember("Tiny", source: "q", kind: .preference)
-    let tight = await memory.standingNote(characters: MemoryStore.header.count + 10)
-    #expect(tight == MemoryStore.header + "\n- Tiny")
-}
-
-@Test func theStandingNoteBudgetScalesWithTheContextWindow() {
-    #expect(MemoryStore.snapshotCharacters(contextTokens: 8_192) == 716)
-    #expect(MemoryStore.snapshotCharacters(contextTokens: 16_384) == 1_433)
-    #expect(MemoryStore.snapshotCharacters(contextTokens: 1_000_000) == MemoryStore.snapshotCeiling)
-    #expect(MemoryStore.snapshotCharacters(contextTokens: 0) == 0)
-    #expect(MemoryStore.snapshotCharacters(contextTokens: -5) == 0)
 }
 
 @Test func changesInTheSameMillisecondStayInTheOrderTheyHappened() async throws {
@@ -497,19 +449,6 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     #expect(calls.withLock { $0 } == 2)
 }
 
-@Test func chatSavedFactsShowAsLearnedAndUndoRemovesThem() async throws {
-    let folder = tempDirectory()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = store(folder)
-    let since = Date(timeIntervalSince1970: 1_800_000_000)
-    let tea = try await memory.remember("The user likes green tea.", source: "remember I like green tea", origin: "chat")
-    try await memory.updateProfile("Name: Sam")
-    await memory.refresh()
-    #expect(await memory.learned(since: since).map(\.id) == [tea.id])
-    try await memory.undoChange(to: tea.id)
-    #expect(await memory.learned(since: since).isEmpty)
-}
-
 @Test func aFewCharactersCannotHideAMegabyteOfCombiningMarks() throws {
     let bomb = "e" + String(repeating: "\u{0301}", count: 100_000)
     #expect(bomb.count == 1 && !bomb.fits(characters: MemoryStore.maxFactCharacters))
@@ -560,7 +499,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     let facts = await store(folder).facts()
     for id in ["old", "hand", "odd"] {
         let fact = try #require(facts.first { $0.id == id })
-        #expect(fact.kind == .fact && fact.status == .stated && fact.on == nil && fact.until == nil && fact.confirmations == 1 && fact.seen == nil && fact.supersedes == nil && fact.archive == nil)
+        #expect(fact.kind == .fact && fact.status == .confirmed && fact.on == nil && fact.until == nil && fact.confirmations == 1 && fact.seen == nil && fact.supersedes == nil && fact.archive == nil)
         #expect(fact.lastSeen == fact.created)
     }
     #expect(try #require(facts.first { $0.id == "old" }).origin == "chat")
@@ -596,9 +535,9 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = store(folder)
     let first = try await memory.remember("The user's cat is named Pixel.", source: "first", origin: "chat", status: .tentative)
-    let again = try await memory.remember("the user's cat is named pixel", source: "second", origin: "", status: .stated)
+    let again = try await memory.remember("the user's cat is named pixel", source: "second", origin: "", status: .confirmed)
     #expect(again.id == first.id && again.created == first.created && again.origin == "chat")
-    #expect(again.confirmations == 2 && again.seen != nil && again.seen! > first.created && again.status == .stated)
+    #expect(again.confirmations == 2 && again.seen != nil && again.seen! > first.created && again.status == .confirmed)
     #expect(await memory.facts().count == 1)
     #expect(try #require(await memory.fact(id: first.id)).confirmations == 2)
 }
@@ -716,9 +655,6 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
         return [cat.id, dog.id]
     }
     try await memory.revise(id: ids[1], text: "The user has two dogs.")
-    let passes = await memory.passes(since: .distantPast)
-    #expect(passes.map(\.id) == ["reflect-1"] && passes.first?.entries.count == 3)
-    #expect(await memory.passes(since: .distantFuture).isEmpty)
     #expect(await memory.undoGroup("reflect-1") == 2)
     #expect(await memory.fact(id: ids[0]) == nil)
     #expect(await memory.fact(id: ids[1])?.text == "The user has two dogs.")
@@ -726,7 +662,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     #expect(await memory.undoGroup("reflect-1") == 0, "undone already")
 }
 
-@Test func forgettingEverythingLeavesOnlyTheReflectMark() async throws {
+@Test func forgettingEverythingLeavesTombstonesAnEmptyProfileAndTheReflectMark() async throws {
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
     let memory = store(folder)
@@ -734,7 +670,8 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     await memory.whenRemoved { id in removed.withLock { $0.append(id) } }
     let tea = try await memory.remember("The user likes tea.", source: "tea", origin: "chat")
     try await memory.updateProfile("Name: Ada")
-    try await memory.archive(id: try await memory.remember("The user has a cat.", source: "cat", origin: "chat").id, reason: .stale, by: "lint")
+    let cat = try await memory.remember("The user has a cat.", source: "cat", origin: "chat")
+    try await memory.archive(id: cat.id, reason: .stale, by: "lint")
     try await memory.setReflectMark(ReflectMark(createdAt: .now, messageID: "m1"))
     await memory.noteInjected([tea.id], conversation: "c")
     #expect(try await memory.forgetAll() == 1)
@@ -742,7 +679,8 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     let (facts, archived, journal, profile, usage) = await (memory.facts(), memory.archived(), memory.journal(), memory.profileLines(), memory.usage())
     #expect(facts.isEmpty && archived.isEmpty && journal.isEmpty && profile.isEmpty && usage.isEmpty)
     #expect(await memory.reflectMark() != nil)
-    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)).isSubset(of: [".reflected", ".lock"]))
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)).isSubset(of: [".reflected", ".lock", "\(tea.id).md", "\(cat.id).md", "profile.md"]))
+    for id in [tea.id, cat.id] { #expect(try String(contentsOf: folder.appendingPathComponent("\(id).md"), encoding: .utf8).contains("forgotten: "), "the forget reaches the other devices") }
     #expect(try await store(tempDirectory()).forgetAll() == 0)
 }
 
@@ -781,15 +719,6 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     #expect(confirmed.recallLine == "The user likes tea. [saved \(MemoryStore.day(saved)), last said \(MemoryStore.day(said)), said 3 times]")
     let guess = MemoryFact(id: "b", text: "The user may like jazz.", source: "q", created: saved, status: .tentative, until: "2999-01-01")
     #expect(guess.recallLine == "The user may like jazz. (until 2999-01-01) [saved \(MemoryStore.day(saved)), inferred]")
-}
-
-@Test func onlyWhatRickLearnedOnItsOwnShowsAsLearned() async throws {
-    let folder = tempDirectory()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = store(folder)
-    _ = try await memory.remember("The user has a cat.", source: "cat", origin: "chat", writer: MemoryWriter(path: .tool))
-    let reflected = try await memory.remember("The user likes tea.", source: "tea", origin: "chat", writer: MemoryWriter(path: .reflect))
-    #expect(await memory.learned(since: .distantPast).map(\.id) == [reflected.id])
 }
 
 @Test func lessonsKeptBeforeCountingBeganGetAFullWindowBeforeTheyExpire() async throws {

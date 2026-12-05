@@ -43,8 +43,10 @@ public enum TurnLimit: String, Codable, Sendable {
     case rounds, toolCalls, outputTokens, wallClock, repeated
     /// The input and output tokens one turn may use, or the day's across every turn, as Settings > Usage sets them.
     case tokens, dailyTokens
-    /// A token limit, which a person lifts with Continue; the others end the turn's own work.
-    public var isTokens: Bool { self == .tokens || self == .dailyTokens }
+    /// This month's spending reached the monthly limit in Settings > Usage.
+    case monthlySpend
+    /// A token or spending limit, which a person lifts with Continue; the others end the turn's own work.
+    public var isTokens: Bool { self == .tokens || self == .dailyTokens || self == .monthlySpend }
 }
 
 /// How a turn ended in the model's own words, checked against its tools. `could_not` and `needs_user` carry the reason or question as `detail`.
@@ -145,7 +147,7 @@ public protocol TaskStoring: Sendable {
     func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord?
     func task(_ id: TaskID) async throws -> TaskRecord?
     func recent(limit: Int, excluding origin: String?) async throws -> [TaskRecord]
-    /// The tasks the Tasks inbox lists: those not from a chat, and the chat turns on the in-flight list.
+    /// The tasks the Tasks inbox lists, not from a chat unless on the in-flight list or waiting on the person: every open one, and the `limit` newest finished.
     func inbox(limit: Int) async throws -> [TaskRecord]
     /// Applies the restart policy to every task left `running` by a dead process.
     func recoverInterrupted() async throws

@@ -12,6 +12,8 @@ struct StateLook {
 
 extension MacTaskView {
     var look: StateLook {
+        // A request no Mac claimed is never started once cancelled, so it reads as stopped before an asleep Mac confirms it.
+        let state = cancelRequested && self.state == .requested ? .cancelled : self.state
         if cancelRequested, !state.isTerminal { return StateLook(title: String(localized: "Stopping"), symbol: "stop.circle", tone: .neutral) }
         return switch state {
         case .requested, .claimed: StateLook(title: String(localized: "Queued"), symbol: "clock", tone: .neutral)

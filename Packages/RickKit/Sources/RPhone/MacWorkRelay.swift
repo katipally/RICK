@@ -42,17 +42,20 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
     private let tasks: any TaskStoring
     private let engineEvents: @Sendable (TaskID, UInt64) async throws -> EventSubscription
     private let device: MacDeviceInfo
+    /// Whether the owner wants finished and failed tasks announced on the iPhone (`phone.send_summaries`).
+    private let summaries: @Sendable () async -> Bool
     private let now: @Sendable () -> Date
     private var live: [TaskID: Live] = [:]
     private var claiming: Set<TaskID> = []
     private var stopping: Set<TaskID> = []
     private var poller: Task<Void, Never>?
+    private var projector: Task<Void, Never>?
     private var emptyPolls = 0
 
     /// `approver` is accepted for the D1 wiring; answering approvals is `PhoneApprovals`' job, so the relay holds no reference to it.
     public init(sync: any Syncing, database: RickDatabase, delegate: any TaskDelegating, tasks: any TaskStoring, engineEvents: @escaping @Sendable (TaskID, UInt64) async throws -> EventSubscription,
-                approver: Approver, device: MacDeviceInfo, now: @escaping @Sendable () -> Date = { .now }) {
-        self.sync = sync; self.database = database; self.delegate = delegate; self.tasks = tasks; self.engineEvents = engineEvents; self.device = device; self.now = now
+                approver: Approver, device: MacDeviceInfo, summaries: @escaping @Sendable () async -> Bool = { true }, now: @escaping @Sendable () -> Date = { .now }) {
+        self.sync = sync; self.database = database; self.delegate = delegate; self.tasks = tasks; self.engineEvents = engineEvents; self.device = device; self.summaries = summaries; self.now = now
     }
 
     public func start() async {
@@ -68,6 +71,8 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
         live = [:]
         poller?.cancel()
         poller = nil
+        projector?.cancel()
+        projector = nil
     }
 
     public func owns(_ task: TaskID) async -> Bool {
@@ -236,12 +241,9 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
         }
     }
 
-    /// Whether a task that ended is announced on the phone: a routine run follows its routine's notify policy and the verdict its run ended with, and one already marked read, as a silent one is, tells no one. O(log n) on `routine_runs_task`.
+    /// Whether a task that ended is announced on the phone. A watch run is not: its report reaches the person only through the watch's delivery rules. O(log n) on `agenda_runs_task`.
     private static func tellsPerson(task: TaskID, in db: Database) throws -> Bool {
-        guard let row = try Row.fetchOne(db, sql: "SELECT r.options_json AS options, u.verdict AS verdict, u.read AS seen FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.task_id = ?", arguments: [task]) else { return true }
-        if row["seen"] as Bool? ?? false { return false }
-        let options = (try? JSONDecoder().decode(RoutineOptions.self, from: Data((row["options"] as String? ?? "{}").utf8))) ?? RoutineOptions()
-        return options.notifies(verdict: (row["verdict"] as String?).flatMap(RunVerdict.init))
+        try Bool.fetchOne(db, sql: "SELECT NOT EXISTS (SELECT 1 FROM agenda_runs r JOIN agenda a ON a.id = r.item_id WHERE r.task_id = ? AND a.kind = 'watch')", arguments: [task]) ?? true
     }
 
     /// At most `stepsPerBatch` steps and one task record per call. What does not fit goes in the next window.
@@ -262,6 +264,7 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
         let report = finished ? record.map { MacStepMapper.clip(Redaction.redact(String($0.report.prefix(WorkLimits.reportMax * 2))), WorkLimits.reportMax) } : nil
         let outcome = finished ? record?.outcome?.rawValue : nil
         let suggested = finished ? TaskReplies.shared.take(engine) : []
+        let announces = finished ? await summaries() : false
         let stamp = now()
         let written = try? await database.writer.mappedWrite { db -> [SyncKey] in
             var keys: [SyncKey] = []
@@ -277,7 +280,7 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
             guard db.changesCount > 0 else { return keys }
             keys.append(SyncKey(.macTask, SyncName.task(id)))
             if drained { try db.execute(sql: "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", arguments: ["relay.cursor." + engine, Data(String(seq).utf8)]) }
-            if state == .done || state == .failed, try Self.tellsPerson(task: id, in: db) {
+            if announces, state == .done || state == .failed, try Self.tellsPerson(task: id, in: db) {
                 let name = try String.fetchOne(db, sql: "SELECT title FROM mac_task WHERE id = ?", arguments: [id]) ?? ""
                 keys.append(try WorkNotice(kind: state == .done ? .finished : .failed, title: MacStepMapper.clip(Redaction.redact(name), WorkLimits.titleMax), taskID: id, createdAt: stamp, replies: state == .done ? suggested : nil).stage(in: db))
             }
@@ -343,8 +346,20 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
 
     // MARK: Mac tasks on the phone
 
-    /// D1: while an iPhone has been seen in the last 14 days, the tasks this Mac's own task list shows (routines, crews, work started on the Mac) are written as `MacTask` rows too, so the phone's
-    /// Routines page matches the Mac's. A task is written only when its `updated_at` moved. A Mac with no iPhone writes nothing. O(listed tasks + stored rows).
+    /// D1: while an iPhone has been seen in the last 14 days, the tasks this Mac's own task list shows (watch runs, crews, work started on the Mac) are written as `MacTask` rows too, so the phone's
+    /// Activity page matches the Mac's. A task is written only when its `updated_at` moved. A Mac with no iPhone writes nothing. O(listed tasks + stored rows).
+    /// A task on this Mac changed, an approval included, since a task waits on one as a status. The first change of a burst starts one wait, and a single `project` follows it, so a task that
+    /// logs many events writes once. The projection keeps its own iPhone check.
+    public func tasksChanged() {
+        guard projector == nil else { return }
+        projector = Task {
+            try? await Task.sleep(for: WorkLimits.projectionSettle, tolerance: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            projector = nil
+            await project()
+        }
+    }
+
     private func project() async {
         let stamp = now(), seen = stamp.addingTimeInterval(-WorkLimits.projectionPresenceWindow), me = device.id
         guard (try? await database.reader.read({ db in
@@ -365,7 +380,7 @@ public actor MacWorkRelay: SyncChangeSink, PhoneTaskLookup {
                 let goal = MacStepMapper.clip(Redaction.redact(String(record.goal.prefix(WorkLimits.summaryMax * 2))), WorkLimits.summaryMax)
                 let title = MacStepMapper.clip(Redaction.redact(record.title ?? BackgroundSummary.title(of: record.goal)), WorkLimits.titleMax)
                 let report = state.isTerminal ? MacStepMapper.clip(Redaction.redact(String(record.report.prefix(WorkLimits.reportMax * 2))), WorkLimits.reportMax) : nil
-                let origin = record.origin == TaskRecord.crewOrigin ? "crew" : record.origin == Routine.origin ? "routine" : "mac"
+                let origin = record.origin == TaskRecord.crewOrigin ? "crew" : record.origin == "watch" ? "watch" : "mac"
                 try db.execute(sql: """
                     INSERT INTO mac_task (id, origin, conversation, goal, done_when, title, state, claimed_by, engine_task, progress, report, outcome, step_count, cancel_requested, created_at, updated_at)
                     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)

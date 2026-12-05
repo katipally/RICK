@@ -24,7 +24,7 @@ public enum RickLimits {
     }
 
     public enum SelfControl {
-        /// Changes made through `settings`, `models`, `connections` and `meetings` that stay undoable, newest first; the oldest drops out. Measured: no.
+        /// Changes made through `settings`, `models` and `connections` that stay undoable, newest first; the oldest drops out. Measured: no.
         public static let undoDepth = 50
     }
 
@@ -57,7 +57,7 @@ public enum RickLimits {
     }
 
     public enum Goal {
-        /// The longest request a task, a routine or a Shortcuts intent takes, in characters. Measured: no.
+        /// The longest request a task, a watch or a Shortcuts intent takes, in characters. Measured: no.
         public static let maxCharacters = 6_000
     }
 

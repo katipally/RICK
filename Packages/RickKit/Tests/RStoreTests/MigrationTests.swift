@@ -79,7 +79,7 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
         try db.execute(sql: "INSERT INTO routines (id, name, prompt, schedule_json, missed, enabled, created_at, updated_at) VALUES ('r', 'Digest', 'Read', '{}', 'run', 1, 0, 0)")
         try db.execute(sql: "INSERT INTO routine_runs (routine_id, slot_at, started_at, kind, note) VALUES ('r', '2026-11-02 08:00:00', '2026-11-02 08:00:00', 'ran', 'ok')")
     }
-    try RickDatabase.migrator().migrate(queue)
+    try RickDatabase.migrator().migrate(queue, upTo: "goals_retired")
     #expect(try columns(queue, "routines").isSuperset(of: ["options_json", "retry_next", "retry_attempt", "grants_hash"]))
     #expect(try columns(queue, "routine_runs").isSuperset(of: ["summary", "read", "skip", "device", "verdict", "attempt", "trigger_key"]))
     #expect(try queue.read { try String.fetchOne($0, sql: "SELECT options_json FROM routines") } == "{}")
@@ -89,7 +89,7 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
 
 @Test func runOptionsAndRunResultsQueueTheirRecordsForSync() throws {
     let queue = try DatabaseQueue()
-    try RickDatabase.migrator().migrate(queue)
+    try RickDatabase.migrator().migrate(queue, upTo: "goals_retired")
     try queue.write { db in
         try db.execute(sql: "INSERT INTO routines (id, name, prompt, schedule_json, missed, enabled, created_at, updated_at) VALUES ('r', 'Digest', 'Read', '{}', 'run', 1, 0, 0)")
         try db.execute(sql: "INSERT INTO routine_runs (routine_id, slot_at, started_at, kind, note) VALUES ('r', '2026-11-02 08:00:00', '2026-11-02 08:00:00', 'ran', 'ok')")
@@ -108,7 +108,7 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
 
 @Test func theRunUniquenessKeyAllowsOneRunPerTriggerAndManyWithout() throws {
     let queue = try DatabaseQueue()
-    try RickDatabase.migrator().migrate(queue)
+    try RickDatabase.migrator().migrate(queue, upTo: "goals_retired")
     try queue.write { db in
         try db.execute(sql: "INSERT INTO routines (id, name, prompt, schedule_json, missed, enabled, created_at, updated_at) VALUES ('r', 'Digest', 'Read', '{}', 'run', 1, 0, 0)")
         for minute in ["01", "02"] { try db.execute(sql: "INSERT INTO routine_runs (routine_id, slot_at, started_at, kind, note) VALUES ('r', '2026-11-02 08:\(minute):00', '2026-11-02 08:00:00', 'ran', '')") }
@@ -132,7 +132,7 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
 
 @Test func theMigrationsRunInTheOrderTheBranchAddedThem() {
     let names = RickDatabase.migrator().migrations
-    let tail = ["chat_v2_segment_pinned", "phone_surfaces_quick_replies", "routines_v2_options", "review_fix_ask_every_time", "sync_outbox_delete_then_insert", "presence_is_a_rowid_table", "message_active_indexes", "message_search_insert_settled", "sync_blob_pending_index", "work_snapshot_indexes", "routine_files_v1"]
+    let tail = ["chat_v2_segment_pinned", "phone_surfaces_quick_replies", "routines_v2_options", "review_fix_ask_every_time", "sync_outbox_delete_then_insert", "presence_is_a_rowid_table", "message_active_indexes", "message_search_insert_settled", "sync_blob_pending_index", "work_snapshot_indexes", "routine_files_v1", "goals_retired", "agenda_v1", "presence_hold_reason", "mac_connections"]
     #expect(Array(names.suffix(tail.count)) == tail)
 }
 
@@ -144,7 +144,7 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
         let legacy = "INSERT OR REPLACE INTO sync_outbox (record_type, record_name, op, queued_at) VALUES ('Goal', 'goal-' || NEW.id, 'save', CURRENT_TIMESTAMP);"
         try db.execute(sql: "CREATE TRIGGER sync_goal_upd AFTER UPDATE ON goals WHEN (SELECT applying FROM sync_flag) = 0 BEGIN \(legacy) END")
     }
-    try RickDatabase.migrator().migrate(queue)
+    try RickDatabase.migrator().migrate(queue, upTo: "sync_outbox_delete_then_insert")
     try queue.write { db in
         let upsert = "INSERT INTO goals (id, title, status, created_at, updated_at) VALUES ('g', ?, 'active', 0, 0) ON CONFLICT (id) DO UPDATE SET title = excluded.title"
         try db.execute(sql: upsert, arguments: ["one"])
@@ -152,6 +152,23 @@ private func columns(_ queue: DatabaseQueue, _ table: String) throws -> Set<Stri
     }
     #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sync_outbox WHERE record_name = 'goal-g'") } == 1)
     #expect(try queue.read { try String.fetchOne($0, sql: "SELECT sql FROM sqlite_master WHERE name = 'sync_goal_upd'") }?.contains("INSERT OR REPLACE") == false)
+}
+
+@Test func retiringGoalsDropsTheTableAndItsQueuedAndSyncedRecords() throws {
+    let queue = try DatabaseQueue()
+    try RickDatabase.migrator().migrate(queue, upTo: "routine_files_v1")
+    try queue.write { db in
+        try db.execute(sql: "INSERT INTO goals (id, title, status, created_at, updated_at) VALUES ('g', 'Run a marathon', 'active', 0, 0)")
+        try db.execute(sql: "INSERT INTO sync_record (record_type, record_name) VALUES ('Goal', 'goal-g'), ('Segment', 'seg-s')")
+    }
+    #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sync_outbox WHERE record_type = 'Goal'") } == 1)
+    try RickDatabase.migrator().migrate(queue)
+    try queue.read { db throws in
+        #expect(try !db.tableExists("goals"))
+        #expect(try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE name LIKE 'sync_goal_%' OR name = 'goals_status'").isEmpty)
+        #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sync_outbox WHERE record_type = 'Goal'") == 0)
+        #expect(try String.fetchAll(db, sql: "SELECT record_type FROM sync_record") == ["Segment"])
+    }
 }
 
 @Test func theNewIndexesExistAndASettledReplyIsStillSearchable() throws {

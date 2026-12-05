@@ -18,6 +18,7 @@ enum OnboardingProgress {
     }
 
     static func save(_ step: OnboardingStep?, in defaults: UserDefaults = .standard) {
+        guard !TestRun.isolated else { return }
         if let step { defaults.set("\(step)", forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 }

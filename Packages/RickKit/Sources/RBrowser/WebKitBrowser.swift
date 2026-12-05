@@ -33,6 +33,9 @@ public final class WebKitBrowser: BrowserDriving {
     private static let crashedPage = ChatError.invalidRequest("The page crashed. Use open to load it again.")
     private static let dialogOpen = ChatError.invalidRequest("The page is waiting on a dialog. Use dialog to answer it.")
     private static let noSecrets = ChatError.invalidRequest("Rick never types passwords, card numbers, codes or keys. Ask the user to type this in the browser window.")
+    private static let freshLook = ChatError.invalidRequest("The person had the page. Read it again before acting.")
+    /// How long after Rick's last page call or load the browser still counts as busy, so a card polls a little past the last change.
+    private static let busyWindow = Duration.seconds(3)
 
     /// What a SwiftUI host shows and observes: the current view, the agent's pointer, the takeover state.
     public let presence = WebKitPresence()
@@ -52,6 +55,9 @@ public final class WebKitBrowser: BrowserDriving {
     private var restoring: Task<Void, Never>?
     private var cookiesRestored = false
     private var saving: Task<Void, Never>?
+    /// Set by `giveBack` and cleared by the next page read.
+    private var needsFreshLook = false
+    private var lastActive: ContinuousClock.Instant?
 
     /// `judge` is read at the start of every call and answers a host with nil to let a navigation go there, else the reason to stop it. Pass `{ NavigationJudge.judge }` so the tool's per-turn judge applies.
     public init(options: WebKitOptions = WebKitOptions(), judge: @escaping @Sendable () -> Judge? = { nil }) {
@@ -78,6 +84,12 @@ public final class WebKitBrowser: BrowserDriving {
     }
 
     private func requireRunning() throws { if let reason = presence.pausedBy { throw WebKitError.paused(reason) } }
+
+    /// Before any step that acts on the page: refs read before the person had it may now point at anything.
+    private func requireFreshLook() throws {
+        try requireRunning()
+        if needsFreshLook { throw Self.freshLook }
+    }
 
     /// Gives the page back to the model. The user may have changed anything, so every snapshot is discarded.
     public func resume() {
@@ -305,6 +317,7 @@ public final class WebKitBrowser: BrowserDriving {
     private func call(_ tab: WebKitTab, _ expression: String, _ arguments: [String: any Sendable] = [:], slot: Int = 0) async throws -> JSONValue? {
         if tab.crashed { throw Self.crashedPage }
         if tab.held != nil { throw Self.dialogOpen }
+        lastActive = .now
         let web = tab.webView, body = WebKitScript.call(expression)
         let frame: WKFrameInfo?
         if slot == 0 { frame = nil } else if let known = tab.frame(slot) { frame = known.info } else { throw Self.stale }
@@ -356,6 +369,7 @@ public final class WebKitBrowser: BrowserDriving {
         try? await Task.sleep(for: grace)
         let end = ContinuousClock.now + Self.loadLimit
         while !tab.isSettled, !Task.isCancelled {
+            lastActive = .now
             if ContinuousClock.now >= end { return false }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -384,6 +398,7 @@ public final class WebKitBrowser: BrowserDriving {
 
     /// Looks up `ref`, runs `body` against its frame, then reports the page. `body` throws the stale-ref error when its element is gone.
     private func act(_ ref: String, _ body: (WebKitTab, _ n: Int, _ slot: Int) async throws -> Void) async throws -> PageState {
+        try requireFreshLook()
         let tab = try currentTab(), (n, slot) = try target(ref)
         let known = Set(pages.keys), before = (tab.webView.url, tab.webView.title)
         tab.invalidate()
@@ -445,12 +460,14 @@ public final class WebKitBrowser: BrowserDriving {
             capped = max(capped, inner["capped"]?.int ?? 0)
         }
         let snapshot = PageSnapshot(state: await state(tab), lines: lines, handoff: handoff, cut: cut, capped: capped)
+        needsFreshLook = false
         if generation == tab.generation { tab.cache = (generation, snapshot) }
         noteHandoff(handoff)
         return snapshot
     }
 
     package func element(_ ref: String) async throws -> ElementInfo {
+        try requireFreshLook()
         let tab = try currentTab(), (n, slot) = try target(ref)
         guard let page = try await call(tab, "rick.info(n)", ["n": n], slot: slot), page != .null else { throw Self.stale }
         if let kind = page["handoff"]?.string { noteHandoff(kind) }
@@ -485,6 +502,7 @@ public final class WebKitBrowser: BrowserDriving {
 
     /// Presses a key such as Enter, Tab or Escape on the focused element. Not part of `BrowserDriving`.
     package func pressKey(_ name: String) async throws -> PageState {
+        try requireFreshLook()
         let tab = try currentTab()
         let known = Set(pages.keys), before = (tab.webView.url, tab.webView.title)
         tab.invalidate()
@@ -501,6 +519,7 @@ public final class WebKitBrowser: BrowserDriving {
     }
 
     package func scroll(_ direction: String) async throws -> String {
+        try requireFreshLook()
         let tab = try currentTab()
         tab.invalidate()
         let place = try await call(tab, "rick.scroll(direction)", ["direction": ["up", "top", "bottom"].contains(direction) ? direction : "down"])
@@ -567,7 +586,7 @@ public final class WebKitBrowser: BrowserDriving {
         saving?.cancel()
         await saveCookies()
         for tab in pages.values { tab.shutdown() }
-        pages = [:]; current = nil; notes = []
+        pages = [:]; current = nil; notes = []; needsFreshLook = false
         presence.handoff = nil
         presence.pausedBy = nil
         stopWatching()
@@ -656,6 +675,7 @@ public final class WebKitBrowser: BrowserDriving {
     }
 
     package func answerDialog(accept: Bool, text: String?) async throws -> PageState {
+        try requireFreshLook()
         let tab = try currentTab()
         guard tab.held != nil else { throw ChatError.invalidRequest("No dialog is open.") }
         let known = Set(pages.keys), before = (tab.webView.url, tab.webView.title)
@@ -679,6 +699,46 @@ public final class WebKitBrowser: BrowserDriving {
         if let stop = tab.takeStopped().first { throw ChatError.invalidRequest(stop) }
         if let failure = tab.failure { throw ChatError.invalidRequest(Self.explain(failure)) }
         return await state(tab, extra: loaded ? [] : ["The page was still loading after 15 seconds; this is what has loaded so far."])
+    }
+}
+
+extension WebKitBrowser: BrowserPreviewing {
+    public var activity: BrowserActivity? {
+        guard presence.tabCount > 0 else { return nil }
+        let web = presence.webView
+        return BrowserActivity(title: web?.title ?? "", url: web?.url, holder: presence.pausedBy == .user ? .person : .rick,
+                               busy: lastActive.map { ContinuousClock.now - $0 < Self.busyWindow } ?? false, tabs: presence.tabCount)
+    }
+
+    /// The visible part of the current tab, its width in points chosen so the longer side stays within `maxDimension` pixels.
+    public func preview(maxDimension: Int) async -> CGImage? {
+        guard maxDimension > 0, let tab = current.flatMap({ pages[$0] }) else { return nil }
+        let web = tab.webView
+        guard web.bounds.width > 0, web.bounds.height > 0 else { return nil }
+        let snapshot = WKSnapshotConfiguration()
+        let fit = CGFloat(maxDimension) / (max(web.bounds.width, web.bounds.height) * Self.pixelScale(of: web))
+        snapshot.snapshotWidth = NSNumber(value: Double(web.bounds.width * min(fit, 1)))
+        let image = try? await Self.race(Self.callLimit, held: tab) { Self.cgImage(try await web.takeSnapshot(configuration: snapshot)) }
+        return image.flatMap { $0 }
+    }
+
+    public func deliver(_ input: BrowserInput) async {
+        guard presence.pausedBy == .user, let tab = current.flatMap({ pages[$0] }) else { return }
+        let (expression, arguments): (String, [String: any Sendable]) = switch input {
+        case .tap(let x, let y): ("rickWK.tapAt(x, y)", ["x": x, "y": y])
+        case .scroll(let dx, let dy): ("rickWK.scrollBy(dx, dy)", ["dx": dx, "dy": dy])
+        case .text(let text): ("rickWK.typeText(text)", ["text": text])
+        case .key(let name): ("rickWK.key(name)", ["name": name])
+        }
+        _ = try? await call(tab, expression, arguments)
+    }
+
+    public func takeOver() { pause() }
+
+    public func giveBack() {
+        guard presence.pausedBy == .user else { return }
+        resume()
+        needsFreshLook = true
     }
 }
 

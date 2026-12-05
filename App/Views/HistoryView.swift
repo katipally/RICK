@@ -10,7 +10,7 @@ final class HistoryUIState {
     var archivedOpen = false
     /// ⌘N asked for a new side chat; the list opens its name field and clears this.
     var newSideChatRequested = false
-    /// Opens Routines > Memory. Set by the notch, which owns the tabs.
+    /// Opens Activity > Memory. Set by the notch, which owns the tabs.
     @ObservationIgnored var showMemory: () -> Void = {}
 }
 
@@ -25,7 +25,7 @@ struct HistoryView: View {
     var onSwitch: (String) -> Void = { _ in }
     /// Goes back to the live chat.
     var onShowLive: () -> Void = {}
-    /// Opens Routines > Activity, where a side chat's running tasks are.
+    /// Opens Activity, where a side chat's running tasks are.
     var onShowActivity: () -> Void = {}
     @Environment(\.rickContentHidden) private var hidden
     /// Typed or confirmed in the list itself: a system dialog would pop at the screen's bottom and the notch would close.
@@ -399,7 +399,7 @@ private struct ConversationCard: View {
                                 .buttonStyle(.rick(.ghost, size: .bare))
                                 .foregroundStyle(Color.rickLink)
                                 .pointerStyle(.link)
-                                .accessibilityHint("Shows the running tasks in Routines")
+                                .accessibilityHint("Shows the running tasks in Activity")
                         }
                         if let pinned = segment?.pinnedFacts.count, pinned > 0 { Text("\(pinned) pinned") }
                     }

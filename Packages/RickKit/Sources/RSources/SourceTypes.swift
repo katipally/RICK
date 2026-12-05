@@ -25,7 +25,7 @@ public struct ContactCard: Sendable, Equatable {
     public init(name: String, phones: [String] = [], emails: [String] = []) { self.name = name; self.phones = phones; self.emails = emails }
 }
 
-/// A calendar event or a meeting, reduced to what the graph learns from it.
+/// A calendar event, reduced to what the graph learns from it.
 public struct SourceMoment: Sendable, Equatable {
     public var title: String
     public var location: String
@@ -47,7 +47,6 @@ public struct SourcesEnvironment: Sendable {
     public var contact: @Sendable (String) async -> ContactCard? = { _ in nil }
     public var contactsAllowed: @Sendable () -> Bool = { false }
     public var events: @Sendable (_ from: Date, _ to: Date) async -> [SourceMoment] = { _, _ in [] }
-    public var meetings: @Sendable (_ since: Date) async -> [SourceMoment] = { _ in [] }
     /// Whether the selected model runs off this Mac, or nil when none is selected or it cannot answer now. The writing-style job reads nothing without an answer.
     public var modelLeavesMac: @Sendable () async -> Bool? = { nil }
     /// Turns what the person sent into a note on how they write, with the selected model, and keeps it in memory. Does nothing when a note is already there.

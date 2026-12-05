@@ -72,7 +72,7 @@ public final class SkillReviewer {
     }
 
     /// Looks back once at a run that went wrong, or at the run a correction is about, see `Retrospective`, at most once per task and per `Retrospective.cooldown`.
-    /// A run that read a learned skill, from a request the person typed or a routine's stored prompt, patches that skill through `SkillReview` instead, sharing the review's cooldown. A task's brief is the model's, so a task never patches.
+    /// A run that read a learned skill, from a request the person typed or a watch's stored instructions, patches that skill through `SkillReview` instead, sharing the review's cooldown. A task's brief is the model's, so a task never patches.
     /// The attempt counts only once the model is admitted: a budget or offline refusal leaves the cooldown and the task's one look back unspent.
     /// With neither a correction nor a request there are no words a rule could rest on, so the model is not asked.
     public func retrospect(_ ending: TurnEnding, plan: PlanState, lessons: MemoryStore) async {

@@ -71,6 +71,7 @@ public final class TurnClock: Sendable {
         if let allowance {
             if spent >= allowance.turn { return .tokens }
             if allowance.ledger.isSpent(limit: allowance.day) { return .dailyTokens }
+            if let monthly = allowance.monthly, !monthly.ledger.allows(.chat, cap: monthly.cap) { return .monthlySpend }
         }
         return parent?.tokenLimit
     }

@@ -126,7 +126,7 @@ public struct AppTool: Tool, ReadOnlyCall {
         do { values = try Self.arguments(a.args); _ = try AppCommandRunner.coerce(command, values) }
         catch { return Self.reply(.refused, hint: error.localizedDescription + "\n" + AppMapText.help(for: map, command: name)) }
         do { try await vet(command, map) } catch let error as AppsError {
-            if case .automationNotGranted(let app) = error { return AutomationConsent.notGrantedReply(app) }
+            if case .automationNotGranted(let app) = error { return AutomationConsent.notGrantedReply(app, bundleID: map.bundleID) }
             if case .refused = error { return Self.reply(.refused, hint: error.localizedDescription) }
             return Self.reply(.failed, hint: error.localizedDescription)
         }
@@ -144,7 +144,7 @@ public struct AppTool: Tool, ReadOnlyCall {
                     if let status = result.exitStatus, status != 0 { return Self.reply(.failed, text.clipped(Self.outputLimit), hint: "\(command.name) exited with status \(status).") }
                     return Self.reply(.done, text.isEmpty ? "(no output)" : text.clipped(Self.outputLimit), hint: "via \(result.route.rawValue)")
                 } catch let error as AppsError {
-                    if case .automationNotGranted(let app) = error { return AutomationConsent.notGrantedReply(app) }
+                    if case .automationNotGranted(let app) = error { return AutomationConsent.notGrantedReply(app, bundleID: map.bundleID) }
                     return Self.reply(.failed, hint: error.localizedDescription)
                 }
             }

@@ -1,10 +1,17 @@
 import Foundation
 
-/// Decides what memory maintenance archives, from the facts alone. A hand-written file (no origin) is never touched, and a stated fact is archived only when its own `until` has passed.
-/// A fact edited outside Rick or in Settings (`isProtected`) is never archived as stale or a duplicate either.
+/// Decides what memory maintenance archives, from the facts alone. A hand-written file (no origin) is never touched, and a confirmed fact is archived only when its own `until` has passed.
+/// A fact edited outside Rick or in Settings, or pinned (`isProtected`), is never archived as stale or a duplicate either. Nothing is deleted: an archived fact is journaled and can be restored.
 public enum MemoryLint {
     public static let staleDays = 60
     public static let lessonUnusedDays = 45, lessonIdleDays = 90, lessonMisses = 3, maxLessons = 60
+    /// A tombstone is kept this long, which outlasts any device being away from iCloud for a while.
+    public static let tombstoneDays = 90
+
+    /// Whether a tombstone forgotten at `date` may go. False for nil (no tombstone).
+    public static func isExpired(tombstone date: Date?, now: Date) -> Bool {
+        date.map { now.timeIntervalSince($0) > Double(tombstoneDays) * 86_400 } ?? false
+    }
 
     public enum Action: Sendable, Equatable {
         case archive(id: String, reason: MemoryArchiveReason, by: String)
@@ -51,7 +58,7 @@ public enum MemoryLint {
         return actions
     }
 
-    private static func isTouchable(_ fact: MemoryFact) -> Bool { !fact.isProtected && fact.status != .stated }
+    private static func isTouchable(_ fact: MemoryFact) -> Bool { !fact.isProtected && fact.status != .confirmed }
 
     private static func isStale(_ fact: MemoryFact, cutoff: String) -> Bool {
         guard isTouchable(fact), fact.confirmations <= 1 else { return false }

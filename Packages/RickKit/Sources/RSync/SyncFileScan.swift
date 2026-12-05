@@ -114,13 +114,13 @@ struct SyncFileScan: Sendable {
                     func after(_ path: String?) -> String? { path.flatMap { observed[$0] == nil ? nil : (fresh[$0]?.sha ?? rows[$0]?.sha) } }
                     let was = (live: rows[slot.live]?.sha, archived: slot.archived.flatMap { rows[$0]?.sha })
                     let latest = (live: after(slot.live), archived: after(slot.archived))
-                    if let current = latest.live ?? latest.archived {
-                        var clocks = try SyncStore.clocks(of: key, in: db)
-                        let before = was.live ?? was.archived
-                        if before != current { clocks["body"] = stamped }
-                        if before == nil || (was.live == nil && was.archived != nil) != (latest.live == nil && latest.archived != nil) { clocks["archived"] = stamped }
-                        try SyncStore.setClocks(clocks, of: key, in: db)
-                    }
+                    // A record whose files are all gone is left as it is: a forget leaves a tombstone, so a missing file is a purge or a file not here yet, never a delete.
+                    guard let current = latest.live ?? latest.archived else { continue }
+                    var clocks = try SyncStore.clocks(of: key, in: db)
+                    let before = was.live ?? was.archived
+                    if before != current { clocks["body"] = stamped }
+                    if before == nil || (was.live == nil && was.archived != nil) != (latest.live == nil && latest.archived != nil) { clocks["archived"] = stamped }
+                    try SyncStore.setClocks(clocks, of: key, in: db)
                     queued.append(key)
                 }
                 try SyncOutbox.enqueue(queued, in: db)

@@ -202,6 +202,13 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     #expect(try await store.inbox(limit: 10).map(\.id) == [phone.taskID])
 }
 
+@Test func aChatTurnIsListedWhileItAsksForApprovalButNotWhileItAsksAQuestion() async throws {
+    let store = TaskStore(database: try .inMemory())
+    let approving = try await store.create(TaskRecord(origin: TaskRecord.chatOrigin, goal: "Approve", status: .needsApproval), events: [])
+    _ = try await store.create(TaskRecord(origin: TaskRecord.chatOrigin, goal: "Ask", status: .needsInput), events: [])
+    #expect(try await store.inbox(limit: 10).map(\.id) == [approving.id])
+}
+
 @Test func aNoticeIsStoredInTheTaskSoTheCommandLineCanReadWhichModelAnswered() async throws {
     let store = TaskStore(database: try .inMemory())
     let recorder = try await recorded([.notice(text: "Answered by test-model (test).")], store: store)

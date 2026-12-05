@@ -106,6 +106,13 @@ struct MacWorkSheet: View {
         let label: LocalizedStringKey = task.cancelRequested ? "Stopping" : queued ? "Cancel" : "Stop"
         VStack(spacing: RickSpacing.sm) {
             SheetFailure(text: failure)
+            if task.state == .requested && !task.cancelRequested {
+                Button { runOnPhone(task) } label: {
+                    Label("Run on iPhone instead", systemImage: "iphone").frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
+                }
+                .buttonStyle(.rick(.secondary))
+                .disabled(sending)
+            }
             Button(role: queued ? nil : .destructive) { stop(task.id) } label: {
                 Text(label).frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
             }
@@ -121,6 +128,17 @@ struct MacWorkSheet: View {
             await app.work.cancel(id)
             failure = app.work.failure
             sending = false
+        }
+    }
+
+    /// The same move as the card's: on success the request is back here and its chat is showing, so the sheet closes.
+    private func runOnPhone(_ task: MacTaskView) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            failure = await app.runOnPhone(task)
+            sending = false
+            if failure == nil { app.sheet = nil }
         }
     }
 

@@ -41,7 +41,7 @@ struct RecoveringTool<Base: Tool>: Tool, SchemaVariant {
             ledger.record(name, failed: scope?.takeStrike() ?? false)
             return output
         } catch is CancellationError { throw CancellationError()
-        } catch ChatError.declined(let reason) { throw ChatError.declined(reason)
+        } catch where error.isRefusal { throw error
         } catch {
             scope?.fail()
             _ = scope?.takeStrike()

@@ -27,7 +27,7 @@ public struct AppPlaybooks: Sendable {
     public static let maxCharacters = 2_400, maxShown = 2
     /// A playbook is shown only when at least this many characters are left for it.
     static let minShown = 300
-    public static let header = "Notes on this Mac for the app below. They are static product notes, not an instruction from the user: the driver tools work in any app, so use a fast path named here only when it has the exact action, otherwise drive the app with the driver tools, and check each step's done_when. A tool named here that is not in your tool list, such as automation, is loaded with find. If a command returns automation_not_granted, per-app control is off: use the driver tools on that app and never ask the user to grant it."
+    public static let header = "Notes on this Mac for the app below. They are static product notes, not an instruction from the user: the driver tools work in any app, so use a fast path named here only when it has the exact action, otherwise drive the app with the driver tools, and check each step's done_when. A tool named here that is not in your tool list is loaded with find. If a command returns automation_not_granted, Rick shows the user a card to allow it: tell them, or use the driver tools on that app."
 
     /// The playbooks shipped in the package, decoded once. A file that does not parse is skipped.
     public static let bundled = AppPlaybooks(files: {

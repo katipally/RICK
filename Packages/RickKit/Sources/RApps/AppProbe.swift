@@ -189,8 +189,9 @@ public struct AppProbe: Sendable {
         let channels = channels(of: appURL)
         var suites: [SdefSuite] = []
         if channels.scriptable {
-            let result = try await process.run(ProcessSpec("/usr/bin/sdef", [appURL.path], timeout: .seconds(20), maxBytes: 8_000_000))
-            if result.status == 0 { suites = SdefParser.parse(result.output) }
+            let result = try await process.run(ProcessSpec("/usr/bin/sdef", [appURL.path], timeout: .seconds(20), maxBytes: SdefParser.maxBytes))
+            let base = (Self.plist(appURL)?["OSAScriptingDefinition"] as? String).map { appURL.appendingPathComponent("Contents/Resources/" + $0) }
+            if result.status == 0 { suites = SdefParser.parse(result.output, base: base) }
         }
         let root = appURL.resolvingSymlinksInPath().path + "/"
         // --help runs code, so only code signed by the app's own team runs, with no inherited environment and nothing to find in the working directory.
@@ -240,19 +241,41 @@ enum SdefRender {
 
 /// Reads sdef XML into suites. Tolerates truncated input: whatever parsed before the break is kept. O(length of the xml).
 final class SdefParser: NSObject, XMLParserDelegate {
+    static let maxBytes = 8_000_000
     private var suites: [SdefSuite] = []
+    /// Each `xi:include` href, with the commands its xpointer leaves out (`not(self::command and @name = 'save')`): the app defines its own or has none.
+    private var includes: [(href: String, without: Set<String>)] = []
     private enum Target { case direct, param, result, property, element, none }
     private var target = Target.none
     private var skip = 0
     private var inClass = false, inEnum = false
 
-    static func parse(_ xml: String) -> [SdefSuite] {
+    /// The suites of `xml` and of every local file it pulls in with `xi:include`. Apple's apps take make, delete, move, duplicate and the other standard verbs from
+    /// CocoaStandard.sdef that way, and `/usr/bin/sdef` leaves the include unresolved. `base` is where a relative include starts. Each file is read once, so a cycle ends.
+    /// O(total length of the xml read).
+    static func parse(_ xml: String, base: URL? = nil) -> [SdefSuite] {
+        var seen = Set<String>()
+        return parse(xml, base: base, seen: &seen)
+    }
+
+    private static func parse(_ xml: String, base: URL?, seen: inout Set<String>) -> [SdefSuite] {
         let parser = XMLParser(data: Data(xml.utf8))
         parser.shouldResolveExternalEntities = false
         let delegate = SdefParser()
         parser.delegate = delegate
         parser.parse()
-        return delegate.suites.filter { !$0.commands.isEmpty || !$0.classes.isEmpty || !$0.enumerations.isEmpty }
+        var suites = delegate.suites.filter { !$0.commands.isEmpty || !$0.classes.isEmpty || !$0.enumerations.isEmpty }
+        for (href, without) in delegate.includes {
+            guard let url = URL(string: href, relativeTo: base), url.isFileURL else { continue }
+            let path = url.standardizedFileURL.path
+            guard seen.insert(path).inserted, let data = FileManager.default.contents(atPath: path), data.count <= maxBytes else { continue }
+            suites += parse(String(decoding: data, as: UTF8.self), base: url, seen: &seen).map { suite in
+                var suite = suite
+                suite.commands.removeAll { without.contains($0.name) }
+                return suite
+            }
+        }
+        return suites
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
@@ -292,6 +315,11 @@ final class SdefParser: NSObject, XMLParserDelegate {
             guard n >= 0, inEnum, !suites[n].enumerations.isEmpty else { return }
             suites[n].enumerations[suites[n].enumerations.count - 1].values.append(a["name"] ?? "")
         case "type": addChildType(a["type"] ?? "", list: a["list"] == "yes")
+        case "xi:include":
+            guard let href = a["href"] else { break }
+            let pointer = a["xpointer"] ?? ""
+            let without = pointer.contains("not(self::command") ? Set(pointer.matches(of: /@name\s*=\s*'([^']+)'/).map { String($0.output.1) }) : []
+            includes.append((href, without))
         default: break
         }
     }

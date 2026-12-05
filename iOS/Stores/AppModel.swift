@@ -14,14 +14,14 @@ struct AppServices: Sendable {
     let sessions: SessionManager
     let turns: PhoneTurnService
     let approvals: PhoneApprovalQueue
-    let work: any MacWorking
+    let work: MacWorkClient
     let sync: any Syncing
-    let routines: RoutineStore
-    let goals: GoalStore
+    let agenda: AgendaStore
     let memory: MemoryStore
     let lessons: MemoryStore?
+    /// Learns from this iPhone's own chats while no Mac does; Memory shows its state and offers Retry.
+    let learner: MemoryLearner
     let settings: ConfigFile<RickSettings>
-    let usage: TokenLedger
     /// Whether provider keys travel through iCloud Keychain.
     let keysSynced: Bool
     /// The phone's direct link to a Mac; nil with `-RickSync off`, when no CloudKit object may exist.
@@ -34,41 +34,37 @@ struct AppServices: Sendable {
     var forgetIdle: (@Sendable (String) -> Void)?
 }
 
-/// The root of the screens' state: one model per concern, so a streaming token never invalidates the sidebar, the routines or settings.
+/// The root of the screens' state: one model per concern, so a streaming token never invalidates the sidebar, the activity or settings.
 /// Creating it does no IO. `bootstrap()` builds the services off the main actor, shows the first 60 rows and defers everything else until after the first frame.
 @MainActor @Observable
 final class AppModel {
-    enum Route: Hashable { case settings }
     /// The two panels the page card slides aside to show on a narrow screen.
     enum Side: Hashable { case chats, rick }
-    /// The pages Rick's panel pushes inside itself.
-    enum PanelPage: Hashable { case routines, goals, goal(String), memory, lessons, settings }
+    /// The pages Rick's panel pushes inside itself: Lessons from Memory, What Rick can see from Settings.
+    enum PanelPage: Hashable { case activity, memory, lessons, settings, whatRickCanSee }
     /// What Memory does the moment it opens, set by a context menu and cleared by the page.
     enum MemoryIntent { case search, add }
     /// Where Settings scrolls to when it opens, set by a context menu and cleared by the page.
     enum SettingsSection: Hashable { case model, appearance, devices }
     enum Sheet: Identifiable, Hashable {
-        case yourMac, macWork(TaskID), approval(String), routine(String), firstRun, rickPanel, browser, voice
+        case yourMac, macWork(TaskID), approval(String), firstRun, rickPanel, browser, voice
         var id: String { String(describing: self) }
     }
-
-    /// The routine a `rick://routine/ID` link names. The Routines page scrolls to it, opens it and clears this.
-    var routineFocus: String?
 
     let thread = ThreadModel()
     let work = WorkModel()
     let chats = ChatsModel()
-    let routines = RoutinesModel()
-    let goals = GoalsModel()
+    let activity = ActivityModel()
     let memory = MemoryModel()
     let settings = SettingsModel()
     let sync = SyncModel()
     let viewer = ViewerModel()
 
-    var route: [Route] = []
     var sheet: Sheet?
     /// Rick's browser, set once the services are built. `isOpen` drives a "Rick is browsing" chip, and `showBrowser()` opens the watch sheet.
     private(set) var browser: PhoneBrowser?
+    /// Whether the shell is the narrow card push and not the wide split view; the shell keeps it current as the width changes.
+    @ObservationIgnored var compact = true
     /// The sidebar column on a wide screen. A narrow one uses `openSide`.
     var showsSidebar = false
     var openSide: Side?
@@ -88,6 +84,7 @@ final class AppModel {
 
     @ObservationIgnored private let makeServices: @Sendable () async throws -> AppServices
     @ObservationIgnored private var services: AppServices?
+    @ObservationIgnored private var reminders: ReminderAlerts?
     @ObservationIgnored private var deferred: Task<Void, Never>?
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
     @ObservationIgnored private var opening: Task<Void, Never>?
@@ -129,10 +126,10 @@ final class AppModel {
         thread.attach(sessions: built.sessions, turns: built.turns)
         work.attach(client: built.work, queue: built.approvals)
         chats.attach(built.sessions)
-        routines.attach(built.routines)
-        goals.attach(built.goals)
-        memory.attach(memory: built.memory, lessons: built.lessons)
-        settings.attach(settings: built.settings, usage: built.usage, keysSynced: built.keysSynced)
+        activity.attach(built.agenda)
+        reminders = ReminderAlerts(agenda: built.agenda, settings: built.settings)
+        memory.attach(memory: built.memory, lessons: built.lessons, settings: built.settings, learner: built.learner)
+        settings.attach(settings: built.settings, keysSynced: built.keysSynced)
         sync.attach(built.sync, link: built.link)
         viewer.attach(link: built.link)
         Task { [self] in
@@ -140,13 +137,14 @@ final class AppModel {
         }
         browser = built.browser
         built.browser.onNeedsYou { [weak self] in self?.showBrowser() }
-        work.onChange = { [routines, thread, weak self] snapshot in
-            routines.apply(snapshot)
+        work.onChange = { [activity, thread, weak self] snapshot in
+            activity.apply(snapshot)
             self?.sync.preferMac(from: snapshot.macs)
             thread.applyWork(snapshot)
             self?.openAwaitedApproval(in: snapshot)
         }
         await thread.showMain()
+        resumeInterrupted(built.turns)
         startDeferred(built)
         if let link = pendingLink {
             pendingLink = nil
@@ -165,10 +163,16 @@ final class AppModel {
         if compact { openSide = .chats } else { showsSidebar = true }
     }
 
-    /// Rick's panel: a narrow screen slides the card aside, a wide one raises a sheet. A page opens at once when one is named.
+    /// Rick's panel: a narrow screen slides the card aside, closing any sheet, and a wide one raises a sheet. A page opens at once when one is named.
     func showPanel(compact: Bool, page: PanelPage? = nil) {
         panelPath = page.map { [$0] } ?? []
-        if compact { openSide = .rick } else { sheet = .rickPanel }
+        if compact { sheet = nil; openSide = .rick } else { sheet = .rickPanel }
+    }
+
+    /// Puts `text` in the composer of the open chat for the person to finish and send, closing the side or sheet in the way. It is never sent for them.
+    func startTyping(_ text: String) {
+        thread.editRequest = ThreadModel.EditRequest(text: text)
+        if sheet != nil { closeSheetToType() } else { openSide = nil }
     }
 
     /// Raises the sheet that shows the page Rick is browsing, where the person can take over.
@@ -218,7 +222,7 @@ final class AppModel {
     }
 
     /// Whether the open thread already shows what an alert is about, so a banner would repeat it.
-    var showsThread: Bool { route.isEmpty && sheet == nil && openSide == nil }
+    var showsThread: Bool { sheet == nil && openSide == nil }
 
     /// A `rick://` link, a Home Screen quick action or a tapped search result. A link only shows something; one that names nothing Rick knows leaves the home screen as it is.
     func open(_ link: DeepLink) {
@@ -247,14 +251,8 @@ final class AppModel {
             }
         case .task(let id): open(NoticeTarget.task(id))
         case .approval(let task): open(NoticeTarget.newestApproval(task: task))
-        case .memory: showPanel(compact: false, page: .memory)
-        case .routines:
-            routineFocus = nil
-            showPanel(compact: false, page: .routines)
-        case .routine(let id):
-            routineFocus = id
-            showPanel(compact: false, page: .routines)
-        case .goals: showPanel(compact: false, page: .goals)
+        case .memory: showPanel(compact: compact, page: .memory)
+        case .activity: showPanel(compact: compact, page: .activity)
         case .settings(let section):
             settingsSection = switch section {
             case .model?: .model
@@ -262,7 +260,7 @@ final class AppModel {
             case .devices?: .devices
             case nil: nil
             }
-            showPanel(compact: false, page: .settings)
+            showPanel(compact: compact, page: .settings)
         }
     }
 
@@ -308,7 +306,8 @@ final class AppModel {
             work.start()
             settings.start()
             sync.start()
-            await routines.refresh()
+            await activity.refresh()
+            reminders?.refresh()
             await settings.refresh()
             await built.sync.start()
             sync.startLink()
@@ -317,7 +316,7 @@ final class AppModel {
         }
     }
 
-    /// Event streams that sleep until something happens: a message changed, a routine changed, the system is short of memory.
+    /// Event streams that sleep until something happens: a message changed, the agenda changed here or through sync, the system is short of memory.
     private func watch() {
         guard let sessions = services?.sessions else { return }
         Task { [weak self] in await sessions.whenChanged { id in Task { @MainActor in self?.sessionChanged(id) } } }
@@ -329,8 +328,18 @@ final class AppModel {
             Task { if let graph = try? await AppEnvironment.shared.resolve() { await graph.alerts?.ensure() } }
         }
         watchers = [
-            Task { [self] in for await _ in NotificationCenter.default.notifications(named: .rickScheduleChanged) { routines.scheduleChanged() } },
-            Task { [self] in await goals.follow() },
+            Task { [self] in
+                for await _ in NotificationCenter.default.notifications(named: .rickScheduleChanged) {
+                    activity.scheduleChanged()
+                    reminders?.refresh()
+                }
+            },
+            Task { [self] in
+                for await _ in NotificationCenter.default.notifications(named: .NSSystemTimeZoneDidChange) { rezone() }
+            },
+            Task { [self] in
+                for await _ in Observations({ self.settings.proactive }) { quietHoursChanged() }
+            },
             Task { [self] in
                 for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
                     thread.trimForMemory()
@@ -341,6 +350,23 @@ final class AppModel {
                 }
             },
         ]
+    }
+
+    /// A daily time is a clock time in this iPhone's zone, so a new zone first moves those items onto it, as the Mac does. The alerts are rescheduled either way:
+    /// an alert without a zone of its own is set as a clock time, which moves with the zone. A zone change while suspended is caught at the next foreground.
+    private func rezone() {
+        guard let agenda = services?.agenda else { return }
+        Task { [reminders] in
+            do { try await agenda.rezone(now: .now) } catch { RickLog.error("Could not move reminders to the new time zone: \(error.localizedDescription)") }
+            reminders?.refresh()
+            await ReplyNotifier.shared.rescheduleHeld()
+        }
+    }
+
+    /// Alerts held by the quiet hours, and the ones the hours would hold, follow the hours as they are now.
+    private func quietHoursChanged() {
+        reminders?.refresh()
+        Task { await ReplyNotifier.shared.rescheduleHeld() }
     }
 
     private func sessionChanged(_ id: String) {
@@ -355,7 +381,10 @@ final class AppModel {
         switch phase {
         case .active:
             turns.sceneDidForeground()
+            resumeInterrupted(turns)
+            rezone()
             thread.resume()
+            if showsThread, let id = thread.segmentID { Task { await ReplyNotifier.shared.withdraw(thread: id) } }
             work.resume()
             viewer.resume()
             sync.foregrounded(true)
@@ -369,6 +398,28 @@ final class AppModel {
             sync.foregrounded(false)
         default: break
         }
+    }
+
+    /// A reply the system cut off in the background goes on from where it stopped, in its own chat.
+    private func resumeInterrupted(_ turns: PhoneTurnService) {
+        Task { [thread] in
+            guard let segment = await turns.takeInterrupted() else { return }
+            await thread.show(segment: segment)
+            guard thread.segmentID == segment else { return }
+            await thread.continueAfterLimit()
+        }
+    }
+
+    /// "Run on iPhone instead": takes a request back from the Mac before any Mac starts it and asks Rick here, in the task's own chat. Returns why it could not, or nil.
+    /// A request a Mac already took stays there. When the chat cannot take a message now, the words wait in the composer, so nothing is lost.
+    func runOnPhone(_ task: MacTaskView) async -> String? {
+        guard let services else { return nil }
+        let goal: String
+        do { goal = try await services.work.cancelAndReturn(task.id) } catch { return error.localizedDescription }
+        if let chat = task.conversation { await thread.show(segment: chat) }
+        let words = String(localized: "Do this here on my iPhone instead of on the Mac: \(goal)", comment: "Sent as the person's message when they move a queued Mac task to the iPhone; the argument is the task's brief")
+        if thread.queue(words, mentions: []) != nil { startTyping(words) }
+        return nil
     }
 }
 

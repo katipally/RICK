@@ -78,7 +78,6 @@ struct ApprovalGrantTests {
         let now = Date(timeIntervalSince1970: 1_800_000_000), make = { (life: ApprovalGrant.Lifetime) in ApprovalGrant(tool: "t", action: "a", lifetime: life, createdAt: now, source: "card") }
         #expect(!make(.once).isLive(at: now))
         #expect(make(.thisTask).isLive(at: now.addingTimeInterval(ApprovalGrant.taskLimit - 1)) && !make(.thisTask).isLive(at: now.addingTimeInterval(ApprovalGrant.taskLimit)))
-        #expect(make(.thisRoutine("r_1")).isLive(at: now.addingTimeInterval(10 * ApprovalGrant.taskLimit)))
         let hour = make(.until(now.addingTimeInterval(ApprovalGrant.hour)))
         #expect(hour.isLive(at: now.addingTimeInterval(ApprovalGrant.hour - 1)) && !hour.isLive(at: now.addingTimeInterval(ApprovalGrant.hour)))
     }
@@ -106,13 +105,10 @@ struct ApprovalGrantTests {
 
     @Test func endingATaskClearsWhatItWasRefused() async throws {
         let approver = Approver(settings: try settings(), presenter: Answering(.deny), sessionPass: .declined)
-        approver.bindRoutine("t1", routine: "r_1", grants: []) { _ in }
         approver.setUnattended("t1", true)
         await #expect(throws: ChatError.self) { try await approver.authorize(shell(.destructive, task: "t1")) }
         #expect(approver.refusals(of: "t1").count == 1)
-        let blocked = try #require(approver.blockedGrants(of: "t1").first)
-        #expect(blocked.grant.ceiling == .destructive)
         approver.endTask("t1")
-        #expect(approver.refusals(of: "t1").isEmpty && approver.blockedGrants(of: "t1").isEmpty)
+        #expect(approver.refusals(of: "t1").isEmpty)
     }
 }

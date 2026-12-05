@@ -445,8 +445,7 @@ struct RickComposer: View {
         app.choose {
             switch command {
             case .chat: Task { if let id = await app.chats.newSideChat() { await app.thread.show(segment: id) } }
-            case .routines: app.showPanel(compact: compact, page: .routines)
-            case .goals: app.showPanel(compact: compact, page: .goals)
+            case .activity: app.showPanel(compact: compact, page: .activity)
             case .memory: app.showPanel(compact: compact, page: .memory)
             case .settings: app.showPanel(compact: compact, page: .settings)
             case .browser: app.showBrowser()

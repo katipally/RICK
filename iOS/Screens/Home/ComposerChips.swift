@@ -60,7 +60,7 @@ struct BrowsingChip: View {
         Button(action: open) {
             HStack(spacing: RickSpacing.xs) {
                 Image(systemName: needsYou ? "hand.raised.fill" : "safari").accessibilityHidden(true)
-                Text(needsYou ? "Rick needs you" : "Rick is browsing")
+                Text(needsYou ? "Rick needs you" : "Rick is browsing on iPhone")
                 Image(systemName: "chevron.right").font(.rickCaption).accessibilityHidden(true)
             }
             .font(.rickCaptionMedium)

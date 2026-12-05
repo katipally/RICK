@@ -181,6 +181,126 @@
           "name": "send",
           "risk": "destructive",
           "summary": "Send an email now. Always asks the user first. Use compose-draft when the user wants to review it."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "id",
+              "required": true,
+              "summary": "Message id from recent or search",
+              "type": "integer"
+            },
+            {
+              "choices": [],
+              "name": "body",
+              "required": true,
+              "summary": "Plain text of the reply; it goes above the quoted message",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "reply_all",
+              "required": false,
+              "summary": "true to reply to everyone on the message",
+              "type": "boolean"
+            },
+            {
+              "choices": [],
+              "name": "mailbox",
+              "required": false,
+              "summary": "Mailbox the id came from; the combined inbox when empty",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.mail\"\n        set box_1 to inbox\n        if (item 4 of argv) is not \"\" then\n            set box_1 to missing value\n            repeat with a_1 in accounts\n                if (exists mailbox (item 4 of argv) of a_1) then\n                    set box_1 to mailbox (item 4 of argv) of a_1\n                    exit repeat\n                end if\n            end repeat\n            if box_1 is missing value then error \"No mailbox with that name.\"\n        end if\n        set msg_1 to first message of box_1 whose id is ((item 1 of argv) as integer)\n        if (item 3 of argv) is \"true\" then\n            set reply_1 to reply msg_1 with opening window and reply to all\n        else\n            set reply_1 to reply msg_1 with opening window\n        end if\n        set content of reply_1 to (item 2 of argv) & linefeed & linefeed & (content of reply_1)\n        save reply_1\n        return id of reply_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "reply",
+          "risk": "write",
+          "summary": "Save a reply draft to a message and show it in Mail for the user to review. Nothing is sent. Returns the draft id."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "id",
+              "required": true,
+              "summary": "Message id from recent or search",
+              "type": "integer"
+            },
+            {
+              "choices": [],
+              "name": "to",
+              "required": true,
+              "summary": "Email addresses separated by commas",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "body",
+              "required": false,
+              "summary": "Plain text to put above the forwarded message",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "mailbox",
+              "required": false,
+              "summary": "Mailbox the id came from; the combined inbox when empty",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.mail\"\n        set box_1 to inbox\n        if (item 4 of argv) is not \"\" then\n            set box_1 to missing value\n            repeat with a_1 in accounts\n                if (exists mailbox (item 4 of argv) of a_1) then\n                    set box_1 to mailbox (item 4 of argv) of a_1\n                    exit repeat\n                end if\n            end repeat\n            if box_1 is missing value then error \"No mailbox with that name.\"\n        end if\n        set msg_1 to first message of box_1 whose id is ((item 1 of argv) as integer)\n        set fwd_1 to forward msg_1 with opening window\n        set who_1 to \"\"\n        repeat with ch_1 in characters of ((item 2 of argv) & \",\")\n            set c_1 to ch_1 as text\n            if c_1 is \",\" or c_1 is \";\" then\n                if who_1 is not \"\" then\n                    if not (who_1 contains \"@\") then error \"Not an email address: \" & who_1\n                    tell fwd_1 to make new to recipient at end of to recipients with properties {address:who_1}\n                end if\n                set who_1 to \"\"\n            else if c_1 is not \" \" then\n                set who_1 to who_1 & c_1\n            end if\n        end repeat\n        if (item 3 of argv) is not \"\" then set content of fwd_1 to (item 3 of argv) & linefeed & linefeed & (content of fwd_1)\n        save fwd_1\n        return id of fwd_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "forward",
+          "risk": "write",
+          "summary": "Save a forward of a message to new recipients and show it in Mail for the user to review. Nothing is sent. Returns the draft id."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "id",
+              "required": true,
+              "summary": "Message id from recent or search",
+              "type": "integer"
+            },
+            {
+              "choices": [],
+              "name": "mailbox",
+              "required": true,
+              "summary": "Name of the mailbox to move it to",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "account",
+              "required": false,
+              "summary": "Account that has that mailbox; any account when empty",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "from_mailbox",
+              "required": false,
+              "summary": "Mailbox the id came from; the combined inbox when empty",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.mail\"\n        set box_1 to inbox\n        if (item 4 of argv) is not \"\" then\n            set box_1 to missing value\n            repeat with a_1 in accounts\n                if (exists mailbox (item 4 of argv) of a_1) then\n                    set box_1 to mailbox (item 4 of argv) of a_1\n                    exit repeat\n                end if\n            end repeat\n            if box_1 is missing value then error \"No mailbox with that name.\"\n        end if\n        set msg_1 to first message of box_1 whose id is ((item 1 of argv) as integer)\n        set dest_1 to missing value\n        repeat with a_2 in accounts\n            if (item 3 of argv) is \"\" or (name of a_2) is (item 3 of argv) then\n                if (exists mailbox (item 2 of argv) of a_2) then\n                    set dest_1 to mailbox (item 2 of argv) of a_2\n                    exit repeat\n                end if\n            end if\n        end repeat\n        if dest_1 is missing value and (item 3 of argv) is \"\" then\n            if (exists mailbox (item 2 of argv)) then set dest_1 to mailbox (item 2 of argv)\n        end if\n        if dest_1 is missing value then error \"No mailbox with that name to move to.\"\n        move msg_1 to dest_1\n        return \"Moved to \" & (name of dest_1) & \".\"\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "move-to-mailbox",
+          "risk": "write",
+          "summary": "Move a message to another mailbox, such as Archive or a folder, by the id from recent or search."
         }
       ],
       "name": "mail",

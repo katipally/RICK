@@ -18,7 +18,7 @@ public struct PersonalAccess: Sendable, Equatable {
 @Generable public struct PersonalArguments: Sendable {
     @Guide(description: "A name or words to look for. Leave empty to list the newest") public var query: String?
     @Guide(description: "What to look for: people, places, topics, habits or history (pages, messages, mail, visits). Default all") public var kind: PersonalKindArgument?
-    @Guide(description: "Only this source: browser, messages, mail, location, calendar or meetings") public var source: String?
+    @Guide(description: "Only this source: browser, messages, mail, location or calendar") public var source: String?
     @Guide(description: "Earliest time, like last monday or yesterday 3pm") public var from: String?
     @Guide(description: "Latest time") public var to: String?
     @Guide(description: "Page size, default 8, at most 20") public var limit: Int?

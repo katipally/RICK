@@ -150,17 +150,3 @@ private func matters(_ store: AttentionStore) async throws -> [AttentionMatter] 
     }
     #expect(chat.contains("messages_chat_ts"))
 }
-
-@Test func aSearchTokenChangesWhenMailArrivesAndIsUnavailableWhenOff() async throws {
-    let database = try SourceDatabase.inMemory()
-    let off = await SourcesService(database: database, environment: SourcesEnvironment(), settings: { RickSettings() })
-    #expect(await off.changeToken(origin: .mail, query: nil) == .unavailable("Mail is off under Sources, so nothing was checked."))
-    var settings = RickSettings()
-    settings.sources.set(.mail, on: true)
-    let enabled = settings
-    let on = await SourcesService(database: database, environment: SourcesEnvironment(), settings: { enabled })
-    guard case .token(let before) = await on.changeToken(origin: .mail, query: "budget") else { Issue.record("no token"); return }
-    try await database.writer.write { try mail($0, 1, 1, "Budget") }
-    guard case .token(let after) = await on.changeToken(origin: .mail, query: "budget") else { Issue.record("no token"); return }
-    #expect(before != after)
-}

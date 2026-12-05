@@ -9,12 +9,11 @@ import RTools
 
 /// The system permissions Rick can use, all optional. Status comes from the probes the rest of the app reads, and asking reuses `ComputerPermissions` and `LiveContacts`.
 enum SystemAccess: CaseIterable, Identifiable {
-    case microphone, computerUse, systemAudio, inputMonitoring, calendar, reminders, contacts
+    case microphone, computerUse, inputMonitoring, calendar, reminders, contacts
 
     /// `notAsked` for Computer use (Accessibility and Screen Recording) and Input Monitoring means not allowed: macOS does not say whether Rick asked.
-    /// `unchecked` is for a grant macOS gives no way to read, such as System Audio Recording.
     /// `needsAccessibility` and `needsScreenRecording` are Computer use with one of its two grants on and the other off.
-    enum Status: Sendable { case allowed, notAsked, denied, restricted, unchecked, needsAccessibility, needsScreenRecording }
+    enum Status: Sendable { case allowed, notAsked, denied, restricted, needsAccessibility, needsScreenRecording }
 
     var id: Self { self }
 
@@ -22,7 +21,6 @@ enum SystemAccess: CaseIterable, Identifiable {
         switch self {
         case .microphone: String(localized: "Microphone")
         case .computerUse: String(localized: "Computer use")
-        case .systemAudio: String(localized: "System Audio Recording")
         case .inputMonitoring: String(localized: "Input Monitoring")
         case .calendar: String(localized: "Calendar")
         case .reminders: String(localized: "Reminders")
@@ -34,7 +32,6 @@ enum SystemAccess: CaseIterable, Identifiable {
         switch self {
         case .microphone: String(localized: "So you can talk to Rick. Dictation runs on this Mac.")
         case .computerUse: String(localized: "So Rick can see and operate any app for you. This asks for Accessibility, then Screen Recording. macOS may ask you to restart Rick.")
-        case .systemAudio: String(localized: "Optional. So Rick can hear the other people on a call you say yes to recording. macOS has no way to check this, so Rick finds out when a meeting records. If a meeting records only your side, allow Rick in System Settings under Privacy & Security > Screen & System Audio Recording.")
         case .inputMonitoring: String(localized: "Optional. So Rick pauses when you press a key or click in an app it is using, or touch the mouse while it drives your pointer, and waits for you to resume. Without this, press ⌘Esc to stop Rick.")
         case .calendar: String(localized: "So Rick can read and add your events.")
         case .reminders: String(localized: "So Rick can read and add your reminders.")
@@ -46,7 +43,6 @@ enum SystemAccess: CaseIterable, Identifiable {
         switch self {
         case .microphone: "mic"
         case .computerUse: "cursorarrow.rays"
-        case .systemAudio: "speaker.wave.2"
         case .inputMonitoring: "keyboard"
         case .calendar: "calendar"
         case .reminders: "checklist"
@@ -55,10 +51,7 @@ enum SystemAccess: CaseIterable, Identifiable {
     }
 
     /// Grants Rick works well without, which setup tucks away.
-    var isOptional: Bool { self == .systemAudio || self == .inputMonitoring }
-
-    /// Whether Rick can raise the system's own prompt.
-    var canPrompt: Bool { self != .systemAudio }
+    var isOptional: Bool { self == .inputMonitoring }
 
     /// Their prompt shows once and their status cannot tell a dismissed prompt from a refusal, so the pane stays on offer beside it.
     var promptShowsOnce: Bool { self == .computerUse || self == .inputMonitoring }
@@ -66,7 +59,6 @@ enum SystemAccess: CaseIterable, Identifiable {
     var settings: URL {
         switch self {
         case .computerUse: SystemFacts.live.grant(.accessibility) == .granted ? ComputerPermissions.screenRecordingSettings : ComputerPermissions.accessibilitySettings
-        case .systemAudio: Self.pane("Privacy_AudioCapture")
         case .inputMonitoring: ComputerPermissions.inputMonitoringSettings
         case .microphone: Self.pane("Privacy_Microphone")
         case .calendar: Self.pane("Privacy_Calendars")
@@ -96,7 +88,6 @@ enum SystemAccess: CaseIterable, Identifiable {
             case (false, true): .needsAccessibility
             case (false, false): .notAsked
             }
-        case .systemAudio: .unchecked
         case .inputMonitoring: ComputerPermissions.inputMonitoring ? .allowed : .notAsked
         case .calendar: Status(SystemFacts.live.grant(.calendar))
         case .reminders: Status(SystemFacts.live.grant(.reminders))
@@ -109,7 +100,7 @@ enum SystemAccess: CaseIterable, Identifiable {
         await Task.detached { Dictionary(uniqueKeysWithValues: SystemAccess.allCases.map { ($0, $0.status) }) }.value
     }
 
-    /// Raises the system prompt, or does nothing for a grant that has none.
+    /// Raises the system prompt.
     @MainActor func request() async {
         switch self {
         case .microphone: _ = await AVCaptureDevice.requestAccess(for: .audio)
@@ -122,7 +113,6 @@ enum SystemAccess: CaseIterable, Identifiable {
             let store = EKEventStore()
             _ = try? await store.requestFullAccessToReminders()
         case .contacts: await LiveContacts.shared.requestAccess()
-        case .systemAudio: break
         }
     }
 

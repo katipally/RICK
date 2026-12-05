@@ -132,7 +132,6 @@ private struct DemoReviewView: View {
                     .background(RoundedRectangle(cornerRadius: RickRadius.control).fill(Color.rickSurface).overlay(RoundedRectangle(cornerRadius: RickRadius.control).strokeBorder(Color.rickStroke)))
                     .frame(maxHeight: .infinity)
             }
-            schedule
             if let error = session.error { StatusLabel(text: "\(error)", tone: .error) }
             HStack {
                 Spacer(minLength: 0)
@@ -144,17 +143,5 @@ private struct DemoReviewView: View {
         .padding(RickSpacing.lg)
         .toggleStyle(RickToggleStyle())
         .buttonStyle(.rick())
-    }
-
-    @ViewBuilder private var schedule: some View {
-        Toggle("Also run it on a schedule", isOn: Binding(get: { session.schedule != nil }, set: { session.schedule = $0 ? DemoSession.Schedule() : nil }))
-        if session.schedule != nil {
-            HStack(spacing: RickSpacing.md) {
-                DatePicker("Time", selection: Binding(get: { session.schedule?.time ?? .now }, set: { session.schedule?.time = $0 }), displayedComponents: .hourAndMinute).labelsHidden()
-                Toggle("Weekdays only", isOn: Binding(get: { session.schedule?.weekdaysOnly ?? false }, set: { session.schedule?.weekdaysOnly = $0 }))
-            }
-            Toggle("Run it once now with me after saving, to see what it needs", isOn: Binding(get: { session.schedule?.runOnceNow ?? false }, set: { session.schedule?.runOnceNow = $0 }))
-            Text("Scheduled runs work without you, so anything that needs an approval is declined. You can change or remove it in the Routines tab.").settingsFootnote()
-        }
     }
 }

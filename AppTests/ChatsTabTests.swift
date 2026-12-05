@@ -6,8 +6,8 @@ import XCTest
 final class ChatsTabTests: XCTestCase {
     private func makeVM() throws -> NotchViewModel { NotchViewModel(screen: try XCTUnwrap(NSScreen.screens.first)) }
 
-    func testTabsRunChatsRoutinesConnectionsSettings() {
-        XCTAssertEqual(NotchViewModel.Tab.allCases, [.chats, .routines, .connections, .settings])
+    func testTabsRunChatsActivityConnectionsSettings() {
+        XCTAssertEqual(NotchViewModel.Tab.allCases, [.chats, .activity, .connections, .settings])
     }
 
     func testComingBackToChatsLandsOnTheListButAnAskLandsOnTheConversation() throws {
@@ -25,7 +25,7 @@ final class ChatsTabTests: XCTestCase {
     func testLeavingChatsNeverFlipsItToTheListBeforeTheSwap() throws {
         let vm = try makeVM()
         vm.open(on: .chats)
-        for tab in [NotchViewModel.Tab.routines, .connections, .settings] {
+        for tab in [NotchViewModel.Tab.activity, .connections, .settings] {
             vm.select(tab)
             XCTAssertEqual(vm.chatsMode, .live, "the list is built when someone arrives asking for it, not as Chats leaves")
         }
@@ -50,7 +50,7 @@ final class ChatsTabTests: XCTestCase {
         XCTAssertTrue(vm.isOnboarding)
         XCTAssertEqual(vm.selectedTab, .chats)
         vm.close()
-        vm.open(on: .routines)
+        vm.open(on: .activity)
         XCTAssertEqual(vm.selectedTab, .chats)
         XCTAssertEqual(vm.state, .open)
     }
@@ -81,7 +81,7 @@ final class ChatsTabTests: XCTestCase {
         vm.open(on: .chats)
         vm.select(.connections)
         XCTAssertTrue(vm.tabForward)
-        vm.select(.routines)
+        vm.select(.activity)
         XCTAssertFalse(vm.tabForward)
     }
 

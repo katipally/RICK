@@ -1,12 +1,11 @@
 import Foundation
 import RAgents
 import RChat
-import RStore
 
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
-    static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only", "all", "remind"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "when", "ahead", "query", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "client-id", "client-secret", "session", "where", "notify", "minutes", "tokens", "retries", "retry-delay", "park", "lead"]
+    static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only", "all"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "client-id", "client-secret", "session"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -93,80 +92,6 @@ struct Args {
         guard values["cwd"] != nil || values["session"] == nil else { return nil }
         let path = ((values["cwd"] ?? FileManager.default.currentDirectoryPath) as NSString).expandingTildeInPath
         return ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath
-    }
-
-    /// The routine a `rick routines add` line describes. `NAME` and the prompt are words; the schedule is one of --every, --at (with --days) or --once, and --watch or --when adds a code check.
-    /// With --remind the line sets a reminder instead: `NAME` is its words, the rest an optional note, and nothing runs, so there is no check.
-    func routine(name: String, prompt: String) throws -> RoutineDraft {
-        let zone = values["zone"]
-        if let zone, TimeZone(identifier: zone) == nil { throw Invalid(message: "--zone takes a name such as Europe/Berlin.") }
-        let timeZone = zone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent
-        let schedules = try [values["every"].map(RoutineSchedule.interval), values["at"].map { try RoutineSchedule.daily(at: $0, days: values["days"]) }, values["once"].map { try Self.moment($0, in: timeZone) }].compactMap { $0 }
-        guard schedules.count == 1 else { throw Invalid(message: "Give one schedule: --every 30m, --at 08:00 [--days weekdays], or --once 2026-12-24T09:00.") }
-        guard values["days"] == nil || values["at"] != nil else { throw Invalid(message: "--days goes with --at.") }
-        let missed = try values["missed"].map { text -> MissedPolicy in
-            guard let policy = MissedPolicy(rawValue: text) else { throw Invalid(message: "--missed takes run (once, on return) or skip.") }
-            return policy
-        }
-        let remind = flags.contains("remind")
-        let check = try check()
-        guard !remind || check == nil else { throw Invalid(message: "--remind sets a reminder, which runs nothing, so it takes no --watch or --when.") }
-        let options = try routineOptions()
-        guard !remind || options == RoutineOptions() else { throw Invalid(message: "--remind sets a reminder, which runs nothing, so it takes no --where, --notify, --model, --minutes, --tokens, --retries or --park.") }
-        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: check, action: remind ? .remind : .prompt, options: options)
-    }
-
-    /// `--where mac|anywhere`, `--notify always|worth-it|silent`, `--minutes N`, `--tokens N`, `--model PROVIDER:ID`, `--retries N [--retry-delay 5m]` and `--park 4h`: how a routine runs.
-    private func routineOptions() throws -> RoutineOptions {
-        var options = RoutineOptions()
-        if let place = values["where"] {
-            guard ["mac", "anywhere"].contains(place) else { throw Invalid(message: "--where takes mac or anywhere.") }
-            options.location = place == "mac" ? .needsMac : .anyDevice
-        }
-        if let notify = values["notify"] {
-            guard let policy = ["always": RoutineNotify.always, "worth-it": .worthIt, "silent": .silent][notify] else { throw Invalid(message: "--notify takes always, worth-it or silent.") }
-            options.notify = policy
-        }
-        options.minutes = try number("minutes")
-        options.tokens = try number("tokens")
-        options.model = try model()
-        options.retries = try number("retries") ?? 0
-        if let delay = try seconds("retry-delay") { options.retryBackoff = delay }
-        if let park = try seconds("park") { options.parkMinutes = max(park / 60, 1) }
-        do { try options.validate() } catch let error as RoutineError { throw Invalid(message: error.message) }
-        return options
-    }
-
-    /// `--watch FILE`, or `--when calendar-changes [--ahead HOURS]`, `--when calendar-lead --lead MINUTES [--query WORDS]`, `--when mail-changes|messages-changes [--query WORDS]` or `--when task-finished`: the code check that decides whether a routine runs the model.
-    private func check() throws -> RoutineCheck? {
-        guard values["watch"] == nil || values["when"] == nil else { throw Invalid(message: "Give one condition: --watch FILE or --when calendar-changes|calendar-lead|mail-changes|messages-changes|task-finished.") }
-        guard values["ahead"] == nil || values["when"] == "calendar-changes" else { throw Invalid(message: "--ahead goes with --when calendar-changes.") }
-        guard values["lead"] == nil || values["when"] == "calendar-lead" else { throw Invalid(message: "--lead goes with --when calendar-lead.") }
-        guard values["query"] == nil || ["mail-changes", "messages-changes", "calendar-lead"].contains(values["when"]) else { throw Invalid(message: "--query goes with --when mail-changes, messages-changes or calendar-lead.") }
-        if let file = values["watch"] {
-            let path = (file as NSString).expandingTildeInPath
-            return .fileChanged(path: ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath)
-        }
-        switch values["when"] {
-        case nil: return nil
-        case "calendar-changes": return .calendarChanged(hours: try number("ahead") ?? RoutineCheck.defaultLookAhead)
-        case "calendar-lead":
-            guard let minutes = try number("lead") else { throw Invalid(message: "--when calendar-lead needs --lead MINUTES, how long before an event it runs.") }
-            return .calendarLead(minutes: minutes, query: values["query"])
-        case "mail-changes": return .mailChanged(query: values["query"])
-        case "messages-changes": return .messagesChanged(query: values["query"])
-        case "task-finished": return .taskFinished
-        default: throw Invalid(message: "--when takes calendar-changes, calendar-lead, mail-changes, messages-changes or task-finished.")
-        }
-    }
-
-    /// A full ISO 8601 time, or a local `2026-12-24T09:00` in `zone`.
-    private static func moment(_ text: String, in zone: TimeZone) throws -> RoutineSchedule {
-        if let date = try? Date(text, strategy: .iso8601) { return .once(date) }
-        let local = DateFormatter()
-        local.locale = Locale(identifier: "en_US_POSIX"); local.timeZone = zone; local.dateFormat = "yyyy-MM-dd'T'HH:mm"
-        guard let date = local.date(from: text) else { throw Invalid(message: "--once takes a time such as 2026-12-24T09:00.") }
-        return .once(date)
     }
 
     func number(_ key: String) throws -> Int? {

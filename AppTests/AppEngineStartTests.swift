@@ -18,16 +18,16 @@ final class AppEngineStartTests: XCTestCase {
         return (try AppEngine(core: core, policy: .denyAll), core, home)
     }
 
-    func testRoutinesStillFireWhenTheSocketCannotStartAndTheErrorStaysVisible() async throws {
+    func testRemindersStillFireWhenTheSocketCannotStartAndTheErrorStaysVisible() async throws {
         let (app, core, home) = try makeEngine()
         defer { try? FileManager.default.removeItem(at: home.root) }
         let socket = try SocketLocation.resolve(home: home).path
         try FileManager.default.createDirectory(atPath: (socket as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: socket, contents: Data("not a socket".utf8))
         let shown = OSAllocatedUnfairLock(initialState: [String]())
-        core.fireReminders = { due, _ in shown.withLock { $0 += due.map(\.name) } }
+        core.fireReminders = { due, _ in shown.withLock { $0 += due.map(\.title) } }
         let past = Date.now.addingTimeInterval(-600)
-        _ = try await core.routineStore.add(RoutineDraft(name: "Stretch", prompt: "", schedule: .once(past.addingTimeInterval(60)), action: .remind), now: past)
+        _ = try await core.agendaStore.add(AgendaDraft(kind: .reminder, title: "Stretch", cadence: .once(past.addingTimeInterval(60))), now: past)
         do { try await app.start(); XCTFail("A socket that cannot start is an error") } catch {
             XCTAssertFalse(error is EngineError && (error as? EngineError)?.message == EngineServer.alreadyRunning, "not the other-Rick case, which ends the launch")
         }

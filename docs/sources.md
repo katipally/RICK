@@ -7,9 +7,9 @@ Rick can learn from your browser history, Messages, Mail and the places you stay
  Messages (read only)  -------+
  Mail (no bodies)  ----------+--> SourcesService pass, when due --> sources.sqlite
  Places (CoreLocation)  -----+                                        |
- Calendar, meetings --> people, places, topics --+
+ Calendar  --> people, places, topics -----------+
                                                                       |
-            personal tool, per-turn about-note, habit routines +
+            personal tool, per-turn about-note ----------------+
 ```
 
 ## Turning a source on
@@ -40,7 +40,7 @@ Passes are paced by the system: the intervals above are the normal pace, and Low
 
 ## The graph
 
-**People and places** (`sources.graph`, off by default) links the people, places and topics the sources above mention, along with calendar events and meeting titles. It is what lets Rick answer "who is Sam" or "where did I meet her".
+**People and places** (`sources.graph`, off by default) links the people, places and topics the sources above mention, along with calendar events. It is what lets Rick answer "who is Sam" or "where did I meet her".
 
 - A person is merged under every phone number and email the source gives for them. Numbers match on their last ten digits, and emails without case.
 - When Contacts access is allowed, up to 20 unresolved people a pass are looked up in Contacts, and their handles are merged under one name.
@@ -62,16 +62,7 @@ Each source has a cloud setting, used when a turn can leave this Mac (Apple's Pr
 | Allowed | The source is read without asking |
 | Never | The source is kept out of that turn |
 
-Calendar reads off the Mac ask each time. Meeting tools are not offered on a turn that leaves this Mac, but a meeting's summary is written by the selected model, so a cloud model reads that transcript (see [Meetings](meetings.md)).
-
-## Habit routines
-
-**Suggest routines from my habits** (`sources.habits`, off by default) looks for a site that opens at about the same time on most of the last ten weekdays.
-
-- Rules: the same site first visited within one hour of the others, on at least 3 of the last 10 weekdays. A site counts on a day with three or more visits.
-- The offer is one suggestion per habit, shown through the nudge engine (see [Proactive](proactive.md)). It is checked three minutes after launch, then every six hours.
-- **Make routine** drafts a daily routine on the weekdays at the habit's time, and leaves it switched off until you turn it on.
-- **Not now** brings the offer back after 21 days. **Never** stops it.
+Calendar reads off the Mac ask each time.
 
 ## Writing style
 
@@ -96,15 +87,14 @@ Everything is in the `sources` object of `~/.rick/settings.json`:
 |---|---|---|
 | `sources.enabled` | `[]` | The sources that are on: `browser`, `messages`, `mail`, `location` |
 | `sources.graph` | false | People and places |
-| `sources.habits` | false | Habit routine suggestions |
 | `sources.writingStyle` | false | Keep a note on how you write, from sent texts and mail |
 | `sources.retentionDays` | 90 | Clamped to 7 to 730 |
 | `sources.cloud` | `{}` | Per origin: `ask`, `allowed` or `never`. A missing entry is `ask` |
 
 ## Code
 
-- `Packages/RickKit/Sources/RSources/`: `SourcesService` (the pass loop, habits, deletes), `SourceDatabase`, `PersonalGraph`, `BrowserIndexer`, `MessagesIndexer`, `MailIndexer`, `LocationVisits`, `HealthIndexer`, `HabitDetector`, `SourcesSearch`, `SourceTypes`, `SQLiteAccess`.
+- `Packages/RickKit/Sources/RSources/`: `SourcesService` (the pass loop, deletes), `SourceDatabase`, `PersonalGraph`, `BrowserIndexer`, `MessagesIndexer`, `MailIndexer`, `LocationVisits`, `HealthIndexer`, `SourcesSearch`, `SourceTypes`, `SQLiteAccess`.
 - `Packages/RickKit/Sources/RHome/SourcesSettings.swift` (settings and cloud rules) and `PersonalSearching.swift` (the types the tool reads).
 - `Packages/RickKit/Sources/RTools/PersonalTool.swift`: the `personal` tool.
-- `App/Core/SourcesLive.swift`: wiring to Contacts, Calendar and Meetings, and `HabitSuggester`. `App/Core/PersonalAccess.swift`: what a turn may read.
+- `App/Core/SourcesLive.swift`: wiring to Contacts and Calendar. `App/Core/PersonalAccess.swift`: what a turn may read.
 - `App/Views/SourcesSettings.swift`: the Privacy rows and cloud settings.

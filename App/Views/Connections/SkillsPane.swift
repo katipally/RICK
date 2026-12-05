@@ -116,6 +116,7 @@ private struct SkillMCPRow: View {
         case .connected: String(localized: "connected", comment: "MCP dependency status")
         case .missing: String(localized: "missing from mcp.json", comment: "MCP dependency status")
         case .disabled: String(localized: "disabled", comment: "MCP dependency status")
+        case .needsSignIn: String(localized: "needs sign-in", comment: "MCP dependency status")
         case .error(let reason): String(localized: "error: \(reason)", comment: "MCP dependency status")
         }
     }
@@ -123,7 +124,7 @@ private struct SkillMCPRow: View {
         switch status {
         case .connected: .success
         case .configured: .neutral
-        case .disabled: .warning
+        case .disabled, .needsSignIn: .warning
         case .missing, .error: .error
         }
     }

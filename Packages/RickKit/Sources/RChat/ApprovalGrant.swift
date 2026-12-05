@@ -8,7 +8,6 @@ public struct ApprovalGrant: Codable, Sendable, Equatable, Identifiable {
         case once
         /// Ends with the task, and in any case after `taskLimit`.
         case thisTask
-        case thisRoutine(String)
         case until(Date)
         case always
 
@@ -32,7 +31,7 @@ public struct ApprovalGrant: Codable, Sendable, Equatable, Identifiable {
     public var ceiling: Risk
     public var lifetime: Lifetime
     public var createdAt: Date
-    /// Where it came from: `card`, `blocked` or `creation`.
+    /// Where it came from: `card` or `creation`.
     public var source: String
 
     public var id: String { ([key] + paths + domains + recipients).joined(separator: "|") }
@@ -70,7 +69,7 @@ public struct ApprovalGrant: Codable, Sendable, Equatable, Identifiable {
         switch lifetime {
         case .once: false
         case .thisTask: now.timeIntervalSince(createdAt) < Self.taskLimit
-        case .thisRoutine, .always: true
+        case .always: true
         case .until(let end): end > now
         }
     }
@@ -118,12 +117,6 @@ extension ApprovalRequest {
     /// The answers beyond allow once that this request accepts, in the order a card lists them. A surface offers these and `Approver.answer` holds an answer to them.
     public var scopes: [ApprovalDecision] {
         guard isGrantable else { return [] }
-        return ((parentTaskID ?? taskID) == nil ? [] : [.allowTask]) + (routineID == nil ? [] : [.allowRoutine]) + [.allowHour, .alwaysAllow]
+        return ((parentTaskID ?? taskID) == nil ? [] : [.allowTask]) + [.allowHour, .alwaysAllow]
     }
-}
-
-/// What an unattended run asked for and was declined, with the grant that would have let it through.
-public struct BlockedGrant: Sendable, Equatable {
-    public var summary: String
-    public var grant: ApprovalGrant
 }

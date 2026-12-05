@@ -15,9 +15,9 @@ struct SentinelPolicyTests {
         #expect(SentinelPolicy(allow: ["a.com"], block: ["a.com"]).verdict(for: "a.com") == .block)
     }
 
-    @Test func backgroundModeCoversTasksRoutinesSubAgentsMCPAndUnattendedRunsOnly() {
+    @Test func backgroundModeCoversTasksWatchRunsSubAgentsMCPAndUnattendedRunsOnly() {
         let background = SentinelPolicy(mode: .background)
-        #expect(["task", "routine", "subagent", "external"].allSatisfy { background.applies(caller: $0, unattended: false) })
+        #expect(["task", "watch", "subagent", "external"].allSatisfy { background.applies(caller: $0, unattended: false) })
         #expect(!background.applies(caller: "chat", unattended: false) && background.applies(caller: "chat", unattended: true))
         #expect(SentinelPolicy(mode: .all).applies(caller: "chat", unattended: false) && !SentinelPolicy(mode: .off).applies(caller: "task", unattended: true))
     }
@@ -38,7 +38,7 @@ struct SentinelRefusalTests {
         try h.settings.update { $0.sentinelMode = .background; $0.sentinelAllow = ["example.com"]; $0.sentinelBlock = ["evil.test"] }
         #expect(await h.approver.refusal(forNewHost: "www.example.com", taskID: nil, caller: "task") == nil)
         #expect(await h.approver.refusal(forNewHost: "example.org", taskID: nil, caller: "task")?.contains("new domain") == true)
-        #expect(await h.approver.refusal(forNewHost: "evil.test", taskID: nil, caller: "routine")?.contains("blocked list") == true)
+        #expect(await h.approver.refusal(forNewHost: "evil.test", taskID: nil, caller: "watch")?.contains("blocked list") == true)
         #expect(await h.approver.refusal(forNewHost: "example.org", taskID: nil, caller: "chat") == nil)
         h.approver.setUnattended("run", true)
         #expect(await h.approver.refusal(forNewHost: "example.org", taskID: "run", caller: "chat") != nil)

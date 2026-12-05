@@ -27,7 +27,7 @@ final class WorkingStatusTests: XCTestCase {
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
             "update_plan": "Planning", "board": "Showing a card", "something_new": "Working", "generate_image": "Making a picture",
             "memory": "Recalling",
-            "browse": "Using Chrome", "schedule": "Scheduling", "task": "Working with a task", "card": "Making a card", "system": "Changing a Mac setting"
+            "browse": "Browsing", "schedule": "Scheduling", "task": "Working with a task", "card": "Making a card", "system": "Changing a Mac setting"
         ]
         for (name, title) in titles { XCTAssertEqual(WorkingStatus.tool(name, argument: "").title, title, name) }
     }

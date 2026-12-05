@@ -5,7 +5,7 @@ import WidgetKit
 
 typealias RickState = RickTaskAttributes.ContentState
 
-/// Rick's one Live Activity: a voice conversation, a Mac task or routine, or Rick's last reply. The Lock Screen card and the expanded island share one layout, a header (Rick's mark, the title, what it is doing, a timer or count),
+/// Rick's one Live Activity: a voice conversation, a Mac task or watch run, or Rick's last reply. The Lock Screen card and the expanded island share one layout, a header (Rick's mark, the title, what it is doing, a timer or count),
 /// a middle (the streaming words, or the task's detail and progress) and one row of buttons that fit the state. Compact and minimal show one glyph for the state. Black with white ink; only the buttons that end or refuse something are red.
 struct MacTaskActivity: Widget {
     var body: some WidgetConfiguration {
@@ -170,7 +170,7 @@ private struct Middle: View {
                     .font(.subheadline).foregroundStyle(Ink.primary.opacity(0.88)).lineLimit(1).truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        case .task, .routine:
+        case .task, .watch:
             VStack(alignment: .leading, spacing: 6) {
                 if isStale && !state.phase.isFinished {
                     Text("Open Rick to refresh").font(.subheadline).foregroundStyle(Ink.secondary)
@@ -215,7 +215,7 @@ private struct CompactTrailing: View {
                 RickGlyph(side: 18).dimmedWhenAlwaysOn()
             case .reply:
                 EmptyView()
-            case .task, .routine:
+            case .task, .watch:
                 if state.stepsTotal > 0 {
                     ProgressView(value: Double(min(state.stepsDone, state.stepsTotal)), total: Double(state.stepsTotal)).progressViewStyle(.circular).tint(Ink.primary)
                         .accessibilityLabel(state.stepsLabel ?? Text(""))
@@ -238,7 +238,7 @@ private struct Buttons: View {
         switch state.kind {
         case .voice: Fitting { VoiceButtons(state: state) }
         case .reply: ReplyButtons(state: state)
-        case .task, .routine: Fitting { TaskButtons(state: state) }
+        case .task, .watch: Fitting { TaskButtons(state: state) }
         }
     }
 }
@@ -435,7 +435,7 @@ private extension RickState {
             case .muted: "mic.slash.fill"
             }
         case .reply: phase == .running ? "sparkle" : "bubble.left.fill"
-        case .task, .routine: phase.symbol
+        case .task, .watch: phase.symbol
         }
     }
 
@@ -443,7 +443,7 @@ private extension RickState {
         switch kind {
         case .voice: Text("Talking with Rick")
         case .reply: Text(verbatim: title.isEmpty ? "Rick" : title)
-        case .task, .routine: Text(verbatim: title)
+        case .task, .watch: Text(verbatim: title)
         }
     }
 
@@ -463,19 +463,19 @@ private extension RickState {
             case .needsInput: "Suggested replies"
             default: "Replied"
             }
-        case .task, .routine: phase.title(stopping: stopping)
+        case .task, .watch: phase.title(stopping: stopping)
         }
     }
 
     var subheading: Text {
-        guard kind == .task || kind == .routine, let mac = macName else { return Text(subheadingText) }
+        guard kind == .task || kind == .watch, let mac = macName else { return Text(subheadingText) }
         return Text("\(Text(subheadingText)) · \(Text(verbatim: mac))")
     }
 
     /// What small surfaces show under the title: the streaming words, or the task's detail, or the state.
     var oneLine: Text {
         if let tail, kind == .voice || kind == .reply { return Text(verbatim: tail) }
-        if !detail.isEmpty, kind == .task || kind == .routine { return Text(verbatim: detail) }
+        if !detail.isEmpty, kind == .task || kind == .watch { return Text(verbatim: detail) }
         return Text(subheadingText)
     }
 }

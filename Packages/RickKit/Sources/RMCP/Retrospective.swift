@@ -16,18 +16,18 @@ public enum Retrospective {
     static let maxRequestCharacters = 200, maxRuleCharacters = 200
     private static let lessonPrefix = "LESSON:"
 
-    /// A failed, stopped or limited run of a routine or task, or of a turn that drove the computer, with at least two steps.
+    /// A failed, stopped or limited turn that drove the computer, with at least two steps. A watch or background task that went wrong teaches nothing unless the person corrects it.
     public static func qualifies(_ ending: TurnEnding) -> Bool {
         let wentWrong = switch ending.end {
         case .failed, .stopped, .limited: true
         case .complete, .interrupted, .cutOff, .unavailable: false
         }
-        return wentWrong && isRun(ending)
+        return wentWrong && !ending.source.reportsBack && isRun(ending)
     }
 
-    /// A routine or task, or a turn that drove the computer, with at least two steps, however it ended. A correction looks back at such a run even when it completed.
+    /// A watch run or task, or a turn that drove the computer, with at least two steps, however it ended. A correction looks back at such a run even when it completed.
     static func isRun(_ ending: TurnEnding) -> Bool {
-        ending.steps.count >= 2 && (ending.source == .routine || ending.source == .task || ending.steps.contains { DriverToolNames.all.contains($0.name) })
+        ending.steps.count >= 2 && (ending.source == .watch || ending.source == .task || ending.steps.contains { DriverToolNames.all.contains($0.name) })
     }
 
     /// Host signals only. O(steps + plan items).
@@ -103,7 +103,7 @@ public enum Retrospective {
     /// Built-in tools Rick ships. A name outside this set may be one the model made up, so it is never passed on.
     static let builtInTools: Set<String> = DriverToolNames.all.union(SkillReview.privateTools).union([
         "agents", "app", "apps", "ask_user", "automation", "board", "brief", "browse", "calendar", "card", "chat_search", "desktop_worker", "files", "generate_image",
-        "goals", "meeting_search", "memory", "memory_edit", "models", "react", "read_skill", "reminders", "schedule", "settings", "shell", "shortcuts", "system", "task", "wait_until", "walkthrough", "web",
+        "memory", "memory_edit", "models", "react", "read_skill", "reminders", "schedule", "settings", "shell", "shortcuts", "system", "task", "wait_until", "walkthrough", "web",
         UpdatePlanArguments.toolName,
     ])
 

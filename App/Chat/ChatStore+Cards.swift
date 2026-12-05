@@ -40,36 +40,6 @@ extension ChatStore {
         return result.step
     }
 
-    /// Runs a tool call the composer built, such as the `/routine` form's, with no model turn. It joins the chat as the person's `line` and a reply of the step and the card the call made, so the card edits in place like any other.
-    /// False when nothing was done, with the reason in `errorText`; the person's draft is not touched either way. Once the call has run it is true even when the chat could not record it, so the form does not close on a call that is made again.
-    func runDirect(_ action: WidgetAction, line: String) async -> Bool {
-        guard phase == .idle else { errorText = String(localized: "Rick is replying. Try again when it is done."); return false }
-        guard Self.inFlight.insert(action.summary + line).inserted else { errorText = Self.busy(action).result; return false }
-        defer { Self.inFlight.remove(action.summary + line) }
-        let result = await core.cardActions.run(action, origin: .composer)
-        guard result.step.status == .done else {
-            errorText = result.step.status == .denied ? String(localized: "Declined. Nothing was changed.") : result.step.result
-            return false
-        }
-        do {
-            let shownBefore = activeSegmentID
-            if messages.isEmpty { try await sessions.closeCurrentSegment() } // the greeting is what the person sees, so an unseen live chat is not where the action goes
-            let opened = try await core.runner.open(.live, content: [.text(line)], source: .notch)
-            core.runner.release(opened.segmentID)
-            activeSegmentID = opened.segmentID
-            if opened.startedNew { messages = [] }
-            else if shownBefore != opened.segmentID { messages = await shownRows(of: opened.segmentID) }
-            if let id = opened.userMessageID, !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: [.text(line)])) }
-            let content: [ContentBlock] = [.tool(result.step)] + (result.card.map { [.widget($0)] } ?? [])
-            guard let id = try await core.runner.appendReply(content, to: opened.segmentID) else { errorText = Self.unrecorded; return true }
-            messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: content, end: .complete)))
-            onUserSend?()
-        } catch {
-            errorText = Self.storageFailure(error)
-        }
-        return true
-    }
-
     private static let unrecorded = String(localized: "Done, but Rick started replying before the chat could note it.")
 
     static func replacement(for card: WidgetCard, after result: CardActions.Result, _ run: WidgetCard.Run) -> WidgetCard? {

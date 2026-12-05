@@ -287,18 +287,19 @@ final class ChatStore {
         guard let last = lastTurnMessage, last.role == .assistant else { return false }
         return last.reply.end == .limited
     }
-    /// The newest reply stopped at a token limit in Settings > Usage, which Continue lifts.
-    /// A reply read back after a relaunch no longer knows its limit, so it counts while today's tokens are spent, since only Continue goes past that; any other stop is picked up by saying continue.
+    /// The newest reply stopped at a token or spending limit in Settings > Usage, which Continue lifts.
+    /// A reply read back after a relaunch no longer knows its limit, so it counts while today's tokens or this month's spending limit are spent, since only Continue goes past those; any other stop is picked up by saying continue.
     var endedAtBudget: Bool {
         guard endedAtLimit, let reply = lastTurnMessage?.reply else { return false }
         if let limit = reply.limit { return limit.isTokens }
-        return core.usage.isSpent(limit: core.settingsFile.value.dailyUsageLimit)
+        return core.usage.isSpent(limit: core.settingsFile.value.dailyUsageLimit) || !core.spend.allows(.chat, cap: core.settingsFile.value.spendMonthlyCap)
     }
-    /// Carries on after a token limit: a spent day allows one more turn's tokens, and the new turn has its own.
+    /// Carries on after a token or spending limit: a spent day allows one more turn's tokens, a spent month one more turn, and the new turn has its own.
     func continueAfterBudget() {
         guard phase == .idle, endedAtBudget else { return }
         let limits = core.settingsFile.value
         core.usage.extendIfSpent(by: limits.turnUsageLimit, limit: limits.dailyUsageLimit)
+        core.spendPass = !core.spend.allows(.chat, cap: limits.spendMonthlyCap)
         guard core.canChat else { return }
         onUserSend?()
         start(content: [.text(String(localized: "Continue", comment: "The message Continue sends after a token limit stopped a reply"))])
@@ -745,6 +746,7 @@ final class ChatStore {
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID)
                 job.messageID = opened.userMessageID
+                job.spend = (tag: .chat, model: core.selectedModel?.setting ?? "")
                 let glance = await Self.settled(shot, needed: needsScreen)
                 (job.glance, job.front) = (glance?.image, glance?.front)
                 job.glanceControls = glance?.controls.map(\.prompt).flatMap { $0.isEmpty ? nil : $0 }

@@ -1,11 +1,10 @@
-import RCore
 import RDesign
 import RPhone
 import RSync
 import SwiftUI
 
-/// Rick's side of the page card: who Rick is and what he is doing, then the places that are about Rick and not about a chat.
-/// Rows that open a page push it inside the panel, with its own back button; the ones that need the whole screen raise a sheet or the viewer.
+/// Rick's side of the page card: who Rick is and what he is doing, then the three places that are about Rick and not about a chat.
+/// Rows push their page inside the panel, with its own back button. The header's Mac line raises Your Mac, which offers View screen.
 struct RickPanel: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -20,12 +19,11 @@ struct RickPanel: View {
                 .toolbar { if inSheet { ToolbarItem(placement: .topBarTrailing) { Button("Close", role: .close) { dismiss() } } } }
                 .navigationDestination(for: AppModel.PanelPage.self) { page in
                     switch page {
-                    case .routines: RoutinesScreen()
-                    case .goals: GoalsScreen()
-                    case .goal(let id): GoalDetail(id: id)
+                    case .activity: ActivityScreen()
                     case .memory: MemoryScreen()
                     case .lessons: LessonsScreen()
                     case .settings: SettingsScreen()
+                    case .whatRickCanSee: WhatRickCanSeeScreen()
                     }
                 }
         }
@@ -35,26 +33,11 @@ struct RickPanel: View {
     // MARK: root
 
     private var root: some View {
-        let pending = app.work.snapshot.approvals.filter { $0.state == .pending }
-        return List {
+        List {
             PanelHeader().listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: RickSpacing.lg, leading: RickSpacing.lg, bottom: RickSpacing.sm, trailing: RickSpacing.lg))
             Section {
-                routines
-                goals
+                activity
                 memory
-                NavigationLink(value: AppModel.PanelPage.lessons) { PanelRow(title: "Lessons", symbol: "lightbulb") }
-            }
-            .listRowBackground(Color.rickSurface)
-            Section {
-                yourMac
-                viewScreen
-            }
-            .listRowBackground(Color.rickSurface)
-            if let latest = pending.max(by: { $0.createdAt < $1.createdAt }) {
-                Section { approvals(latest, count: pending.count) }.listRowBackground(Color.rickSurface)
-            }
-            Section {
-                NavigationLink { WhatRickCanSeeScreen() } label: { PanelRow(title: "What Rick can see", symbol: "eye") }
                 settings
             }
             .listRowBackground(Color.rickSurface)
@@ -65,32 +48,15 @@ struct RickPanel: View {
 
     // MARK: rows
 
-    private var routines: some View {
-        let groups = app.routines.groups
-        let needsYou = groups.needsYou.count
-        return NavigationLink(value: AppModel.PanelPage.routines) {
-            PanelRow(title: "Routines", symbol: "checklist", detail: needsYou > 0 ? String(localized: "\(needsYou) needs you") : nil, detailTone: .warning)
+    private var activity: some View {
+        let needsYou = app.activity.groups.needsYou
+        return NavigationLink(value: AppModel.PanelPage.activity) {
+            PanelRow(title: "Activity", symbol: "checklist", detail: needsYou.isEmpty ? nil : String(localized: "\(needsYou.count) needs you"), detailTone: .warning)
         }
         .contextMenu {
-            if let first = groups.needsYou.first {
+            if let first = needsYou.first {
                 Button("Open what needs you", systemImage: "exclamationmark.circle") { app.choose { open(first) } }
             }
-            ForEach(groups.scheduled.prefix(Self.menuRoutines)) { routine in
-                let toggle: LocalizedStringKey = routine.enabled ? "Pause" : "Resume"
-                Menu(routine.name) {
-                    Button("Run now", systemImage: "play") { app.choose { Task { await app.routines.runNow(routine.id) } } }
-                    Button(toggle, systemImage: routine.enabled ? "pause" : "play.circle") {
-                        app.choose { Task { await app.routines.setEnabled(routine.id, !routine.enabled) } }
-                    }
-                }
-            }
-        }
-    }
-
-    private var goals: some View {
-        let active = app.goals.activeCount
-        return NavigationLink(value: AppModel.PanelPage.goals) {
-            PanelRow(title: "Goals", symbol: "target", detail: active > 0 ? String(localized: "\(active) active") : nil)
         }
     }
 
@@ -118,91 +84,45 @@ struct RickPanel: View {
         app.panelPath = [page]
     }
 
-    /// A menu this long is already a lot to scan.
-    private static let menuRoutines = 8
-
-    private func open(_ item: RoutinesModel.Item) {
+    /// A task or a request opens its sheet; a reminder that went off is answered on the Activity page.
+    private func open(_ item: ActivityModel.Item) {
         if let task = item.task { app.present(.macWork(task.id)) }
         else if let approval = item.approval { app.present(.approval(approval.id)) }
-        else if let routine = item.routine { app.present(.routine(routine.id)) }
-    }
-
-    private var yourMac: some View {
-        let mac = app.work.mac
-        let reachable = if case .unavailable = app.sync.status { false } else { true }
-        let running = app.work.snapshot.tasks.lazy.filter { !$0.state.isTerminal && $0.state != .requested }.max { $0.updatedAt < $1.updatedAt }
-        return Button { app.present(.yourMac) } label: {
-            PanelRow(title: "Your Mac", symbol: "macbook", detail: mac?.look.title, detailTone: mac?.look.tone)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button("View screen", systemImage: "display") { app.choose { app.watch(.display) } }
-                .disabled(app.viewer.unreachable != nil)
-            if let mac {
-                Toggle("Stay reachable", systemImage: "antenna.radiowaves.left.and.right", isOn: Binding(get: { mac.stayReachable }, set: { on in
-                    app.choose { Task { await app.work.setPreference(stayReachable: on, lidAwake: nil) } }
-                }))
-                .disabled(!reachable)
-                Toggle("Keep awake, lid closed", systemImage: "laptopcomputer", isOn: Binding(get: { mac.lidWanted }, set: { on in
-                    app.choose { Task { await app.work.setPreference(stayReachable: nil, lidAwake: on) } }
-                }))
-                .disabled(!reachable || (!mac.lidHelperReady && !mac.lidWanted))
-            }
-            if let running {
-                Button("Stop \(running.title)", systemImage: "stop.circle", role: .destructive) { app.choose { Task { await app.work.cancel(running.id) } } }
-                    .disabled(running.cancelRequested)
-            }
-        }
-    }
-
-    private var viewScreen: some View {
-        let reason = app.viewer.unreachable
-        return Button { app.watch(.display) } label: { PanelRow(title: "View screen", symbol: "display") }
-            .buttonStyle(.plain)
-            .disabled(reason != nil)
-            .accessibilityHint(reason.map { Text($0) } ?? Text("Shows your Mac's screen"))
-    }
-
-    private func approvals(_ latest: ApprovalView, count: Int) -> some View {
-        Button { app.present(.approval(latest.id)) } label: {
-            PanelRow(title: "Approvals", symbol: "hand.raised", detail: String(localized: "\(count) waiting"), detailTone: .warning)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            if !latest.requiresHold {
-                Button("Allow once", systemImage: "checkmark") { app.choose { Task { await app.work.decide(latest.id, .allowOnce, holdMs: 0) } } }
-            }
-            Button("Deny", systemImage: "xmark", role: .destructive) { app.choose { Task { await app.work.decide(latest.id, .deny, holdMs: 0) } } }
-            Button("Review", systemImage: "doc.text.magnifyingglass") { app.choose { app.present(.approval(latest.id)) } }
-        }
+        else { app.panelPath = [.activity] }
     }
 }
 
-/// Rick's mark, name and the line under it: what he is doing, or else how the Mac is.
+/// Rick's mark, name and the line under it: what he is doing, or else how the Mac is. A tap raises Your Mac, where its screen can be viewed.
 private struct PanelHeader: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let thread = app.thread
-        HStack(spacing: RickSpacing.md) {
-            RickMarkView(state: thread.markState, size: RickSize.pillMark).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: RickSpacing.hair) {
-                Text("Rick").font(.rickDisplay).foregroundStyle(Color.rickTextPrimary).accessibilityAddTraits(.isHeader)
-                if let status {
-                    Text(verbatim: status.text).font(.rickCaption).foregroundStyle(status.tone?.color ?? Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+        Button { app.present(.yourMac) } label: {
+            HStack(spacing: RickSpacing.md) {
+                RickMarkView(state: thread.markState, size: RickSize.pillMark).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: RickSpacing.hair) {
+                    Text("Rick").font(.rickDisplay).foregroundStyle(Color.rickTextPrimary).accessibilityAddTraits(.isHeader)
+                    if let status {
+                        Text(verbatim: status.text).font(.rickCaption).foregroundStyle(status.tone?.color ?? Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityElement(children: .combine)
+        .accessibilityHint(Text("Shows your Mac and its screen"))
     }
 
     private var status: (text: String, tone: RickTone?)? {
         if let status = app.thread.statusLine { return (status, app.thread.statusTone) }
         if app.sync.status == .offline { return (String(localized: "Offline"), nil) }
         guard let mac = app.work.mac else { return (String(localized: "No Mac yet"), nil) }
-        return ("\(mac.name): \(mac.look.title)", mac.look.tone)
+        guard mac.holding, let reason = mac.holdReason, let until = mac.holdUntil, until > .now else { return ("\(mac.name): \(mac.look.title)", mac.look.tone) }
+        return (String(localized: "\(mac.name): \(mac.look.title), awake for \(reason)"), mac.look.tone)
     }
 }
 
@@ -238,6 +158,6 @@ private struct PanelRow: View {
 
     @ViewBuilder
     private var detailText: some View {
-        if let detail { Text(verbatim: detail).font(.rickCaption).foregroundStyle(detailTone?.color ?? Color.rickTextSecondary).lineLimit(1) }
+        if let detail { Text(verbatim: detail).font(.rickCaption).foregroundStyle(detailTone?.color ?? Color.rickTextSecondary) }
     }
 }

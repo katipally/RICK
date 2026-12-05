@@ -51,13 +51,19 @@ extension RickCore {
             front = line
         }
         let pending = job.source.isChat ? backgroundTasks.openQuestion(in: job.conversation).map(TurnContext.pendingQuestionNote) ?? "" : ""
-        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .voice ? Self.dictatedNote : "", job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", pending, job.thread?.note ?? "", job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        // The person's own "remember", "from now on", "call me" or "forget" is done here, before the model reads it, so it never hangs on the model calling a tool.
+        var captured = ""
+        if job.source.isPersonsOwnRequest, let id = job.messageID, let store = toolSystem.memory {
+            let writer = MemoryWriter(path: .tool, messageID: id, surface: job.channel == .notch ? job.source.rawValue : job.channel.rawValue)
+            captured = await MemoryCapture.apply(job.userWords, to: store, writer: writer, device: "Mac") ?? ""
+        }
+        let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), captured, front, job.source == .voice ? Self.dictatedNote : "", job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", pending, job.thread?.note ?? "", job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let building = Perf.begin(.turnKit)
         let chosen = router(choice: job.model)
         let capabilities = await chosen.capabilities(local: local.backend.contextSize, localSeesImages: local.seesImages)
         let ledger = if job.source.delegates { await taskStore.inFlight(waits: waitStore, contextTokens: capabilities?.window ?? local.backend.contextSize) } else { "" }
         let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, window: capabilities?.window, chatOnly: capabilities?.canUseTools == false, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
-                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, chatNote: job.chatNote, foldSummary: job.foldSummary, pinned: job.pinned, role: role, front: frontApp, ledger: ledger, reactTo: job.messageID)
+                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, chatNote: job.chatNote, foldSummary: job.foldSummary, pinned: job.pinned, role: role, front: frontApp, ledger: ledger, reactTo: job.messageID, watchReport: job.watchReport)
         Perf.end(building)
         turnMemory.note(kit.memory, for: job.taskID)
         var request = kit.request
@@ -65,10 +71,14 @@ extension RickCore {
         request.budget = job.budget ?? request.budget
         if job.lengthens { request.lengthens = true }
         request.haltsOnLoop = job.source.haltsOnLoop
-        // Work nobody watches gets the tighter run limit: a task or a routine.
+        // Work nobody watches gets the tighter run limit: a task or a watch.
         let limits = settingsFile.value, unwatched = job.source.reportsBack
+        // A chat turn stops at the monthly spending limit, unless Continue let this one past it; background work is held at 80 percent where it starts.
+        let pastLimit = chatTurn && spendPass
+        if pastLimit { spendPass = false }
         // A long job's turns share one allowance: what its earlier turns spent is gone for this one.
-        request.allowance = TokenAllowance(turn: max(0, (unwatched ? limits.unattendedUsageLimit : limits.turnUsageLimit) - job.spentBefore), day: limits.dailyUsageLimit, ledger: usage)
+        request.allowance = TokenAllowance(turn: max(0, (unwatched ? limits.unattendedUsageLimit : limits.turnUsageLimit) - job.spentBefore), day: limits.dailyUsageLimit, ledger: usage,
+                                           monthly: chatTurn && !pastLimit ? (ledger: spend, cap: limits.spendMonthlyCap) : nil)
         if glanceOn, let glance = job.glance, !request.messages.isEmpty {
             let shown = capabilities?.vision == true ? Self.attaching(glance, to: request, controls: job.glanceControls, explain: job.explain) : Self.noting(TurnContext.glanceUnsentNote, in: request)
             request = shown
@@ -98,8 +108,8 @@ extension RickCore {
         }
         let tools = kit.tools, steer = job.steer, trace = kit.trace
         let chatOnly = capabilities?.chatOnlyNotice
-        // No one waits between a background task's, a routine's or a crew helper's rounds, so a long cache write would not pay for itself.
-        let machinePaced = [.task, .routine, .mcp].contains(job.source) || role != nil
+        // No one waits between a background task's, a watch's or a crew helper's rounds, so a long cache write would not pay for itself.
+        let machinePaced = [.task, .watch, .mcp].contains(job.source) || role != nil
         let routing = Perf.begin(.turnRoute)
         let route = await routed(request, local: local.backend, choice: job.model, machinePaced: machinePaced, quickReasoning: job.source == .voice, notices: chatOnly.map { [$0] } ?? []) {
             FoundationChatModel(backend: $0, tools: chatOnly == nil ? RecoveringTools.wrap(tools) : [], trace: trace, steer: steer)

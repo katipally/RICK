@@ -45,10 +45,6 @@ enum PillState: Equatable {
     case access(AccessNeeded)
     /// A run that used the computer ended with the model saying it could not finish, and why when it said. Neutral like `limited`: the reply says the rest, and there is nothing to retry.
     case couldNot(String?)
-    /// A call was found: "Record 'Standup'?" with Record and Not now.
-    case meetingPrompt
-    /// A meeting is recording, or being written up after it, while the notch stayed closed.
-    case meetingRecording, meetingProcessing
     /// Rick has a suggestion: the compact pill, and the card it opens when tapped.
     case suggestion, suggestionCard
 
@@ -93,12 +89,10 @@ enum PillState: Equatable {
     /// Without it they fall back to a name that stays the same while the detail changes, so it also tells whether a new state began. Nil where the state's own controls speak.
     func spoken(detail: String? = nil) -> String? {
         switch self {
-        case .hidden, .composer, .approval, .countdown, .question, .meetingPrompt, .latest, .suggestionCard, .card: nil
+        case .hidden, .composer, .approval, .countdown, .question, .latest, .suggestionCard, .card: nil
         case .paused: String(localized: "Paused, you took over", comment: "Pill: Rick stopped because the person moved the mouse or pressed a key while it was using them")
         case .remote: String(localized: "iPhone is driving", comment: "Pill: an iPhone has taken control of this Mac")
         case .suggestion: detail ?? String(localized: "Rick has a suggestion", comment: "Pill: Rick offers something unprompted")
-        case .meetingRecording: String(localized: "Recording a meeting", comment: "Pill: a meeting is being recorded")
-        case .meetingProcessing: String(localized: "Writing up your meeting", comment: "Pill: a recorded meeting is being transcribed and summarized")
         case .listening: String(localized: "Listening", comment: "Pill: dictation is listening")
         case .preparing: detail ?? String(localized: "Getting ready…")
         case .notice: detail ?? String(localized: "Notice")
@@ -154,8 +148,6 @@ enum PillState: Equatable {
         var open = false
         /// What Rick is saying aloud is a finished reply short enough for the pill (see `PillReply`): its text. Only a closed notch asks.
         var glance: String?
-        /// What Meetings asks of the pill; see `MeetingController.pill(closed:)`.
-        var meeting: Meeting?
         /// What the nudge engine asks of the pill; nil when nothing is waiting.
         var suggestion: Offer?
         /// The selected model needs the network and there is none. Only a closed notch says so; the open panel has its banner.
@@ -164,11 +156,10 @@ enum PillState: Equatable {
         var access: AccessNeeded?
     }
 
-    enum Meeting { case prompt, recording, processing }
     /// The compact pill, or the open card. A card shows only while the panel is open on Chat.
     enum Offer { case compact, card }
 
-    /// Voice wins over everything, then a waiting approval, then a cancel countdown, then a task's question, then an offer to record, then a run the person paused, then browsing up, then the running reply; a suggestion only takes the pill that would otherwise be the composer. Speech takes over from Thinking, Replying and a step that has ended, not from a running tool.
+    /// Voice wins over everything, then a waiting approval, then a cancel countdown, then a task's question, then a run the person paused, then browsing up, then the running reply; a suggestion only takes the pill that would otherwise be the composer. Speech takes over from Thinking, Replying and a step that has ended, not from a running tool.
     /// A short reply that is being spoken takes its text into the pill; on the Chats tab a past chat offers to be continued, and every other tab has no pill.
     static func resolve(_ input: Inputs) -> PillState {
         switch input.voice {
@@ -182,7 +173,6 @@ enum PillState: Equatable {
         if input.countdown { return .countdown }
         if input.question { return .question }
         if input.remote { return .remote }
-        if input.meeting == .prompt { return .meetingPrompt }
         let busy = input.responding || input.status != nil
         if input.paused, busy { return .paused }
         if input.tab == .chats, input.scrolledUp { return .latest(stop: input.responding) }
@@ -199,12 +189,10 @@ enum PillState: Equatable {
             if input.failed { return .failure }
             if input.taskDone { return .taskDone }
             if input.speaking, !input.open { return input.glance.map(PillState.reply) ?? .speaking }
-            if input.meeting == .recording { return .meetingRecording }
-            if input.meeting == .processing { return .meetingProcessing }
             if input.offline { return .offline }
             if let access = input.access { return .access(access) }
             return input.suggestion.map { $0 == .card ? PillState.suggestionCard : .suggestion } ?? .composer
-        case .routines, .connections, .settings: return .hidden
+        case .activity, .connections, .settings: return .hidden
         }
     }
 }

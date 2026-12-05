@@ -99,7 +99,7 @@ final class SpotlightIntentsTests: XCTestCase {
         open.userInfo = [ChatHandoff.idKey: "xyz"]
         XCTAssertEqual(DeepLink(activity: open), .chat("xyz"))
         XCTAssertNil(DeepLink(activity: NSUserActivity(activityType: "other")))
-        XCTAssertEqual(DeepLink(url: DeepLink.routines.url), .routines)
+        XCTAssertEqual(DeepLink(url: DeepLink.activity.url), .activity)
     }
 
     func testEachEnabledAppCommandIsIndexedUnderItsLink() {
@@ -114,15 +114,6 @@ final class SpotlightIntentsTests: XCTestCase {
         XCTAssertEqual(item.domain, SpotlightItem.appDomain)
         XCTAssertEqual(item.link.absoluteString, "rick://app/com.apple.iWork.Keynote/new-presentation")
         XCTAssertEqual(Set(item.keywords), ["Keynote", "decks", "new", "presentation", "present"])
-    }
-
-    func testARoutinePromptThatLooksLikeASecretIsNotIndexed() async throws {
-        let store = RoutineStore(database: try .inMemory())
-        let plain = try await store.add(RoutineDraft(name: "Brief", prompt: "Summarize my calendar", schedule: .every(seconds: 3600)))
-        let secret = try await store.add(RoutineDraft(name: "Deploy", prompt: "my password is hunter2hunter2", schedule: .every(seconds: 3600)))
-        XCTAssertEqual(SpotlightItem.routine(plain).detail, "Summarize my calendar")
-        XCTAssertNil(SpotlightItem.routine(secret).detail)
-        XCTAssertEqual(RoutineEntity(secret).prompt, "")
     }
 
     func testALinkOpensWhateverTheCaseOfItsSchemeAndHost() {

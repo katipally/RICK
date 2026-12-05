@@ -4,6 +4,7 @@ import Observation
 import RApps
 import RChat
 import RCore
+import RModels
 
 /// Where one app's CLI is in being made.
 enum AppConnectPhase: Equatable, Sendable {
@@ -73,8 +74,8 @@ final class AppConnector {
             var map = result.map
             if let earlier = await store.map(for: id) { map.keepOff(earlier.off) }
             try Task.checkCancellation()
-            try await store.install(map)
-            return (map: map, issues: result.issues)
+            let saved = try await store.publish(map)
+            return (map: saved, issues: result.issues)
         }
         running[id] = task
         defer { running[id] = nil }
@@ -102,6 +103,12 @@ final class AppConnector {
     func setCommand(_ command: String, enabled: Bool, bundleID: String) async throws {
         try await store.setEnabled(bundleID: bundleID, command: command, enabled)
         await reload()
+    }
+
+    /// What the current CLI of the app changed against the version before it; nil when no earlier version is kept.
+    func changes(bundleID: String) async -> AppMapDiff? {
+        guard let current = maps.first(where: { $0.bundleID == bundleID }), let earlier = await store.previous(of: bundleID) else { return nil }
+        return AppMapDiff(from: earlier, to: current)
     }
 
     /// Reads the apps folders and what each app offers, unless that was done less than `rescanAfter` ago. The work runs off the main thread, and an app whose bundle did not change keeps its earlier answer.
@@ -204,7 +211,8 @@ extension RickCore {
     }
 
     private func askModel(_ prompt: String) async throws -> String {
-        let request = ModelRequest(system: "You are a careful tool designer. Reply with the JSON object only.", messages: [.user(prompt)], maxTokens: 4_096)
+        // A map of 20 or more AppleScript commands overflows a few thousand tokens. An on-device model clamps this to what its window leaves.
+        let request = ModelRequest(system: "You are a careful tool designer. Reply with the JSON object only.", messages: [.user(prompt)], maxTokens: ModelRouter.cloudReplyTokens)
         let route = await routed(request, local: deferredModel().backend) { FoundationChatModel(backend: $0) }
         var text = ""
         defer { Task { await route.model.finished() } }

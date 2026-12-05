@@ -14,8 +14,8 @@ struct RickTaskAttributes: ActivityAttributes {
     enum Kind: String, Codable, Hashable, Sendable {
         /// A Mac task the person started from this phone, or one waiting on them.
         case task
-        /// A run of one of their routines on the Mac. It stops like a task.
-        case routine
+        /// A run of one of their watches on the Mac. It stops like a task.
+        case watch
         /// Rick's last reply in a chat, streaming or with suggested answers; `ref` is the chat.
         case reply
         /// A spoken conversation with Rick on this phone. `ref` is empty.
@@ -102,7 +102,7 @@ extension RickTaskAttributes.ContentState {
         switch kind {
         case .voice: URL(string: "rick://voice")
         case .reply: URL(string: "rick://chat/\(ref)")
-        case .task, .routine: URL(string: "rick://\(phase == .needsApproval ? "approval" : "task")/\(ref)")
+        case .task, .watch: URL(string: "rick://\(phase == .needsApproval ? "approval" : "task")/\(ref)")
         }
     }
 }

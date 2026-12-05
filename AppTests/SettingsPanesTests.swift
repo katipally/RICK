@@ -11,21 +11,55 @@ import XCTest
 final class SettingsPanesTests: XCTestCase {
     private func folder() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("rick-panes-\(UUID().uuidString)") }
 
+    /// A Rick with its own folder, whose memory and lessons stores the Memory pane reads.
+    private func memoryCore(_ root: URL) throws -> RickCore {
+        let home = RickHome(root: root)
+        try home.prepare()
+        return RickCore(database: try RickDatabase.inMemory(), home: home)
+    }
+
     func testMemoryListsForgetsAndUndoesAndHandlesNone() async throws {
         let root = folder()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = MemoryStore(directory: root)
-        let model = MemoryPaneModel(store: store)
+        let core = try memoryCore(root)
+        let store = try XCTUnwrap(core.toolSystem.memory)
+        let model = MemoryModel(core: core)
+        XCTAssertFalse(model.loaded)
         await model.load()
-        XCTAssertTrue(model.loaded && model.facts.isEmpty)
+        XCTAssertTrue(model.loaded && model.facts.isEmpty && model.changes.isEmpty && model.isEmpty)
         let fact = try await store.remember("The user prefers short answers.", source: "keep it short")
         await model.load()
-        XCTAssertEqual(model.facts.map(\.text), ["The user prefers short answers."])
-        await model.forget(fact)
-        XCTAssertTrue(model.facts.isEmpty && model.undoable?.text == fact.text)
-        await model.undo()
         XCTAssertEqual(model.facts.map(\.text), [fact.text])
-        XCTAssertNil(model.undoable)
+        XCTAssertEqual(model.mind.facts.map(\.id), [fact.id], "a fact the person said is always in mind")
+        await model.forget(fact, reason: "")
+        await model.load()
+        XCTAssertTrue(model.facts.isEmpty)
+        let forgot = try XCTUnwrap(model.changes.first)
+        XCTAssertEqual(forgot.undo, .fact(fact.id))
+        XCTAssertTrue(forgot.title.contains(fact.text))
+        await model.undo(forgot)
+        await model.load()
+        XCTAssertEqual(model.facts.map(\.text), [fact.text])
+        XCTAssertNil(model.error)
+    }
+
+    func testOnlyAFactsNewestChangeOffersUndo() async throws {
+        let root = folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = try memoryCore(root)
+        let store = try XCTUnwrap(core.toolSystem.memory)
+        let fact = try await store.remember("The user lives in Lisbon.", source: "I live in Lisbon")
+        _ = try await store.pin(id: fact.id, true)
+        let model = MemoryModel(core: core)
+        await model.load()
+        XCTAssertEqual(model.changes.count, 2)
+        XCTAssertEqual(model.changes[0].undo, .fact(fact.id), "the pin is the newest change")
+        XCTAssertTrue(model.changes[0].title.hasPrefix("Pinned"))
+        XCTAssertNil(model.changes[1].undo, "the save it followed is not undone on its own")
+        await model.undo(model.changes[0])
+        await model.load()
+        XCTAssertFalse(model.facts[0].pinned)
+        XCTAssertTrue(model.changes.allSatisfy { $0.undo == nil }, "an undone change offers no second undo")
     }
 
     func testExportListsEveryMemoryWithItsSourceUnderItsItem() async throws {
@@ -34,135 +68,141 @@ final class SettingsPanesTests: XCTestCase {
         let store = MemoryStore(directory: root)
         _ = try await store.remember("Prefers short answers", source: "keep it short")
         _ = try await store.remember("Works with Alex Chen", source: "I work with Alex Chen")
-        let text = MemoryPaneModel.exported(await store.facts())
+        let text = MemoryModel.exported(await store.facts())
         XCTAssertTrue(text.hasPrefix("# What Rick remembers\n\n- "))
         XCTAssertTrue(text.contains("- Prefers short answers\n  Saved 20") && text.contains(". You said: keep it short\n"))
         XCTAssertTrue(text.contains("- Works with Alex Chen\n  Saved 20") && text.contains(". You said: I work with Alex Chen\n"))
-        XCTAssertEqual(MemoryPaneModel.exported([]), "# What Rick remembers\n\nNothing yet.\n")
+        XCTAssertEqual(MemoryModel.exported([]), "# What Rick remembers\n\nNothing yet.\n")
     }
 
-    func testExportAddsLessonsAndArchivedSectionsOnlyWhenTheyHoldAny() async throws {
+    func testExportAddsLessonsAndLetGoSectionsOnlyWhenTheyHoldAny() async throws {
         let root = folder()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = MemoryStore(directory: root), lessons = MemoryStore(directory: root.appendingPathComponent("lessons"))
+        let core = try memoryCore(root)
+        let store = try XCTUnwrap(core.toolSystem.memory)
         _ = try await store.remember("Prefers short answers", source: "keep it short")
         let old = try await store.remember("Lives in Porto", source: "I live in Porto")
         _ = try await store.archive(id: old.id, reason: .contradicted, by: "user")
-        _ = try await lessons.remember("Ask which calendar before adding an event.", source: "next time ask which calendar", origin: "chat", did: "Added it to Work")
-        let model = MemoryPaneModel(store: store, lessons: lessons)
-        let text = await model.exportText()
+        _ = try await core.lessons.remember("Ask which calendar before adding an event.", source: "next time ask which calendar", origin: "chat", did: "Added it to Work")
+        let text = await MemoryModel(core: core).exportText()
         XCTAssertTrue(text.contains("\n## Lessons\n\n- Ask which calendar before adding an event.\n  Saved 20") && text.contains("\n  After Rick: Added it to Work\n"))
-        XCTAssertTrue(text.contains("\n## Archived\n\n- Lives in Porto\n  Saved 20") && text.contains("\n  Archived 20") && text.contains(": No longer true\n"))
-        let factsOnly = MemoryPaneModel.exported(await store.facts())
-        XCTAssertFalse(factsOnly.contains("## "))
+        XCTAssertTrue(text.contains("\n## Let go\n\n- Lives in Porto\n  Saved 20") && text.contains("\n  Let go 20") && text.contains(": No longer true\n"))
+        let facts = await store.facts()
+        XCTAssertFalse(MemoryModel.exported(facts).contains("## "))
     }
 
-    func testExportPutsTheProfileFirstSinceForgetAllDeletesIt() async throws {
+    func testExportPutsAboutYouFirstSinceForgetAllDeletesIt() async throws {
         let root = folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = MemoryStore(directory: root)
         try await store.updateProfile("Name: Sam")
         _ = try await store.remember("Prefers short answers", source: "keep it short")
-        let text = await MemoryPaneModel(store: store).exportText()
-        XCTAssertTrue(text.hasPrefix("# What Rick remembers\n\n## Profile\n\n- Name: Sam\n\n## Memories\n\n- Prefers short answers\n"))
+        let text = MemoryModel.exported(await store.facts(), profile: await store.profileLines())
+        XCTAssertTrue(text.hasPrefix("# What Rick remembers\n\n## About you\n\n- Name: Sam\n\n## Memories\n\n- Prefers short answers\n"))
     }
 
-    func testUndoingOneLearnedUpdateBringsBackTheFactItReplaced() async throws {
+    func testUndoingALearnedUpdateBringsBackTheFactItReplaced() async throws {
         let root = folder()
-        let home = RickHome(root: root)
-        try home.prepare()
         defer { try? FileManager.default.removeItem(at: root) }
-        let core = RickCore(database: try RickDatabase.inMemory(), home: home)
+        let core = try memoryCore(root)
         let memory = try XCTUnwrap(core.toolSystem.memory)
         let old = try await memory.remember("The user's dog Max is 4 years old.", source: "Max is 4", origin: "chat")
-        let new = try await MemoryJournalEntry.$currentGroup.withValue("reflect-update") {
+        _ = try await MemoryJournalEntry.$currentGroup.withValue("reflect-update") {
             try await memory.remember("The user's dog Max is 5 years old.", source: "Max turned 5 today", origin: "chat", replacing: old.id, writer: MemoryWriter(path: .reflect))
         }
-        let model = LearnedModel(core: core)
-        await model.undo(new)
-        let (live, archived) = await (memory.facts().map(\.text), memory.archived().map(\.id))
+        let model = MemoryModel(core: core)
+        await model.load()
+        let pass = try XCTUnwrap(model.changes.first { $0.undo == .pass("reflect-update") })
+        await model.undo(pass)
+        let (live, gone) = await (memory.facts().map(\.text), memory.archived().map(\.id))
         XCTAssertEqual(live, [old.text])
-        XCTAssertTrue(archived.isEmpty)
+        XCTAssertTrue(gone.isEmpty)
         XCTAssertNil(model.error)
     }
 
-    func testEditingAMemoryInSettingsMarksItAsTheUsersOwn() async throws {
+    func testEditingAMemoryInTheMemoryPaneMarksItAsTheUsersOwn() async throws {
         let root = folder()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = MemoryStore(directory: root)
+        let core = try memoryCore(root)
+        let store = try XCTUnwrap(core.toolSystem.memory)
         let fact = try await store.remember("The user has a cat called Pixel.", source: "my cat is Pixel", origin: "chat", writer: MemoryWriter(path: .reflect))
         XCTAssertFalse(fact.isProtected)
-        let model = MemoryPaneModel(store: store)
-        await model.load()
-        await model.revise(fact, to: "The user has a cat called Pixel and a dog called Rex.")
+        await MemoryModel(core: core).revise(fact, to: "The user has a cat called Pixel and a dog called Rex.")
         let found = await store.fact(id: fact.id)
         let saved = try XCTUnwrap(found)
         XCTAssertEqual(saved.text, "The user has a cat called Pixel and a dog called Rex.")
         XCTAssertEqual(saved.writer?.path, .settings)
         XCTAssertTrue(saved.isProtected)
-        XCTAssertEqual(MemoryPaneModel.provenanceLine(saved), "Edited by you")
+        XCTAssertEqual(saved.provenance, .you)
     }
 
-    func testForgetAllEmptiesFactsArchiveAndLessons() async throws {
+    func testAboutYouSavesProfileLinesAndInstructionsAndRemovesALineLeftOut() async throws {
         let root = folder()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = MemoryStore(directory: root), lessons = MemoryStore(directory: root.appendingPathComponent("lessons"))
+        let core = try memoryCore(root)
+        let store = try XCTUnwrap(core.toolSystem.memory)
+        try await store.updateProfile("Name: Sam")
+        try await store.updateProfile("City: Porto")
+        let model = MemoryModel(core: core)
+        await model.saveAboutYou(profile: "Name: Sam\n\nCall me: Sammy\n", instructions: "Keep replies short.")
+        let lines = await store.profileLines()
+        XCTAssertEqual(lines, ["Name: Sam", "Call me: Sammy"])
+        XCTAssertEqual(core.customInstructions, "Keep replies short.")
+        await model.load()
+        XCTAssertEqual(model.aboutYouUsed, model.mind.aboutYou.count + "Keep replies short.".count)
+        await model.saveAboutYou(profile: "no label here", instructions: "Keep replies short.")
+        XCTAssertNotNil(model.error, "a line without a label is refused with the reason")
+        let kept = await store.profileLines()
+        XCTAssertEqual(kept, ["Name: Sam", "Call me: Sammy"], "and nothing is written")
+    }
+
+    func testForgetAllEmptiesFactsLetGoAndLessons() async throws {
+        let root = folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = try memoryCore(root)
+        let store = try XCTUnwrap(core.toolSystem.memory)
         _ = try await store.remember("Prefers short answers", source: "keep it short")
         let old = try await store.remember("Lives in Porto", source: "I live in Porto")
         _ = try await store.archive(id: old.id, reason: .stale, by: "lint")
-        _ = try await lessons.remember("Ask before sending mail.", source: "ask before sending", origin: "chat")
-        let model = MemoryPaneModel(store: store, lessons: lessons)
+        _ = try await core.lessons.remember("Ask before sending mail.", source: "ask before sending", origin: "chat")
+        let model = MemoryModel(core: core)
         await model.load()
         XCTAssertFalse(model.isEmpty)
         await model.forgetAll()
-        XCTAssertTrue(model.facts.isEmpty && model.archived.isEmpty && model.lessonCount == 0 && model.isEmpty)
-        let left = await lessons.facts()
-        XCTAssertTrue(left.isEmpty)
-        XCTAssertEqual(MemoryPaneModel(store: nil).isEmpty, true)
+        await model.load()
+        XCTAssertTrue(model.facts.isEmpty && model.letGo.isEmpty && model.lessons.isEmpty && model.isEmpty)
     }
 
     func testUndoingALearningPassRevertsEveryChangeInIt() async throws {
         let root = folder()
-        let home = RickHome(root: root)
-        try home.prepare()
         defer { try? FileManager.default.removeItem(at: root) }
-        let core = RickCore(database: try RickDatabase.inMemory(), home: home)
+        let core = try memoryCore(root)
         let memory = try XCTUnwrap(core.toolSystem.memory)
         let kept = try await memory.remember("The user drinks green tea.", source: "I drink green tea", origin: "chat")
         try await MemoryJournalEntry.$currentGroup.withValue("reflect-test") {
             _ = try await memory.remember("The user has a cat called Pixel.", source: "my cat is Pixel", origin: "chat", writer: MemoryWriter(path: .reflect))
             _ = try await memory.remember("The user lives in Lisbon.", source: "I live in Lisbon", origin: "chat", writer: MemoryWriter(path: .reflect))
         }
-        let model = LearnedModel(core: core)
+        let model = MemoryModel(core: core)
         await model.load()
-        let pass = try XCTUnwrap(model.batches.first { $0.id == "reflect-test" }?.pass)
-        XCTAssertEqual(pass.entries.count, 2)
-        await model.undoPass("reflect-test")
+        let pass = try XCTUnwrap(model.changes.first { $0.id == "reflect-test" })
+        XCTAssertTrue(pass.title.hasPrefix("2 changes at"))
+        await model.undo(pass)
         let left = await memory.facts().map(\.text)
         XCTAssertEqual(left, [kept.text])
         XCTAssertNil(model.error)
     }
 
-    func testMemoryWithoutAStoreIsEmptyAndANeverLoadedPaneIsNotLoaded() async {
-        let model = MemoryPaneModel(store: nil)
-        XCTAssertFalse(model.loaded)
-        await model.load()
-        XCTAssertTrue(model.loaded && model.facts.isEmpty)
-    }
-
-    func testAHugeMemoryListShowsAPageAndSaysHowManyAreHidden() async throws {
+    func testAHugeMemoryListFiltersByTextOrQuoteAndKeepsEveryMatch() async throws {
         let root = folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = MemoryStore(directory: root)
         for number in 0..<130 { _ = try await store.remember("Fact number \(number) about cats", source: "number \(number)") }
         let facts = await store.facts()
-        let all = MemoryPaneModel.visible(facts, matching: "")
-        XCTAssertEqual(all.shown.count, MemoryPaneModel.rowLimit)
-        XCTAssertEqual(all.hidden, 30)
-        let some = MemoryPaneModel.visible(facts, matching: "  NUMBER 24 ")
-        XCTAssertEqual(some.shown.count, 1)
-        XCTAssertEqual(some.hidden, 0)
-        XCTAssertEqual(MemoryPaneModel.visible(facts, matching: "zebra").shown.count, 0)
+        XCTAssertEqual(MemoryModel.matching(facts, "").count, 130)
+        XCTAssertEqual(MemoryModel.matching(facts, "  NUMBER 24 ").count, 1)
+        XCTAssertEqual(MemoryModel.matching(facts, "zebra").count, 0)
+        XCTAssertTrue(MemoryModel.matching([], "cats").isEmpty)
     }
 
     func testBrowserConsentDefaultsToTheFirstBrowserAndChangesPerBrowser() async throws {
@@ -371,18 +411,13 @@ final class StartupGateTests: XCTestCase {
         XCTAssertFalse(AppDelegate.startedServices)
     }
 
-    func testOnlySourceAndMeetingSettingsReachTheirServices() {
+    func testOnlySourceSettingsReachTheSourcesService() {
         let base = RickSettings()
         var other = base
         other.voiceEnabled.toggle()
         XCTAssertEqual(ServiceSettings(base), ServiceSettings(other))
         var sources = base
         sources.sources.graph.toggle()
-        XCTAssertNotEqual(ServiceSettings(base).sources, ServiceSettings(sources).sources)
-        XCTAssertEqual(ServiceSettings(base).meetings, ServiceSettings(sources).meetings)
-        var meetings = base
-        meetings.meetingsEnabled.toggle()
-        XCTAssertNotEqual(ServiceSettings(base).meetings, ServiceSettings(meetings).meetings)
-        XCTAssertEqual(ServiceSettings(base).sources, ServiceSettings(meetings).sources)
+        XCTAssertNotEqual(ServiceSettings(base), ServiceSettings(sources))
     }
 }

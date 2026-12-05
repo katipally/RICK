@@ -104,7 +104,7 @@ final class PanelFixesTests: XCTestCase {
     func testLeavingTheComposerKeepsItsMarkedText() throws {
         let (vm, _, composer) = try markedComposer()
         XCTAssertTrue(composer.hasMarkedText())
-        vm.select(.routines)
+        vm.select(.activity)
         XCTAssertFalse(composer.hasMarkedText(), "marked text is committed, not left as a hypothesis")
         XCTAssertEqual(composer.string, "hello", "and it stays in the field, unsent")
     }

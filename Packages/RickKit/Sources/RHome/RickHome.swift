@@ -18,7 +18,7 @@ public struct RickHome: Sendable, Equatable {
         #endif
     }
 
-    /// Pre-`~/.rick` location, whose old database the format upgrade and the data eraser delete.
+    /// Pre-`~/.rick` location, whose old database the data eraser deletes.
     public static var legacyDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Rick", isDirectory: true)
     }
@@ -26,10 +26,12 @@ public struct RickHome: Sendable, Equatable {
     public var settings: URL { root.appendingPathComponent("settings.json") }
     public var mcp: URL { root.appendingPathComponent("mcp.json") }
     public var skills: URL { root.appendingPathComponent("skills", isDirectory: true) }
-    /// One `<name>.md` per routine Rick runs on a schedule: settings between `---` lines, then the prompt. Mac only; the folder never exists on iOS.
-    public var routines: URL { root.appendingPathComponent("routines", isDirectory: true) }
-    /// The standing checklist Rick works through on a heartbeat.
-    public var heartbeat: URL { root.appendingPathComponent("HEARTBEAT.md") }
+    /// What each calendar month cost in model use, in total, for background work and per watch.
+    public var spend: URL { root.appendingPathComponent("spend.json") }
+    /// The owner's model prices, which win over the built-in table.
+    public var prices: URL { root.appendingPathComponent("prices.json") }
+    /// One folder per backup of Rick's data.
+    public var backups: URL { root.appendingPathComponent("backups", isDirectory: true) }
     /// One `<bundle id>.json` command map per app that has a generated CLI.
     public var apps: URL { root.appendingPathComponent("apps", isDirectory: true) }
     /// The routes Rick learned from its own verified runs, one JSON file.
@@ -55,13 +57,11 @@ public struct RickHome: Sendable, Equatable {
     public var run: URL { root.appendingPathComponent("run", isDirectory: true) }
     /// The socket and token the browser extension's host connects to. Owner-only.
     public var extensionBridge: URL { run.appendingPathComponent("browser", isDirectory: true) }
-    /// Crash and hang reports MetricKit hands to Rick. They stay on this Mac.
-    /// Meeting audio, one folder per meeting. Owner-only.
-    public var meetings: URL { root.appendingPathComponent("meetings", isDirectory: true) }
     /// What the nudge engine remembers: what was declined, what was shown, and a capped log of its decisions.
     public var proactive: URL { root.appendingPathComponent("proactive", isDirectory: true) }
     /// The local indexes of personal sources and the graph built from them. Holds messages, mail and browsing, so it is owner-only and stays out of backups.
     public var sources: URL { root.appendingPathComponent("sources", isDirectory: true) }
+    /// Crash and hang reports MetricKit hands to Rick. They stay on this Mac.
     public var diagnostics: URL { logs.appendingPathComponent("diagnostics", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
@@ -82,7 +82,7 @@ public struct RickHome: Sendable, Equatable {
         let folders = [root, memory, logs, data, attachments]
         let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         #else
-        let folders = [root, skills, memory, models, logs, data, attachments, history, meetings]
+        let folders = [root, skills, memory, models, logs, data, attachments, history]
         let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         #endif
         for folder in folders {

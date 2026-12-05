@@ -6,7 +6,7 @@ import RToolsCore
 
 /// One change Rick made to itself, for the reply and for a card that offers Undo.
 public struct SelfChange: Sendable, Equatable {
-    /// The tool that made it: `settings`, `models`, `connections` or `meetings`.
+    /// The tool that made it: `settings`, `models` or `connections`.
     public var area: String
     public var key: String
     public var old: String

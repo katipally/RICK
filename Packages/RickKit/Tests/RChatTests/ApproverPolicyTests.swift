@@ -112,8 +112,8 @@ struct ApproverPolicyTests {
     @Test func autoModeAllowsAnUnattendedTask() async throws {
         let presenter = AnsweringPresenter(.deny)
         let approver = Approver(settings: try settings(mode: .auto), presenter: presenter, sessionPass: .declined)
-        approver.setUnattended("routine-1", true)
-        try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: "routine-1"))
+        approver.setUnattended("watch-1", true)
+        try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: "watch-1"))
         #expect(presenter.asked.isEmpty)
     }
 
@@ -142,8 +142,8 @@ struct ApproverPolicyTests {
     @Test func aRememberedAnswerDoesNotCoverARunWithNobodyThere() async throws {
         let presenter = AnsweringPresenter(.allowOnce)
         let approver = Approver(settings: try settings(alwaysAllow: ["shell.run#system"]), presenter: presenter, sessionPass: .declined)
-        approver.setUnattended("routine-1", true)
-        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", taskID: "routine-1")) }
+        approver.setUnattended("watch-1", true)
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", taskID: "watch-1")) }
         try await approver.authorize(request(.system, tool: "shell", action: "run", taskID: "chat-1"))
         #expect(presenter.asked.isEmpty)
     }
@@ -226,59 +226,33 @@ struct ApproverPolicyTests {
         let audit = AuditStore(database: try .inMemory())
         let presenter = AnsweringPresenter(.allowOnce)
         let approver = Approver(settings: try settings(alwaysAllow: ["calendar.create"]), presenter: presenter, audit: audit, sessionPass: .declined)
-        approver.setUnattended("routine-1", true)
-        await #expect(throws: ChatError.self) { try await approver.authorize(request(.reversibleWrite, taskID: "routine-1")) }
+        approver.setUnattended("watch-1", true)
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.reversibleWrite, taskID: "watch-1")) }
         await #expect(throws: ChatError.self) {
-            try await SubAgentContext.$taskID.withValue("child-1") { try await approver.authorize(request(.system, tool: "computer", action: "act", taskID: "routine-1")) }
+            try await SubAgentContext.$taskID.withValue("child-1") { try await approver.authorize(request(.system, tool: "computer", action: "act", taskID: "watch-1")) }
         }
         #expect(presenter.asked.isEmpty && approver.pending.isEmpty)
         let rows = try await audit.recent().map(\.entry)
         #expect(rows.count == 2 && rows.allSatisfy { $0.decision == .denied && $0.decidedBy == "policy" })
         _ = try await approver.authorize(request(.reversibleWrite, taskID: "chat-1"))
-        approver.setUnattended("routine-1", false)
-        _ = try await approver.authorize(request(.reversibleWrite, taskID: "routine-1"))
+        approver.setUnattended("watch-1", false)
+        _ = try await approver.authorize(request(.reversibleWrite, taskID: "watch-1"))
         #expect(presenter.asked.isEmpty, "the standing rule answers once the task is no longer unattended")
     }
 
     @Test func anUnattendedTaskKeepsWhatItWasDeclinedForAndAnAttendedOneAsksInstead() async throws {
         let presenter = AnsweringPresenter(.allowOnce)
         let approver = Approver(settings: try settings(), presenter: presenter, sessionPass: .declined)
-        approver.setUnattended("routine-1", true)
-        for _ in 0..<2 { await #expect(throws: ChatError.self) { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", summary: "Send mail to Bob\nSecret body", taskID: "routine-1")) } }
-        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run make deploy", taskID: "routine-1")) }
-        #expect(approver.refusals(of: "routine-1") == ["Send mail to Bob", "Send mail to Bob", "Run make deploy"])
-        #expect(BlockedRun.note(approver.refusals(of: "routine-1")) == "Blocked, needs approval: Send mail to Bob and 1 more. Nobody approved it, so it was skipped. Allow it for the routine, or Run now.")
+        approver.setUnattended("watch-1", true)
+        for _ in 0..<2 { await #expect(throws: ChatError.self) { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", summary: "Send mail to Bob\nSecret body", taskID: "watch-1")) } }
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run make deploy", taskID: "watch-1")) }
+        #expect(approver.refusals(of: "watch-1") == ["Send mail to Bob", "Send mail to Bob", "Run make deploy"])
+        #expect(BlockedRun.note(approver.refusals(of: "watch-1")) == "Blocked, needs approval: Send mail to Bob and 1 more. Nobody approved it, so it was skipped.")
         #expect(presenter.asked.isEmpty)
         _ = try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: "chat-1"))
         #expect(presenter.asked.count == 1 && approver.refusals(of: "chat-1").isEmpty, "an attended run asks the person and records no refusal")
-        approver.setUnattended("routine-1", false)
-        #expect(approver.refusals(of: "routine-1").isEmpty && BlockedRun.note([]) == nil)
-    }
-
-    @Test func aParkedRoutineRunAsksInsteadOfDecliningAndAnApprovalResumesIt() async throws {
-        let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), sessionPass: .declined)
-        approver.setUnattended("routine-1", true, parkFor: .seconds(60))
-        let run = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", summary: "Send mail to Bob", taskID: "routine-1")) }
-        await waitForPending(approver)
-        let card = try #require(approver.pending.first)
-        #expect(approver.refusals(of: "routine-1").isEmpty, "nothing is declined while the answer is awaited")
-        #expect(approver.answer(card.id, .allowOnce, by: .phone) == .accepted)
-        _ = try await run.value
-        #expect(approver.refusals(of: "routine-1").isEmpty && approver.pending.isEmpty)
-    }
-
-    @Test func aParkedRoutineRunSkipsTheStepWhenItIsDeniedOrNoAnswerComesInTime() async throws {
-        let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), sessionPass: .declined)
-        approver.setUnattended("routine-1", true, parkFor: .seconds(60))
-        let denied = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", summary: "Send mail to Bob", taskID: "routine-1")) }
-        await waitForPending(approver)
-        approver.answer(try #require(approver.pending.first).id, .deny, by: .phone)
-        await #expect(throws: ChatError.self) { _ = try await denied.value }
-        #expect(approver.refusals(of: "routine-1") == ["Send mail to Bob"])
-
-        approver.setUnattended("routine-2", true, parkFor: .milliseconds(40))
-        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run make deploy", taskID: "routine-2")) }
-        #expect(approver.refusals(of: "routine-2") == ["Run make deploy"] && approver.pending.isEmpty, "the wait ended in a decline, which the run reports")
+        approver.setUnattended("watch-1", false)
+        #expect(approver.refusals(of: "watch-1").isEmpty && BlockedRun.note([]) == nil)
     }
 
     @Test func aSubAgentRequestKeepsTheTaskItCameFromAsParent() async throws {
@@ -312,9 +286,9 @@ struct ApproverPolicyTests {
     @Test func anApprovalAskedThroughTheAdapterKeepsItsCallerAndTask() async throws {
         let audit = AuditStore(database: try .inMemory())
         let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), audit: audit, sessionPass: .declined)
-        #expect(await approver.approval(tool: "mcp", action: "call", risk: .system, taskID: "t-9", caller: "routine")("Call it"))
+        #expect(await approver.approval(tool: "mcp", action: "call", risk: .system, taskID: "t-9", caller: "watch")("Call it"))
         let row = try #require(try await audit.recent().first?.entry)
-        #expect(row.caller == "routine" && row.taskID == "t-9")
+        #expect(row.caller == "watch" && row.taskID == "t-9")
     }
 
     @Test func anOutwardActionIsMarkedOnItsTaskBeforeItRunsAndAReadIsNot() async throws {

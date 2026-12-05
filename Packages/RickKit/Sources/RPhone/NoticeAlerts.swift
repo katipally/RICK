@@ -33,14 +33,13 @@ public enum NoticeAlerts {
 
     /// The alerts as Settings groups them. A muted group has no subscription, so CloudKit sends nothing for it.
     public enum Group: String, CaseIterable, Sendable, Identifiable {
-        case needsYou, questions, results, nudges
+        case needsYou, questions, results
         public var id: String { rawValue }
         var kinds: [WorkNotice.Kind] {
             switch self {
             case .needsYou: [.needsYou, .needsYouQuick, .needsYouSecure]
             case .questions: [.question]
             case .results: [.finished, .failed]
-            case .nudges: [.nudge]
             }
         }
     }
@@ -152,6 +151,12 @@ public enum NoticeTarget: Equatable, Sendable {
         guard let note = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification, note.subscriptionID?.hasPrefix(NoticeAlerts.idPrefix) == true,
               let json = note.recordFields?["replies"] as? String, let replies = try? JSONDecoder().decode([String].self, from: Data(json.utf8)), !replies.isEmpty else { return nil }
         return (note.recordFields?["title"] as? String ?? "Rick", replies)
+    }
+
+    /// The agenda id of a reminder the Mac's nudge is about, which is also the identifier of this phone's own local alert for it.
+    public static func reminder(userInfo: [AnyHashable: Any]) -> String? {
+        guard let note = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification, note.subscriptionID == NoticeAlerts.subscriptionID(.nudge) else { return nil }
+        return note.recordFields?["taskId"] as? String
     }
 
     public init?(userInfo: [AnyHashable: Any]) {

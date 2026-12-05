@@ -69,6 +69,9 @@
     "MCP names use 1–64 letters, numbers, underscores, or hyphens." : {
       "comment" : "Error shown when an MCP server configuration is invalid"
     },
+    "Needs sign-in. Choose Test to sign in." : {
+      "comment" : "MCP server status when the server asked for authorization and the person has not completed the sign-in"
+    },
     "Paste a JSON object containing 1–30 mcpServers entries." : {
       "comment" : "Error shown when an MCP server configuration is invalid"
     },

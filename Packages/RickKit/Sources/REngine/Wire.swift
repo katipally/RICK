@@ -42,7 +42,7 @@ public enum Op: Codable, Sendable, Equatable {
     case run(goal: String, options: RunOptions)
     case resume(task: TaskID, surface: String)
     case stop(task: TaskID)
-    /// Stops every run, queued task and parked task for good. They end cancelled and do not resume at the next launch. Routines stay scheduled.
+    /// Stops every run, queued task and parked task for good. They end cancelled and do not resume at the next launch. The agenda stays scheduled.
     case stopAll
     /// Adds a message to a running task of Rick's own. It joins the task after the step in progress, as one sent in the Notch during a reply does.
     case steer(task: TaskID, text: String)
@@ -78,17 +78,6 @@ public enum Op: Codable, Sendable, Equatable {
     case doctor
     case login(LoginAction)
     case stayAwake(StayAwakeAction)
-    case routines
-    case routineAdd(RoutineDraft)
-    case routineSet(id: String, enabled: Bool)
-    case routineRemove(id: String)
-    /// Makes the routine due now; it runs by the same rules as a scheduled run.
-    case routineRun(id: String)
-    case routineRuns(id: String, limit: Int)
-    /// Shows the card for a routine file's shell commands and allowances as they are now, and records the answer. A file asks again after any change to its steps or allowances.
-    case routineApprove(id: String)
-    /// Reads the routine files again now, and answers with the routines.
-    case routineReload
     case waits
     case waitCancel(id: String)
     /// Adds an MCP server after a person allows a card showing its exact command. Nothing starts until then.
@@ -158,9 +147,6 @@ public enum Payload: Codable, Sendable, Equatable {
     case verdict(allowed: Bool, message: String)
     /// Whether the Mac is held awake: since when, or nil when it is not.
     case awake(since: Date?)
-    case routine(Routine)
-    case routines([Routine])
-    case routineRuns([RoutineRun])
     case waits([WaitRecord])
 }
 

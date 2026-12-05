@@ -4,7 +4,7 @@
 enum SettingsIndex {
     enum Home: Equatable {
         case settings(SettingsTab, section: String)
-        case routines(RoutinesSection, section: String)
+        case activity(ActivitySection, section: String)
         case connections(ConnectionsSection)
         /// Changed only by hand in ~/.rick/settings.json, or by setup itself.
         case file
@@ -25,9 +25,11 @@ enum SettingsIndex {
         "cloud_consent": .settings(.brain, section: "Model"),
         "cloud_base_urls": .settings(.brain, section: "Model"),
         "reasoning_effort": .settings(.brain, section: "Model"),
+        "background_model": .settings(.brain, section: "Model"),
         "turn_usage_limit": .settings(.brain, section: "Usage"),
         "daily_usage_limit": .settings(.brain, section: "Usage"),
         "unattended_usage_limit": .settings(.brain, section: "Usage"),
+        "spend_monthly_cap": .settings(.brain, section: "Usage"),
         "fan_out_limit": .settings(.brain, section: "Helpers working together"),
         "long_job_minutes": .settings(.brain, section: "Helpers working together"),
         "image_output": .settings(.brain, section: "Advanced > Images"),
@@ -35,14 +37,12 @@ enum SettingsIndex {
         "voice_enabled": .settings(.voice, section: "Talk"),
         "voice_key": .settings(.voice, section: "Talk"),
         "voice_tap_to_type": .settings(.voice, section: "Talk"),
-        "wake_word": .settings(.voice, section: "Talk"),
         "voice_dictionary": .settings(.voice, section: "Talk"),
         "spoken_progress": .settings(.voice, section: "Speaking"),
         "speak_task_results": .settings(.voice, section: "Speaking"),
         "speak_proactive": .settings(.voice, section: "Speaking"),
         "approval_mode": .settings(.privacy, section: "Approvals"),
         "always_allow": .settings(.privacy, section: "Remembered permissions"),
-        "app_control": .settings(.privacy, section: "System access"),
         "cancel_window": .settings(.privacy, section: "System access"),
         "front_context": .settings(.privacy, section: "What Rick sees"),
         "browser_engine": .settings(.privacy, section: "Browser"),
@@ -54,10 +54,10 @@ enum SettingsIndex {
         "sentinel_mode": .settings(.privacy, section: "Advanced > Sentinel"),
         "sentinel_allow": .settings(.privacy, section: "Advanced > Sentinel"),
         "sentinel_block": .settings(.privacy, section: "Advanced > Sentinel"),
-        "memory_suggestions": .routines(.memory, section: "Learning"),
-        "learn_automatically": .routines(.memory, section: "Learning"),
-        "meetings_enabled": .routines(.meetings, section: "Meetings"),
-        "meetings_retention_days": .routines(.meetings, section: "Meetings"),
+        "memory_suggestions": .activity(.memory, section: "Learning"),
+        "learn_automatically": .activity(.memory, section: "Learning"),
+        "app_control": .connections(.apps),
+        "safari_connector": .connections(.apps),
         "disabled_skills": .connections(.skills),
         "phone_enabled": .connections(.phone),
         "stay_reachable": .connections(.phone),
@@ -65,9 +65,10 @@ enum SettingsIndex {
         "scripts_may_answer_approvals": .file,
     ]
 
-    /// Nested keys share their parent's home: every `proactive.` key is in General > Proactive, every `sources.` key in Privacy > Sources.
+    /// Nested keys share their parent's home: every `proactive.` key is in General > Proactive, every `sources.` key in Privacy > Sources, every `phone.` key in Connections > iPhone.
     static func home(of key: String) -> Home? {
         if key.hasPrefix("proactive.") { return .settings(.general, section: "Proactive") }
+        if key.hasPrefix("phone.") { return .connections(.phone) }
         if key.hasPrefix("sources.") { return .settings(.privacy, section: "Sources Rick learns from") }
         return homes[key]
     }

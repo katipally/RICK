@@ -57,8 +57,8 @@ public actor WaitStore {
 
     public func add(task: TaskID, kind: String, spec: String, summary: String, deadline: Date, checkEvery: Int, now: Date = .now) async throws -> WaitRecord {
         let added = try await writer.shieldedWrite { db in
-            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM waits WHERE task_id = ? AND state = 'pending'", arguments: [task])! < Self.perTask else { throw RoutineError("A task can wait on \(Self.perTask) things at once.") }
-            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM waits WHERE state = 'pending'")! < Self.total else { throw RoutineError("Rick is already watching \(Self.total) things. Cancel one first.") }
+            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM waits WHERE task_id = ? AND state = 'pending'", arguments: [task])! < Self.perTask else { throw AgendaError("A task can wait on \(Self.perTask) things at once.") }
+            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM waits WHERE state = 'pending'")! < Self.total else { throw AgendaError("Rick is already watching \(Self.total) things. Cancel one first.") }
             let id = "w_" + UUID().uuidString.prefix(8).lowercased()
             try db.execute(sql: "INSERT INTO waits (id, task_id, kind, spec, summary, created_at, deadline_at, next_check_at, check_every, failures, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending')",
                            arguments: [id, task, kind, spec, summary, now, deadline, now.addingTimeInterval(TimeInterval(checkEvery)), checkEvery])
@@ -80,16 +80,16 @@ public actor WaitStore {
         try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM waits WHERE task_id = ? AND state = 'pending' ORDER BY created_at, rowid", arguments: [task]).compactMap(Self.readable) }
     }
 
-    /// What keeps a task from ending with its turn: the summaries of its pending waits, then its follow-ups. O(log n) on `waits_task` and `routines_follow_up`.
+    /// What keeps a task from ending with its turn: the summaries of its pending waits, then its follow-ups. O(log n) on `waits_task` and `agenda_follow_up`.
     public func parked(on task: TaskID) async throws -> [String] {
         try await writer.shieldedRead { db in
             try String.fetchAll(db, sql: "SELECT summary FROM waits WHERE task_id = ? AND state = 'pending' ORDER BY created_at, rowid", arguments: [task])
-                + String.fetchAll(db, sql: "SELECT ? || name FROM routines WHERE task_id = ? AND action = 'prompt' AND status IN ('open', 'snoozed') ORDER BY created_at, rowid", arguments: [RoutineStore.followUpLabel, task])
+                + String.fetchAll(db, sql: "SELECT ? || title FROM agenda WHERE task_id = ? AND kind = 'followUp' AND status IN ('open', 'snoozed') ORDER BY created_at, rowid", arguments: [AgendaStore.followUpLabel, task])
         }
     }
 
     /// When each of `tasks` next looks again: the earliest check or deadline of its pending waits, or the next run of its follow-ups. A task with neither is absent.
-    /// One grouped query. O(k log n) on `waits_task` and `routines_follow_up` for k tasks.
+    /// One grouped query. O(k log n) on `waits_task` and `agenda_follow_up` for k tasks.
     public func nextChecks(of tasks: [TaskID]) async throws -> [TaskID: Date] {
         guard !tasks.isEmpty else { return [:] }
         let marks = databaseQuestionMarks(count: tasks.count)
@@ -98,7 +98,7 @@ public actor WaitStore {
                 SELECT task_id, MIN(at) AS at FROM (
                     SELECT task_id, MIN(next_check_at, deadline_at) AS at FROM waits WHERE state = 'pending' AND task_id IN (\(marks))
                     UNION ALL
-                    SELECT task_id, next_at AS at FROM routines WHERE action = 'prompt' AND status IN ('open', 'snoozed') AND next_at IS NOT NULL AND task_id IN (\(marks))
+                    SELECT task_id, next_at AS at FROM agenda WHERE kind = 'followUp' AND status IN ('open', 'snoozed') AND next_at IS NOT NULL AND task_id IN (\(marks))
                 ) GROUP BY task_id
                 """, arguments: StatementArguments(tasks + tasks))
             return Dictionary(rows.compactMap { row in (row["at"] as Date?).map { (row["task_id"] as String, $0) } }, uniquingKeysWith: min)
@@ -143,10 +143,10 @@ public actor WaitStore {
         let ended = try await writer.shieldedWrite { db -> (waits: Int, followUps: Int) in
             try db.execute(sql: "UPDATE waits SET state = 'cancelled', result = ?, ended_at = ? WHERE task_id = ? AND state = 'pending'", arguments: [reason, now, task])
             let waits = db.changesCount
-            try db.execute(sql: "UPDATE routines SET status = 'dismissed', next_at = NULL, completed_at = ?, updated_at = ? WHERE task_id = ? AND action = 'prompt' AND status IN ('open', 'snoozed')", arguments: [now, now, task])
+            try db.execute(sql: "UPDATE agenda SET status = 'dismissed', next_at = NULL, completed_at = ?, updated_at = ? WHERE task_id = ? AND kind = 'followUp' AND status IN ('open', 'snoozed')", arguments: [now, now, task])
             return (waits, db.changesCount)
         }
-        if ended.followUps > 0 { NotificationCenter.default.post(name: .rickRoutinesChanged, object: nil) }
+        if ended.followUps > 0 { NotificationCenter.default.post(name: .rickAgendaChanged, object: nil) }
         return ended.waits + ended.followUps
     }
 

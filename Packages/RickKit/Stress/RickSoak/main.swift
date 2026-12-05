@@ -37,7 +37,7 @@ case "serve":
     var host = EngineHost(store: store, approver: approver, audit: AuditStore(database: database), skills: SkillLibrary(directory: home.skills)) { job in
         PreparedTurn(model: Idle(), request: ModelRequest(messages: job.history + [.user(job.prompt)]))
     }
-    host.routines = RoutineStore(database: database)
+    host.agenda = AgendaStore(writer: database.writer)
     host.waits = WaitStore(database: database)
     host.sessions = SessionManager(database: database)
     let engine = Engine(host: host)

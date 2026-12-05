@@ -33,7 +33,7 @@ private enum Item: Sendable {
     case remove(SyncKey)
     case save(CKRecord)
 
-    /// Deletions, then conversations, then messages, then the rest (routines among them), then routine runs, so a child finds its parent.
+    /// Deletions, then conversations, then messages, then the rest, so a child finds its parent.
     var rank: Int {
         switch self {
         case .remove: 0
@@ -41,7 +41,6 @@ private enum Item: Sendable {
             switch record.recordType {
             case SyncType.segment.rawValue: 1
             case SyncType.message.rawValue: 2
-            case SyncType.routineRun.rawValue: 4
             default: 3
             }
         }
@@ -62,7 +61,7 @@ extension SyncCoordinator {
         let removals: [Item] = deletions.compactMap { id in SyncKey(recordID: id).map { .remove($0) } }
         let saves: [Item] = modifications.compactMap { record in SyncKey(recordID: record.recordID) == nil ? nil : .save(record) }
         let unordered = removals + saves
-        let items = (0...4).flatMap { rank in unordered.filter { $0.rank == rank } }
+        let items = (0...3).flatMap { rank in unordered.filter { $0.rank == rank } }
         for record in modifications where !linked {
             guard let zone = SyncKey(recordID: record.recordID)?.type.zone, case .collecting(var seen)? = reconciling[zone] else { continue }
             seen.insert(record.recordID.recordName)

@@ -23,7 +23,7 @@ struct SpokenProgressTests {
             var progress = SpokenProgress()
             return progress.note(label: label, elapsed: .seconds(30), spokenSoFar: false, now: t0)
         }
-        #expect(said == ["Still using Chrome.", "Still scheduling.", "Still working with a task.", "Still making a card."])
+        #expect(said == ["Still browsing.", "Still scheduling.", "Still working with a task.", "Still making a card."])
     }
 
     @Test func nothingIsSaidOverARunThatIsAlreadyBeingRead() {

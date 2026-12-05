@@ -84,7 +84,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { $0.scrolledUp = true; $0.responding = true }, .latest(stop: true))
         XCTAssertEqual(resolve { $0.scrolledUp = true; $0.status = .replying }, .latest(stop: false), "a status held after the run ended offers no Stop")
         XCTAssertEqual(resolve { $0.scrolledUp = true }, .latest(stop: false))
-        XCTAssertEqual(resolve { $0.scrolledUp = true; $0.tab = .routines }, .hidden, "only Chats browses")
+        XCTAssertEqual(resolve { $0.scrolledUp = true; $0.tab = .activity }, .hidden, "only Chats browses")
     }
 
     func testTheRunningReplyShowsThinkingThenTheToolThenReplying() {
@@ -99,12 +99,12 @@ final class PillStateTests: XCTestCase {
     func testAFailedRunOffersRetryUntilTheComposerIsBack() {
         XCTAssertEqual(resolve { $0.failed = true }, .failure)
         XCTAssertEqual(resolve { $0.failed = true; $0.responding = true }, .thinking, "a retry in flight takes over")
-        XCTAssertEqual(resolve { $0.failed = true; $0.tab = .routines }, .hidden)
+        XCTAssertEqual(resolve { $0.failed = true; $0.tab = .activity }, .hidden)
     }
 
     func testOnlyTheChatsTabHasAComposer() {
         XCTAssertEqual(resolve { $0.tab = .chats }, .composer)
-        for tab in [NotchViewModel.Tab.routines, .connections, .settings] { XCTAssertEqual(resolve { $0.tab = tab }, .hidden, "\(tab)") }
+        for tab in [NotchViewModel.Tab.activity, .connections, .settings] { XCTAssertEqual(resolve { $0.tab = tab }, .hidden, "\(tab)") }
     }
 
     func testASpokenShortReplyTakesItsTextIntoThePillAndOtherSpeechKeepsTheMark() {

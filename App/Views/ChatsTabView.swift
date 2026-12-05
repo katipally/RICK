@@ -70,7 +70,7 @@ struct ChatsTabView: View {
         VStack(spacing: RickSpacing.md) {
             SettingsBanner(report: report)
             HistoryView(chat: chat, inbox: core.inbox, ui: ui, onDelete: onDelete, onSwitch: onSwitch,
-                        onShowLive: { vm.select(.chats) }, onShowActivity: { vm.routinesRequested = true; vm.select(.routines) })
+                        onShowLive: { vm.select(.chats) }, onShowActivity: { vm.activityRequested = true; vm.select(.activity) })
         }
     }
 }

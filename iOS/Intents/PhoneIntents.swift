@@ -161,7 +161,10 @@ struct HandToMacIntent: AppIntent {
         do { id = try await services.work.request(goal: brief, doneWhen: nil, conversation: thread) } catch { throw RickIntentError.failed(error.localizedDescription) }
         // A Live Activity can only start with the app in front, so this shows one when the intent ran there.
         await TaskActivityCenter.refresh(services.work)
-        return .result(value: id, dialog: "Handed to your Mac.")
+        switch macs.max(by: { $0.lastSeen < $1.lastSeen })?.state {
+        case .asleep?, .notRunning?, .unknown?, nil: return .result(value: id, dialog: "Queued for your Mac. It starts when your Mac wakes, and you can run it on iPhone instead from Rick.")
+        case .online?, .onBattery?, .lowPower?: return .result(value: id, dialog: "Handed to your Mac.")
+        }
     }
 }
 
@@ -177,7 +180,7 @@ struct StopEverythingIntent: AppIntent {
         for approval in services.approvals.pending { services.approvals.answer(approval.id, .deny, holdMs: 0) }
         var live: [TaskID] = []
         for await snapshot in services.work.snapshots() {
-            live = snapshot.tasks.filter { !$0.state.isTerminal && ($0.origin == "phone" || $0.origin == "routine") }.map(\.id)
+            live = snapshot.tasks.filter { !$0.state.isTerminal && ($0.origin == "phone" || $0.origin == "watch") }.map(\.id)
             break
         }
         for task in live { await TaskActivityCenter.stop(task) }
@@ -223,19 +226,6 @@ struct OpenMemoryIntent: OpenIntent {
     }
 }
 
-struct OpenRoutineIntent: OpenIntent {
-    static let title: LocalizedStringResource = "Show Routine"
-    static let description = IntentDescription("Opens Rick's routines.")
-    static let supportedModes: IntentModes = .foreground(.immediate)
-
-    @Parameter(title: "Routine", requestValueDialog: "Which routine?") var target: RoutineEntity
-
-    @MainActor func perform() async throws -> some IntentResult {
-        RickRuntime.shared.open(.routines)
-        return .result()
-    }
-}
-
 struct FindChatsIntent: AppIntent {
     static let title: LocalizedStringResource = "Find Chats"
     static let description = IntentDescription("Finds your past chats with Rick by what was said or what they are called.")
@@ -266,22 +256,6 @@ struct FindMemoryIntent: AppIntent {
     }
 }
 
-struct RunRoutineIntent: AppIntent {
-    static let title: LocalizedStringResource = "Run Routine"
-    static let description = IntentDescription("Asks your Mac to run one of Rick's routines once now, without moving its schedule. It starts when the Mac is awake, and anything risky asks you first, on the Mac and here.")
-    static let supportedModes: IntentModes = .background
-    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
-
-    @Parameter(title: "Routine", requestValueDialog: "Which routine should Rick run?") var routine: RoutineEntity
-
-    static var parameterSummary: some ParameterSummary { Summary("Run \(\.$routine)") }
-
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        do { try await RickRuntime.shared.routines().requestRun(routine.id) } catch { throw RickIntentError.failed(error.localizedDescription) }
-        return .result(dialog: "Asked your Mac to run \(routine.name).")
-    }
-}
-
 struct RickShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: AskRickIntent(), phrases: [
@@ -297,7 +271,6 @@ struct RickShortcuts: AppShortcutsProvider {
             "Stop everything in \(.applicationName)", "Stop \(.applicationName)",
         ], shortTitle: "Stop Everything", systemImageName: "stop.circle")
         AppShortcut(intent: OpenChatIntent(), phrases: ["Open a chat in \(.applicationName)", "Show a chat in \(.applicationName)"], shortTitle: "Open Chat", systemImageName: "bubble.left.and.text.bubble.right")
-        AppShortcut(intent: RunRoutineIntent(), phrases: ["Run a routine in \(.applicationName)", "Run a \(.applicationName) routine"], shortTitle: "Run Routine", systemImageName: "clock.arrow.2.circlepath")
         AppShortcut(intent: FindMemoryIntent(), phrases: ["Search \(.applicationName) memory", "What does \(.applicationName) remember"], shortTitle: "Find Memory", systemImageName: "brain")
     }
 }

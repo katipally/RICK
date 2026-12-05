@@ -24,6 +24,14 @@ struct MCPChallenge: Equatable, Sendable {
     private static let parameter = NSRegularExpression.constant(#"([A-Za-z_]+)="([^"]*)""#)
 }
 
+/// The server asked for authorization and the person has not completed the sign-in that grants it.
+public struct MCPSignInNeeded: LocalizedError, PersonRefusal, Equatable {
+    public let reason: String
+    public let refusedByPerson: Bool
+    public init(_ reason: String, refusedByPerson: Bool = false) { (self.reason, self.refusedByPerson) = (reason, refusedByPerson) }
+    public var errorDescription: String? { reason }
+}
+
 /// One browser round trip: the redirect URI to register, then the sign-in page's final redirect.
 public struct MCPBrowserSession: Sendable {
     public let redirectURI: String
@@ -152,7 +160,7 @@ public actor MCPOAuth {
     /// Discovery, registration and the browser step. Returns the new access token.
     func authorize(_ challenge: MCPChallenge) async throws -> String {
         guard let credential = try await MCPRefreshGate.shared.run("authorize " + account + " " + resource, { [self] in try await signIn(challenge) }) else {
-            throw ChatError.invalidRequest("Sign-in did not complete.")
+            throw MCPSignInNeeded("Sign-in did not complete.")
         }
         return credential.access
     }
@@ -328,7 +336,7 @@ public actor MCPOAuth {
         if let iss = value("iss") { guard iss == issuer else { throw ChatError.invalidRequest("The sign-in response came from a different authorization server, so Rick ignored it.") } }
         else if issuerAdvertised { throw ChatError.invalidRequest("The sign-in response did not name its authorization server, so Rick ignored it.") }
         guard value("state") == state else { throw ChatError.invalidRequest("The sign-in response did not match this request.") }
-        if let error = value("error") { throw ChatError.declined("Sign-in was not completed (\(error.prefix(40))).") }
+        if let error = value("error") { throw MCPSignInNeeded("Sign-in was not completed (\(error.prefix(40))).", refusedByPerson: true) }
         guard let code = value("code"), !code.isEmpty else { throw ChatError.invalidRequest("The sign-in response had no code.") }
         return code
     }
@@ -444,7 +452,7 @@ public enum MCPLoopback {
             try opener.run()
             return try await withThrowingTaskGroup(of: URL.self) { group in
                 group.addTask { for await url in callbacks { return url }; throw CancellationError() }
-                group.addTask { try await Task.sleep(for: .seconds(300)); throw ChatError.invalidRequest("Sign-in timed out.") }
+                group.addTask { try await Task.sleep(for: .seconds(300)); throw MCPSignInNeeded("Sign-in timed out.") }
                 defer { group.cancelAll() }
                 return try await group.next()!
             }

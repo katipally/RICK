@@ -45,7 +45,7 @@ struct NotchComposer: View {
     var onTrayHeight: (CGFloat) -> Void = { _ in }
     /// The composer's height as it is now, and zero once it leaves.
     var onHeight: (CGFloat) -> Void = { _ in }
-    /// The `@` list, the `/` list or the `/routine` form is showing, so the panel keeps its zone and room for it.
+    /// The `@` list or the `/` list is showing, so the panel keeps its zone and room for it.
     var onMentionOpen: (Bool) -> Void = { _ in }
 
     /// Size is one value and the buttons rest or merge with it, so everything that moves does so in one transaction on one curve.
@@ -87,9 +87,6 @@ struct NotchComposer: View {
     @State private var highlighted: String?
     /// Esc hides the list for the token being typed; the next token brings it back.
     @State private var mentionDismissed = false
-    /// The open `/routine` form, which takes the list's place under the field.
-    @State private var slashForm: RoutineSlashForm?
-    @State private var creating = false
     @ScaledMetric(relativeTo: .body) private var markSide = RickSize.fieldMark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchHost) private var host
@@ -128,7 +125,7 @@ struct NotchComposer: View {
     private var mentionSeams: MentionSeams { .live(database: chat.core.database, store: AttachmentStore(directory: chat.core.home.attachments)) }
     /// The `/` word being typed, while the field is up, uncovered and not dismissed. A word that names no command shows no list and stays text.
     private var slash: SlashTrigger? {
-        guard inComposer, !covered, !mentionDismissed, slashForm == nil else { return nil }
+        guard inComposer, !covered, !mentionDismissed else { return nil }
         return triggers.slash(in: chat.draft)
     }
     private var slashRows: [MentionRow] { slash.map { SlashCommand.rows(for: $0.query) } ?? [] }
@@ -173,13 +170,9 @@ struct NotchComposer: View {
                                 onHover: { highlighted = $0 }, onPick: accept)
                         .frame(width: width)
                         .offset(y: rowHeight + RickSpacing.xs)
-                } else if slashForm != nil {
-                    RoutineSlashFormView(form: formBinding, maxHeight: mentionMaxHeight, creating: creating, onCreate: createRoutine, onCancel: closeForm)
-                        .frame(width: width)
-                        .offset(y: rowHeight + RickSpacing.xs)
                 }
             }
-            .rickAnimation(RickMotion.content, value: picking || slashForm != nil)
+            .rickAnimation(RickMotion.content, value: picking)
         }
         .frame(width: span)
         // Outside the row's glass container, so the sheet never fuses with it.
@@ -234,7 +227,7 @@ struct NotchComposer: View {
             if let old, let new, new.isSameToken(as: old) { return }
             mentionDismissed = false
         }
-        .onChange(of: picking || slashForm != nil, initial: true) { _, open in
+        .onChange(of: picking, initial: true) { _, open in
             onMentionOpen(open)
             if !open { (highlighted, savedAttachments) = (nil, nil) }
         }
@@ -361,7 +354,6 @@ struct NotchComposer: View {
     }
 
     private func dismissTransient() -> Bool {
-        if slashForm != nil { closeForm(); return true }
         if picking { mentionDismissed = true; return true }
         guard chat.replyTarget != nil else { return false }
         chat.replyTarget = nil
@@ -483,38 +475,18 @@ struct NotchComposer: View {
         focus()
     }
 
-    /// A command takes the typed word with it and opens what it names under the field, or, for the two that write in the app the person was using, closes the notch and gets on with it. `/explain` sends its message at once.
+    /// A command takes the typed word with it. The two that write in the app the person was using close the notch and get on with it; `/explain` sends its message at once.
     /// Another command is another case here.
     private func open(_ command: SlashCommand) {
         chat.draft = []
         highlighted = nil
         inputFocused = false
         switch command {
-        case .routine: slashForm = RoutineSlashForm()
         case .reply: host?.close(); chat.core.writing?.reply()
         case .proofread: host?.close(); chat.core.writing?.proofread()
         case .explain: chat.explainScreen()
         default: break
         }
-    }
-
-    /// SwiftUI still reads the form once after it closes, while the sheet animates out; that read gets a blank form instead of unwrapping nil.
-    private var formBinding: Binding<RoutineSlashForm> {
-        Binding(get: { slashForm ?? RoutineSlashForm() }, set: { if slashForm != nil { slashForm = $0 } })
-    }
-
-    private func createRoutine() {
-        guard let form = slashForm, form.canCreate, !creating else { return }
-        creating = true
-        Task {
-            if await chat.runDirect(form.action(), line: form.line) { closeForm() }
-            creating = false
-        }
-    }
-
-    private func closeForm() {
-        slashForm = nil
-        focus()
     }
 
     /// Text typed while a mention loaded stays after it.

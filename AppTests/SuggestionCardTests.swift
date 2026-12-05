@@ -36,7 +36,6 @@ final class SuggestionCardTests: XCTestCase {
         XCTAssertEqual(resolve(), .composer, "nothing waiting")
         XCTAssertEqual(resolve { $0.suggestion = .compact; $0.approval = true }, .approval)
         XCTAssertEqual(resolve { $0.suggestion = .compact; $0.question = true }, .question)
-        XCTAssertEqual(resolve { $0.suggestion = .compact; $0.meeting = .prompt }, .meetingPrompt)
         XCTAssertEqual(resolve { $0.suggestion = .card; $0.responding = true }, .thinking, "a running reply keeps the pill")
         XCTAssertEqual(resolve { $0.suggestion = .card; $0.voice = .listening }, .listening(stop: false))
         XCTAssertEqual(resolve { $0.suggestion = .card; $0.failed = true }, .failure)

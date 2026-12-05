@@ -17,7 +17,7 @@ final class TabAccessibilityTests: XCTestCase {
 
     /// Chats' own controls, none of which any other tab has.
     private static let chatsLabels: Set<String> = ["Side chat", "Current chat, Main", "No side chats yet", "Apple Intelligence"]
-    private static let tabTitles = ["Chats", "Routines", "Connections", "Settings"]
+    private static let tabTitles = ["Chats", "Activity", "Connections", "Settings"]
 
     private func panel(landing: NotchViewModel.ChatsMode) throws -> (NotchViewModel, NSHostingView<NotchView>) {
         let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("rkx" + UUID().uuidString.prefix(6), isDirectory: true)
@@ -83,7 +83,7 @@ final class TabAccessibilityTests: XCTestCase {
         let shown = elements(in: host)
         XCTAssertTrue(Set(shown.map(\.label)).isSuperset(of: ["Side chat", "Current chat, Main"]), "the list is there while Chats shows\n\(dump(shown))")
         assertOnlyTheTabBar(shown.filter { !Self.chatsLabels.contains($0.label) }, "Chats shown")
-        for tab in [NotchViewModel.Tab.settings, .routines, .connections] {
+        for tab in [NotchViewModel.Tab.settings, .activity, .connections] {
             vm.select(tab)
             try await awaySettle(host)
             assertOnlyTheTabBar(elements(in: host), "\(tab) shown")

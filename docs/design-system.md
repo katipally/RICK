@@ -132,7 +132,7 @@ RickTabs(items, selection: $tab, style: .header, gapAfter: .history, gapWidth: c
 
 | Style | Where | Behavior |
 | --- | --- | --- |
-| `.segment` | inside content, History, Routines, cards | track, equal cells, fills its container or hugs its labels when fixed |
+| `.segment` | inside content, History, Activity, cards | track, equal cells, fills its container or hugs its labels when fixed |
 | `.bar` | Settings | track, unselected cells collapse to icons when labels do not fit |
 | `.header` | notch header | no track, compact cells, optional camera gap the capsule travels across |
 
@@ -185,7 +185,7 @@ The Board's chips and pill force Dark like the notch, because the glass scrim is
 | Section header | `RickSectionHeader(title:size:isExpanded:actionTitle:action:)` | RDesign | uppercase caption semibold; `.compact` is footnote (mention menu); `isExpanded` makes it a disclosure (History Archived) |
 | Disclosure glyph | `RickChevron(open:)` | RDesign | `chevron.forward`, rickGlyph, tertiary, turns down while open, mirrored right to left |
 | Disclosure group | `RickDisclosureStyle`, `SettingsDisclosure` | App/Views/SettingsComponents | label then trailing chevron; `SettingsPage` sets it for every `DisclosureGroup` inside |
-| Removable chip | `RickChip(remove:onRemove:content:)` | App/Views/DesignSystem/RickChip | capsule on `rickSurface`, color from the caller (attachments, routine grants) |
+| Removable chip | `RickChip(remove:onRemove:content:)` | App/Views/DesignSystem/RickChip | capsule on `rickSurface`, color from the caller (attachments) |
 | Empty state | `RickEmptyState(symbol:title:message:...)`, `RickEmptyState(inline:)` | RDesign | full pane, or one footnote tertiary line inside a section or card |
 | Loading | `ProgressView().controlSize(.small)` | system | the one spinner; a label beside it is `settingsFootnote`; the pill's shimmer is only for Rick's own work |
 | Inline error or state | `StatusLabel(text:tone:)` | App/Views/SettingsComponents | glyph and sentence in a `RickTone`; a change that failed goes to `SettingsBanner` |

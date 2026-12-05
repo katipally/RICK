@@ -13,7 +13,7 @@ extension RickCore {
         for work in quiescers { await work() }
         await KeeperControl.unregister()
         var problems = [String]()
-        if let reason = await KeeperControl.erase() { problems.append(String(localized: "Keeper: \(reason)")) }
+        if let reason = await KeeperControl.releaseLid() { problems.append(String(localized: "Keeper: \(reason)")) }
         await LidHelperControl.unregister()
         approvals.cancelAll()
         await mcp.closeAll()

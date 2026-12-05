@@ -22,11 +22,8 @@ struct SourcesSettingsView: View {
                     }
                 }
                 SettingsToggle("People and places",
-                               footnote: "Rick links the people, places and topics it sees in the sources above, your calendar and meetings, so it can answer questions about them. Off: nothing is linked.",
+                               footnote: "Rick links the people, places and topics it sees in the sources above and your calendar, so it can answer questions about them. Off: nothing is linked.",
                                isOn: Binding(get: { settings.graph }, set: { value in report.attempt { try core.setSources { $0.graph = value } } }))
-                SettingsToggle("Suggest routines from my habits",
-                               footnote: "When you open the same app or site at about the same time on several weekdays, Rick offers to make it a routine. It reads your browser history, and each offer asks first.",
-                               isOn: Binding(get: { settings.habits }, set: { value in report.attempt { try core.setSources { $0.habits = value } } }))
                 SettingsToggle("Learn my writing style from sent messages",
                                footnote: "Rick reads your sent texts and the subjects of your sent mail, on this Mac, and keeps one short note on how you write: tone, length, greetings and sign-offs. Drafts use it. Needs Messages or Mail on above. A model off this Mac reads them only where Cloud models allows it.",
                                isOn: Binding(get: { settings.writingStyle }, set: { value in report.attempt { try core.setSources { $0.writingStyle = value } } }))

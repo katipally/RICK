@@ -48,12 +48,5 @@ enum RickIntentError: Error, CustomLocalizedStringResourceConvertible {
 extension RickRuntime {
     func sessions() async throws -> SessionManager { try await ready().chat.sessions }
     func memory() async throws -> MemoryStore? { try await ready().core.toolSystem.memory }
-    func routines() async throws -> RoutineStore { try await ready().core.routineStore }
-    /// The one Run now: the same start as the Routines tab, the CLI and an iPhone's request, so a run never moves the routine's schedule.
-    func startRoutine(_ id: String) async throws {
-        let core = try await ready().core
-        guard let delegate = core.delegate else { throw RickIntentError.notReady }
-        _ = try await core.routineStore.startNow(id, via: delegate)
-    }
     func spotlight() async throws -> SpotlightSync { try await ready().spotlight }
 }

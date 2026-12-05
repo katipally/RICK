@@ -24,11 +24,18 @@ struct PushCardShell<Card: View>: View {
     @State private var mounted: Set<Side> = []
     /// The side opened most recently, which stays drawn while the card slides back over it and is the only one drawn once it is closed.
     @State private var last: Side?
-    @State private var reveal: CGFloat = 0
+    @State private var width: CGFloat = 0
     @State private var insets = EdgeInsets()
+    @ScaledMetric(relativeTo: .body) private var measure = Push.measure
     private let card: Card
 
     init(@ViewBuilder card: () -> Card) { self.card = card() }
+
+    /// The panel's share of the width, or, when that is narrower than the text needs at this text size, all of it but the card's edge.
+    private var reveal: CGFloat {
+        let share = min(width * Push.reveal, RickSize.sheetMax)
+        return share >= measure ? share : max(share, width - RickSize.hitTarget)
+    }
 
     private var motion: Animation { reduceMotion ? .easeOut(duration: RickMotion.reducedFade) : .spring(RickMotion.slide) }
 
@@ -48,7 +55,7 @@ struct PushCardShell<Card: View>: View {
     }
 
     private var edgesEnabled: Bool {
-        !reduceMotion && app.openSide == nil && app.route.isEmpty && app.sheet == nil && !app.viewer.isOpen
+        !reduceMotion && app.openSide == nil && app.sheet == nil && !app.viewer.isOpen
     }
 
     var body: some View {
@@ -59,7 +66,7 @@ struct PushCardShell<Card: View>: View {
             panel(.rick, travelled)
             cardLayer(travelled)
         }
-        .onGeometryChange(for: CGFloat.self) { min($0.size.width * Push.reveal, RickSize.sheetMax) } action: { reveal = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
         .animation(motion, value: app.openSide)
         .background { EdgePans(enabled: edgesEnabled, direction: direction, began: begin, changed: change, ended: end, cancelled: cancel) }

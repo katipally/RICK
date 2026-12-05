@@ -10,15 +10,11 @@ public enum CallOrigin: String, Sendable, CaseIterable {
     case commandLine
     /// A button on a card. The model wrote the button's call, so a tap vouches for no destination in it.
     case cardTap
-    /// A form in the composer, such as `/routine`.
-    case composer
-    /// A tool step of a routine file. Its arguments were written in the file, and what it passes along came from earlier steps, so a run vouches for no destination in them.
-    case routineStep
 }
 
 /// Security invariant: "Let Rick act freely" stands in for a card only for a call a user turn's trust ledger checked, which `TurnLoop.invoke` marks
 /// (`ApprovalScope.turnChecked`). Every other way in runs its call through `run` with its origin, and an approval that arrives with neither (a coding agent's
-/// permission prompt, a meeting's Add button, a browser download) is treated the same way: nothing in it counts as named by the person, so an unnamed recipient
+/// permission prompt, a browser download) is treated the same way: nothing in it counts as named by the person, so an unnamed recipient
 /// or file is refused, every web address asks, the pass covers nothing, an unattended run declines, and a task the call starts begins tainted.
 /// A new entry point that forgets to declare itself therefore asks; it never rides the pass.
 public enum OutsideCall {

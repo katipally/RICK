@@ -3,7 +3,7 @@ import FoundationModels
 import os
 
 /// The silent floor under every outbound action. A recipient, number, address typed into a field, or attachment must come from what the person asked for
-/// (their words, a routine's or task's text), a Contacts or file lookup for a name in those words, or the sender of the message being answered.
+/// (their words, a watch's or task's text), a Contacts or file lookup for a name in those words, or the sender of the message being answered.
 /// Anything else, including an address that only appeared on screen, on a web page, in mail or in a file, is refused with a reason the model reads and reports.
 /// It never asks. Allowing what is known is stricter than refusing what is untrusted, so one set of trusted identifiers is enough: nothing untrusted is recorded.
 /// A recipient entry that cannot be read as one plain address or number is refused too, so nothing escapes by being oddly written.
@@ -92,7 +92,7 @@ final class TrustLedger: Sendable {
             case .toolOutput(let output):
                 let result = texts(output.segments).joined()
                 if Self.step(output.toolName, calls[output.id] ?? [:], result: result).readsOutsideContent { taint() }
-                if output.toolName == "web" || output.toolName == "browse" { let links = Self.listed(in: result); state.withLock { $0.links.formUnion(links) } }
+                if ["web", "browse", "safari"].contains(output.toolName) { let links = Self.listed(in: result); state.withLock { $0.links.formUnion(links) } }
             case .response(let response): if texts(response.segments).contains(where: { $0.contains(LocalTranscript.untrustedLabel) }) { taint() }
             case .prompt(let prompt):
                 if texts(prompt.segments).contains(where: { $0.hasPrefix(ContextCompactor.summaryHeader) }) { taint() }
@@ -125,7 +125,7 @@ final class TrustLedger: Sendable {
     func observe(_ name: String, _ arguments: GeneratedContent, result: String) {
         let (tool, args) = (name, Self.object(arguments))
         if Self.step(tool, args, result: result).readsOutsideContent { taint() }
-        if tool == "web" || tool == "browse" { let links = Self.listed(in: result); state.withLock { $0.links.formUnion(links) } }
+        if ["web", "browse", "safari"].contains(tool) { let links = Self.listed(in: result); state.withLock { $0.links.formUnion(links) } }
         switch tool {
         case "contacts":
             // The Me result lists the person's own card and their Apple ID and mail account emails, all system-owned and never read from content, so what it lists is theirs to send to.
@@ -199,7 +199,7 @@ final class TrustLedger: Sendable {
         case "messages":
             let to = (args["to"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !to.isEmpty { guard let key = Self.handle(to) else { return (Self.unreadable(to), false) }; items.append((key, to)) }
-        case "browse":
+        case "browse", "safari":
             if action == "upload" { paths = (args["path"] as? String).map { [$0] } ?? [] }
             else if ["type", "fill"].contains(action) { items = ([args["text"]] + (args["fields"] as? [[String: Any]] ?? []).map { $0["text"] }).compactMap { $0 as? String }.flatMap { Self.typed($0, bare: true) } }
             else { return (nil, clean) }
@@ -275,7 +275,7 @@ final class TrustLedger: Sendable {
     /// since a page can link its own host and so would turn every path and subdomain under it into a way out.
     private func address(_ name: String, _ arguments: GeneratedContent) -> (text: String, vouch: Vouch?)? {
         let args = Self.object(arguments)
-        let field = ["web": ("action", "fetch"), "browse": ("action", "open"), "wait_until": ("kind", "url_contains")][name]
+        let field = ["web": ("action", "fetch"), "browse": ("action", "open"), "safari": ("action", "open"), "wait_until": ("kind", "url_contains")][name]
         guard let field, args[field.0] as? String == field.1, let text = (args["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         guard let link = Self.link(text) else { return (text, nil) }
         let (links, sites) = state.withLock { ($0.links, $0.sites) }

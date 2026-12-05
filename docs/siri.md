@@ -42,25 +42,25 @@ It is the command line's path, so the same model route, tools, limits and Histor
 
 ## Limits
 
-- Siri's own wake word, voice and "Siri" brand cannot be replaced. Rick is reached by the phrases above, by Shortcuts, by Spotlight, and by its own "Hey Rick", which only opens the notch to type, the way hovering does (README, Voice).
+- Siri's own wake word, voice and "Siri" brand cannot be replaced. Rick is reached by the phrases above, by Shortcuts and by Spotlight. Rick has no wake word of its own; the microphone opens only while you hold the talk key or use the mic button (README, Voice).
 - Phrases are matched by the system. They work once Rick has run at least once and the person has allowed the shortcuts.
 - Ask, Give Rick a Task and Stop need the Mac unlocked.
 
 ## Memory suggestions
 
 ```
-  turn ends (typed or spoken, never a background task or routine)
+  turn ends (typed or spoken, never a background task or watch)
      |
      +-- only the person's own words
-     +-- Apple's on-device model, or patterns when it is not ready
+     +-- the model for background work and memory, then Apple's on-device model
      +-- drop: secrets (SecretGuard), repeats, facts the words do not support
      v
   "Remember: The user's cat is called Pixel?"   [Yes] [No]
-     Yes --> MemoryStore.remember (journaled, undoable in Memory)
+     Yes --> MemoryStore.remember as confirmed (journaled, undoable in Memory)
      No  --> dropped; not offered again until Rick restarts
 ```
 
-Off with Routines, Memory, Learning, "Suggest things to remember". Nothing here is sent to a cloud route.
+Off with Activity, Memory, Learning, "Suggest things to remember". When that model is a cloud model, these words go to its provider (see What leaves your Mac).
 
 ## Privacy
 

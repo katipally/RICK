@@ -1,8 +1,8 @@
 import Foundation
 
-/// Something the person committed to, or a deadline they face, found in a chat or a meeting, with the words it rests on and the moment to remind them.
+/// Something the person committed to, or a deadline they face, found in a chat or a text, with the words it rests on and the moment to remind them.
 public struct PromiseCandidate: Sendable, Equatable {
-    public enum Source: String, Sendable, Equatable { case chat, meeting, messages }
+    public enum Source: String, Sendable, Equatable { case chat, messages }
 
     /// What to do, in a few words.
     public var what: String
@@ -11,14 +11,11 @@ public struct PromiseCandidate: Sendable, Equatable {
     public var due: Date
     public var source: Source
     public var confidence: Double
-    /// Where it was seen: a meeting's title. Empty for a chat.
-    public var origin: String
     public var chatID: String?
-    public var meetingID: String?
 
-    public init(what: String, quote: String, due: Date, source: Source, confidence: Double, origin: String = "", chatID: String? = nil, meetingID: String? = nil) {
+    public init(what: String, quote: String, due: Date, source: Source, confidence: Double, chatID: String? = nil) {
         self.what = what; self.quote = quote; self.due = due; self.source = source; self.confidence = confidence
-        self.origin = origin; self.chatID = chatID; self.meetingID = meetingID
+        self.chatID = chatID
     }
 }
 

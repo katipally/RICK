@@ -7,7 +7,7 @@ public actor MCPRegistry {
     private var configs: [String: MCPServerConfig] = [:]
     private var connections: [String: MCPConnection] = [:]
     private var catalogs: [String: [MCPToolInfo]] = [:]
-    private var failures: [String: String] = [:]
+    private var failures: [String: MCPDependencyStatus] = [:]
     private var skipped: [String: [String]] = [:]
     private nonisolated let groups = MCPGroups()
     private let browser: MCPBrowser
@@ -44,7 +44,7 @@ public actor MCPRegistry {
         guard let config = configs[server] else { return .missing }
         if !config.enabled { return .disabled }
         if catalogs[server] != nil { return .connected }
-        return failures[server].map(MCPDependencyStatus.error) ?? .configured
+        return failures[server] ?? .configured
     }
     /// The status of each of `servers` in one actor hop. It reads what the registry already recorded and never contacts a server, so a slow or dead one cannot hold it up. O(n).
     public func statuses(of servers: [String]) -> [String: MCPDependencyStatus] {
@@ -70,7 +70,7 @@ public actor MCPRegistry {
         } catch {
             RickLog.error("MCP \(server) failed to list tools: \(error.localizedDescription)")
             if connections[server] === connection { await disconnect(server) } else { await connection.close() }
-            if !(error is CancellationError), configs[server] == config { failures[server] = error.localizedDescription }
+            if !(error is CancellationError), configs[server] == config { failures[server] = error is MCPSignInNeeded ? .needsSignIn : .error(error.localizedDescription) }
             throw error
         }
     }

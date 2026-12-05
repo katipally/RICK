@@ -1,6 +1,6 @@
 import Foundation
 
-/// When Sentinel checks where Rick sends requests. `background` covers tasks and routines nobody watches, `all` also covers chat, `off` checks nothing.
+/// When Sentinel checks where Rick sends requests. `background` covers tasks and watch runs nobody sits at, `all` also covers chat, `off` checks nothing.
 public enum SentinelMode: String, Codable, Sendable, CaseIterable { case background, all, off }
 
 public enum SentinelVerdict: Sendable, Equatable { case allow, block, ask }
@@ -14,12 +14,12 @@ public struct SentinelPolicy: Sendable, Equatable {
     public init(mode: SentinelMode = .background, allow: [String] = [], block: [String] = []) { self.mode = mode; self.allow = allow; self.block = block }
 
     /// Whether a request from `caller` is checked at all. A caller is background when nobody sits at the chat it came from:
-    /// tasks, routines, sub-agents, programs calling over MCP, and any run started unattended (`rick run --unattended`).
+    /// tasks, watch runs, sub-agents, programs calling over MCP, and any run started unattended (`rick run --unattended`).
     public func applies(caller: String, unattended: Bool) -> Bool {
         switch mode {
         case .off: false
         case .all: true
-        case .background: unattended || ["task", "routine", "subagent", "external"].contains(caller)
+        case .background: unattended || ["task", "watch", "subagent", "external"].contains(caller)
         }
     }
 

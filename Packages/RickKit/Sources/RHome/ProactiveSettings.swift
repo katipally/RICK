@@ -12,7 +12,8 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     public var promises = true
     public var followUps = true
     public var sideChats = true
-    public var routines = true
+    /// Updates from something the person asked Rick to watch.
+    public var watching = true
     /// Mail, Messages and Calendar: a reply that is owed, a meeting to prepare for, two meetings that overlap. Reads only what the person turned on under Sources.
     public var attention = true
     public var quietHours = false
@@ -31,7 +32,7 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
         try c.fill(&promises, .promises)
         try c.fill(&followUps, .followUps)
         try c.fill(&sideChats, .sideChats)
-        try c.fill(&routines, .routines)
+        try c.fill(&watching, .watching)
         try c.fill(&attention, .attention)
         try c.fill(&quietHours, .quietHours)
         try c.fill(&quietStartMinute, .quietStartMinute)
@@ -41,19 +42,19 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, volume, reminders, promises, followUps, sideChats, routines, attention, quietHours, quietStartMinute, quietEndMinute, respectFocus
+        case enabled, volume, reminders, promises, followUps, sideChats, watching, attention, quietHours, quietStartMinute, quietEndMinute, respectFocus
     }
 
-    /// Whether the person turned this kind's source on. Meetings and other follow their own switches elsewhere.
+    /// Whether the person turned this kind's source on. Memory and other follow their own switches elsewhere.
     public func allows(_ kind: Suggestion.Kind) -> Bool {
         switch kind {
         case .reminder: reminders
         case .promise: promises
         case .followUp: followUps
         case .sideChat: sideChats
-        case .routine: routines
+        case .watch: watching
         case .attention: attention
-        case .memory, .meeting, .other: true
+        case .memory, .other: true
         }
     }
 

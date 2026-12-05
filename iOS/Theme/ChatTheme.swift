@@ -6,6 +6,9 @@ import SwiftUI
 enum ChatTheme {
     /// The widest the conversation is drawn, in points, so bubbles on an iPad stay readable instead of sitting at opposite edges. The transcript still scrolls across the whole pane.
     static let readableWidth: CGFloat = 720
+    /// What swift-chat leaves beside an incoming attachment, so a card drawn under a reply instead of in an attachment is as wide as the cards in the transcript.
+    /// Measured: a cell's width minus its attachment's, the same at 402 and 440 points wide.
+    static let incomingCardGap: CGFloat = 79
 }
 
 extension View {

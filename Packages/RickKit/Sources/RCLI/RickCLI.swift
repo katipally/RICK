@@ -44,7 +44,7 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick approve [ID] [--allow|--deny] answer one (first answer wins). At a terminal it shows the whole card and you type y.
                                      A script can only deny, unless Settings has Allow scripts to answer approvals on.
   rick steer ID "message"            add a message to a running task of Rick's own (not --agent); it interrupts the step in progress, and "stop" alone stops the task
-  rick stop ID | --all               stop one task for good, or every running, queued and waiting task; none resumes later (routines keep their schedules)
+  rick stop ID | --all               stop one task for good, or every running, queued and waiting task; none resumes later (reminders and watches keep their schedules)
   rick tools [list | call NAME JSON] list tools, or run one through the approval gate; reads of Calendar, Reminders,
                                      Contacts, Mail, Messages and files outside your workspace ask first
   rick skills [list|show NAME|install PATH|rm NAME]
@@ -57,21 +57,6 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick app APP COMMAND [--option value ...] [--json]
                                      run an app command through Rick (its approvals apply). Nonzero exit when the command fails
   rick app start|stop|status         the engine host (stop quits it; running tasks resume at the next start); login on|off|status starts it at login
-  rick routines [list]               everything scheduled: routines, reminders, timers and follow-ups, each with its next time and last result
-  rick routines add NAME [PROMPT] --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
-                                     writes ~/.rick/routines/NAME.md, the routine's file (a reminder with --remind is not a file)
-                                     [--remind]: a reminder that shows a notice instead of running PROMPT, which is then an optional note
-                                     [--zone Europe/Berlin] [--missed run|skip]
-                                     [--watch FILE | --when calendar-changes [--ahead HOURS] | --when mail-changes|messages-changes [--query WORDS]
-                                     | --when task-finished]: the model runs only when the check finds a change; a quiet tick costs no tokens
-                                     Adding or switching on a routine shows a card with all of it in Rick; a person allows it there.
-  rick routines show ID              a routine's file: its path, then its text
-  rick routines path                 the folder of routine files, ~/.rick/routines
-  rick routines validate PATH        check a routine file without Rick: exit 0 when it is valid, 1 with each problem and its line
-  rick routines reload               read the folder again now (Rick also watches it)
-  rick routines approve ID           approve the exact shell steps and allow list of a routine's file; a card shows them first
-  rick routines on|off|rm|run|runs ID
-                                     rm moves a routine's file to ~/.rick/routines/.trash
   rick waits [list | cancel ID]      tasks paused until a file, page or process changes
   rick logs [-n COUNT] [--follow]
   rick extract FILE [--limit BYTES]  a file's text as one JSON line; what Rick's file search runs for PDF and rich text files
@@ -91,5 +76,4 @@ for an approval), --unattended (deny whatever needs an approval, exit 5; standin
 still apply, so an unconsented provider fails the run and never falls back), --no-launch, -n COUNT.
 Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval (--no-wait, or --unattended hit one), 6 budget used,
 7 stopped, 8 model unavailable or failed, 9 timeout, 10 needs the user's answer (ask_user, or a reply ending STATUS: NEEDS_USER), 130 Ctrl-C. With --json a failure adds error: {kind, message, action}.
-Routines run unattended: whatever needs an approval is denied.
 """

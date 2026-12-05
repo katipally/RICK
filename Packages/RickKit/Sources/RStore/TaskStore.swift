@@ -145,11 +145,16 @@ public actor TaskStore: TaskStoring {
     private static let member = "parent_id IS NULL AND role IS NULL AND (origin IN ('\(TaskRecord.backgroundOrigin)', '\(TaskRecord.crewOrigin)') OR done_when IS NOT NULL OR status = 'waiting')"
     public static let maxOpenTracked = 50
 
-    /// What the Tasks inbox lists: every task not from a chat, and the chat turns that are on the ledger. O(log n + limit) on `tasks_updated`, plus the chat rows met on the way.
+    /// What the Tasks inbox lists: every task not from a chat, the chat turns on the ledger, and chat turns waiting on an approval. A chat question is answered in the chat, so it is not listed.
+    private static let listed = "(origin <> '\(TaskRecord.chatOrigin)' OR status = 'needsApproval' OR (status <> 'needsInput' AND parent_id IS NULL AND role IS NULL AND (done_when IS NOT NULL OR status = 'waiting')))"
+
+    /// Every listed task that is not over, then the `limit` newest that are, newest first, so frequent short runs never push older open work out of the list.
+    /// O(log n + open count) on `tasks_open`, and O(log n + limit + chat rows met on the way) on `tasks_updated`, then a sort of the result.
     public func inbox(limit: Int) async throws -> [TaskRecord] {
         try await writer.shieldedRead { db in
-            try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE origin <> ? OR (parent_id IS NULL AND role IS NULL AND (done_when IS NOT NULL OR status = 'waiting')) ORDER BY updated_at DESC, id DESC LIMIT ?",
-                             arguments: [TaskRecord.chatOrigin, max(limit, 0)]).compactMap(Self.readable)
+            let open = try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE \(Self.openStatuses) AND \(Self.listed)")
+            let ended = try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status IN ('completed', 'failed', 'cancelled') AND \(Self.listed) ORDER BY updated_at DESC, id DESC LIMIT ?", arguments: [max(limit, 0)])
+            return (open + ended).compactMap(Self.readable).sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
         }
     }
 
@@ -200,11 +205,6 @@ public actor TaskStore: TaskStoring {
         return (saved, merged)
     }
 
-    /// When the newest completed or failed task not from `origin` last changed. O(log n + k) on `tasks_updated`, k the newer rows that are still working or are from `origin`.
-    public func lastFinished(excluding origin: String) async throws -> Date? {
-        try await writer.shieldedRead { db in try Date.fetchOne(db, sql: "SELECT updated_at FROM tasks WHERE status IN ('completed', 'failed') AND origin <> ? ORDER BY updated_at DESC LIMIT 1", arguments: [origin]) }
-    }
-
     /// The helpers of crew `root`, oldest first. O(log n + k) on `tasks_root`.
     public func workers(of root: TaskID) async throws -> [TaskRecord] {
         try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE root_id = ? AND role IS NOT NULL ORDER BY created_at, id", arguments: [root]).compactMap(Self.readable) }
@@ -244,6 +244,27 @@ public actor TaskStore: TaskStoring {
             return sent
         }
         publish(sent)
+    }
+
+    /// Ends each task that has waited on the person's answer for longer than `age` as cancelled, with why, so a question nobody answered does not sit in Needs you for good.
+    /// Returns how many ended. O(log n + k) on `tasks_open`, k the open tasks.
+    @discardableResult
+    public func expireStale(olderThan age: TimeInterval = 3 * 86_400, now: Date = .now) async throws -> Int {
+        await takeTurn()
+        defer { endTurn() }
+        let note = "Expired: no answer in \(Int(age / 86_400)) days"
+        let (ended, sent) = try await writer.shieldedWrite { db -> (Int, [EventEnvelope]) in
+            var ended = 0, sent: [EventEnvelope] = []
+            for row in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE \(Self.openStatuses) AND status = 'needsInput' AND updated_at < ?", arguments: [now.addingTimeInterval(-age)]) {
+                guard var record = try? Self.record(row) else { continue }
+                record.status = .cancelled; record.outcome = .cancelled; record.progress = note; record.updatedAt = now
+                sent += try Self.commit(&record, [.turnEnded(status: .cancelled, outcome: .cancelled), .taskStatus(status: .cancelled, reason: note)], db, keeping: keeping, inserting: false)
+                ended += 1
+            }
+            return (ended, sent)
+        }
+        publish(sent)
+        return ended
     }
 
     /// Events of `id` with `seq > since`, oldest first, at most `limit`. O(log n + limit) on the `(task_id, seq)` key.

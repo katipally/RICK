@@ -46,7 +46,6 @@ struct Commands {
             case "mcp" where rest.first == "list": return try mcpList()
             case "mcp" where rest.first == "serve": return await mcpServe()
             case "agents": return try await agents()
-            case "routines": return try await routines(rest)
             case "waits": return try await waits(rest)
             case "stay-awake": return try await stayAwake(rest)
             case "extract": return try extract(rest)
@@ -56,8 +55,6 @@ struct Commands {
         } catch let failure as Failure {
             env.err(failure.message + "\n"); return failure.exit
         } catch let invalid as Args.Invalid {
-            env.err(invalid.message + "\n"); return .usage
-        } catch let invalid as RoutineError {
             env.err(invalid.message + "\n"); return .usage
         } catch let error as EngineError {
             env.err(error.message + "\n")
@@ -402,130 +399,7 @@ struct Commands {
 
     private struct StayAwakeStatus: Encodable { let awake: Bool, since: Date? }
 
-    // MARK: routines and waits
-
-    private func routines(_ rest: [String]) async throws -> Exit {
-        let usage = Failure(exit: .usage, message: "Usage: rick routines [list | add NAME [PROMPT] [--remind] --every 30m|--at 08:00 [--days weekdays] [--once TIME] [--when calendar-changes|calendar-lead --lead N|mail-changes|messages-changes|task-finished] [--where mac|anywhere] [--notify always|worth-it|silent] [--minutes N] [--tokens N] [--model PROVIDER:ID] [--retries N] [--park 4h] | show ID | path | validate PATH | reload | approve ID | on ID | off ID | rm ID | run ID | runs ID]")
-        switch rest.first ?? "list" {
-        case "path": env.out(env.home.routines.path + "\n"); return .completed
-        case "validate":
-            guard let path = rest.dropFirst().first else { throw usage }
-            return try validate(path)
-        default: break
-        }
-        var draft: RoutineDraft?
-        if rest.first == "add" {
-            guard rest.count >= (args.flags.contains("remind") ? 2 : 3) else { throw usage }
-            draft = try args.routine(name: rest[1], prompt: rest.dropFirst(2).joined(separator: " "))
-        }
-        let client = try await connect()
-        defer { client.close() }
-        switch (rest.first ?? "list", rest.dropFirst().first) {
-        case ("list", _):
-            guard case .routines(let all) = try await client.request(.routines) else { return .failed }
-            if output != .human { try print(all) }
-            else if all.isEmpty { env.out("Nothing scheduled. Add a routine: rick routines add \"Morning calendar\" \"Read my calendar and tell me what is on\" --at 08:00 --days weekdays\n") }
-            else { env.out(Layout.table(["ID", "KIND", "NAME", "FILE", "WHEN", "NEXT", "LAST"], all.map { [$0.id, Self.kind($0), $0.name, Self.file($0), Self.when($0), Self.next($0), Self.last($0)] }, width: env.width)) }
-        case ("show", let id?):
-            guard case .routines(let all) = try await client.request(.routines) else { return .failed }
-            guard let routine = all.first(where: { $0.id == id }) else { throw Failure(exit: .failed, message: "No routine has the id \(id).") }
-            guard let file = routine.file else { throw Failure(exit: .failed, message: "\(id) is not a file. Reminders, timers, follow-ups and routines Rick keeps for itself have none.") }
-            let url = env.home.root.appendingPathComponent(file.path)
-            guard let text = try? Self.read(url) else { throw Failure(exit: .failed, message: "Cannot read \(url.path). Run: rick routines reload") }
-            if output != .human { try print(ShownFile(id: id, path: url.path, hash: file.hash, text: text)) } else { env.out(url.path + "\n\n" + text + (text.hasSuffix("\n") ? "" : "\n")) }
-        case ("reload", _):
-            _ = try await client.request(.routineReload)
-            env.out("reloaded\n")
-        case ("approve", let id?):
-            if env.interactive { env.err("A card with the exact commands is waiting for you in Rick. Allow it there, or with: rick approve\n") }
-            _ = try await client.request(.routineApprove(id: id))
-            env.out("\(id) approved\n")
-        case ("add", _):
-            if env.interactive, draft?.action == .prompt { env.err("A card with the whole routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
-            guard case .routine(let routine) = try await client.request(.routineAdd(draft!)) else { return .failed }
-            if output != .human { try print(routine) } else { env.out("added \(routine.id): \(Self.when(routine)), next \(Self.next(routine))\n") }
-        case ("on", let id?), ("off", let id?):
-            if rest[0] == "on", env.interactive, try await Self.runsPrompt(id, client) { env.err("A card with the routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
-            _ = try await client.request(.routineSet(id: id, enabled: rest[0] == "on"))
-            env.out("\(id) \(rest[0])\n")
-        case ("rm", let id?):
-            _ = try await client.request(.routineRemove(id: id))
-            env.out("removed \(id)\n")
-        case ("run", let id?):
-            _ = try await client.request(.routineRun(id: id))
-            env.out("\(id) started now, by the same rules as at its time but with no check. Follow it with: rick sessions\n")
-        case ("runs", let id?):
-            guard case .routineRuns(let runs) = try await client.request(.routineRuns(id: id, limit: try args.number("limit") ?? 20)) else { return .failed }
-            let clock = Date.FormatStyle(date: .abbreviated, time: .shortened)
-            if output != .human { try print(runs) }
-            else if runs.isEmpty { env.out("No runs yet.\n") }
-            else { env.out(Layout.table(["WHEN", "RESULT", "TASK", "NOTE"], runs.map { [$0.startedAt.formatted(clock), Self.result($0), $0.taskID.map { String($0.prefix(8)) } ?? "-", $0.note] }, width: env.width)) }
-        default: throw usage
-        }
-        return .completed
-    }
-
-    private struct ShownFile: Encodable { let id: String, path: String, hash: String, text: String }
-
-    /// A routine file's text, read from disk as the engine sees it. At most `RoutineFile.maxBytes`, so a huge file is refused, not loaded.
-    private static func read(_ url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        guard let data = try handle.read(upToCount: RoutineFile.maxBytes + 1), data.count <= RoutineFile.maxBytes, let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
-        return text
-    }
-
-    /// Checks a routine file without the engine: what it would run and when, or every problem with its line. Exit 1 when there is one.
-    private func validate(_ path: String) throws -> Exit {
-        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).absoluteURL
-        guard let text = try? Self.read(url) else { throw Failure(exit: .failed, message: "Cannot read \(url.path) as a text file of at most \(RoutineFile.maxBytes / 1024) KB.") }
-        switch RoutineFile.parse(text, fileName: url.lastPathComponent, kind: url.lastPathComponent == "HEARTBEAT.md" ? .heartbeat : .routine) {
-        case .success(let file):
-            if output != .human { try print(ValidFile(ok: true, name: file.name, schedule: file.schedule.summary(in: .autoupdatingCurrent), steps: file.steps.count, issues: [])) }
-            else { env.out("ok: \(file.name), \(file.schedule.summary(in: .autoupdatingCurrent)), \(file.steps.count) steps\n") }
-            return .completed
-        case .failure(let failure):
-            if output != .human { try print(ValidFile(ok: false, name: nil, schedule: nil, steps: 0, issues: failure.issues)) }
-            else { for issue in failure.issues { env.err((issue.line.map { "line \($0): " } ?? "") + issue.message + "\n") } }
-            return .failed
-        }
-    }
-
-    private struct ValidFile: Encodable { let ok: Bool, name: String?, schedule: String?, steps: Int, issues: [RoutineFileIssue] }
-
-    /// The file a routine lives in, with what stops it from running as written.
-    private static func file(_ routine: Routine) -> String {
-        guard let file = routine.file else { return "-" }
-        return (file.path as NSString).lastPathComponent + (file.summary.isBroken ? " [broken]" : "") + (file.summary.needsApproval ? " [needs approval]" : "")
-    }
-
-    private static func kind(_ routine: Routine) -> String { routine.action == .remind ? (routine.timer ? "timer" : "reminder") : routine.isFollowUp ? "follow-up" : "routine" }
-
-    /// Whether switching this routine on shows a card, which only one that runs a prompt does.
-    private static func runsPrompt(_ id: String, _ client: EngineClient) async throws -> Bool {
-        guard case .routines(let all) = try await client.request(.routines) else { return true }
-        return all.first { $0.id == id }?.action != .remind
-    }
-
-    private static func when(_ routine: Routine) -> String {
-        routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent)) + (routine.check.map { " " + $0.summary } ?? "") + (routine.enabled ? "" : " (off)")
-    }
-
-    private static func next(_ routine: Routine) -> String {
-        guard routine.enabled else { return "off" }
-        if routine.notifiedAt != nil, routine.nextAt == nil { return "due" }
-        return routine.nextAt?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: .autoupdatingCurrent))) ?? "done"
-    }
-
-    private static func last(_ routine: Routine) -> String { routine.lastRun.map(result) ?? "never" }
-
-    private static func result(_ run: RoutineRun) -> String {
-        switch run.kind {
-        case .ran: (run.taskStatus?.rawValue ?? "ran") + (run.taskOutcome.map { $0 == .completed ? "" : " (\($0.rawValue))" } ?? "")
-        case .quiet: "quiet, no change"
-        case .skipped: "skipped"
-        }
-    }
+    // MARK: waits
 
     private func waits(_ rest: [String]) async throws -> Exit {
         let client = try await connect()

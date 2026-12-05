@@ -20,7 +20,7 @@ public final class ToolGate: Sendable {
     package let caller: String
     /// Set for a call that comes from a script or another program, not the person's chat: its reads of data Rick's grants hold ask first.
     package let askReads: Bool
-    static let grantHeld: Set<String> = ["app", "calendar", "reminders", "contacts", "mail", "messages", "meeting_search", "chat_search", "brief", "personal"]
+    static let grantHeld: Set<String> = ["app", "calendar", "reminders", "contacts", "mail", "messages", "chat_search", "brief", "personal"]
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
     public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false) {
@@ -161,7 +161,7 @@ public final class ToolGate: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let declined: Bool = if case ChatError.declined = error { true } else { false }
+            let declined = error.isRefusal
             ToolTrace.CallScope.current?.fail(strikes: !declined, refused: declined)
             let reason = Page.clip(error.localizedDescription, 400)
             if declined { return reason }

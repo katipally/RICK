@@ -216,11 +216,11 @@ struct SessionPassTests {
     @Test func aRequestNoTurnCheckedNeverRidesThePassNorGetsItOffered() async throws {
         let presenter = Answering(.allowOnce)
         let granted = Approver(settings: settings(), presenter: presenter, sessionPass: .granted)
-        for each in [request("mail", "send", .externalEffect, caller: "external:claude"), request("files", "trash", .destructive), request("reminders", "create", .reversibleWrite, caller: "meetings")] {
+        for each in [request("mail", "send", .externalEffect, caller: "external:claude"), request("files", "trash", .destructive), request("reminders", "create", .reversibleWrite, caller: "download")] {
             #expect(!granted.allowsWithoutCard(each))
             try await granted.authorize(each)
         }
-        #expect(presenter.asked.count == 3, "an approval with no turn behind it (a coding agent, a meeting button) asks")
+        #expect(presenter.asked.count == 3, "an approval with no turn behind it (a coding agent, a browser download) asks")
         let fresh = Approver(settings: settings(), presenter: presenter)
         for index in 0...Approver.passOfferAfter { try await fresh.authorize(request("mail", "send\(index)", .externalEffect)) }
         #expect(passCards(presenter).isEmpty && fresh.sessionPass == .notAsked)

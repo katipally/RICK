@@ -30,13 +30,12 @@ enum ComposerTrigger: Equatable {
 
 /// A `/` command the phone can run: each opens something that already exists in the app.
 enum PhoneCommand: String, CaseIterable, Equatable {
-    case chat, routines, goals, memory, browser, mac, screen, settings, clear
+    case chat, activity, memory, browser, mac, screen, settings, clear
 
     var title: String {
         switch self {
         case .chat: String(localized: "New side chat", comment: "Name of the /chat command in the list that `/` opens")
-        case .routines: String(localized: "Routines", comment: "Name of the /routines command in the list that `/` opens")
-        case .goals: String(localized: "Goals", comment: "Name of the /goals command in the list that `/` opens")
+        case .activity: String(localized: "Activity", comment: "Name of the /activity command in the list that `/` opens")
         case .memory: String(localized: "Memory", comment: "Name of the /memory command in the list that `/` opens")
         case .browser: String(localized: "Browser", comment: "Name of the /browser command in the list that `/` opens")
         case .mac: String(localized: "Your Mac", comment: "Name of the /mac command in the list that `/` opens")
@@ -49,8 +48,7 @@ enum PhoneCommand: String, CaseIterable, Equatable {
     var detail: String {
         switch self {
         case .chat: String(localized: "Start a chat beside this one", comment: "What the /chat command does")
-        case .routines: String(localized: "What Rick does on a schedule", comment: "What the /routines command does")
-        case .goals: String(localized: "What Rick is working toward", comment: "What the /goals command does")
+        case .activity: String(localized: "What Rick is doing, watching and reminding you of", comment: "What the /activity command does")
         case .memory: String(localized: "What Rick remembers", comment: "What the /memory command does")
         case .browser: String(localized: "Watch the page Rick has open", comment: "What the /browser command does")
         case .mac: String(localized: "Your Mac and what it is doing", comment: "What the /mac command does")
@@ -63,8 +61,7 @@ enum PhoneCommand: String, CaseIterable, Equatable {
     var symbol: String {
         switch self {
         case .chat: "square.and.pencil"
-        case .routines: "checklist"
-        case .goals: "target"
+        case .activity: "checklist"
         case .memory: "brain.head.profile"
         case .browser: "safari"
         case .mac: "macbook"

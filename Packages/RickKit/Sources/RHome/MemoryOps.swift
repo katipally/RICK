@@ -68,7 +68,6 @@ public enum MemoryOps {
         /// An add's, update's or merge's fact, or a lesson's rule.
         public var text = ""
         public var factKind: MemoryKind = .fact
-        public var status: MemoryStatus = .stated
         public var on: String?
         public var until: String?
         /// The fact an add replaces, an update rewrites, a merge keeps or an archive removes: an id from the index the model read. For a lesson, the lesson it replaces.
@@ -79,9 +78,9 @@ public enum MemoryOps {
         /// merge: the second fact id.
         public var other: String?
 
-        public init(kind: Kind, message: Int, quote: String, text: String = "", factKind: MemoryKind = .fact, status: MemoryStatus = .stated, on: String? = nil, until: String? = nil, target: String? = nil, reason: MemoryArchiveReason = .superseded,
+        public init(kind: Kind, message: Int, quote: String, text: String = "", factKind: MemoryKind = .fact, on: String? = nil, until: String? = nil, target: String? = nil, reason: MemoryArchiveReason = .superseded,
                     did: String = "", other: String? = nil) {
-            (self.kind, self.message, self.quote, self.text, self.factKind, self.status, self.on, self.until, self.target, self.reason) = (kind, message, quote, text, factKind, status, on, until, target, reason)
+            (self.kind, self.message, self.quote, self.text, self.factKind, self.on, self.until, self.target, self.reason) = (kind, message, quote, text, factKind, on, until, target, reason)
             (self.did, self.other) = (did, other)
         }
     }
@@ -221,18 +220,18 @@ public enum MemoryOps {
             let checked = try MemoryStore.checked(fact: op.text, source: quote.isEmpty ? op.text : quote)
             _ = (try MemoryStore.checked(date: op.on), try MemoryStore.checked(date: op.until))
             return Verified(op: op, text: checked.fact, quote: quote.isEmpty ? "" : checked.source, message: message,
-                            sensitive: op.kind != .lesson && MemorySuggestions.isSensitive(checked.fact), did: did)
+                            sensitive: op.kind != .lesson && MemorySuggestions.asksFirst(checked.fact), did: did)
         } catch MemoryError.secret { throw Rejection.secret(op: number) } catch { throw Rejection.invalid(op: number) }
     }
 
     /// The facts (or lessons) the model is shown, from one ranked list per message: round robin down the lists so every message gets its best matches in, then cut at `limit` and `characters`.
-    /// A model that runs off this Mac is not shown facts about health, money, law, belief or where the person lives. O(total list length).
-    public static func index(from lists: [[MemoryFact]], hidingSensitive: Bool, characters: Int = indexCharacters, limit: Int = indexFacts) -> [MemoryFact] {
+    /// O(total list length).
+    public static func index(from lists: [[MemoryFact]], characters: Int = indexCharacters, limit: Int = indexFacts) -> [MemoryFact] {
         var chosen: [MemoryFact] = [], seen = Set<String>(), used = 0
         for rank in 0..<(lists.map(\.count).max() ?? 0) {
             for list in lists where rank < list.count {
                 let fact = list[rank]
-                guard chosen.count < limit, !hidingSensitive || !MemorySuggestions.isSensitive(fact.text), seen.insert(fact.id).inserted else { continue }
+                guard chosen.count < limit, seen.insert(fact.id).inserted else { continue }
                 let size = entry(fact).count
                 guard used + size <= characters else { continue }
                 chosen.append(fact)

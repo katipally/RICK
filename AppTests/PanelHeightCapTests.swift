@@ -105,12 +105,12 @@ final class PanelHeightCapTests: XCTestCase {
         let vm = try makeVM(height: 640, dock: 40)
         vm.homeBodyHeight = 100_000
         vm.noteComposerHeight(NotchMetrics.composerButton)
-        let body = vm.openContentSize(for: .routines).height
+        let body = vm.openContentSize(for: .activity).height
         XCTAssertEqual(body, 320 - NotchMetrics.trayGap - NotchMetrics.composerButton)
         for tab in Self.tabs { XCTAssertLessThanOrEqual(vm.openContentSize(for: tab).height + NotchMetrics.trayGap + NotchMetrics.composerButton, 320, "\(tab)") }
         vm.noteComposerHeight(1_000)
         XCTAssertEqual(vm.panelMaxHeight, 0, "a tray taller than half the display leaves the panel nothing, never less")
-        XCTAssertGreaterThanOrEqual(vm.openContentSize(for: .routines).height, 0)
+        XCTAssertGreaterThanOrEqual(vm.openContentSize(for: .activity).height, 0)
     }
 
     func testResizingTheDisplayMidInteractionRetargetsThePanelAndItsTray() throws {
@@ -139,7 +139,7 @@ final class PanelHeightCapTests: XCTestCase {
 
     func testAShortDisplayCapsTheTabsBelowTheirOwnPreferredHeight() throws {
         let vm = try makeVM(height: 640)
-        for tab in [NotchViewModel.Tab.routines, .connections, .settings] {
+        for tab in [NotchViewModel.Tab.activity, .connections, .settings] {
             XCTAssertEqual(vm.openContentSize(for: tab).height, 320, "\(tab) would want its 380 point minimum")
         }
     }
@@ -252,11 +252,11 @@ final class PanelHeightCapTests: XCTestCase {
             let rig = try makeRig(height: height)
             let cap = height / 2
             for index in 0..<30 {
-                _ = try await rig.chat.core.routineStore.add(RoutineDraft(name: "Routine \(index)", prompt: "Read my calendar", schedule: .every(seconds: 3600), zone: "UTC", check: nil))
+                _ = try await rig.chat.core.agendaStore.add(AgendaDraft(kind: .reminder, title: "Reminder \(index)", cadence: .every(seconds: 3600), zone: "UTC"), now: .now)
             }
             rig.vm.open(on: .chats)
             try await settle(rig, 1)
-            for tab in [NotchViewModel.Tab.routines, .connections, .settings] {
+            for tab in [NotchViewModel.Tab.activity, .connections, .settings] {
                 rig.vm.select(tab)
                 try await settle(rig)
                 XCTAssertLessThanOrEqual(rig.vm.currentOpenContentSize.height, cap, "\(tab) at \(height)")

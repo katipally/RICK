@@ -655,6 +655,7 @@ struct TurnLoop: Sendable {
         // A loop inside another turn stops at that turn's limit and has no number of its own.
         case .tokens: allowance.map { "used its limit of \($0.turn) tokens" } ?? "used its token limit"
         case .dailyTokens: allowance.map { "reached today's limit of \($0.day) tokens" } ?? "reached today's token limit"
+        case .monthlySpend: "reached this month's spending limit"
         case .repeated: nil
         }
     }
@@ -1010,7 +1011,7 @@ struct TurnLoop: Sendable {
             emit(.notice("The \(call.toolName) tool stopped responding."))
             return ("The \(call.toolName) tool gave no sign of progress for \(stall.limit.components.seconds) seconds, so Rick stopped waiting. It may have partly run. Check the current state before repeating it, and do not repeat it blindly.", [])
         }
-        catch ChatError.declined(let reason) { ToolTrace.CallScope.current?.fail(refused: true); return (reason, []) }
+        catch where error.isRefusal { ToolTrace.CallScope.current?.fail(refused: true); return (error.localizedDescription, []) }
         catch { ToolTrace.CallScope.current?.fail(); return (ToolFailureLedger.failureMessage(call.toolName, error), []) }
     }
 
@@ -1043,8 +1044,7 @@ struct TurnLoop: Sendable {
             }
         } catch {
             // A tool that throws after reading (an MCP server's own error text) still brought outside content in.
-            let declined: Bool = if case ChatError.declined = error { true } else { false }
-            if !declined, !(error is CancellationError) { trust?.failed(tool.name, arguments) }
+            if !error.isRefusal, !(error is CancellationError) { trust?.failed(tool.name, arguments) }
             throw error
         }
         let result = text(ofResult: output)

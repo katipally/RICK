@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Who wrote a fact and from where. Kept in front matter as `via`, `message`, `surface`; a file without `via` has no writer (hand-written, or saved before provenance).
@@ -6,7 +7,7 @@ public struct MemoryWriter: Sendable, Equatable {
     public var path: Path
     /// The chat message the fact came from, when there is one.
     public var messageID: String?
-    /// `notch`, `voice`, `phone`, `cli`, `task`, `routine` or `mcp`.
+    /// `notch`, `voice`, `phone`, `cli`, `task`, `watch` or `mcp`.
     public var surface: String?
 
     public init(path: Path, messageID: String? = nil, surface: String? = nil) {
@@ -29,8 +30,10 @@ public struct MemoryFact: Sendable, Equatable, Identifiable {
     /// `chat` when the fact was saved from a conversation, by Rick on its own or on request; empty for a hand-written file.
     public var origin: String = ""
     public var kind: MemoryKind = .fact
-    /// A file without the key counts as stated, so a hand-written fact is never archived by maintenance.
-    public var status: MemoryStatus = .stated
+    /// A file without the key counts as confirmed, so a hand-written fact is never archived by maintenance.
+    public var status: MemoryStatus = .confirmed
+    /// The person keeps it in mind whatever its status, ahead of every other fact. Key `pinned: true`.
+    public var pinned = false
     /// `YYYY-MM-DD`: when an event or plan happens, and the last day the fact holds.
     public var on: String?
     public var until: String?
@@ -49,8 +52,14 @@ public struct MemoryFact: Sendable, Equatable, Identifiable {
     /// Set by `load`: the file's modification date is more than 2 s after `written`, so someone edited it outside Rick.
     public var handEdited = false
 
-    /// Never changed by a background pass, only proposed: written by hand, edited outside Rick, or edited in Settings.
-    public var isProtected: Bool { origin.isEmpty || handEdited || writer?.path == .settings }
+    /// Never changed by a background pass, only proposed: written by hand, edited outside Rick, edited in Settings, or pinned.
+    public var isProtected: Bool { origin.isEmpty || handEdited || writer?.path == .settings || pinned }
+
+    /// The badge the Memory screen shows: the person wrote it (in Settings, by hand or in the file), it came from a tool call no message of theirs backs, or Rick learned it.
+    public var provenance: MemorySource {
+        if handEdited || writer?.path == .settings || (writer == nil && origin.isEmpty) { return .you }
+        return writer?.path == .tool && writer?.messageID == nil ? .outside : .learned
+    }
 
     /// `labeled` plus age and confirmations, for per-message recall only:
     /// "<labeled> [saved YYYY-MM-DD(, last said YYYY-MM-DD when > 30 days after saved)(, said N times when N > 1)(, inferred when tentative)]". Pure function of the fact.
@@ -83,11 +92,40 @@ public struct MemoryFact: Sendable, Equatable, Identifiable {
 
 public enum MemoryKind: String, Sendable, CaseIterable { case fact, preference, plan, event, possession }
 
-/// Ordered by how sure Rick is: `stated` by the person, `observed` in what they did, `tentative` guessed.
+/// Ordered by how sure Rick is: `confirmed` by the person (said outright, or a Yes), `learned` from what they wrote, `tentative` guessed.
 public enum MemoryStatus: String, Sendable, CaseIterable, Comparable {
-    case tentative, observed, stated
+    case tentative, learned, confirmed
 
     public static func < (a: Self, b: Self) -> Bool { allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)! }
+
+    /// The front matter value, older spellings included: `observed` is learned, `stated` confirmed. A file keeps the old word until it is next written.
+    init?(file value: String) {
+        switch value {
+        case "observed": self = .learned
+        case "stated": self = .confirmed
+        default: self.init(rawValue: value)
+        }
+    }
+}
+
+public enum MemorySource: String, Sendable { case you, learned, outside }
+
+/// What is always in mind: the person's own words (`aboutYou`, the profile lines, and `howRickWorks`, the custom instructions), then the confirmed and pinned facts that fit `limit`, best first.
+public struct MemoryCore: Sendable, Equatable {
+    public var aboutYou: String
+    public var howRickWorks: String
+    /// In mind, ranked.
+    public var facts: [MemoryFact]
+    /// Confirmed or pinned, but past `limit`.
+    public var movedOut: [MemoryFact]
+    public var used: Int
+    public var limit: Int
+    /// The person's last pin, confirm, forget or edit in this run, after which a conversation takes its memory note again.
+    public var ownerEdited: Date?
+
+    public init(aboutYou: String = "", howRickWorks: String = "", facts: [MemoryFact] = [], movedOut: [MemoryFact] = [], used: Int = 0, limit: Int = 0, ownerEdited: Date? = nil) {
+        (self.aboutYou, self.howRickWorks, self.facts, self.movedOut, self.used, self.limit, self.ownerEdited) = (aboutYou, howRickWorks, facts, movedOut, used, limit, ownerEdited)
+    }
 }
 
 public enum MemoryArchiveReason: String, Sendable, CaseIterable { case superseded, merged, duplicate, expired, stale, contradicted, manual }
@@ -95,7 +133,7 @@ public enum MemoryArchiveReason: String, Sendable, CaseIterable { case supersede
 public struct MemoryJournalEntry: Sendable, Equatable, Codable, Identifiable {
     public var id: String
     public var date: Date
-    /// `remember`, `update`, `forget`, `archive`, `restore` or `undo`.
+    /// `remember`, `update`, `pin`, `forget`, `archive`, `restore`, `undo`, or `move_out` (the fact no longer fits what is always in mind; its file is unchanged).
     public var operation: String
     public var factID: String
     /// The fact file before the change; nil when it did not exist. Restoring it undoes the change.
@@ -112,16 +150,6 @@ public struct MemoryJournalEntry: Sendable, Equatable, Codable, Identifiable {
     @TaskLocal public static var currentGroup: String?
 }
 
-/// One learning pass as the journal holds it.
-public struct MemoryPass: Sendable, Identifiable, Equatable {
-    /// The group.
-    public var id: String
-    /// The newest entry's date.
-    public var date: Date
-    /// Newest first.
-    public var entries: [MemoryJournalEntry]
-}
-
 /// How a lesson has been used. Kept in `<store>/.usage.json`, never journaled, so counting does not push real changes out of the 200-entry journal.
 public struct MemoryUsage: Codable, Sendable, Equatable {
     public var injected = 0
@@ -133,11 +161,12 @@ public struct MemoryUsage: Codable, Sendable, Equatable {
 }
 
 public enum MemoryError: Error, LocalizedError, Equatable {
-    case empty, missingSource, secret, tooLong(Int), unknown(String), profileLine, date(String)
+    case empty, missingSource, secret, tooLong(Int), unknown(String), profileLine, date(String), forgotten
 
     public var errorDescription: String? {
         switch self {
         case .empty: "Provide the fact to remember."
+        case .forgotten: "The user asked Rick to forget this, so it is not learned again. Nothing was saved."
         case .missingSource: "There is no message from the user to keep as evidence. Nothing was saved."
         case .secret: "That looks like a key, token or password, so it was not saved."
         case .tooLong(let limit): "Keep the fact under \(limit) characters. Nothing was saved."
@@ -156,8 +185,10 @@ public enum MemoryError: Error, LocalizedError, Equatable {
 ///     ---
 ///     The user's cat is called Pixel.
 ///
-/// Optional keys: `origin`, `kind`, `status`, `on`, `until`, `seen`, `confirmations`, `supersedes`, `via`, `message`, `surface`, `did`, `written`. A file without them takes the defaults, and an unknown key is ignored.
+/// Optional keys: `origin`, `kind`, `status`, `pinned`, `on`, `until`, `seen`, `confirmations`, `supersedes`, `via`, `message`, `surface`, `did`, `written`. A file without them takes the defaults, and an unknown key is ignored.
 /// A fact that stopped holding or was replaced moves to `archive/`, with `archived`, `reason` and `by` added, and `restore` brings it back.
+/// A forgotten fact leaves a tombstone: front matter `forgotten`, `forgotten_by`, `forgotten_reason` and no text, which every read skips and sync carries like any file,
+/// so a file that is simply missing on one device never reads as a forget on another. `lint` removes tombstones after `MemoryLint.tombstoneDays`.
 /// Every change is journaled in `.journal` first, so `forget`, `archive` and overwrites can be undone. A file that cannot be read is skipped, never deleted.
 /// Each fact's embedding is cached in `.vectors`, so search finds facts by meaning as well as by shared words; a cache that is missing or stale is rebuilt, never trusted.
 public actor MemoryStore {
@@ -166,13 +197,15 @@ public actor MemoryStore {
     /// Only this many of the newest files are indexed; past it a file stays on disk but out of search. 10,000 matches the point `similarities` names for an approximate index.
     public static let scanLimit = 10_000
     static let maxFileBytes = 16_384
-    static let journalLimit = 200
-    static let contextShare = 40.0
-    static let snapshotCeiling = 4_000
+    public static let journalLimit = 200
     /// The identity file: one `- Label: value` line each, read first into every snapshot and kept out of the facts.
     public static let profileID = "profile"
-    static let profileLimit = 1_200
-    static let recallShare = 2
+    public static let profileLimit = 2_000
+    /// What is always in mind, the person's words and the facts together, at most; and the facts' share of it.
+    public static let alwaysOnCeiling = 10_000, factsCeiling = 6_000
+    /// The share of a model's window that is always in mind, and that one message's recall may add.
+    static let alwaysOnShare = 0.06, messageShare = 0.03
+    static let recallCeiling = 2_400
     /// About this many facts fit a message's recall at the largest window.
     public static let recallFacts = 10
     static let archiveFolder = "archive"
@@ -180,7 +213,8 @@ public actor MemoryStore {
     public static let minimumSimilarity: Double = 0.35
     /// Reciprocal rank fusion damping: a hit's weight is 1 / (offset + rank), so the top few ranks count most and no score scale needs tuning.
     public static let fusionOffset = 60.0
-    static let header = "What you remember about the user: their profile and standing preferences. Follow the preferences; use memory search for anything else they told you:"
+    /// Relationships and the people in them, which rank in mind right after what the person pinned.
+    private static let peopleShape = NSRegularExpression.constant(#"(?i)\b(?:wife|husband|partner|spouse|fianc[ée]e?|girlfriend|boyfriend|son|daughter|kids?|child(?:ren)?|baby|mom|mum|mother|dad|father|parents?|sister|brother|sibling|grand(?:ma|pa|mother|father|son|daughter)|aunt|uncle|cousin|niece|nephew|friend|boss|manager|colleague|coworker|roommate|neighbou?r)s?\b"#)
 
     private let embedBudget: Duration
     private let directory: URL
@@ -248,6 +282,10 @@ public actor MemoryStore {
     private let now: @Sendable () -> Date
     private var onRemoved: [@Sendable (String) async -> Void] = []
     private var onChanged: [@Sendable (String) -> Void] = []
+    /// See `MemoryCore.ownerEdited`. In memory only: after a relaunch a conversation's note is kept and the change rides its update lines.
+    private var ownerEdited: Date?
+    /// The ids journaled as moved out of mind, read once from `.moved-out.json`, so each move is journaled once.
+    private var movedOutJournaled: Set<String>?
 
     /// `embedder` nil keeps search to shared words. `embedBudget` is how long a search may spend on embeddings before it settles for keywords.
     public init(directory: URL, now: @escaping @Sendable () -> Date = { Date() }, embedder: MemoryEmbedder? = MemoryEmbedder.system(), embedBudget: Duration = RickLimits.Timeouts.embed) {
@@ -262,9 +300,9 @@ public actor MemoryStore {
         self.now = now
     }
 
-    /// The prompt characters a context window can spare for the snapshot: 1/40 of it, at most 4,000.
-    public static func snapshotCharacters(contextTokens: Int) -> Int {
-        min(Int(RickLimits.Tokens.characters(tokens: Double(max(contextTokens, 0)) / contextShare)), snapshotCeiling)
+    /// What is always in mind for a model with this window: 6% of it in characters, at most `alwaysOnCeiling`.
+    public static func alwaysOnLimit(windowTokens: Int) -> Int {
+        min(Int(RickLimits.Tokens.characters(tokens: Double(max(windowTokens, 0)) * alwaysOnShare)), alwaysOnCeiling)
     }
 
     /// Lowercase, single-spaced, straight quotes. Used to compare text, never to store it.
@@ -291,9 +329,10 @@ public actor MemoryStore {
     /// A repeat keeps its date, id and origin, and counts as one more confirmation seen today. `replacing` is the id of a fact this one corrects: the new fact is saved first, then the old one is archived as superseded.
     /// A repeat keeps its writer unless the person confirmed it (`writer` is `.tool` or `.settings`), and its `did` unless a new one is given.
     @discardableResult
-    public func remember(_ fact: String, source: String, origin: String = "", kind: MemoryKind = .fact, status: MemoryStatus = .stated,
+    public func remember(_ fact: String, source: String, origin: String = "", kind: MemoryKind = .fact, status: MemoryStatus = .confirmed,
                          on: String? = nil, until: String? = nil, replacing old: String? = nil, did: String? = nil, writer: MemoryWriter? = nil) async throws -> MemoryFact {
         let (text, quote) = try Self.checked(fact: fact, source: source)
+        if let path = writer?.path, Self.learnedPaths.contains(path), forgottenKeys().contains(Self.forgetKey(text)) { throw MemoryError.forgotten }
         let (on, until) = (try Self.checked(date: on), try Self.checked(date: until))
         let replaced = try old.map { id in
             guard let found = self.fact(id: id), Self.namespace(of: found.origin) == Self.namespace(of: origin) else { throw MemoryError.unknown(id) }
@@ -307,8 +346,9 @@ public actor MemoryStore {
             (saved.kind, saved.status, saved.confirmations) = (kind == .fact ? existing.kind : kind, max(status, existing.status), existing.confirmations + 1)
             (saved.on, saved.until, saved.supersedes) = (on ?? existing.on, until ?? existing.until, replaced?.id ?? existing.supersedes)
             if writer?.path != .tool && writer?.path != .settings { saved.writer = existing.writer }
-            (saved.did, saved.written, saved.handEdited) = (saved.did ?? existing.did, existing.written, existing.handEdited)
+            (saved.did, saved.written, saved.handEdited, saved.pinned) = (saved.did ?? existing.did, existing.written, existing.handEdited, existing.pinned)
         }
+        if writer?.path == .settings { ownerEdited = now() }
         saved = try await write(saved, operation: existing == nil ? "remember" : "update")
         if let replaced { try await archive(id: replaced.id, reason: .superseded, by: saved.id) }
         return saved
@@ -368,7 +408,26 @@ public actor MemoryStore {
         var saved = old
         saved.text = checked
         saved.writer = writer ?? old.writer
+        if writer?.path == .settings { ownerEdited = now() }
         return try await write(saved, operation: "update")
+    }
+
+    /// Keeps the fact in mind ahead of every other, whatever its status, or lets it rank like the rest again.
+    @discardableResult
+    public func pin(id: String, _ on: Bool) async throws -> MemoryFact {
+        guard var fact = fact(id: id) else { throw MemoryError.unknown(id) }
+        fact.pinned = on
+        ownerEdited = now()
+        return try await write(fact, operation: "pin")
+    }
+
+    /// The person said it is right: confirmed, and seen today.
+    @discardableResult
+    public func confirm(id: String) async throws -> MemoryFact {
+        guard var fact = fact(id: id) else { throw MemoryError.unknown(id) }
+        (fact.status, fact.seen) = (.confirmed, now())
+        ownerEdited = now()
+        return try await write(fact, operation: "update")
     }
 
     /// Returns the fact as written, with its `written` stamp.
@@ -410,21 +469,14 @@ public actor MemoryStore {
         let body = "# About the user\n" + lines.map { "- " + $0 + "\n" }.joined()
         guard body.count <= Self.profileLimit else { throw MemoryError.tooLong(Self.profileLimit) }
         try replace(Self.profileID, with: body, operation: "update")
-    }
-
-    /// Facts Rick saved on its own since `date`, newest first: by a reflect pass or a retrospective, or from chat before writers were kept. Without a `namespace`, an agent's private facts are left out.
-    public func learned(since date: Date, namespace: String? = nil) -> [MemoryFact] {
-        visible(to: namespace).filter { fact in
-            let onItsOwn = fact.writer.map { $0.path == .reflect || $0.path == .retrospective } ?? !fact.origin.isEmpty
-            return onItsOwn && fact.created >= date
-        }
+        ownerEdited = now()
     }
 
     /// Undoes the newest saved change to this fact: the fact it created goes, or the text it replaced comes back. When a learning pass made it, the facts that pass archived for it
     /// (what an update replaced, the other half of a merge) come back too, if they are still archived by it. O(J * U) for J journal entries and U undone.
     public func undoChange(to id: String) async throws {
         let entries = journal()
-        guard let entry = entries.first(where: { $0.factID == id && $0.operation != "undo" }) else { throw MemoryError.unknown(id) }
+        guard let entry = entries.first(where: { $0.factID == id && !Self.notUndone.contains($0.operation) }) else { throw MemoryError.unknown(id) }
         try await undo(entry.id)
         guard let group = entry.group else { return }
         for other in entries where other.group == group && other.operation == "archive" && other.factID != id
@@ -456,13 +508,46 @@ public actor MemoryStore {
     /// Runs `run` with a fact's id after any change to it: saved, rewritten, forgotten or undone. `fact(id:)` says whether it still exists.
     public func whenChanged(_ run: @escaping @Sendable (String) -> Void) { onChanged.append(run) }
 
+    /// Leaves a tombstone saying when, on which device and why, so the forget reaches the other devices and a missing file never stands for one. Journaled, so `undo` brings the fact back.
     @discardableResult
-    public func forget(id: String) async throws -> MemoryFact {
+    public func forget(id: String, reason: String = "", device: String = "") async throws -> MemoryFact {
         guard let fact = fact(id: id) else { throw MemoryError.unknown(id) }
-        try replace(id, with: nil, operation: "forget")
+        try replace(id, with: Self.tombstone(at: now(), by: device, reason: reason, key: Self.forgetKey(fact.text)), operation: "forget")
+        ownerEdited = now()
         for run in onRemoved { await run(id) }
         return fact
     }
+
+    /// `key` is the forgotten text's `forgetKey`: a hash, so the tombstone keeps nothing of what was forgotten yet still stops a background pass, on any device, from learning it again.
+    private static func tombstone(at date: Date, by device: String, reason: String, key: String? = nil) -> String {
+        "---\nforgotten: \(date.formatted(.iso8601))\nforgotten_by: \(json(device))\nforgotten_reason: \(json(reason))\n" + (key.map { "forgotten_key: \($0)\n" } ?? "") + "---\n"
+    }
+
+    /// Writers that act without the person asking, which may not bring back what they forgot.
+    private static let learnedPaths: Set<MemoryWriter.Path> = [.reflect, .retrospective, .style]
+
+    /// SHA-256 of the dedupe key, so a forgotten fact reworded only in case, punctuation or filler still matches.
+    static func forgetKey(_ text: String) -> String {
+        SHA256.hash(data: Data(dedupeKey(text).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The `forgotten_key`s of the indexed tombstones. O(T) reads for the T indexed files that hold no fact.
+    private func forgottenKeys() -> Set<String> {
+        _ = scan()
+        return Set((indexed?.slots ?? []).filter { $0.fact == nil }.compactMap { Self.tombstoneField("forgotten_key", in: file($0.id)) })
+    }
+
+    /// When the file at `url` was forgotten, or nil when it is no tombstone.
+    private static func forgotten(_ url: URL) -> Date? {
+        tombstoneField("forgotten", in: url).flatMap { try? Date($0, strategy: .iso8601) }
+    }
+
+    private static func tombstoneField(_ key: String, in url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url), data.count <= maxFileBytes, let text = String(data: data, encoding: .utf8), text.hasPrefix("---\n") else { return nil }
+        return text.split(separator: "\n").dropFirst().prefix { $0 != "---" }.first { $0.hasPrefix(key + ": ") }.map { String($0.dropFirst(key.count + 2)) }
+    }
+
+    private static func json(_ text: String) -> String { (try? String(data: JSONEncoder().encode(text), encoding: .utf8)) ?? "\"\"" }
 
     /// Newest first.
     public func facts() -> [MemoryFact] { scan() }
@@ -524,27 +609,72 @@ public actor MemoryStore {
         return recalls.remove(at: index).ids
     }
 
-    /// A prompt block of the profile and the standing preferences (kind preference, status stated), as many as fit `characters`, in id order. It depends on nothing but the profile and those facts, so its bytes change only when one of them does and the prompt cache holds. Empty when nothing fits. O(F log F).
-    public func standingNote(characters: Int, namespace: String? = nil) -> String {
-        var block = Self.header
-        var used = block.count
-        let standing = visible(to: namespace).filter { $0.kind == .preference && $0.status == .stated }.sorted { $0.id < $1.id }
-        for line in profileLines().map({ "\n[profile] " + $0 }) + standing.map({ "\n- " + $0.labeled }) where used + line.count <= characters { block += line; used += line.count }
-        return block == Self.header ? "" : block
+    /// What is always in mind within `limit` characters: the profile and `instructions` first, then the confirmed and pinned facts, at most `factsCeiling` of them, ranked pinned, people, plans and events,
+    /// preferences, the rest, newest first within each. A sensitive fact stays out unless pinned. Each fact costs its line, "\n- " and its `labeled` text.
+    /// A fact that would not fit even the largest limit is journaled once as moved out of mind; it stays in the store and in recall. O(F log F).
+    public func core(instructions: String, limit: Int, namespace: String? = nil) -> MemoryCore {
+        let about = profileLines().joined(separator: "\n"), owner = about.count + instructions.count
+        let candidates = visible(to: namespace).filter { $0.pinned || ($0.status == .confirmed && !MemorySuggestions.isSensitive($0.text)) }
+            .map { (fact: $0, rank: Self.rank($0)) }.sorted { ($0.rank, $1.fact.created, $0.fact.id) < ($1.rank, $0.fact.created, $1.fact.id) }.map(\.fact)
+        let (kept, out, used) = Self.fit(candidates, room: min(Self.factsCeiling, max(limit - owner, 0)))
+        // Only the shared memory's moves are journaled: an agent's view holds other facts, and journaling both would flip each fact in and out.
+        if namespace == nil { noteMovedOut(Self.fit(candidates, room: min(Self.factsCeiling, max(Self.alwaysOnCeiling - owner, 0))).out) }
+        return MemoryCore(aboutYou: about, howRickWorks: instructions, facts: kept, movedOut: out, used: min(owner, limit) + used, limit: limit, ownerEdited: ownerEdited)
     }
 
-    /// The prompt characters the standing note may use: half of `snapshotCharacters`, since the note rides in every turn's cached prompt and only preferences belong there.
-    public static func standingCharacters(contextTokens: Int) -> Int { snapshotCharacters(contextTokens: contextTokens) / 2 }
+    private static func rank(_ fact: MemoryFact) -> Int {
+        if fact.pinned { return 0 }
+        if peopleShape.hasMatch(in: fact.text) { return 1 }
+        switch fact.kind {
+        case .plan, .event: return 2
+        case .preference: return 3
+        case .fact, .possession: return 4
+        }
+    }
 
-    /// The prompt characters one message's extra memory may use: half of the standing note's share.
-    public static func recallCharacters(contextTokens: Int) -> Int { snapshotCharacters(contextTokens: contextTokens) / recallShare }
+    /// `facts` in order, each while its line fits what is left of `room`. O(F).
+    private static func fit(_ facts: [MemoryFact], room: Int) -> (kept: [MemoryFact], out: [MemoryFact], used: Int) {
+        var kept: [MemoryFact] = [], out: [MemoryFact] = [], used = 0
+        for fact in facts {
+            let size = fact.labeled.count + 3
+            if used + size <= room { kept.append(fact); used += size } else { out.append(fact) }
+        }
+        return (kept, out, used)
+    }
 
-    /// Facts for one message, as many as fit `characters` and at most `limit`: the best matches for `query`, then facts saved since `since`, leaving out those the `shown` standing note already lists. O(F log F).
+    /// Journals each fact in `out` not journaled before, and forgets those back in mind, so a fact that moves out again is journaled again. One file write when the set changed. O(out + journaled).
+    private func noteMovedOut(_ out: [MemoryFact]) {
+        let file = directory.appendingPathComponent(".moved-out.json")
+        let known = movedOutJournaled ?? (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+        let current = Set(out.map(\.id))
+        movedOutJournaled = current
+        guard current != known else { return }
+        for fact in out where !known.contains(fact.id) { journalOnly("move_out", factID: fact.id) }
+        do { try JSONEncoder().encode(current).write(to: file, options: .atomic) } catch { RickLog.error("Memory could not save which facts moved out of mind: \(error.localizedDescription)") }
+    }
+
+    /// A journal entry for a change that leaves the fact file as it is.
+    private func journalOnly(_ operation: String, factID: String) {
+        let text = try? String(contentsOf: file(factID), encoding: .utf8)
+        lastStamp = max(Int(now().timeIntervalSince1970 * 1000), lastStamp + 1)
+        let entry = MemoryJournalEntry(id: "\(lastStamp)-\(Self.newID())", date: now(), operation: operation, factID: factID, before: text, after: text)
+        do {
+            try FileManager.default.createDirectory(at: journalDirectory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(entry).write(to: journalDirectory.appendingPathComponent(entry.id + ".json"), options: .atomic)
+        } catch { RickLog.error("Memory could not journal a fact moving out of mind: \(error.localizedDescription)") }
+    }
+
+    /// The prompt characters one message's extra memory may use: 3% of the window, at most `recallCeiling`.
+    public static func recallCharacters(contextTokens: Int) -> Int {
+        min(Int(RickLimits.Tokens.characters(tokens: Double(max(contextTokens, 0)) * messageShare)), recallCeiling)
+    }
+
+    /// Facts for one message, as many as fit `characters` and at most `limit`: the best matches for `query`, then facts saved since `since`, leaving out those the `shown` memory note already lists. O(F log F).
     public func recall(matching query: String, shown: String, since: Date, characters: Int, limit: Int = recallFacts, namespace: String? = nil) async -> [MemoryFact] {
         Self.recalled(from: await recallCandidates(matching: query, since: since, namespace: namespace), shown: shown, characters: characters, limit: limit)
     }
 
-    /// What `recall` chooses from, in its order: the matches for `query`, best first, then the facts saved since `since`. It does not depend on what `shown` lists, so it can be read while the standing note is.
+    /// What `recall` chooses from, in its order: the matches for `query`, best first, then the facts saved since `since`. It does not depend on what `shown` lists, so it can be read while the memory note is.
     /// `budget`, when set, replaces the store's embedding budget for this read.
     public func recallCandidates(matching query: String, since: Date, namespace: String? = nil, budget: Duration? = nil) async -> [MemoryFact] {
         let facts = visible(to: namespace)
@@ -567,13 +697,22 @@ public actor MemoryStore {
     /// Archives what has stopped holding and merges duplicates, by the rules of `MemoryLint`; no model reads anything. Reads every fact file, not just `scanLimit`: O(F) reads, then O(F) hashing, once a day off the hot path. Returns what it did.
     @discardableResult
     public func lint(now: Date = Date()) async -> [MemoryLint.Action] {
-        await apply(MemoryLint.plan(allFacts(), today: Self.day(now), now: now))
+        purgeTombstones(now: now)
+        return await apply(MemoryLint.plan(allFacts(), today: Self.day(now), now: now))
+    }
+
+    /// Removes the tombstones older than `MemoryLint.tombstoneDays`; by then every device has had the forget. Not journaled: a tombstone holds no fact. O(F) reads.
+    private func purgeTombstones(now: Date) {
+        for url in files(in: directory, ext: "md") where MemoryLint.isExpired(tombstone: Self.forgotten(url), now: now) {
+            do { try FileManager.default.removeItem(at: url) } catch { RickLog.error("Memory could not remove an old tombstone: \(error.localizedDescription)") }
+        }
     }
 
     /// `MemoryLint.planLessons` applied to this store (the lessons store), then usage counts of lessons no longer here are dropped. Daily. O(L log L) for L lesson files.
     /// A lesson with no usage entry, such as one kept before counting existed, starts its unused clock now, so it gets a full window of real counting before it can expire.
     @discardableResult
     public func lintLessons(now: Date = Date()) async -> [MemoryLint.Action] {
+        purgeTombstones(now: now)
         let lessons = allFacts()
         var counts = usage()
         let untracked = lessons.filter { counts[$0.id] == nil }
@@ -610,13 +749,17 @@ public actor MemoryStore {
     /// The newest journal entry for this fact. Reads files newest first and stops at the match, not all `journalLimit`.
     public func lastChange(of factID: String) -> MemoryJournalEntry? {
         files(in: journalDirectory, ext: "json").sorted { $0.lastPathComponent > $1.lastPathComponent }.lazy
-            .compactMap { try? JSONDecoder().decode(MemoryJournalEntry.self, from: Data(contentsOf: $0)) }.first { $0.factID == factID }
+            .compactMap { try? JSONDecoder().decode(MemoryJournalEntry.self, from: Data(contentsOf: $0)) }.first { $0.factID == factID && $0.operation != "move_out" }
     }
 
-    public func journal() -> [MemoryJournalEntry] {
-        files(in: journalDirectory, ext: "json").sorted { $0.lastPathComponent > $1.lastPathComponent }
+    /// The newest `limit` entries, newest first. Reads only those files. O(J log J) to order the J names.
+    public func journal(limit: Int = MemoryStore.journalLimit) -> [MemoryJournalEntry] {
+        files(in: journalDirectory, ext: "json").sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(max(limit, 0))
             .compactMap { try? JSONDecoder().decode(MemoryJournalEntry.self, from: Data(contentsOf: $0)) }
     }
+
+    /// Entries `undoChange` steps past: an undo, and a move out of mind, which changed no file.
+    private static let notUndone: Set<String> = ["undo", "move_out"]
 
     /// Puts the fact file back as it was before this entry, with its writer and protection as they were. The rewrite moves the file's modification date, so `written` moves with it:
     /// to now for a file Rick wrote, and to a minute before for one edited outside Rick, so it still reads as edited. The undo is itself journaled.
@@ -624,7 +767,9 @@ public actor MemoryStore {
         guard let entry = journal().first(where: { $0.id == entryID }) else { throw MemoryError.unknown(entryID) }
         let restoresArchive = ["archive", "restore"].contains(entry.operation) || entry.archived != nil
         let moment = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        // A fact undone back to before it existed leaves a tombstone, so the other devices let it go too; one that goes back to the archive keeps its archived copy instead.
         let before = entry.before.map { Self.restamped($0, at: entry.beforeHandEdited == true ? moment.addingTimeInterval(-60) : moment) }
+            ?? (restoresArchive || entry.factID == Self.profileID ? nil : Self.tombstone(at: now(), by: "", reason: "undone"))
         try replace(entry.factID, with: before, operation: "undo", archive: restoresArchive ? .set(entry.archived) : .keep)
         if entry.before == nil { for run in onRemoved { await run(entry.factID) } }
     }
@@ -647,25 +792,19 @@ public actor MemoryStore {
         return undone
     }
 
-    /// The passes in the journal since `date`, newest first. O(J).
-    public func passes(since date: Date) -> [MemoryPass] {
-        var passes: [String: MemoryPass] = [:]
-        for entry in journal() where entry.date >= date {
-            guard let group = entry.group else { continue }
-            passes[group, default: MemoryPass(id: group, date: entry.date, entries: [])].entries.append(entry)
-        }
-        return passes.values.sorted { $0.date != $1.date ? $0.date > $1.date : $0.id < $1.id }
-    }
-
-    /// Deletes every fact, the profile, `archive/`, `.journal/`, `.vectors` and `.usage.json`, keeping `.reflected` so the reflect pass does not learn the same messages again. Runs `whenRemoved` for each fact. No undo. Returns the count. O(F).
+    /// Deletes every fact, the profile, `archive/`, `.journal/`, `.vectors` and `.usage.json`, keeping `.reflected` so the reflect pass does not learn the same messages again.
+    /// Each fact, archived ones included, leaves a tombstone and the profile an empty file, so the other devices forget them too. Runs `whenRemoved` for each fact. No undo. Returns the count. O(F).
     @discardableResult
-    public func forgetAll() async throws -> Int {
+    public func forgetAll(device: String = "") async throws -> Int {
         let facts = files(in: directory, ext: "md")
-        let ids = facts.map { $0.deletingPathExtension().lastPathComponent }.filter { $0 != Self.profileID }
-        let folders = [archiveDirectory, journalDirectory, directory.appendingPathComponent(".vectors", isDirectory: true), usageFile]
-        (indexed, vectorMemo, recalls, lastShown) = (nil, [:], [], [])
+        let ids = allFacts().map(\.id), retired = archived().map(\.id), hadProfile = FileManager.default.fileExists(atPath: file(Self.profileID).path)
+        let folders = [archiveDirectory, journalDirectory, directory.appendingPathComponent(".vectors", isDirectory: true), usageFile, directory.appendingPathComponent(".moved-out.json")]
+        (indexed, vectorMemo, recalls, lastShown, movedOutJournaled, ownerEdited) = (nil, [:], [], [], nil, now())
+        let tombstone = Data(Self.tombstone(at: now(), by: device, reason: "forgot everything").utf8)
         try locked { _ in
             for url in facts + folders where FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            for id in ids + retired { try tombstone.write(to: file(id), options: .atomic) }
+            if hadProfile { try Data("# About the user\n".utf8).write(to: file(Self.profileID), options: .atomic) }
         }
         for id in ids {
             for run in onChanged { run(id) }
@@ -761,6 +900,12 @@ public actor MemoryStore {
             if modified != slot.modified { index.put(.init(id: slot.id, modified: modified, fact: Self.load(url))) }
         }
         indexed = index
+    }
+
+    /// Another device's records landed as files, not through a save: reads the folder again and runs `whenChanged` for each id. O(S) stats for S indexed files, plus the callbacks.
+    public func synced(_ ids: [String]) {
+        refresh()
+        for id in ids { for run in onChanged { run(id) } }
     }
 
     /// Read with `attributesOfItem`: a URL caches its resource values, so a long-lived URL would report a change made by another store as the old date.
@@ -886,7 +1031,8 @@ public actor MemoryStore {
         var keys = ["created: \(fact.created.formatted(.iso8601))", "source: \(quote(fact.source))"]
         if !fact.origin.isEmpty { keys.append("origin: \(fact.origin)") }
         if fact.kind != .fact { keys.append("kind: \(fact.kind.rawValue)") }
-        if fact.status != .stated { keys.append("status: \(fact.status.rawValue)") }
+        if fact.status != .confirmed { keys.append("status: \(fact.status.rawValue)") }
+        if fact.pinned { keys.append("pinned: true") }
         if let on = fact.on { keys.append("on: \(on)") }
         if let until = fact.until { keys.append("until: \(until)") }
         if let seen = fact.seen { keys.append("seen: \(seen.formatted(.iso8601))") }
@@ -931,7 +1077,8 @@ public actor MemoryStore {
                 case "source": fact.source = (try? JSONDecoder().decode(String.self, from: Data(value.utf8))) ?? value
                 case "origin": fact.origin = value
                 case "kind": fact.kind = MemoryKind(rawValue: value) ?? .fact
-                case "status": fact.status = MemoryStatus(rawValue: value) ?? .stated
+                case "status": fact.status = MemoryStatus(file: value) ?? .confirmed
+                case "pinned": fact.pinned = value == "true"
                 case "on": fact.on = (try? checked(date: value)) ?? nil
                 case "until": fact.until = (try? checked(date: value)) ?? nil
                 case "seen": fact.seen = try? Date(value, strategy: .iso8601)

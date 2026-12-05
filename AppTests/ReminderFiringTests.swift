@@ -15,22 +15,24 @@ final class ReminderFiringTests: XCTestCase {
     }
 
     /// Reminders as the scheduler hands them over: claimed at `now`, and still saying the time they were due.
-    private func store(_ titles: [String] = ["Call the vet"], dueAfter: TimeInterval = -30, timer: Bool = false) async throws -> (RoutineStore, [Routine]) {
-        let store = RoutineStore(database: try .inMemory())
+    private func store(_ titles: [String] = ["Call the vet"], dueAfter: TimeInterval = -30, timer: Bool = false) async throws -> (AgendaStore, [AgendaItem]) {
+        let store = try Self.agenda()
         return (store, try await Self.claimed(titles, dueAfter: dueAfter, timer: timer, in: store))
     }
 
-    fileprivate static func claimed(_ titles: [String], dueAfter: TimeInterval = -30, timer: Bool = false, in store: RoutineStore) async throws -> [Routine] {
-        var due: [Routine] = []
+    fileprivate static func agenda() throws -> AgendaStore { AgendaStore(writer: try RickDatabase.inMemory().writer) }
+
+    fileprivate static func claimed(_ titles: [String], dueAfter: TimeInterval = -30, timer: Bool = false, in store: AgendaStore) async throws -> [AgendaItem] {
+        var due: [AgendaItem] = []
         for (offset, title) in titles.enumerated() {
-            let added = try await store.add(RoutineDraft(name: title, prompt: "You asked", schedule: .once(now.addingTimeInterval(dueAfter + Double(offset))), action: .remind, timer: timer, chatID: "chat1", taskID: "t1"), now: now.addingTimeInterval(dueAfter - 3_600))
-            _ = try await store.settle(added.id, slot: added.nextAt!, next: nil, kind: .ran, note: "", now: now)
+            let added = try await store.add(AgendaDraft(kind: timer ? .timer : .reminder, title: title, note: "You asked", cadence: .once(now.addingTimeInterval(dueAfter + Double(offset))), chatID: "chat1", taskID: "t1"), now: now.addingTimeInterval(dueAfter - 3_600))
+            try await store.markNotified(added.id, at: now)
             due.append(added)
         }
         return due
     }
 
-    private func fire(_ due: [Routine], _ center: ProactiveCenter, _ store: RoutineStore, opened: @escaping @MainActor () -> Void = {}) {
+    private func fire(_ due: [AgendaItem], _ center: ProactiveCenter, _ store: AgendaStore, opened: @escaping @MainActor () -> Void = {}) {
         ReminderFiring.fire(due, at: Self.now, center: center, store: store, openList: opened)
     }
 
@@ -73,8 +75,8 @@ final class ReminderFiringTests: XCTestCase {
         let shownNormally = center()
         ReminderFiring.fire(due, at: Self.now, center: shownNormally, store: store, notify: { reminders, _ in notified.append(reminders.map(\.id)) }, openList: {})
         XCTAssertEqual(notified.count, 2, "no fallback when the pill shows")
-        let stillDue = try await store.page(.due, now: Self.now)
-        XCTAssertEqual(stillDue.map(\.id), due.map(\.id), "a silenced reminder stays listed as due in Routines")
+        let stillDue = try await store.list([.reminder]).filter { $0.isDue(at: Self.now) }
+        XCTAssertEqual(stillDue.map(\.id), due.map(\.id), "a silenced reminder stays listed as due in Activity")
     }
 
     func testDoneAndSnoozeFromTheCardChangeTheStore() async throws {
@@ -87,7 +89,7 @@ final class ReminderFiringTests: XCTestCase {
         let two = try XCTUnwrap(ids.compactMap { $0 }.first { $0.contains(due[1].id) })
         await c.perform("done", on: one)
         await c.perform("snooze", on: two)
-        let first = try await store.routine(due[0].id), second = try await store.routine(due[1].id)
+        let first = try await store.item(due[0].id), second = try await store.item(due[1].id)
         XCTAssertEqual(first?.status, .done)
         XCTAssertEqual(second?.status, .snoozed)
         XCTAssertEqual(second?.nextAt?.timeIntervalSince(Date()).rounded(.up) ?? 0, 3_600, accuracy: 5)
@@ -145,7 +147,7 @@ final class ReminderFiringTests: XCTestCase {
     }
 
     func testALongTitleAndNothingDueStayBounded() async throws {
-        let (store, due) = try await store([String(repeating: "x", count: RoutineStore.maxTitle)])
+        let (store, due) = try await store([String(repeating: "x", count: 200)])
         let c = center()
         fire([], c, store)
         XCTAssertNil(c.current)
@@ -158,11 +160,11 @@ final class ReminderFiringTests: XCTestCase {
 final class ReminderPillsTests: XCTestCase {
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func setup(_ titles: [String] = ["Call the vet"]) async throws -> (ProactiveCenter, RoutineStore, ReminderPills, [Routine]) {
+    private func setup(_ titles: [String] = ["Call the vet"]) async throws -> (ProactiveCenter, AgendaStore, ReminderPills, [AgendaItem]) {
         var environment = ProactiveEnvironment()
         environment.now = { Self.now }
         let center = ProactiveCenter(home: nil, settings: { ProactiveSettings() }, environment: environment)
-        let store = RoutineStore(database: try .inMemory())
+        let store = try ReminderFiringTests.agenda()
         let due = try await ReminderFiringTests.claimed(titles, in: store)
         let pills = ReminderPills(center: center, store: store)
         ReminderFiring.fire(due, at: Self.now, center: center, store: store, pills: pills, openList: {})
@@ -174,10 +176,10 @@ final class ReminderPillsTests: XCTestCase {
         return condition()
     }
 
-    func testCompletingAReminderInRoutinesTakesItsPillBack() async throws {
+    func testCompletingAReminderInActivityTakesItsPillBack() async throws {
         let (center, store, pills, due) = try await setup()
         XCTAssertNotNil(center.current)
-        try await store.complete(due[0].id, now: Self.now)
+        _ = try await store.complete(due[0].id, at: Self.now)
         await pills.sweep()
         XCTAssertNil(center.current)
     }
@@ -187,9 +189,9 @@ final class ReminderPillsTests: XCTestCase {
             let (center, store, pills, due) = try await setup()
             XCTAssertNotNil(center.current)
             switch change {
-            case 0: _ = try await store.dismiss(due[0].id, now: Self.now)
+            case 0: _ = try await store.setStatus(due[0].id, .dismissed, now: Self.now)
             case 1: _ = try await store.remove(due[0].id)
-            default: try await store.snooze(due[0].id, until: Self.now.addingTimeInterval(900))
+            default: _ = try await store.snooze(due[0].id, until: Self.now.addingTimeInterval(900), now: Self.now)
             }
             await pills.sweep()
             XCTAssertNil(center.current, "change \(change)")
@@ -198,7 +200,7 @@ final class ReminderPillsTests: XCTestCase {
 
     func testAReminderThatHasNotChangedKeepsItsPillAndOnlyTheChangedOneGoes() async throws {
         let (center, store, pills, due) = try await setup(["First", "Second"])
-        try await store.complete(due[0].id, now: Self.now)
+        _ = try await store.complete(due[0].id, at: Self.now)
         await pills.sweep()
         XCTAssertEqual(center.current?.links.reminderId, due[1].id, "the other reminder's pill is still up")
         XCTAssertEqual(center.more, 0)
@@ -207,7 +209,7 @@ final class ReminderPillsTests: XCTestCase {
     func testTheChangeNotificationDrivesTheSweepWithoutACall() async throws {
         let (center, store, pills, due) = try await setup()
         pills.start()
-        try await store.complete(due[0].id, now: Self.now)
+        _ = try await store.complete(due[0].id, at: Self.now)
         let gone = await eventually { center.current == nil }
         XCTAssertTrue(gone)
         pills.stop()
@@ -216,14 +218,14 @@ final class ReminderPillsTests: XCTestCase {
     func testAPillWaitingForACalmMomentIsTakenBackToo() async throws {
         var environment = ProactiveEnvironment()
         environment.now = { Self.now }
-        environment.inMeeting = { true }
+        environment.fullscreen = { true }
         let center = ProactiveCenter(home: nil, settings: { ProactiveSettings() }, environment: environment)
-        let store = RoutineStore(database: try .inMemory())
+        let store = try ReminderFiringTests.agenda()
         let reminder = try await ReminderFiringTests.claimed(["Call the vet"], in: store)[0]
         let pills = ReminderPills(center: center, store: store)
         ReminderFiring.fire([reminder], at: Self.now, center: center, store: store, pills: pills, openList: {})
-        XCTAssertNil(center.current, "held until the meeting ends")
-        try await store.complete(reminder.id, now: Self.now)
+        XCTAssertNil(center.current, "held until the full screen app leaves")
+        _ = try await store.complete(reminder.id, at: Self.now)
         await pills.sweep()
         center.tick()
         XCTAssertEqual(center.history.last?.response, "withdrawn")

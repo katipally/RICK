@@ -1,5 +1,6 @@
 @testable import Rick
 import Foundation
+import RChat
 import RHome
 import RStore
 import XCTest
@@ -17,11 +18,12 @@ final class MemoryProvenanceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let cat = try await memory.remember("The user's cat is named Pixel.", source: "remember my cat is Pixel", kind: .preference)
         let tea = try await memory.remember("The user drinks green tea.", source: "remember I drink green tea", kind: .preference)
-        let block = await memory.standingNote(characters: 4_000)
+        let core = await memory.core(instructions: "", limit: 4_000)
+        let block = MemorySnapshot.take(core, now: .now).text
         let facts = await memory.facts()
         let ids = MemoryProvenance.ids(in: "\n" + block, facts: facts)
         XCTAssertEqual(Set(ids), [cat.id, tea.id])
-        XCTAssertEqual(ids, [cat.id, tea.id].sorted())
+        XCTAssertEqual(ids, core.facts.map(\.id))
     }
 
     func testAFactForgottenSinceMatchesNothing() async throws {
@@ -29,7 +31,7 @@ final class MemoryProvenanceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let tea = try await memory.remember("The user drinks green tea.", source: "remember tea", kind: .preference)
         let cat = try await memory.remember("The user owns a cat.", source: "remember cat", kind: .preference)
-        let block = "\n" + (await memory.standingNote(characters: 4_000))
+        let block = "\n" + MemorySnapshot.take(await memory.core(instructions: "", limit: 4_000), now: .now).text
         try await memory.forget(id: cat.id)
         let facts = await memory.facts()
         XCTAssertEqual(MemoryProvenance.ids(in: block, facts: facts), [tea.id])
@@ -153,8 +155,8 @@ final class MemoryProvenanceTests: XCTestCase {
         shown.memory = use
         chat.messages = [shown]
 
-        let note = MemoryPaneModel(store: live)
-        await note.forget(tea)
+        let pane = MemoryModel(core: chat.core)
+        await pane.forget(tea, reason: "")
 
         var rows = DisplayMessage.rows(from: try await sessions.resumeConversation(turn.segmentID))
         var loaded = try XCTUnwrap(rows.last?.memory)
@@ -165,7 +167,14 @@ final class MemoryProvenanceTests: XCTestCase {
         XCTAssertEqual(chat.messages.first?.memory?.texts[tea.id], "", "the reply on screen lets go of it too")
         XCTAssertEqual(chat.messages.first?.memory?.texts[cat.id], cat.text)
 
-        await note.undo()
+        await pane.load()
+        let forgot = try XCTUnwrap(pane.changes.first)
+        XCTAssertFalse(forgot.undone)
+        await pane.undo(forgot)
+        await pane.load()
+        let undone = try XCTUnwrap(pane.changes.first { $0.id == forgot.id })
+        XCTAssertTrue(undone.undone, "Recent changes marks the forget it took back")
+        XCTAssertNil(undone.undo, "and offers no second Undo")
         rows = DisplayMessage.rows(from: try await sessions.resumeConversation(turn.segmentID))
         loaded = try XCTUnwrap(rows.last?.memory)
         XCTAssertTrue(loaded.isForgotten(tea.id), "undoing the forget does not bring the old note text back")

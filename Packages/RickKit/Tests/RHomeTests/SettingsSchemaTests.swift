@@ -25,7 +25,8 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
 
 @Test func theKeysThatGovernSafetyAreNeverOpenToAChat() {
     let guarded = ["always_allow", "approval_mode", "scripts_may_answer_approvals", "app_control", "cloud_consent", "sentinel_mode", "sentinel_allow", "sentinel_block",
-                   "browser_engine", "browser_consent", "browser_extension", "cloud_base_urls", "sources.cloud", "onboarding_completed"]
+                   "browser_engine", "browser_consent", "browser_extension", "cloud_base_urls", "sources.cloud", "onboarding_completed",
+                   "spend_monthly_cap", "background_model", "safari_connector", "phone.can_view", "phone.can_control", "phone.can_approve"]
     for key in guarded { #expect(SettingsSchema.byKey[key]?.gate == .locked, "\(key)") }
     for spec in SettingsSchema.all { #expect(!SettingsSchema.looksSecret(spec.key), "\(spec.key) reads like a secret") }
 }
@@ -71,7 +72,7 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
 }
 
 @Test func onlyTheRightChangesAsk() throws {
-    let free = try #require(SettingsSchema.byKey["auto_open_on_answer"]), onlyOn = try #require(SettingsSchema.byKey["meetings_enabled"]), always = try #require(SettingsSchema.byKey["custom_instructions"])
+    let free = try #require(SettingsSchema.byKey["auto_open_on_answer"]), onlyOn = try #require(SettingsSchema.byKey["front_context"]), always = try #require(SettingsSchema.byKey["custom_instructions"])
     #expect(!free.confirms(.bool(true)) && !free.confirms(.bool(false)))
     #expect(onlyOn.confirms(.bool(true)) && !onlyOn.confirms(.bool(false)))
     #expect(always.confirms(.text("x")))
@@ -79,7 +80,7 @@ private func defaults() throws -> [String: Any] { try JSONSerialization.jsonObje
 
 @Test func searchMatchesEveryWordInTheKeyOrItsDescription() {
     #expect(SettingsSchema.search("quiet hours").contains { $0.key == "proactive.quiet_hours" })
-    #expect(SettingsSchema.search("meetings retention").map(\.key) == ["meetings_retention_days"])
+    #expect(SettingsSchema.search("undo retention").map(\.key) == ["undo_retention_days"])
     #expect(SettingsSchema.search("").count == SettingsSchema.all.count)
     #expect(SettingsSchema.search("zzzz").isEmpty)
 }

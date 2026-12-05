@@ -165,7 +165,7 @@ public enum TurnIntent: Sendable, Equatable {
     public static func explainsScreen(_ words: Words) -> Bool { words.says(explainPhrases) }
 
     /// The tools that change Rick itself.
-    public static let selfControlTools: Set<String> = ["settings", "models", "connections", "meetings", "memory_edit"]
+    public static let selfControlTools: Set<String> = ["settings", "models", "connections", "memory_edit"]
 
     private static func drives(_ tokens: [String], ignoring ignored: Set<String> = []) -> Bool {
         for (index, token) in tokens.enumerated() {

@@ -56,6 +56,11 @@ final class Gate: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
 
 let arm = Arm()
 arm.resetNow()
+// launchd sends SIGTERM when the helper is unregistered or stopped, and a stopped helper is not relaunched to reset at its next start.
+signal(SIGTERM, SIG_IGN)
+let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+terminate.setEventHandler { [arm] in arm.resetNow(); exit(0) }
+terminate.resume()
 let listener = NSXPCListener(machServiceName: PowerIdentity.lidHelperService)
 var gate: Gate?
 

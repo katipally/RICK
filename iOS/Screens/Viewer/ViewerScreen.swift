@@ -43,6 +43,11 @@ struct ViewerScreen: View {
 
     private var locked: Bool { viewer.condition == .locked }
 
+    /// Rick's browser with nothing open says so, rather than "No task".
+    private var browserIdle: Bool { viewer.target == .browser && viewer.condition == .noTask }
+
+    private var look: ViewerModel.Condition.Look { browserIdle ? ("Nothing open", "globe", .neutral) : viewer.condition.look }
+
     private var covered: Viewport.Covered {
         Viewport.Covered(top: max(topEdge - stageFrame.minY, 0), bottom: max(stageFrame.maxY - bottomEdge, 0))
     }
@@ -174,7 +179,7 @@ struct ViewerScreen: View {
     }
 
     private var topBar: some View {
-        let look: ViewerModel.Condition.Look = driving ? ("You're driving", "cursorarrow.rays", .success) : viewer.condition.look
+        let look: ViewerModel.Condition.Look = driving ? ("You're driving", "cursorarrow.rays", .success) : self.look
         return RickGlassGroup {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: RickSpacing.md) { close; titles; chip(look) }
@@ -241,8 +246,8 @@ struct ViewerScreen: View {
 
     private var panel: some View {
         let condition = viewer.condition
-        let look = condition.look
-        let message = condition == .unreachable ? viewer.unreachable : condition.message
+        let message: LocalizedStringKey? = condition == .unreachable ? viewer.unreachable : browserIdle ? "Rick's browser on your Mac has nothing open."
+            : (viewer.state?.reason ?? "").isEmpty ? condition.message : nil
         let content = VStack(spacing: RickSpacing.md) {
             if condition == .connecting || condition == .reconnecting {
                 ProgressView().tint(Color.rickTextSecondary)
