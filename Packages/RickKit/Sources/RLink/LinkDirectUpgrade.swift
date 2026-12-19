@@ -3,7 +3,8 @@ import Network
 import Observation
 import os
 
-/// Opens the internet direct path (`Direct`) in the background while the phone has no link, and when it opens `LinkClient` moves onto it. iCloud only carries the offer and the answer
+/// Opens the internet direct path (`Direct`) in the background while the phone has no link, and when it opens `LinkClient` moves onto it. Each attempt first dials the Mac's tailnet address
+/// when it has published one, which needs no punch; the rest is for a phone and Mac that are not on one tailnet. iCloud only carries the offer and the answer
 /// (`LinkRendezvous`) that let the two sides find each other. One attempt runs at a time: a network change tries at once, the app coming forward within `reopen` seconds, and a failed
 /// attempt waits `delays` before the next while the app stays in front. Every attempt goes out over IPv6 and IPv4 together, through the Mac's router mapping when it has one. A symmetric NAT
 /// on either end gets the birthday paths (`Birthday`) once per network change or retry, and only if all of that failed is the network reported as strict: it is then not tried again
@@ -27,12 +28,15 @@ public final class LinkDirectUpgrade {
     static let settling: TimeInterval = 2
     /// How long a scheduled attempt waits for the Mac's answer: the Mac needs a push or a poll to see the offer, then a few seconds to find its own address.
     static let answerWait = Duration.seconds(45)
+    /// Seconds the tailnet dial gets: past any tunnel's round trip, short enough that a phone without Tailscale moves on to the punch.
+    static let tailnetDial = 3
 
     public private(set) var state = State.idle
     /// The app is in front and has no link, so an attempt is possible.
     public private(set) var wanted = false
 
-    @ObservationIgnored private let adopt: @MainActor (NWConnection, String) async -> Bool
+    @ObservationIgnored private let adopt: @MainActor (NWConnection, String, LinkKind) async -> Bool
+    @ObservationIgnored private let tailnet: @Sendable (String) async -> HostPort?
     @ObservationIgnored private let mac: @MainActor () -> String?
     @ObservationIgnored private let rendezvous: @Sendable (PunchInfo, String, Duration) async throws -> PunchInfo?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -43,8 +47,10 @@ public final class LinkDirectUpgrade {
     @ObservationIgnored private var trial = true
 
     /// `rendezvous` leaves the Mac `mac` an offer in iCloud and returns its answer, nil when none comes within the wait; it throws when the offer cannot be saved.
-    init(adopt: @escaping @MainActor (NWConnection, String) async -> Bool, mac: @escaping @MainActor () -> String?, rendezvous: @escaping @Sendable (PunchInfo, String, Duration) async throws -> PunchInfo?) {
-        (self.adopt, self.mac, self.rendezvous) = (adopt, mac, rendezvous)
+    /// `tailnet` returns where the Mac `mac` published its tailnet address, nil when it has not.
+    init(adopt: @escaping @MainActor (NWConnection, String, LinkKind) async -> Bool, mac: @escaping @MainActor () -> String?, tailnet: @escaping @Sendable (String) async -> HostPort?,
+         rendezvous: @escaping @Sendable (PunchInfo, String, Duration) async throws -> PunchInfo?) {
+        (self.adopt, self.mac, self.tailnet, self.rendezvous) = (adopt, mac, tailnet, rendezvous)
     }
 
     /// Nothing better is up: attempts are allowed.
@@ -123,6 +129,7 @@ public final class LinkDirectUpgrade {
 
     private func run() async -> Outcome {
         guard let mac = mac() else { return .failed(.noMac) }
+        if await viaTailnet(mac) { return .connected }
         guard let sockets = try? PunchSockets() else { return .failed(.failed) }
         defer { sockets.close() }
         let found = await sockets.gather()
@@ -155,6 +162,16 @@ public final class LinkDirectUpgrade {
             stream.cancel()
             return .failed(.failed)
         }
-        return await adopt(stream, mac) ? .connected : .failed(.failed)
+        return await adopt(stream, mac, .direct) ? .connected : .failed(.failed)
+    }
+
+    private func viaTailnet(_ mac: String) async -> Bool {
+        guard let found = await tailnet(mac), let port = NWEndpoint.Port(rawValue: found.port) else { return false }
+        let link = Link(to: .hostPort(host: NWEndpoint.Host(found.host), port: port), timeout: Self.tailnetDial)
+        guard (try? await link.open()) != nil, !Task.isCancelled else {
+            link.close()
+            return false
+        }
+        return await adopt(link.connection, mac, .tailnet)
     }
 }

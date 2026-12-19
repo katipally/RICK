@@ -26,6 +26,21 @@ struct RickApp: App {
                 CommandGroup(replacing: .appSettings) {
                     Button("Settings…") { delegate.openSettings() }.keyboardShortcut(",")
                 }
+                CommandGroup(replacing: .saveItem) {
+                    Button("Close") { delegate.closeFrontWindow() }.keyboardShortcut("w")
+                }
+                CommandMenu("Chat") {
+                    Button("New Side Chat") { delegate.newSideChat() }.keyboardShortcut("n")
+                    Button("Find Chats") { delegate.findChats() }.keyboardShortcut("f")
+                    Button("Stop") { delegate.stopReply() }.keyboardShortcut(".")
+                    Divider()
+                    ForEach(NotchViewModel.Tab.allCases) { tab in
+                        Button(tab.label) { delegate.show(tab) }.keyboardShortcut(KeyEquivalent(Character("\(tab.index + 1)")))
+                    }
+                }
+                CommandGroup(replacing: .help) {
+                    Button("Rick Help") { delegate.showHelp() }
+                }
                 CommandMenu("Rick Tools") {
                     Button("Open Rick") { delegate.openRick() }
                     Button("Set Up Rick…") { delegate.setUpRick() }
@@ -66,11 +81,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     /// The mark's share of the menu bar's height: the dots span most of their square, so it matches the system icons beside it.
     private static let menuBarMarkShare: CGFloat = 0.8
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        // Keeps macOS system dictation off the composer; Rick has its own voice input.
-        UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true, "NSDisabledCharacterPaletteMenuItem": true])
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !TestRun.isActive else { return }
         guard !Self.olderInstanceRunning else { NSApp.terminate(nil); return }
@@ -101,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         stop.keyEquivalentModifierMask = .command
         let freeMode = menu.addItem(withTitle: String(localized: "End Free Mode"), action: #selector(endFreeMode), keyEquivalent: "")
         freeMode.isHidden = true; freeModeItem = freeMode
+        menu.addItem(withTitle: String(localized: "Help"), action: #selector(showHelp), keyEquivalent: "")
         menu.addItem(withTitle: String(localized: "Quit Rick"), action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items { entry.target = self }
         if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 8) }
@@ -383,6 +394,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     @objc fileprivate func openRick() { manager?.openChat() }
     @objc fileprivate func showBrowser() { core?.showBrowser() }
     @objc fileprivate func openSettings() { manager?.openSettings() }
+    @objc fileprivate func showHelp() { RickDocument.privacy.show() }
+    fileprivate func show(_ tab: NotchViewModel.Tab) { manager?.show(tab) }
+    fileprivate func newSideChat() { manager?.newSideChat() }
+    fileprivate func findChats() { manager?.findChats() }
+    fileprivate func stopReply() { NotchKeys(core: core, chat: chat, voice: voice).stop() }
+    /// A window of Rick's closes; the notch panel has no close button, so it collapses.
+    fileprivate func closeFrontWindow() {
+        guard let window = NSApp.keyWindow else { return }
+        if window is NotchWindow { manager?.closeNotch() } else { window.performClose(nil) }
+    }
     @objc fileprivate func setUpRick() { OnboardingLauncher.shared.show() }
     @objc fileprivate func showRickHow() { if let core { DemoSession.shared.toggle(core: core) } }
     @objc fileprivate func draftReply() { core?.writing?.reply() }

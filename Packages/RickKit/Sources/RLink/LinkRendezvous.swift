@@ -14,7 +14,7 @@ actor LinkRendezvous {
     static let lifetime: TimeInterval = 60
     /// Mac and phone clocks differ by seconds to minutes.
     private static let skew: TimeInterval = 120
-    private static let offerPrefix = "offer.", answerPrefix = "answer."
+    private static let offerPrefix = "offer.", answerPrefix = "answer.", endpointPrefix = "endpoint."
 
     private let container: @Sendable () -> CKContainer
     private let zone = CKRecordZone.ID(zoneName: LinkRendezvous.zoneName, ownerName: CKCurrentUserDefaultName)
@@ -48,7 +48,27 @@ actor LinkRendezvous {
         return nil
     }
 
+    /// Where `mac` can be dialed over the tailnet, nil when it published none or iCloud did not answer.
+    func tailnetEndpoint(of mac: String) async -> HostPort? {
+        guard (try? requireCloudKit()) != nil, let found = try? await cloud({ try await self.database.record(for: CKRecord.ID(recordName: Self.endpointPrefix + mac, zoneID: self.zone)) }),
+              let json = found.encryptedValues["tailnet"] as? Data, let endpoint = try? Wire.decode(HostPort.self, from: json), Tailnet.contains(endpoint.octets), endpoint.port != 0 else { return nil }
+        return endpoint
+    }
+
     // MARK: Mac
+
+    /// Leaves where this Mac can be dialed over the tailnet for its phones, or takes it away when `endpoint` is nil. The record has no expiry: it is replaced or removed as the address changes.
+    func publishTailnet(_ endpoint: HostPort?, mac: String) async throws {
+        try requireCloudKit()
+        let id = CKRecord.ID(recordName: Self.endpointPrefix + mac, zoneID: zone)
+        guard let endpoint else {
+            _ = try await cloud { try await self.database.modifyRecords(saving: [], deleting: [id]) }
+            return
+        }
+        let record = CKRecord(recordType: "LinkEndpoint", recordID: id)
+        record.encryptedValues["tailnet"] = try Wire.encode(endpoint)
+        try await save(record)
+    }
 
     /// Offers addressed to `mac` that arrived since the last call, newest per phone. Reads the zone's changes with an in-memory token, so a call costs one request and no index is needed.
     /// The first call also deletes records long past their time that a phone that crashed left behind. A page that fails after earlier ones read ends the read there: those offers are returned and the token

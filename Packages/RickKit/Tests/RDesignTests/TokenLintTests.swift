@@ -21,7 +21,6 @@ import Testing
     private static let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     private static let root = here.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     private static let scanned = ["App", "Shared", "iOS", "Packages/RickKit/Sources/RComputer/Board"]
-    private static let vendored = "iOS/Vendor/"
 
     private static func rules() throws -> [Rule] {
         let number = #"(-?\d+(?:\.\d+)?)"#
@@ -51,7 +50,6 @@ import Testing
             let files = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
             for file in files.sorted(by: { $0.path < $1.path }) {
                 let path = String(file.path.dropFirst(root.path.count + 1))
-                guard !path.hasPrefix(vendored) else { continue }
                 for raw in try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false) {
                     let line = raw.trimmingCharacters(in: .whitespaces)
                     guard !line.hasPrefix("//") else { continue }

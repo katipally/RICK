@@ -131,6 +131,26 @@ final class NotchWindow: NSPanel {
         makeFirstResponder(nil)
         resignKey()
     }
+    /// The panel never activates the app, so AppKit does not offer its shortcuts to the main menu. Offering them here makes the Edit and Chat menus work while the panel is key,
+    /// and the editing keys still reach a field when the menu has no item for them.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        super.performKeyEquivalent(with: event) || NSApp.mainMenu?.performKeyEquivalent(with: event) == true || forwardsEditing(event)
+    }
+
+    private func forwardsEditing(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let action: Selector? = switch (event.modifierFlags.intersection([.command, .shift, .option, .control]), event.charactersIgnoringModifiers?.lowercased()) {
+        case (.command, "c"): #selector(NSText.copy(_:))
+        case (.command, "x"): #selector(NSText.cut(_:))
+        case (.command, "v"): #selector(NSText.paste(_:))
+        case (.command, "a"): #selector(NSText.selectAll(_:))
+        case (.command, "z"): Selector(("undo:"))
+        case ([.command, .shift], "z"): Selector(("redo:"))
+        default: nil
+        }
+        return action.map { NSApp.sendAction($0, to: nil, from: self) } ?? false
+    }
+
     override var canBecomeKey: Bool { keyboardCaptureAllowed && !yieldsKeyboard() }
     override var canBecomeMain: Bool { false }
     /// The notch sits over the menu-bar strip, so AppKit must not push the frame below it when the window is ordered in.

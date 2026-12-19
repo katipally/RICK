@@ -161,13 +161,15 @@ struct ListSearchField: View {
     let title: LocalizedStringResource
     let prompt: LocalizedStringResource
     @Binding var text: String
+    /// Each change focuses the field: it is rebuilt with focus on appear, since `RickTextField` has no focus request.
+    var focusTick = 0
 
     var body: some View {
         HStack(spacing: RickSpacing.sm) {
             Image(systemName: "magnifyingglass")
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextTertiary)
-            RickTextField(title, text: $text, prompt: prompt, bare: true)
+            RickTextField(title, text: $text, prompt: prompt, focusOnAppear: focusTick > 0, bare: true).id(focusTick)
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -176,9 +178,11 @@ struct ListSearchField: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.rick(.ghost, size: .bare))
+                .help("Clear search")
                 .accessibilityLabel("Clear search")
             }
         }
+        .onExitCommand(perform: text.isEmpty ? nil : { text = "" })
         .padding(.horizontal, RickSpacing.md)
         .padding(.vertical, RickSpacing.sm)
         .background(Color.rickSurface, in: .rect(cornerRadius: RickRadius.card))

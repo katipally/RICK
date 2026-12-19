@@ -32,6 +32,14 @@ struct ScheduledRow: View {
         }
         .rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
         .rickAnimation(.morph, value: expanded)
+        .contextMenu {
+            if editable {
+                if isDue, item.kind != .followUp { remindActions }
+                Button(item.status == .paused ? "Resume" : "Pause") { Task { await model.setPaused(item, item.status != .paused) } }
+            }
+            links
+            Button("Remove", role: .destructive, action: onRemove)
+        }
         .onChange(of: expanded, initial: true) { _, open in
             if open, edit == nil, editable { edit = ReminderEdit(item) } else if !open, edit != nil { edit = nil }
         }

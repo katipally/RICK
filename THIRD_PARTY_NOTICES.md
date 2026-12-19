@@ -417,44 +417,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## SwiftPieces
-
-The iPhone app includes source files from SwiftPieces (https://github.com/Saivion/SwiftPieces) in `iOS/Vendor/SwiftPieces`: `HoldToConfirm.swift` and `RelativeTime.swift`, with its license beside them. They ship only inside the iPhone app, as part of it.
-The layouts and interaction ideas of some generative card parts under `Shared/Cards` were also inspired by the SwiftPieces component gallery; those parts are independent SwiftUI implementations.
-
-SwiftPieces is distributed under the MIT with Commons Clause License Condition v1.0 (`iOS/Vendor/SwiftPieces/LICENSE`):
-
-```
-MIT + Commons Clause License Condition v1.0
-
-Copyright (c) 2026 Saivion Hayes
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, and distribute the Software **as part of
-an application, website, or product**, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-## Commons Clause Restriction
-
-You may use this Software, including for any commercial purpose, **so long as
-you do not sell, sublicense, or redistribute the components themselves, whether
-alone, in a bundle, or as a ported version.**
-
-## No Warranty
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ## swift-chat
 
 The iPhone app draws its chat with swift-chat 1.3.0 (https://github.com/unionst/swift-chat), a closed-source binary Swift package linked into the iPhone app. Rick does not modify it.

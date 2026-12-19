@@ -230,6 +230,7 @@ public enum SettingsSchema {
         SettingSpec("sentinel_mode", .choice(["background", "all", "off"]), "When Sentinel asks before a request leaves for a new domain.", gate: .locked),
         SettingSpec("sentinel_allow", .list(maxCount: 500), "Domains Sentinel lets through.", gate: .locked),
         SettingSpec("sentinel_block", .list(maxCount: 500), "Domains Sentinel always refuses.", gate: .locked),
+        SettingSpec("shell_sandbox", .choice(["standard", "strict", "off"]), "How far the operating system limits what a shell command can read, write and reach.", gate: .locked),
         SettingSpec("proactive.enabled", .bool, "Master switch for Rick's unprompted nudges and briefs."),
         SettingSpec("proactive.volume", .choice(["off", "low", "normal", "high"]), "How much Rick may speak up."),
         SettingSpec("proactive.reminders", .bool, "Offer reminders."),

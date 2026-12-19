@@ -226,6 +226,8 @@ struct NotchView: View {
         .onExitCommand { escape() }
         .onAppear {
             historyUI.showMemory = { [vm] in vm.memoryRequested = true; vm.select(.activity) }
+            vm.newSideChat = { [weak chat, historyUI] in if chat?.phase == .idle { historyUI.newSideChatRequested = true } }
+            vm.findChats = { [historyUI] in historyUI.findRequested = true }
             vm.bindKeys(keys)
         }
         .onChange(of: now.floating, initial: true) { _, floating in
@@ -327,13 +329,6 @@ struct NotchView: View {
         vm.select(.chats)
     }
 
-    /// ⌘N: the Chats list with the new side chat's name field open.
-    private func newSideChat() {
-        guard chat?.phase == .idle else { return }
-        historyUI.newSideChatRequested = true
-        vm.select(.chats, landing: .list)
-    }
-
     /// The wrapper stays so the insertion has a stable parent to animate under.
     private func attentionBadge(_ needsAttention: Bool) -> some View {
         ZStack {
@@ -401,20 +396,8 @@ struct NotchView: View {
                  style: .header, gapAfter: .activity, gapWidth: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
             .frame(width: max(0, layoutSize.width - 2 * NotchMetrics.bodyInset))
             .padding(.top, RickSpacing.hair)
-            .background { tabShortcuts }
     }
 
-    /// ⌘1 to ⌘4 in tab order, and ⌘N for a new side chat. A person arriving on Chats this way lands on its list, as with a click.
-    private var tabShortcuts: some View {
-        Group {
-            ForEach(NotchViewModel.Tab.allCases) { tab in
-                Button(tab.label) { vm.select(tab, landing: .list) }
-                    .keyboardShortcut(KeyEquivalent(Character("\(tab.index + 1)")), modifiers: .command)
-            }
-            Button("New side chat", action: newSideChat).keyboardShortcut("n", modifiers: .command)
-        }
-        .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-    }
     /// Shown until Rick has started. A start that failed leaves nothing to wait for, so a slow one says so instead of spinning on.
     private var starting: some View {
         RickLoading(slow: String(localized: "Rick is still starting. If this stays, quit Rick and open it again."), action: "Quit Rick") { NSApp.terminate(nil) }
@@ -484,7 +467,7 @@ struct NotchKeys {
         if vm.attachCard.isOpen { vm.attachCard.close() }
         else if voiceHere(on: vm) { voice?.cancel() }
         else if vm.isOnboarding { vm.close() }
-        else if vm.selectedTab == .chats, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) }
+        else if vm.selectedTab == .chats, core?.approvals.current != nil { vm.close() }
         else if let window = core?.cancelWindow, window.current != nil { window.cancel() }
         else if vm.selectedTab == .chats, core?.proactive.isExpanded == true { core?.proactive.collapse() }
         else if core?.approvals.current == nil, stoppable(on: vm) { stop() } else { vm.close() }

@@ -5,15 +5,18 @@ import SwiftUI
 enum RickDocument: String {
     case acknowledgements = "THIRD_PARTY_NOTICES"
     case privacy
-    case license = "EULA"
+    case license = "LICENSE"
 
     var title: String {
         switch self {
         case .acknowledgements: String(localized: "Acknowledgements")
         case .privacy: String(localized: "What leaves your Mac")
-        case .license: String(localized: "License agreement")
+        case .license: String(localized: "License")
         }
     }
+
+    /// The license is plain text with no extension; the others are Markdown.
+    var fileName: String { self == .license ? rawValue : rawValue + ".md" }
 
     @MainActor func show() { RickWindows.shared.show(rawValue, title: title) { RickDocumentView(document: self) } }
 }
@@ -47,6 +50,7 @@ final class RickWindows: NSObject, NSWindowDelegate {
         window.setContentSize(NSSize(width: min(max(screen.width * Self.share.width, minimum.width), screen.width),
                                      height: min(max(screen.height * Self.share.height, minimum.height), screen.height)))
         window.center()
+        window.setFrameAutosaveName("RickDocument.\(key)")
         window.delegate = self
         open[key] = window
         NSApp.activate()
@@ -86,12 +90,16 @@ struct RickDocumentView: View {
     }
 
     private func load() async {
-        guard let url = Bundle.main.url(forResource: document.rawValue, withExtension: "md") else {
-            failure = String(localized: "This copy of Rick is missing \(document.rawValue).md. Download Rick again to restore it.")
+        guard let url = Bundle.main.url(forResource: document.fileName, withExtension: nil) else {
+            failure = String(localized: "This copy of Rick is missing \(document.fileName). Download Rick again to restore it.")
             return
         }
+        let plain = document == .license
         do {
-            blocks = try await Task.detached(priority: .userInitiated) { DocumentBlock.parse(try String(contentsOf: url, encoding: .utf8)) }.value
+            blocks = try await Task.detached(priority: .userInitiated) {
+                let text = try String(contentsOf: url, encoding: .utf8)
+                return plain ? DocumentBlock.parsePlain(text) : DocumentBlock.parse(text)
+            }.value
         } catch {
             failure = error.localizedDescription
         }
@@ -142,6 +150,14 @@ struct DocumentBlock: Identifiable, Sendable {
         }
         endParagraph(); endCode()
         return blocks
+    }
+
+    /// Plain text, one monospaced block per paragraph so its line breaks and indentation stay as written. O(n) in the length of the text.
+    static func parsePlain(_ text: String) -> [DocumentBlock] {
+        text.components(separatedBy: "\n\n").enumerated().compactMap { index, paragraph in
+            let trimmed = paragraph.trimmingCharacters(in: .newlines)
+            return trimmed.allSatisfy(\.isWhitespace) ? nil : DocumentBlock(id: index, kind: .code, text: trimmed)
+        }
     }
 
     /// "12" for "12. Text".

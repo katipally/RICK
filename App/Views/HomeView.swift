@@ -880,6 +880,8 @@ struct MessageRow: View, @MainActor Equatable {
                         .contextMenu {
                             Button("Copy", action: copyText)
                             if let onPaste { Button("Paste", action: onPaste) }
+                            ShareLink(item: message.text)
+                            Button("Look Up") { LookUp.show(message.text) }
                             if onEdit != nil || onReplay != nil || onDelete != nil { Divider() }
                             if let onEdit { Button("Edit", systemImage: "pencil", action: onEdit) }
                             if let onReplay { Button("Try again from here", systemImage: "arrow.clockwise", action: onReplay) }
@@ -995,6 +997,14 @@ struct MessageRow: View, @MainActor Equatable {
     }
 }
 
+/// The system dictionary's popover over the pointer, which AppKit offers only from a view.
+@MainActor private enum LookUp {
+    static func show(_ text: String) {
+        guard let window = NSApp.keyWindow, let view = window.contentView else { return }
+        view.showDefinition(for: NSAttributedString(string: text), at: view.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+}
+
 /// The right-click menu of an assistant turn. A view of its own so link and file detection runs when the menu opens, not on every render.
 private struct TurnMenu: View {
     let message: DisplayMessage
@@ -1035,6 +1045,10 @@ private struct TurnMenu: View {
         if onReply != nil || onReact != nil { Divider() }
         Button("Copy", action: onCopy)
         if let onPaste { Button("Paste", action: onPaste) }
+        if message.hasText {
+            ShareLink(item: message.text)
+            Button("Look Up") { LookUp.show(message.text) }
+        }
         if !targets.isEmpty || !pictures.isEmpty { Divider() }
         ForEach(Array(pictures.enumerated()), id: \.element) { index, picture in
             let which = pictures.count > 1 ? " \(index + 1)" : ""
@@ -1138,6 +1152,14 @@ private struct ImageThumbnail: View {
             }
         }
         .task(id: key) { loaded = await ThumbnailCache.thumbnail(image, key: key, pixels: size * displayScale, store: store) }
+        .opensFile(store?.url(for: image))
+    }
+}
+
+private extension View {
+    /// Click or Space opens a stored picture in its default app, and it can be dragged out as the file. An inline picture has no file.
+    @ViewBuilder func opensFile(_ url: URL?) -> some View {
+        if let url { Button { NSWorkspace.shared.open(url) } label: { self }.buttonStyle(.plain).draggable(url) } else { self }
     }
 }
 
@@ -1183,6 +1205,7 @@ private struct ReplyImage: View {
             loaded = decoded
             missing = decoded == nil
         }
+        .opensFile(store?.url(for: source))
     }
 }
 

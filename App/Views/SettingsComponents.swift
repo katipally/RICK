@@ -9,11 +9,20 @@ extension View {
         font(.rickFootnote).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
     }
 
-    /// A text field in the house look, for use where `.roundedBorder` would bring the system's.
-    func rickField() -> some View {
-        textFieldStyle(.plain).padding(RickSpacing.sm)
-            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface)
-                .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(Color.rickStroke)))
+    /// A text field in the house look, for use where `.roundedBorder` would bring the system's. `focused` is for a field SwiftUI cannot see the focus of.
+    func rickField(focused: Bool = false) -> some View { modifier(RickFieldChrome(forced: focused)) }
+}
+
+private struct RickFieldChrome: ViewModifier {
+    let forced: Bool
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous)
+        content.textFieldStyle(.plain).focused($focused).padding(RickSpacing.sm)
+            .background(shape.fill(Color.rickSurface)
+                .overlay(shape.strokeBorder(Color.rickStroke))
+                .overlay { if focused || forced { shape.strokeBorder(Color.rickAccent, lineWidth: 2) } })
     }
 }
 
@@ -94,11 +103,25 @@ struct SettingsRow<Trailing: View>: View {
     }
 
     var body: some View {
+        LabeledContent { trailing } label: { SettingsLabel(title: title, footnote: footnote, footnoteColor: .rickTextTertiary) }
+            .labeledContentStyle(SettingsRowStyle())
+            .environment(\.settingsRowTitle, title)
+    }
+}
+
+/// The row's own layout in place of the system's, which would tint the trailing content secondary.
+private struct SettingsRowStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: RickSpacing.md) {
-            SettingsLabel(title: title, footnote: footnote, footnoteColor: .rickTextTertiary).frame(maxWidth: .infinity, alignment: .leading)
-            trailing.layoutPriority(1)
+            configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+            configuration.content.layoutPriority(1)
         }
     }
+}
+
+extension EnvironmentValues {
+    /// The enclosing row's title, for a control that has no label of its own.
+    @Entry var settingsRowTitle: LocalizedStringKey?
 }
 
 /// A row whose trailing control is the house switch.
@@ -139,8 +162,15 @@ struct SettingsDisclosure<Content: View>: View {
 
 /// The one disclosure: the label and a trailing chevron as one button, and the content only while open.
 struct RickDisclosureStyle: DisclosureGroupStyle {
+    @Environment(\.layoutDirection) private var direction
+
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+        func expand(_ on: Bool) -> KeyPress.Result {
+            guard configuration.isExpanded != on else { return .ignored }
+            configuration.isExpanded = on
+            return .handled
+        }
+        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
             Button { configuration.isExpanded.toggle() } label: {
                 HStack(spacing: RickSpacing.xs) {
                     configuration.label
@@ -149,6 +179,8 @@ struct RickDisclosureStyle: DisclosureGroupStyle {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.rick(.ghost, size: .bare))
+            .onKeyPress(.rightArrow) { expand(direction == .leftToRight) }
+            .onKeyPress(.leftArrow) { expand(direction == .rightToLeft) }
             .accessibilityValue(configuration.isExpanded ? Text("Expanded") : Text("Collapsed"))
             if configuration.isExpanded { configuration.content.transition(.opacity) }
         }
@@ -180,6 +212,7 @@ struct SettingsMenu<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [Value]
     let title: (Value) -> String
+    @Environment(\.settingsRowTitle) private var rowTitle
 
     var body: some View {
         let shown = options.contains(selection) ? options : options + [selection]
@@ -198,6 +231,8 @@ struct SettingsMenu<Value: Hashable>: View {
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize(horizontal: false, vertical: true)
         .help(title(selection))
+        .accessibilityLabel(rowTitle ?? "Setting")
+        .accessibilityValue(title(selection))
     }
 }
 
@@ -216,25 +251,22 @@ struct RickStepper: View {
             button("minus", label: "Decrease", delta: -step)
             button("plus", label: "Increase", delta: step)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
-        .accessibilityValue(format(value))
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: value = min(value + step, range.upperBound)
-            case .decrement: value = max(value - step, range.lowerBound)
-            @unknown default: break
-            }
-        }
+        .contentShape(.focusEffect, Capsule())
+        .focusable()
+        .onKeyPress(.upArrow) { value = target(step); return .handled }
+        .onKeyPress(.downArrow) { value = target(-step); return .handled }
+        .accessibilityRepresentation { Stepper(value: $value, in: range, step: step) { Text(label) }.accessibilityValue(format(value)) }
     }
 
+    private func target(_ delta: Int) -> Int { min(max(value + delta, range.lowerBound), range.upperBound) }
+
     private func button(_ symbol: String, label: LocalizedStringKey, delta: Int) -> some View {
-        let target = min(max(value + delta, range.lowerBound), range.upperBound)
-        return Button { value = target } label: {
+        let next = target(delta)
+        return Button { value = next } label: {
             Image(systemName: symbol).font(.rickGlyph).foregroundStyle(Color.rickTextPrimary)
                 .padding(RickSpacing.xs).background(Circle().fill(Color.rickSurfaceActive)).contentShape(Circle())
         }
-        .buttonStyle(.rick(.ghost, size: .bare)).disabled(target == value).accessibilityLabel(label)
+        .buttonStyle(.rick(.ghost, size: .bare)).disabled(next == value).accessibilityLabel(label)
     }
 }
 

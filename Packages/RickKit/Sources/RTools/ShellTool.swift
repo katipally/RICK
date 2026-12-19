@@ -53,11 +53,22 @@ public struct ShellTool: Tool, ReadOnlyCall {
             let found = AutomationConsent.targets(inShell: a.command, directory: plan.directory, bundleID: bundleID)
             if found.uncertain { return AutomationTool.reply(.refused, hint: "osascript here does not name an app Rick can check, so it is not run. Use the automation tool with the app's bundle id, or the driver tools.") }
             if let off = found.apps.first(where: { !granted($0.id) }) { return AutomationConsent.notGrantedReply(off.name, bundleID: off.id) }
-            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window, tailBytes: 4 * gate.window, grace: scripted ? AutomationTool.killGrace : .zero))
+            let spec = ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window, tailBytes: 4 * gate.window, grace: scripted ? AutomationTool.killGrace : .zero)
+            let mode = await gate.approver.shellSandbox(taskID: gate.taskID, caller: gate.caller)
+            var result = try await process.run(try sandboxed(spec, mode))
+            var blockedNote = ""
+            if ShellSandbox.blocked(result.output + result.tail, status: result.status, mode: mode), !result.timedOut {
+                if let outside = try await askOutside(a.command, in: plan.directory, mode: mode) {
+                    result = try await process.run(spec)
+                    await gate.approver.finish(outside, error: nil, undo: "none")
+                } else {
+                    blockedNote = "\n[The shell sandbox (\(mode.rawValue)) may have blocked this, and running it outside the sandbox was not allowed. It limits writes to the working folder, folders the user named, temp and dev caches\(mode == .strict ? ", and the network to this Mac" : ""). Do not look for a way around it; tell the user what was blocked.]"
+                }
+            }
             if scripted && result.timedOut { return AutomationTool.unanswered(found.apps.first?.name ?? "The app", seconds: seconds) }
             let window = gate.window
             let saved = Self.cuts(result, characters: window) ? gate.results.spill?.save(Self.whole(result)) : nil
-            let output = Self.windowed(result, characters: saved.map { max(window - $0.count - 1, 200) } ?? window) + (saved.map { "\n" + $0 } ?? "")
+            let output = Self.windowed(result, characters: saved.map { max(window - $0.count - 1, 200) } ?? window) + (saved.map { "\n" + $0 } ?? "") + blockedNote
             return (result.timedOut ? "Timed out after \(seconds)s and was killed.\n" : "exit \(result.status)\n") + output
         }
     }
@@ -68,6 +79,46 @@ public struct ShellTool: Tool, ReadOnlyCall {
         let drives = UIDriving.shell(command) || UIDriving.documents(inShell: command) != nil
         let unsaved = verdict.quitTargets.contains { UnsavedWork.openEdits(matching: $0) > 0 } ? "Quits an app with unsaved changes" : nil
         return ShellVet(hardline: Hardline.violation(tool: "shell", text: command), refused: drives ? UIDriving.marker : nil, risk: verdict.risk, alwaysAsk: verdict.alwaysAsk ?? unsaved, line: verdict.line)
+    }
+
+    /// `spec` run inside the sandbox of `mode`: the same shell, started by `sandbox-exec`, so every child inherits the limits. Fails closed when the sandbox cannot start.
+    private func sandboxed(_ spec: ProcessSpec, _ mode: ShellSandboxMode) throws -> ProcessSpec {
+        guard mode != .off else { return spec }
+        guard FileManager.default.isExecutableFile(atPath: ShellSandbox.executable) else {
+            throw ChatError.invalidRequest("The shell sandbox is not available on this Mac, so nothing was run. The user can turn it off in Settings > Privacy > Shell sandbox.")
+        }
+        let home = FilePaths.canonical(paths.home).path
+        let rick = paths.protected.map { FilePaths.canonical($0).path }
+        let hidden = (FilePaths.secretFolders + ShellSandbox.hiddenInHome).map { home + "/" + $0 } + rick.flatMap { root in ShellSandbox.hiddenInRick.map { root + "/" + $0 } }
+        let profile = ShellSandbox.profile(mode, directory: FilePaths.canonical(spec.directory ?? paths.home).path, grants: grants().map { FilePaths.canonical($0).path }, hidden: hidden, home: home, temporary: Self.temporary)
+        var run = spec
+        run.arguments = ["-p", profile, spec.executable] + spec.arguments
+        run.executable = ShellSandbox.executable
+        run.environment = ProcessInfo.processInfo.environment.merging(["RICK_SANDBOX": mode.rawValue]) { $1 }
+        return run
+    }
+
+    /// Where a command may write beyond its working folder: `~/Rick`, the agent's folder, where large results are saved, and each folder or file the user wrote out in this turn. O(words in the message).
+    private func grants() -> [URL] {
+        let written = paths.userWords.matches(of: /(?:~|\/)[^\s'"<>|;&()]+/).compactMap { try? paths.resolve(String($0.output).trimmingCharacters(in: CharacterSet(charactersIn: ".,:;!?"))) }
+        return [paths.workFolder] + (paths.agentFolder.map { [$0] } ?? []) + paths.readable + written.filter { FileManager.default.fileExists(atPath: $0.path) && paths.inWorkspace($0) }
+    }
+
+    /// Temp folders, which every tool needs: `/tmp` and this user's temp and cache folders under `/var/folders`.
+    private static let temporary: [String] = (["/tmp", "/var/tmp", NSTemporaryDirectory(), darwinFolder(_CS_DARWIN_USER_CACHE_DIR)].compactMap { $0 }).map { FilePaths.canonical(URL(fileURLWithPath: $0)).path }
+
+    private static func darwinFolder(_ name: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        return confstr(name, &buffer, buffer.count) > 0 ? String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : nil
+    }
+
+    /// The card to run `command` again outside the sandbox, which `authorize` never answers by itself: it asks on Auto, ignores "always allow" and a session pass, and an unattended run declines it.
+    /// Nil when it was not allowed.
+    private func askOutside(_ command: String, in directory: URL, mode: ShellSandboxMode) async throws -> Authorization? {
+        let summary = "Run outside the sandbox in \(directory.path)? It stopped this command, which may already have done part of its work. Risk: Runs with your full access to your files and network.\n\(Self.visible(command))"
+        do { return try await gate.approver.authorize(ApprovalRequest(tool: "shell", action: "unsandboxed", summary: summary, risk: .system, alwaysAsk: true, taskID: gate.taskID, caller: gate.caller)) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return nil }
     }
 
     /// Where the head ends in a window: a build prints its cause first and its verdict last, so the tail gets the larger share.

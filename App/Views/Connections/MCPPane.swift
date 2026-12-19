@@ -10,6 +10,7 @@ struct MCPPane: View {
     @State private var secretName = ""
     @State private var secretValue = ""
     @State private var browsing = false
+    @ScaledMetric(relativeTo: .body) private var editorHeight = RickSize.editorTall
 
     var body: some View {
         SettingsSection("MCP connections", actionTitle: "Add…") { draft.showMCPImport.toggle() } content: {
@@ -36,6 +37,13 @@ struct MCPPane: View {
                     if let status = core.mcpStatus[server.name] { StatusLabel(text: "\(status.text)", tone: Self.tone(of: status)) }
                     if server.transport == .http { MCPClientFields(core: core, server: server) }
                 }
+                .contextMenu {
+                    Button("Test") { test(server.name) }.disabled(!server.enabled || testing.contains(server.name))
+                    if server.transport == .http {
+                        Button("Sign out") { report.perform { try await core.signOutMCP(server.name) } }
+                    }
+                    Button("Remove connection", role: .destructive) { pendingRemoval = server.name }
+                }
             }
             if !core.mcpLiteralSecrets.isEmpty {
                 Text("These values in mcp.json look like secrets and are stored in plain text: \(core.mcpLiteralSecrets.joined(separator: ", ")).").settingsFootnote(.rickTextSecondary)
@@ -50,8 +58,15 @@ struct MCPPane: View {
             Text("Use a saved secret in headers or env as keychain:NAME, or ${keychain:NAME} inside a longer value.").settingsFootnote()
             if draft.showMCPImport {
                 Text("Paste an mcpServers JSON configuration").settingsFootnote(.rickTextSecondary)
-                TextEditor(text: $draft.mcpJSON).font(.rickMono).writingToolsBehavior(.disabled).frame(height: RickSize.editorTall)
+                TextEditor(text: $draft.mcpJSON).font(.rickMono).writingToolsBehavior(.disabled).frame(height: editorHeight)
                     .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard let url = urls.first(where: { $0.pathExtension.lowercased() == "json" }) else { return false }
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        report.attempt { draft.mcpJSON = try String(contentsOf: url, encoding: .utf8) }
+                        return true
+                    }
                 HStack {
                     Button("Example") { draft.mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": []\n    }\n  }\n}" }
                     Button("Add servers") { report.perform { try await core.addMCPs(draft.mcpJSON); draft.mcpJSON = ""; draft.showMCPImport = false } }.disabled(draft.mcpJSON.isEmpty)

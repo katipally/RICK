@@ -9,8 +9,8 @@ final class Link: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.katipally.rick.link")
     private let closed = OSAllocatedUnfairLock(initialState: false)
 
-    init(to endpoint: NWEndpoint) {
-        connection = NWConnection(to: endpoint, using: Link.tcp(timeout: 6))
+    init(to endpoint: NWEndpoint, timeout: Int = 6) {
+        connection = NWConnection(to: endpoint, using: Link.tcp(timeout: timeout))
     }
 
     /// Wraps a connection that was accepted or is already ready; `open` starts it if it is not.

@@ -108,6 +108,7 @@ private struct ReplyCodeBlock: View {
                 .frame(width: RickSize.hitTarget, height: RickSize.hitTarget)
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(RickHaptic.commit, trigger: copied) { _, now in now }
         .accessibilityLabel(copied ? Text("Copied") : Text("Copy code"))
         .task(id: copied) {
             guard copied, (try? await Task.sleep(for: .seconds(RickTiming.copiedHold))) != nil else { return }

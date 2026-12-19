@@ -16,7 +16,9 @@ final class SettingsDraft {
     var instructionsChangedOnDisk = false
     var mcpJSON = ""
     var showMCPImport = false
-    var tab = SettingsTab.general
+    var tab = UserDefaults.standard.string(forKey: "settingsTab").flatMap(SettingsTab.init) ?? .general {
+        didSet { UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab") }
+    }
 
     func sync(_ text: String) {
         instructions = text; syncedInstructions = text; instructionsChangedOnDisk = false
@@ -73,6 +75,7 @@ private struct GeneralSettingsView: View {
     @Bindable var core: RickCore
     @Bindable var draft: SettingsDraft
     @AppStorage(TurnDetail.key) private var showDetails = false
+    @ScaledMetric(relativeTo: .body) private var editorHeight = RickSize.editor
     @Environment(\.settingsReport) private var report
     private let updater = Updater.shared
 
@@ -132,7 +135,7 @@ private struct GeneralSettingsView: View {
     }
 
     @ViewBuilder private var instructions: some View {
-        TextEditor(text: $draft.instructions).font(.rickBody).writingToolsBehavior(.complete).frame(height: RickSize.editor)
+        TextEditor(text: $draft.instructions).font(.rickBody).writingToolsBehavior(.complete).frame(height: editorHeight)
             .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
             .overlay(alignment: .topLeading) {
                 if draft.instructions.isEmpty {
@@ -168,7 +171,7 @@ private struct GeneralSettingsView: View {
             }
         }
         SettingsSection("About") {
-            SettingsRow("License agreement") { Button("Open") { RickDocument.license.show() } }
+            SettingsRow("License") { Button("Open") { RickDocument.license.show() } }
             SettingsRow("Acknowledgements", footnote: "The open-source software inside Rick and its licenses.") {
                 Button("Open") { RickDocument.acknowledgements.show() }
             }
@@ -192,6 +195,7 @@ private struct PrivacySettingsView: View {
                 }
             }
             approvals
+            shellSandbox
             RememberedPermissionsView(core: core)
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 SystemAccessSection(title: "System access", includesSpeedUp: true)
@@ -225,6 +229,20 @@ private struct PrivacySettingsView: View {
                 SentinelSettingsView(core: core)
                 DiagnosticsSettingsView(core: core)
             }
+        }
+    }
+
+    private var shellSandbox: some View {
+        let mode = core.settingsFile.value.shellSandbox
+        let note: Text = switch mode {
+        case .standard: Text("Shell commands can read most of your Mac but not your keys, keychain, browser logins, Messages or Mail. They write only in their working folder, folders you name, temp and developer caches. If one is stopped, Rick asks before running it outside the sandbox. Work nobody watches always runs Strict.")
+        case .strict: Text("Commands write only in their working folder and temp, and reach nothing off this Mac. If one is stopped, Rick asks before running it outside the sandbox, and a run nobody watches is refused.")
+        case .off: Text("Shell commands run with all your rights. Only approvals and Rick's block list stand in the way.")
+        }
+        return SettingsSection("Shell sandbox") {
+            RickSegmented(label: "Shell sandbox", options: ShellSandboxMode.allCases, selection: Binding(get: { mode }, set: { value in report.attempt { try core.settingsFile.update { $0.shellSandbox = value } } }),
+                          title: { switch $0 { case .standard: String(localized: "Standard"); case .strict: String(localized: "Strict"); case .off: String(localized: "Off") } })
+            note.settingsFootnote(mode == .off ? .rickWarning : .rickTextTertiary)
         }
     }
 
@@ -295,7 +313,9 @@ private struct RememberedPermissionsView: View {
             }
             Spacer(minLength: 0)
             Button("Remove", role: .destructive, action: remove).accessibilityLabel("Remove \(title)")
-        }.help(help)
+        }
+        .help(help)
+        .contextMenu { Button("Remove", role: .destructive, action: remove) }
     }
 }
 
@@ -305,6 +325,7 @@ private struct VoiceSettingsView: View {
     /// Unknown until the first read, which runs off the main thread, so no warning shows for a grant that has not been checked.
     @State private var grants: (accessibility: Bool, microphone: AVAuthorizationStatus)?
     @State private var words = ""
+    @ScaledMetric(relativeTo: .body) private var editorHeight = RickSize.editor
     @Environment(\.rickContentHidden) private var hidden
     @Environment(\.settingsReport) private var report
 
@@ -344,7 +365,7 @@ private struct VoiceSettingsView: View {
                         Button("Save words") { report.attempt { try core.setVoiceOption { $0.voiceDictionary = Self.words(in: words) } } }
                             .disabled(Self.words(in: words) == core.voiceDictionary)
                     }
-                    TextEditor(text: $words).font(.rickBody).frame(height: RickSize.editor)
+                    TextEditor(text: $words).font(.rickBody).frame(height: editorHeight)
                         .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
                 }.disabled(!core.voiceEnabled)
             }

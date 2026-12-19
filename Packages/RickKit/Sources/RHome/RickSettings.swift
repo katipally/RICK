@@ -121,6 +121,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var sentinelAllow: [String] = []
     /// Domains, and their subdomains, that Sentinel always refuses.
     public var sentinelBlock: [String] = []
+    /// How far a shell command's reach is cut down by the operating system. Unattended runs always use `strict`.
+    public var shellSandbox = ShellSandboxMode.standard
     /// Rick's unprompted nudges, briefs and quiet hours.
     public var proactive = ProactiveSettings()
     /// Personal sources Rick learns from, all off until chosen.
@@ -139,7 +141,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case customInstructions, disabledSkills, alwaysAllow, approvalMode, voiceEnabled, voiceKey, voiceTapToType, voiceDictionary, autoOpenOnAnswer, browserEngine, browserUseRealProfile, browserConsent, browserExtension, model, cloudConsent, reasoningEffort, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, appControl, cancelWindow, frontContext, searchInsideFiles, spokenProgress, speakTaskResults, notifyTaskUpdates, speakProactive, soundEffects, onboardingCompleted, auditRetentionDays, undoRetentionDays, memorySuggestions, phoneEnabled, stayReachable, lidAwake, alwaysOn
-        case sentinelMode, sentinelAllow, sentinelBlock
+        case sentinelMode, sentinelAllow, sentinelBlock, shellSandbox
         case learnAutomatically
         case fanOutLimit, longJobMinutes
         case turnUsageLimit, dailyUsageLimit, unattendedUsageLimit
@@ -214,6 +216,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         c.fillRaw(&sentinelMode, .sentinelMode)
         try c.fill(&sentinelAllow, .sentinelAllow)
         try c.fill(&sentinelBlock, .sentinelBlock)
+        c.fillRaw(&shellSandbox, .shellSandbox)
         try c.fill(&proactive, .proactive)
         try c.fill(&sources, .sources)
         try c.fill(&phoneEnabled, .phoneEnabled)

@@ -121,7 +121,7 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
     let (library, root) = library()
     defer { try? FileManager.default.removeItem(at: root) }
     let leaks = ["The api key is sk-abcdefghijklmnopqrstuvwxyz123456", "password is hunter2", "Mail ana.smith@example.com the result",
-                 "Call +1 415 555 0132 first", "Read /Users/yashwanth/Documents/plan.txt", "Open ~/Documents/plan.txt"]
+                 "Call +1 415 555 0132 first", "Read /Users/alex/Documents/plan.txt", "Open ~/Documents/plan.txt"]
     for (index, leak) in leaks.enumerated() {
         await #expect(throws: ChatError.self) { _ = try await library.saveLearned(skill("leaky-\(index)", body: "1. \(leak)")) }
     }

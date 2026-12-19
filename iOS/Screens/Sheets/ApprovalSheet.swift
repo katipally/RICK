@@ -9,7 +9,6 @@ import UIKit
 struct ApprovalSheet: View {
     let approvalID: String
     @Environment(AppModel.self) private var app
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The last copy the snapshot held, for a request pruned while the sheet is open.
     @State private var seen: ApprovalView?
     /// What this phone answered, until the Mac's own record catches up.
@@ -176,8 +175,7 @@ struct ApprovalSheet: View {
         }
     }
 
-    /// Reduce Motion halves the control's hold, but the Mac wants the full time whatever the motion setting.
-    private var holdSeconds: Double { (Double(WorkLimits.holdToAllowMs) / 1000 + Self.holdMargin) * (reduceMotion ? 2 : 1) }
+    private var holdSeconds: Double { Double(WorkLimits.holdToAllowMs) / 1000 + Self.holdMargin }
 
     private var allow: some View {
         Button {

@@ -109,9 +109,9 @@ This page lists every kind of data that can leave your Mac, where it goes, when,
 
 ## Crash reports
 
-- **What:** crash and hang reports from macOS.
-- **Where:** they stay on your Mac. Rick sends nothing by itself.
-- **When:** only if you choose Settings > Privacy > Advanced > Send diagnostics. You see the exact text first, with keys, tokens, email addresses, your account name and the folders and file names of your own files taken out, and then copy it, save it or email it yourself. The latest crash report in Settings > Privacy > Advanced > Diagnostics opens the same way.
+- **What:** crash and hang reports from macOS. A report holds Rick's version, your Mac's model and macOS version, up to the three newest crash and hang reports (which can include app and process names and error text) and the last lines of Rick's log. It never holds your messages, transcripts or selected text.
+- **Where:** they stay on your Mac. Rick sends nothing by itself. The report is copied to your clipboard, and you choose whether to paste it into a GitHub issue. Issues on this project are public, so anyone can read what you post.
+- **When:** only if you choose Settings > Privacy > Advanced > Send diagnostics. You see the exact text first, with keys, tokens, email addresses, your account name, the folders and file names of your own files, and the credentials, query and fragment of web addresses taken out. Taking these out is pattern-based and can miss things, so read the text before you share it. Then you can copy it, save it, or choose **Copy and open issue**, which copies it and opens a new issue page on GitHub without posting anything. The latest crash report in Settings > Privacy > Advanced > Diagnostics opens the same way.
 
 ## Your keys
 

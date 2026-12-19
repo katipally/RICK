@@ -8,6 +8,8 @@ struct SkillsPane: View {
     @Environment(\.settingsReport) private var report
     @Environment(\.notchHost) private var host
     @State private var pendingRemoval: String?
+    @State private var routeToRemove: LearnedRoute?
+    @State private var confirmingRemoveRoutes = false
     @State private var learned: [LearnedRoute] = []
     @State private var archived: [RickSkill] = []
 
@@ -46,11 +48,22 @@ struct SkillsPane: View {
             teach
             learnedRoutes
         }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first else { return false }
+            importSkill(at: url)
+            return true
+        }
         .taskAfterSwap(id: true) { await core.refreshSkills(); learned = core.routes.all(); archived = await core.skillLibrary.archived() }
         .heldConfirmationDialog("Remove this imported skill?", item: $pendingRemoval) { name in
             Button("Remove \(name)", role: .destructive) { report.perform { try await core.removeSkill(name) } }
             Button("Cancel", role: .cancel) {}
         }
+        .heldConfirmationDialog("Remove all learned routes?", isPresented: $confirmingRemoveRoutes) {
+            Button("Remove all", role: .destructive) { core.routes.removeAll(); learned = core.routes.all() }
+        } message: { Text("Rick will no longer offer the steps it learned. This cannot be undone.") }
+        .heldConfirmationDialog("Remove this learned route?", item: $routeToRemove) { route in
+            Button("Remove route", role: .destructive) { core.routes.remove(id: route.id); learned = core.routes.all() }
+        } message: { route in Text("Rick will no longer offer the steps for “\(route.goal)”. This cannot be undone.") }
     }
 
     @ViewBuilder private var archivedSkills: some View {
@@ -81,11 +94,11 @@ struct SkillsPane: View {
 
     @ViewBuilder private var learnedRoutes: some View {
         SettingsRow("Learned routes", footnote: "After a task Rick finished and checked, it saves the route and offers it when a similar goal comes back. Text you typed is not kept. Remove one to forget it.") {
-            if !learned.isEmpty { Button("Remove all") { core.routes.removeAll(); learned = core.routes.all() } }
+            if !learned.isEmpty { Button("Remove all", role: .destructive) { confirmingRemoveRoutes = true } }
         }
         ForEach(learned) { route in
             SettingsRow("\(route.goal)", footnote: "\(route.apps.joined(separator: ", ")) · \(route.steps.count) steps\(route.demoted ? " · stopped working, no longer offered" : "")") {
-                Button { core.routes.remove(id: route.id); learned = core.routes.all() } label: { Image(systemName: "trash") }
+                Button(role: .destructive) { routeToRemove = route } label: { Image(systemName: "trash") }
                     .buttonStyle(.rick(.ghost, size: .bare)).help("Remove this route").accessibilityLabel("Remove learned route \(route.goal)")
             }
         }
@@ -97,11 +110,15 @@ struct SkillsPane: View {
         panel.message = String(localized: "Choose a skill folder or its SKILL.md file.")
         panel.present(holding: host) { response in
             guard response == .OK, let url = panel.url else { return }
-            Task {
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                do { try await core.importSkill(url); report.dismiss() } catch { report.fail(error) }
-            }
+            importSkill(at: url)
+        }
+    }
+
+    private func importSkill(at url: URL) {
+        Task {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do { try await core.importSkill(url); report.dismiss() } catch { report.fail(error) }
         }
     }
 }

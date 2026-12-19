@@ -10,6 +10,8 @@ final class HistoryUIState {
     var archivedOpen = false
     /// ⌘N asked for a new side chat; the list opens its name field and clears this.
     var newSideChatRequested = false
+    /// ⌘F asked for the search field; the list focuses it and clears this.
+    var findRequested = false
     /// Opens Activity > Memory. Set by the notch, which owns the tabs.
     @ObservationIgnored var showMemory: () -> Void = {}
 }
@@ -44,6 +46,8 @@ struct HistoryView: View {
     }
     @State private var inline: Inline?
     @State private var nameText = ""
+    @State private var searchFocus = 0
+    @FocusState private var focusedRow: String?
     @State private var factsText = ""
     @ScaledMetric(relativeTo: .body) private var searchMin = 140
     @Environment(\.settingsReport) private var report
@@ -71,6 +75,11 @@ struct HistoryView: View {
                 ui.newSideChatRequested = false
                 beginNewSideChat()
             }
+            .onChange(of: ui.findRequested, initial: true) { _, requested in
+                guard requested else { return }
+                ui.findRequested = false
+                searchFocus += 1
+            }
             .task(id: Load(query: ui.query, hidden: hidden)) {
                 guard !hidden else { return }
                 if !ui.query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
@@ -94,11 +103,11 @@ struct HistoryView: View {
     private var header: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: RickSpacing.sm) {
-                ListSearchField(title: "Search chats", prompt: "Search conversations", text: $ui.query).frame(minWidth: searchMin)
+                ListSearchField(title: "Search chats", prompt: "Search conversations", text: $ui.query, focusTick: searchFocus).frame(minWidth: searchMin)
                 newSideChatButton
             }
             VStack(alignment: .trailing, spacing: RickSpacing.sm) {
-                ListSearchField(title: "Search chats", prompt: "Search conversations", text: $ui.query)
+                ListSearchField(title: "Search chats", prompt: "Search conversations", text: $ui.query, focusTick: searchFocus)
                 newSideChatButton
             }
         }
@@ -178,6 +187,7 @@ struct HistoryView: View {
         let browser = ui.browser
         let matches = browser?.entries ?? []
         let sides = browser?.sideEntries ?? []
+        let order = searching ? matches.map(\.id) : ["main"] + sides.filter { !$0.summary.archived }.map(\.id) + (ui.archivedOpen ? sides.filter { $0.summary.archived }.map(\.id) : [])
         let runningIn = sides.isEmpty ? [:] : inbox.rows(.running).reduce(into: [String: Int]()) { counts, record in record.conversation.map { counts[$0, default: 0] += 1 } }
         ScrollViewReader { scroller in
             ScrollView {
@@ -209,7 +219,18 @@ struct HistoryView: View {
                 guard let id = now?.revealID else { return }
                 withAnimation(RickMotion.content) { scroller.scrollTo(id) }
             }
+            .onKeyPress(.upArrow) { moveFocus(-1, in: order, scroller) }
+            .onKeyPress(.downArrow) { moveFocus(1, in: order, scroller) }
         }
+    }
+
+    /// Moves the keyboard focus one row along `order`, which the list shows top to bottom.
+    private func moveFocus(_ step: Int, in order: [String], _ scroller: ScrollViewProxy) -> KeyPress.Result {
+        guard let at = focusedRow.flatMap(order.firstIndex(of:)) else { return .ignored }
+        let next = order[min(max(at + step, 0), order.count - 1)]
+        focusedRow = next
+        scroller.scrollTo(next)
+        return .handled
     }
 
     /// Always first. Before any message is stored it has no chat behind it, and a tap just goes back to the live chat.
@@ -218,6 +239,7 @@ struct HistoryView: View {
         let current = chat.activeSegmentID == nil || main?.id == chat.activeSegmentID || main == nil
         ConversationCard(title: String(localized: "Main"), segment: main, live: current ? chat : nil, isCurrent: current, switchable: idle || current,
                          open: { if let main, !current, idle { onSwitch(main.id) } else { onShowLive() } })
+            .focused($focusedRow, equals: "main")
             .id(main?.id)
     }
 
@@ -301,6 +323,7 @@ struct HistoryView: View {
                 togglePin: segment.side ? { togglePin(segment) } : nil,
                 savePinned: segment.side ? { facts in savePinned(facts, for: segment) } : nil
             )
+            .focused($focusedRow, equals: entry.id)
             .id(entry.id)
         }
     }
@@ -431,7 +454,6 @@ private struct ConversationCard: View {
             .contentShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
         }
         .buttonStyle(.plain)
-        .pointerStyle(.link)
         .background(
             RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
                 .fill(isHovering ? Color.rickSurfaceHover : Color.rickSurface)
@@ -448,6 +470,13 @@ private struct ConversationCard: View {
             PinnedFactsEditor(facts: segment?.pinnedFacts ?? [], save: { savePinned?($0); editingPinned = false }, cancel: { editingPinned = false })
         }
         .tracksHover($isHovering)
+        .focusable()
+        .onKeyPress(.return) { open(); return .handled }
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            guard let delete else { return .ignored }
+            delete()
+            return .handled
+        }
         .opacity(switchable ? 1 : RickOpacity.dimmed)
         .help(switchable ? "" : String(localized: "Available when Rick finishes its reply"))
         .accessibilityAction(named: Text(pinned ? "Unpin" : "Pin")) { togglePin?() }

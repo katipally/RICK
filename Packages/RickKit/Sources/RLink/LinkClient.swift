@@ -170,14 +170,15 @@ public final class LinkClient {
 
     private func makeUpgrade() -> LinkDirectUpgrade {
         LinkDirectUpgrade(
-            adopt: { [weak self] stream, mac in
+            adopt: { [weak self] stream, mac, kind in
                 guard let self else {
                     stream.cancel()
                     return false
                 }
-                return await adopt(stream, mac: mac)
+                return await adopt(stream, mac: mac, kind: kind)
             },
             mac: { [weak self] in self.flatMap { $0.preferredMac ?? UserDefaults.standard.string(forKey: Self.lastMacKey) } },
+            tailnet: { [rendezvous = self.rendezvous] mac in await rendezvous.tailnetEndpoint(of: mac) },
             rendezvous: { [rendezvous = self.rendezvous, deviceID = self.deviceID] offer, mac, wait in try await rendezvous.meet(offer, device: deviceID, mac: mac, timeout: wait) })
     }
 
@@ -239,7 +240,7 @@ public final class LinkClient {
 
     /// Bonjour found a Mac or lost one. While a direct link carries the phone, the link is left only for a Mac that opens; while there is none, a wait that has grown long is cut short.
     private func nearbyChanged() {
-        if state == .direct { return preferNearby() }
+        if state == .direct || state == .tailnet { return preferNearby() }
         retryNow()
     }
 
@@ -257,7 +258,7 @@ public final class LinkClient {
                 let probe = Link(to: mac.endpoint)
                 defer { probe.close() }
                 guard (try? await probe.open()) != nil else { continue }
-                guard state == .direct else { return }
+                guard state == .direct || state == .tailnet else { return }
                 return relaunch()
             }
         }
@@ -311,8 +312,8 @@ public final class LinkClient {
         }
     }
 
-    /// Takes over with a stream the punch opened, in place of the attempts at nearby Macs, which go on again when the stream ends. False when the stream ended before the Mac accepted this phone on it.
-    func adopt(_ connection: NWConnection, mac: String) async -> Bool {
+    /// Takes over with a stream the punch or the tailnet dial opened, in place of the attempts at nearby Macs, which go on again when the stream ends. False when the stream ended before the Mac accepted this phone on it.
+    func adopt(_ connection: NWConnection, mac: String, kind: LinkKind) async -> Bool {
         guard active, state == .offline else {
             connection.cancel()
             return false
@@ -321,7 +322,7 @@ public final class LinkClient {
         return await withCheckedContinuation { continuation in
             adopting = continuation
             task = Task {
-                do { try await run(Link(connection), mac: mac, kind: .direct) } catch {
+                do { try await run(Link(connection), mac: mac, kind: kind) } catch {
                     Self.log.info("direct link ended: \(String(describing: error), privacy: .public)")
                 }
                 adopting.take()?.resume(returning: false)
@@ -381,7 +382,11 @@ public final class LinkClient {
                     macName = ack.macName
                     linkedAt = .now
                     UserDefaults.standard.set(mac, forKey: Self.lastMacKey)
-                    state = kind == .direct ? .direct : .nearby
+                    state = switch kind {
+                    case .nearby: .nearby
+                    case .direct: .direct
+                    case .tailnet: .tailnet
+                    }
                     adopting.take()?.resume(returning: true)
                     startKeepalive(session)
                 case .ping(let n): try await session.send(.pong(n))

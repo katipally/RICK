@@ -443,6 +443,9 @@ final class PhoneService: SettingsApplying, PhoneTaskLookup {
     /// False when this build cannot share the link secret through iCloud Keychain, so no iPhone could trust this Mac.
     var linkSharesTrust: Bool { running?.link.sharesTrust ?? true }
 
+    /// The Tailscale address an iPhone away from this Mac's network can use, once it is in iCloud.
+    var tailnet: String? { running?.link.tailnet }
+
     /// A new link secret and Mac key. Connected iPhones drop and trust the new ones once iCloud Keychain delivers them.
     func resetLink() async throws {
         try await running?.link.resetTrust()

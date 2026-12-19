@@ -28,6 +28,8 @@ struct MacWorkCard: View {
         @State private var width: CGFloat = 0
         @State private var moving = false
         @State private var moveFailure: String?
+        @State private var stopping = false
+        @State private var stopFailure: String?
         /// This task's last still, kept while another running task's card holds the one still the viewer keeps.
         @State private var picture: CGImage?
 
@@ -45,6 +47,7 @@ struct MacWorkCard: View {
                 if let fraction = steps.fraction { ProgressView(value: fraction).tint(Color.rickAccent) }
                 if running { live }
                 if !task.state.isTerminal, !withdrawn { action }
+                SheetFailure(text: stopFailure)
             }
             .rickCard(.tile, padding: RickSpacing.md, radius: RickRadius.panel)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -206,12 +209,17 @@ struct MacWorkCard: View {
         private var action: some View {
             let queued = task.state == .requested || task.queued
             return Button(role: queued ? nil : .destructive) {
-                Task { await app.work.cancel(task.id) }
+                stopping = true
+                Task {
+                    await app.work.cancel(task.id)
+                    stopFailure = app.work.failure
+                    stopping = false
+                }
             } label: {
                 (queued ? Text("Cancel") : Text("Stop")).frame(maxWidth: .infinity, minHeight: RickSize.hitTarget)
             }
             .buttonStyle(.rick(.secondary))
-            .disabled(task.cancelRequested)
+            .disabled(task.cancelRequested || stopping)
         }
 
         /// The last few finished steps, the next planned one, and how far along the plan is. O(steps), at most `WorkLimits.maxStepsPerTask`.

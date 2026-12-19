@@ -1,7 +1,8 @@
 // Rick CloudKit schema, private database only. Every field below is one a codec in Packages/RickKit/Sources/{RSync,RPhone} writes or reads;
 // change a codec and this file together. Import to Development only, by the owner: see the plan, section C10.
 // Zones: chat, memory, config and work are the CKSyncEngine zones rick-<name>; AttachmentBlob lives in the default zone.
-// rick-link holds LinkOffer and LinkAnswer, written with plain CKDatabase calls by RLink's LinkRendezvous and deleted by the phone within a minute; RSync skips records whose names it does not know.
+// rick-link holds LinkOffer and LinkAnswer, written with plain CKDatabase calls by RLink's LinkRendezvous and deleted by the phone within a minute, and one LinkEndpoint per Mac that has Tailscale,
+// replaced as its address changes and deleted when the address goes; RSync skips records whose names it does not know.
 // Indexes: CKSyncEngine needs none. "___recordID" is queryable on every type (the dashboard and BlobTransfer.eraseRemote query it);
 // Notice.kind backs the CKQuerySubscriptions on Notice (one per kind, so each carries its own alert text and action category). Nothing else is queried.
 // Roles: a private database is readable only by its owner, so the owner's own role (_creator) holds every permission and no other role holds any.
@@ -515,6 +516,18 @@ DEFINE SCHEMA
         createdAt TIMESTAMP,
         expiresAt TIMESTAMP,
         punch ENCRYPTED BYTES,
+        GRANT READ, CREATE, WRITE TO "_creator"
+    );
+
+    // zone: rick-link
+    RECORD TYPE LinkEndpoint (
+        "___createTime" TIMESTAMP,
+        "___createdBy" REFERENCE,
+        "___etag" STRING,
+        "___modTime" TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID" REFERENCE QUERYABLE,
+        tailnet ENCRYPTED BYTES,
         GRANT READ, CREATE, WRITE TO "_creator"
     );
 

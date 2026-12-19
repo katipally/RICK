@@ -48,6 +48,9 @@ public final class LinkHost {
     /// False when this build cannot put the link secret in iCloud Keychain, so no phone could ever trust this Mac.
     public private(set) var sharesTrust = true
 
+    /// The Tailscale address phones are told to dial, once it is in iCloud. Nil with no tailnet on this Mac, or while iCloud has not taken it.
+    public private(set) var tailnet: String?
+
     /// A control message from a phone, already authenticated.
     @ObservationIgnored public var onControl: (Peer, LinkControl) -> Void = { _, _ in }
 
@@ -73,6 +76,10 @@ public final class LinkHost {
     @ObservationIgnored private var lives: [UUID: Live] = [:]
     @ObservationIgnored private var media: [String: MediaSlot] = [:]
     @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var paths: NWPathMonitor?
+    /// The tailnet endpoint last handed to iCloud, kept while that is in flight so a path change does not write it twice. Reset when the write fails.
+    @ObservationIgnored private var advertised: HostPort?
+    @ObservationIgnored private var publishing: Task<Void, Never>?
     @ObservationIgnored private var keys: Task<LinkTrust.Mac, any Error>?
     @ObservationIgnored private var active = false
     @ObservationIgnored private var retry: Task<Void, Never>?
@@ -95,6 +102,10 @@ public final class LinkHost {
         // The key and secret are made now so iCloud Keychain has them out before a phone first asks.
         Task { _ = try? await provisioned() }
         listen()
+        let paths = NWPathMonitor()
+        paths.pathUpdateHandler = { [weak self] _ in Task { @MainActor in self?.advertiseTailnet() } }
+        paths.start(queue: DispatchQueue(label: "com.katipally.rick.link.path"))
+        self.paths = paths
         // Without the CloudKit entitlement only the local network path works, so no offer is ever read.
         if CloudKitEntitlement.isGranted { offers = Task { await pollOffers() } }
     }
@@ -106,6 +117,9 @@ public final class LinkHost {
         sleeper?.cancel()
         listener?.cancel()
         listener = nil
+        paths?.cancel()
+        paths = nil
+        advertiseTailnet()
         direct?.shutdown()
         direct = nil
         lives.values.forEach(close)
@@ -199,12 +213,31 @@ public final class LinkHost {
 
     private func listenerChanged(_ state: NWListener.State) {
         switch state {
+        case .ready: advertiseTailnet()
         case .waiting(let error): Self.log.error("The link listener is waiting, which Local Network being denied can cause: \(error.localizedDescription, privacy: .public)")
         case .failed:
             listener?.cancel()
             listener = nil
             retryListening()
         default: break
+        }
+    }
+
+    /// Tells phones where this Mac answers on the tailnet, and takes it back when the tailnet or the listener goes away. A Mac with no tailnet writes nothing. The listener already takes
+    /// every interface, so the tunnel's address needs only the port it bound.
+    private func advertiseTailnet() {
+        let want = listener?.port.flatMap { port in Tailnet.address().flatMap { HostPort(octets: $0, port: port.rawValue) } }
+        guard want != advertised, CloudKitEntitlement.isGranted else { return }
+        advertised = want
+        let previous = publishing
+        publishing = Task { [rendezvous, macID] in
+            await previous?.value
+            do {
+                try await rendezvous.publishTailnet(want, mac: macID)
+                if advertised == want { tailnet = want?.host }
+            } catch {
+                if advertised == want { advertised = nil }
+            }
         }
     }
 
@@ -286,7 +319,7 @@ public final class LinkHost {
                     watchdog.cancel()
                     await session.admit()
                     try await session.send(.helloAck(HelloAck(macID: macID, macName: name, version: linkVersion)))
-                    live.peer = Peer(id: live.id, device: hello.deviceID, name: hello.name, kind: live.direct == nil ? .nearby : .direct)
+                    live.peer = Peer(id: live.id, device: hello.deviceID, name: hello.name, kind: kind(of: live))
                     live.beat = beat(live, session)
                     peers = lives.values.compactMap(\.peer)
                 case .ping(let n) where live.peer != nil: try await session.send(.pong(n))
@@ -297,6 +330,11 @@ public final class LinkHost {
                 }
             }
         }
+    }
+
+    private func kind(of live: Live) -> LinkKind {
+        if live.direct != nil { return .direct }
+        return Tailnet.contains(live.link.connection.currentPath?.remoteEndpoint) ? .tailnet : .nearby
     }
 
     /// Every fifteen seconds a ping; a phone silent for `silenceSeconds` is dropped.
@@ -334,6 +372,7 @@ public final class LinkHost {
     /// Reads the offers phones left in iCloud. A push from iCloud (`nudge`) reads at once; otherwise the wait doubles from 30 s to 5 min while nothing arrives, so an idle Mac costs a request every few minutes.
     private func pollOffers() async {
         while !Task.isCancelled {
+            advertiseTailnet()
             if let found = try? await rendezvous.offers(for: macID) {
                 quiet = found.isEmpty ? quiet + 1 : 0
                 for offer in found { Task { await answer(offer) } }

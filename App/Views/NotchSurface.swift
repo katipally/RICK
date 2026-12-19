@@ -8,6 +8,7 @@ struct NotchSurface: View {
     var cameraHeight: CGFloat
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var shape: NotchShape {
         NotchShape(topCornerRadius: topCornerRadius, bottomCornerRadius: bottomCornerRadius)
@@ -32,6 +33,7 @@ struct NotchSurface: View {
 
         }
         .clipShape(shape)
+        .overlay { if contrast == .increased { shape.stroke(Color.rickStroke) } }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

@@ -19,7 +19,7 @@ struct AppsPane: View {
             }
             SettingsSection { SafariRow(core: core) }
             HStack(spacing: RickSpacing.sm) {
-                RickTextField("Search apps", text: $query)
+                ListSearchField(title: "Search apps", prompt: "Search apps", text: $query).onExitCommand { query = "" }
                 Button { Task { await connector.refreshInstalled(force: true) } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.rick(.ghost, size: .bare)).disabled(connector.scanning).help("Look for apps again").accessibilityLabel("Look for apps again")
             }

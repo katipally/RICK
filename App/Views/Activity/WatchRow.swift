@@ -28,9 +28,14 @@ struct WatchRow: View {
                 if let chat = item.chatID { Button("Open chat", systemImage: "bubble.left") { onOpenChat(chat) } }
                 Button("Delete", role: .destructive, action: onRemove)
             } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.rick(.ghost, size: .bare)).fixedSize().accessibilityLabel("Actions for \(item.title)")
+                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.rick(.ghost, size: .bare)).fixedSize().help("More actions").accessibilityLabel("Actions for \(item.title)")
         }
         .rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
         .accessibilityElement(children: .contain)
+        .contextMenu {
+            Button(paused ? "Resume" : "Pause") { Task { await model.setPaused(item, !paused) } }
+            if let chat = item.chatID { Button("Open chat", systemImage: "bubble.left") { onOpenChat(chat) } }
+            Button("Delete", role: .destructive, action: onRemove)
+        }
     }
 }

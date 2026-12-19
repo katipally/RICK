@@ -68,7 +68,13 @@ enum ThreadRows {
                         .padding(.vertical, RickSpacing.md)
                     }
                     .accessibilityActions {
-                        if !row.text.isEmpty { Button("Reply") { transcript.bridge?.swipe.onReply(row.id) } }
+                        if !row.text.isEmpty {
+                            Button("Reply") { transcript.bridge?.swipe.onReply(row.id) }
+                            Button("Copy") {
+                                UIPasteboard.general.string = row.text
+                                AccessibilityNotification.Announcement(String(localized: "Copied")).post()
+                            }
+                        }
                     }
                 }
         } else {

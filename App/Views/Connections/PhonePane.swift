@@ -32,6 +32,12 @@ struct PhonePane: View {
             }
             .task(id: phone.link) { phones = enabled ? await phone.phones() : [] }
             .onAppear { lid.refresh() }
+            .heldConfirmationDialog("Reset the link to your iPhones?", isPresented: $confirmingReset) {
+                Button("Reset", role: .destructive) { report.perform { try await phone.resetLink() } }
+            } message: { Text("They disconnect and trust this Mac again once iCloud Keychain has synced.") }
+            .heldConfirmationDialog("Delete Rick's data from iCloud?", isPresented: $confirmingErase) {
+                Button("Delete", role: .destructive) { report.perform { try await phone.eraseFromICloud() } }
+            } message: { Text("This Mac keeps its own copy, and syncing starts again while the link is on.") }
         }
     }
 
@@ -56,6 +62,7 @@ struct PhonePane: View {
                 Text("No iPhone has connected yet. Open Rick on your iPhone and sign in with this iCloud account.").settingsFootnote()
             }
             status(phone)
+            if let tailnet = phone.tailnet { StatusLabel(text: "Tailscale: reachable at \(tailnet)", tone: .success) }
             if !phone.linkSharesTrust { StatusLabel(text: "iPhone can't reach this Mac: iCloud Keychain sharing unavailable in this build", tone: .warning) }
         }
         if unanswered { StatusLabel(text: "iCloud did not answer. Check your connection and try again.", tone: .warning) }
@@ -194,24 +201,10 @@ struct PhonePane: View {
 
     @ViewBuilder private func advanced(_ phone: PhoneService) -> some View {
         SettingsRow("Reset link", footnote: "Makes a new key for the link to your iPhones and disconnects them. They trust it again by themselves once iCloud Keychain has synced.") {
-            if confirmingReset {
-                HStack(spacing: RickSpacing.sm) {
-                    Button("Reset", role: .destructive) { confirmingReset = false; report.perform { try await phone.resetLink() } }
-                    Button("Cancel") { confirmingReset = false }
-                }
-            } else {
-                Button("Reset…", role: .destructive) { confirmingReset = true }
-            }
+            Button("Reset…", role: .destructive) { confirmingReset = true }
         }
         SettingsRow("Delete from iCloud", footnote: "Removes Rick's chats, memory and settings from iCloud. This Mac keeps its own copy, and syncing starts again while the link is on.") {
-            if confirmingErase {
-                HStack(spacing: RickSpacing.sm) {
-                    Button("Delete", role: .destructive) { confirmingErase = false; report.perform { try await phone.eraseFromICloud() } }
-                    Button("Cancel") { confirmingErase = false }
-                }
-            } else {
-                Button("Delete…", role: .destructive) { confirmingErase = true }
-            }
+            Button("Delete…", role: .destructive) { confirmingErase = true }
         }
         if let check { diagnosis(check) } else { Text("Reconnect to check iCloud, presence and your iPhone.").settingsFootnote() }
     }

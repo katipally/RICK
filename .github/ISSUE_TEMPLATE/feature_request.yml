@@ -1,0 +1,51 @@
+name: Feature request
+description: Suggest an idea or an improvement
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Please check the [docs](https://github.com/katipally/RICK/tree/main/docs) and the existing issues first, since it may already exist.
+
+        Do not paste API keys, tokens or personal data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that Rick makes hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How you imagine it working. A sketch or a rough flow is plenty.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you solve this now or considered.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Notch and chat
+        - Brains and models
+        - Computer use (driver)
+        - Delegate mode
+        - Memory and sources
+        - Skills and MCP
+        - Voice
+        - iPhone companion
+        - Command line
+        - Docs
+        - Something else
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this myself.

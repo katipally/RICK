@@ -26,7 +26,7 @@ struct MemoryPane: View {
 
     var body: some View {
         SettingsPage {
-            if !model.facts.isEmpty { RickTextField("Filter memories", text: $query) }
+            if !model.facts.isEmpty { ListSearchField(title: "Filter memories", prompt: "Filter memories", text: $query).onExitCommand { query = "" } }
             learning
             if !model.hasStore {
                 StatusLabel(text: "Memory is not available in this build.", tone: .warning)

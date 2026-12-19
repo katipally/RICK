@@ -85,7 +85,7 @@ struct EditingChip: View {
             Image(systemName: "pencil").font(.rickFootnote).accessibilityHidden(true)
             Text("Editing a message. Sending it replaces what followed.")
                 .font(.rickFootnote)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button(action: cancel) {
                 Image(systemName: "xmark.circle.fill")

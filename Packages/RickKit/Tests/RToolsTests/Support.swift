@@ -60,7 +60,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
         try? FileManager.default.createDirectory(at: root.appending(path: "home"), withIntermediateDirectories: true)
         presenter = ScriptedPresenter(decisions)
         settings = ConfigFile(url: TestScratch.url("settings-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-        try? settings.update { $0.approvalMode = .askOnce }
+        try? settings.update { $0.approvalMode = .askOnce; $0.shellSandbox = .off }
         approver = Approver(settings: settings, presenter: presenter, sessionPass: .declined)
         let log = log
         trace.attach { log.append($0) }

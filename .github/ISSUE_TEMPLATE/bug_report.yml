@@ -1,0 +1,91 @@
+name: Bug report
+description: Something in Rick does not work the way it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. If this is a security problem, stop here and follow [SECURITY.md](https://github.com/katipally/RICK/security/policy) instead.
+
+        **Never paste API keys, tokens or personal data.** Redact them from logs, screenshots and config files before you post. A diagnostics report from Rick already has most of them removed, but read it first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the notch
+        2. Ask ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: rick-version
+    attributes:
+      label: Rick version
+      description: Settings, General, Advanced, About shows it. Say "main" and the commit if you built from source.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: macOS 27.x
+    validations:
+      required: true
+  - type: input
+    id: xcode
+    attributes:
+      label: Xcode version
+      description: Only if you built Rick yourself.
+  - type: dropdown
+    id: brain
+    attributes:
+      label: Model (brain) in use
+      options:
+        - This Mac (Apple on-device model)
+        - Apple Cloud (Private Cloud Compute)
+        - Claude
+        - Gemini
+        - OpenAI
+        - MiniMax
+        - OpenRouter
+        - Custom server
+        - Not model related
+    validations:
+      required: true
+  - type: input
+    id: model-name
+    attributes:
+      label: Model name
+      description: The model you picked in Settings, Brain, if you know it. Never the key.
+  - type: dropdown
+    id: signing
+    attributes:
+      label: How was Rick signed
+      options:
+        - Apple Development certificate
+        - Developer ID (a release build)
+        - Ad hoc (RICK_ALLOW_ADHOC_SIGNING=1)
+        - Not sure
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and diagnostics
+      description: Output of `rick doctor`, the end of `~/.rick/logs/rick.log`, or a report from Settings, Privacy, Advanced, Send diagnostics (use Copy). Redact anything private.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: I removed API keys, tokens and personal data from everything above.
+          required: true

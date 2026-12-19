@@ -11,11 +11,14 @@ struct RickToggleStyle: ToggleStyle {
             HStack(alignment: .center, spacing: RickSpacing.md) {
                 if showsLabel { configuration.label.frame(maxWidth: .infinity, alignment: .leading) }
                 RickSwitch(isOn: configuration.isOn)
-            }.rickHitTarget()
+            }
+            .rickHitTarget()
+            #if os(macOS)
+            .contentShape(.focusEffect, RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
+            #endif
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityValue(configuration.isOn ? Text("On") : Text("Off"))
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
     }
 }
 

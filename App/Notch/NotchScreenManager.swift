@@ -15,6 +15,8 @@ final class NotchScreenManager {
     private var appActivationObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
     private var menuBarObserver: NSObjectProtocol?
+    private var lockObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
     private var settingsTask: Task<Void, Never>?
     /// The display that last held the front app's window, kept while Rick itself is in front so opening the notch never moves it.
     private var activeDisplay: CGDirectDisplayID?
@@ -125,6 +127,17 @@ final class NotchScreenManager {
             forName: Notification.Name("AppleInterfaceMenuBarHidingChangedNotification"), object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.scheduleRebuild() }
+        }
+        // An open panel would otherwise still show the chat over the lock screen or a sleeping display.
+        lockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.closeAll() }
+        }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.closeAll() }
         }
         SummonShortcut.shared.action = { [weak self] in self?.summon() }
         SummonShortcut.shared.apply(core.settingsFile.value.summonShortcut)
@@ -289,6 +302,29 @@ final class NotchScreenManager {
         preferredPanel?.vm.open(on: .settings)
     }
 
+    /// The panel a menu command acts on: one that is open, else the one `preferredPanel` picks.
+    private var commandPanel: Panel? { panels.values.first { $0.vm.state == .open } ?? preferredPanel }
+
+    func show(_ tab: NotchViewModel.Tab) { commandPanel?.vm.open(on: tab, landing: .list) }
+
+    func newSideChat() {
+        guard let vm = commandPanel?.vm else { return }
+        vm.open(on: .chats, landing: .list)
+        vm.newSideChat()
+    }
+
+    func findChats() {
+        guard let vm = commandPanel?.vm else { return }
+        vm.open(on: .chats, landing: .list)
+        vm.findChats()
+    }
+
+    func closeNotch() { commandPanel?.vm.close() }
+
+    private func closeAll() {
+        for panel in panels.values where panel.vm.state == .open { panel.vm.close() }
+    }
+
     func openOnboarding() {
         preferredPanel?.vm.beginOnboarding()
     }
@@ -334,6 +370,8 @@ final class NotchScreenManager {
         settingsTask?.cancel()
         SummonShortcut.shared.apply(nil)
         if let menuBarObserver { DistributedNotificationCenter.default().removeObserver(menuBarObserver) }
+        if let lockObserver { DistributedNotificationCenter.default().removeObserver(lockObserver) }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
         presentationObserver?.invalidate()
         presentationObserver = nil
         visibilityTask?.cancel()

@@ -110,10 +110,11 @@ enum LinkMessage: Equatable, Sendable {
 }
 
 /// How the phone reaches the Mac right now.
-public enum LinkKind: String, Codable, Sendable { case nearby, direct }
+public enum LinkKind: String, Codable, Sendable { case nearby, direct, tailnet }
 
 public enum LinkState: Equatable, Sendable {
     case offline
     case nearby
     case direct
+    case tailnet
 }

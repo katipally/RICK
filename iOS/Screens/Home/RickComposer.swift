@@ -160,6 +160,8 @@ struct RickComposer: View {
         .rickAnimation(.morph, value: app.browser?.isOpen)
         .rickAnimation(.morph, value: pill)
         .onChange(of: pill) { _, new in announce(new) }
+        .onChange(of: alert) { _, new in if let new { AccessibilityNotification.Announcement(new).post() } }
+        .sensoryFeedback(RickHaptic.error, trigger: alert) { _, new in new != nil }
         .sensoryFeedback(RickHaptic.snap, trigger: queues)
         .sensoryFeedback(RickHaptic.snap, trigger: taps)
         .sensoryFeedback(RickHaptic.medium, trigger: stops)

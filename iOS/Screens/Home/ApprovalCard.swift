@@ -23,6 +23,7 @@ struct ApprovalCard: View {
         let approval: ApprovalView
         @Environment(AppModel.self) private var app
         @State private var denying = false
+        @State private var failure: String?
 
         /// The card shows the start of the details. Review shows all of them.
         private static let detailLines = 6
@@ -35,6 +36,7 @@ struct ApprovalCard: View {
                     Text(verbatim: "\(approval.tool) · \(approval.action)").font(.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary)
                     details
                     actions
+                    SheetFailure(text: failure)
                 }
                 .padding(RickSpacing.md)
             }
@@ -91,6 +93,7 @@ struct ApprovalCard: View {
                 denying = true
                 Task {
                     await app.work.decide(approval.id, .deny, holdMs: 0)
+                    failure = app.work.failure
                     denying = false
                 }
             } label: {

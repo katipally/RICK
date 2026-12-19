@@ -65,7 +65,7 @@ private struct RickButtonBody: View {
         .onHover { hovering = $0 }
         .rickAnimation(RickMotion.micro, value: lit)
         #if os(macOS)
-        .pointerStyle(isEnabled ? PointerStyle.link : nil)
+        .pointerStyle(isEnabled && role == .ghost ? PointerStyle.link : nil)
         #endif
     }
 

@@ -54,6 +54,7 @@ enum SettingsIndex {
         "sentinel_mode": .settings(.privacy, section: "Advanced > Sentinel"),
         "sentinel_allow": .settings(.privacy, section: "Advanced > Sentinel"),
         "sentinel_block": .settings(.privacy, section: "Advanced > Sentinel"),
+        "shell_sandbox": .settings(.privacy, section: "Shell sandbox"),
         "memory_suggestions": .activity(.memory, section: "Learning"),
         "learn_automatically": .activity(.memory, section: "Learning"),
         "app_control": .connections(.apps),

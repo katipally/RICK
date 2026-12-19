@@ -695,8 +695,7 @@ struct PillApproval: View {
     private var deny: some View {
         Button(request.tool == Approver.passTool ? "Not now" : "Deny") { approvals.decide(.deny, for: pending.id) }
             .buttonStyle(.rick())
-            .keyboardShortcut(sizing ? nil : KeyboardShortcut.cancelAction)
-            .accessibilityHint("Declines this action. Shortcut: Escape")
+            .accessibilityHint("Declines this action. Escape closes the panel and leaves it waiting")
     }
 
     private var scopeChoices: [(title: String, decision: ApprovalDecision)] {
@@ -996,7 +995,7 @@ private struct PillWordFade: TextRenderer {
 }
 
 /// A form an outside server asked for, in the pill. Its text is shown as that server's, in a well, under a header that names it, and never as Rick's.
-/// The text scrolls inside whatever height the canvas leaves, so Decline and Send stay on screen. Closing it with Escape declines; Cancel dismisses it without choosing.
+/// The text scrolls inside whatever height the canvas leaves, so Decline and Send stay on screen. Escape closes the panel without choosing, as Cancel does.
 struct PillForm: View {
     let pending: InlineApprovalPresenter.Pending
     let form: FormPrompt
@@ -1091,8 +1090,7 @@ struct PillForm: View {
     private var decline: some View {
         Button("Decline") { approvals.decide(.deny, for: pending.id) }
             .buttonStyle(.rick())
-            .keyboardShortcut(sizing ? nil : KeyboardShortcut.cancelAction)
-            .accessibilityHint("Tells the server you refuse. Shortcut: Escape")
+            .accessibilityHint("Tells the server you refuse. Escape closes the panel and leaves it waiting")
     }
 
     private var cancel: some View {

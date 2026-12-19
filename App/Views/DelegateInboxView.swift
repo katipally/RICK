@@ -53,6 +53,7 @@ struct InboxRow: View {
         .controlSize(.small)
         .rickCard()
         .accessibilityElement(children: .contain)
+        .contextMenu { actions }
     }
 
     private var statusColor: Color { InboxIcon.statusColor(record, inbox: inbox) }

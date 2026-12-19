@@ -197,6 +197,7 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func becomeFirstResponder() -> Bool {
+        if isEditable { writingToolsBehavior = .limited }
         let became = super.becomeFirstResponder()
         if became { onFocusChange?() }
         return became
@@ -204,7 +205,11 @@ final class ComposerNSTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { onFocusChange?() }
+        if resigned {
+            // The Writing Tools tile outlives the composer once the panel collapses, so it is switched off whenever focus leaves.
+            writingToolsBehavior = .none
+            onFocusChange?()
+        }
         return resigned
     }
 }
@@ -244,6 +249,9 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        textView.writingToolsBehavior = .none
+        textView.isContinuousSpellCheckingEnabled = true
+        textView.isGrammarCheckingEnabled = true
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
@@ -278,8 +286,6 @@ struct ComposerTextView: NSViewRepresentable {
         context.coordinator.parent = self
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
-        // Writing Tools puts a Siri tile with its own dictation mic over a focused field, and the tile outlives the composer once it collapses.
-        textView.writingToolsBehavior = .none
         context.coordinator.updating = true
         defer { context.coordinator.updating = false }
         context.coordinator.show(draft)

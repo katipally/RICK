@@ -157,7 +157,8 @@ struct RickTabs<ID: Hashable>: View {
             .overlay { strip(plan) }
             .opacity(measured && available > 0 ? 1 : 0)
             .opacity(isEnabled ? 1 : RickOpacity.disabled)
-            .focusable(style != .header).focused($focused).focusEffectDisabled()
+            .contentShape(.focusEffect, Capsule())
+            .focusable().focused($focused)
             .onKeyPress(.leftArrow) { move(-1) }
             .onKeyPress(.rightArrow) { move(1) }
             .onChange(of: selection) { old, new in
@@ -170,7 +171,12 @@ struct RickTabs<ID: Hashable>: View {
             .onChange(of: items.map(\.id)) { replace() }
             .onChange(of: gapWidth) { replace() }
             .onAppear { replace() }
-            .accessibilityElement(children: .contain)
+            .accessibilityRepresentation {
+                Picker("", selection: $selection) {
+                    ForEach(items) { Text($0.badge > 0 ? "\($0.title), \($0.badge) unread" : $0.title).tag($0.id) }
+                }
+                .pickerStyle(.segmented)
+            }
     }
 
     private var measuring: some View {
@@ -271,7 +277,6 @@ struct RickTabs<ID: Hashable>: View {
             .buttonStyle(.plain)
             .onHover { lit = $0 }
             .rickAnimation(.press, value: lit)
-            .pointerStyle(.link)
             .help(title)
             .accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])

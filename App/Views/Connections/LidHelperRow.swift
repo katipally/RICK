@@ -19,7 +19,7 @@ struct LidHelperRow: View {
                 case .ready:
                     HStack(spacing: RickSpacing.sm) {
                         StatusLabel(text: "Ready", tone: .success)
-                        if let remove { Button("Remove", action: remove) }
+                        if let remove { Button("Remove", role: .destructive, action: remove) }
                     }
                 case .failed(let message):
                     VStack(alignment: .trailing, spacing: RickSpacing.xs) {

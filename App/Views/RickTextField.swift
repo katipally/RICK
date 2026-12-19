@@ -25,20 +25,24 @@ struct RickTextField: View {
         self.writingTools = writingTools; self.autocorrects = autocorrects; self.focusOnAppear = focusOnAppear; self.bare = bare; self.font = font; self.onSubmit = onSubmit
     }
 
+    @State private var focused = false
+
     var body: some View {
-        let field = Field(title: title, text: $text, prompt: prompt, lines: lines, returnInsertsNewline: returnInsertsNewline, writingTools: writingTools, autocorrects: autocorrects, focusOnAppear: focusOnAppear, font: font, onSubmit: onSubmit).frame(maxWidth: .infinity, alignment: .leading)
-        if bare { field } else { field.rickField() }
+        let field = Field(title: title, text: $text, focused: $focused, prompt: prompt, lines: lines, returnInsertsNewline: returnInsertsNewline, writingTools: writingTools, autocorrects: autocorrects, focusOnAppear: focusOnAppear, font: font, onSubmit: onSubmit).frame(maxWidth: .infinity, alignment: .leading)
+        if bare { field } else { field.rickField(focused: focused) }
     }
 
     /// Reports each text change, whether typed or set through accessibility.
     final class Control: NSTextField {
         var onChange: ((String) -> Void)?
+        var onFocus: ((Bool) -> Void)?
         var focusOnAppear = false
         var editorDidAppear: ((NSTextView) -> Void)?
 
         override func becomeFirstResponder() -> Bool {
             guard super.becomeFirstResponder() else { return false }
             if let editor = currentEditor() as? NSTextView { editorDidAppear?(editor) }
+            onFocus?(true)
             return true
         }
 
@@ -59,6 +63,7 @@ struct RickTextField: View {
     struct Field: NSViewRepresentable {
         let title: LocalizedStringResource
         @Binding var text: String
+        @Binding var focused: Bool
         let prompt: LocalizedStringResource?
         let lines: ClosedRange<Int>
         let returnInsertsNewline: Bool
@@ -92,6 +97,7 @@ struct RickTextField: View {
             field.action = #selector(Coordinator.submit)
             field.focusOnAppear = focusOnAppear
             field.editorDidAppear = { [weak coordinator = context.coordinator] in coordinator?.configure($0) }
+            field.onFocus = { [weak coordinator = context.coordinator] focus in Task { @MainActor in coordinator?.parent.focused = focus } }
             field.onChange = { [weak coordinator = context.coordinator, unowned field] in coordinator?.push($0, from: field) }
             return field
         }

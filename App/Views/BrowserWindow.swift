@@ -33,6 +33,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate {
         let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.size ?? Self.minimumContent
         window.setContentSize(NSSize(width: min(max(screen.width * 0.5, Self.minimumContent.width), screen.width * 0.9), height: min(max(screen.height * 0.75, Self.minimumContent.height), screen.height * 0.9)))
         window.center()
+        window.setFrameAutosaveName("RickBrowser")
         window.delegate = self
         self.window = window
         self.host = host

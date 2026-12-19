@@ -32,7 +32,7 @@ MACOSX_DEPLOYMENT_TARGET=27.0 cargo build -p rick-computer --release
 ## Tool snapshot
 
 The model sees the driver's tool schemas through
-`../Packages/RickKit/Sources/RComputer/Resources/cua-tools.json`. After any
+`../Packages/RickKit/Sources/RComputer/Resources/driver-tools.json`. After any
 change to a tool's name, description, or input schema, regenerate it from this
 library:
 

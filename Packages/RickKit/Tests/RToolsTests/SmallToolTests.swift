@@ -253,7 +253,7 @@ struct SmallToolTests {
         h.process.reply { _ in ProcessResult(status: 1, output: "execution error: Not authorized to send Apple events to Mail. (-1743)") }
         let tool = MailTool(gate: h.gate, script: AppleScript(process: h.process, granted: { _ in true }))
         let result = try await tool.call(arguments: .init(action: .inbox))
-        #expect(result == "mail inbox failed: " + AutomationConsent.notGrantedHint("Mail"))
+        #expect(result.hasPrefix("mail inbox failed: effect: automation_not_granted") && result.contains(AutomationConsent.notGrantedHint("Mail")))
         h.process.reply { _ in ProcessResult(timedOut: true) }
         #expect(try await tool.call(arguments: .init(action: .inbox)).contains("did not answer in time"))
     }

@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The exact text a diagnostics report holds, shown before anything leaves the Mac. The person copies it, saves it or opens a mail draft; Rick sends nothing itself.
+/// The exact text a diagnostics report holds, shown before anything leaves the Mac. The person copies it, saves it or copies it and opens a new GitHub issue to paste it into; Rick sends nothing itself.
 struct DiagnosticsReportView: View {
     let text: String
     private let lines: [Substring]
-    private let mail = NSSharingService(named: .composeEmail)
+    private static let newIssue = URL(string: "https://github.com/katipally/RICK/issues/new")!
     @State private var copied = false
+    @State private var issueOpened = false
     @State private var problem: String?
 
     init(text: String) {
@@ -29,13 +30,13 @@ struct DiagnosticsReportView: View {
             }
             .rickCard(padding: 0, radius: RickRadius.control)
             if let problem { StatusLabel(text: "\(problem)", tone: .error) }
+            if issueOpened { StatusLabel(text: "Copied. Paste it into the new issue.", tone: .success) }
             HStack(spacing: RickSpacing.sm) {
                 Spacer(minLength: 0)
                 Button(copied ? LocalizedStringKey("Copied") : "Copy") { copy() }
                 Button("Save…") { save() }
-                Button("Email…") { email() }.buttonStyle(.rick(.primary))
-                    .disabled(!(mail?.canPerform(withItems: [text]) ?? false))
-                    .help(Text("Opens a draft in your mail app addressed to \(Diagnostics.reportAddress)"))
+                Button("Copy and open issue") { openIssue() }.buttonStyle(.rick(.primary))
+                    .help(Text("Copies the report, then opens a new issue on GitHub. Nothing is posted until you paste it and submit. Issues on this project are public."))
             }
         }
         .padding(RickSpacing.lg)
@@ -59,10 +60,14 @@ struct DiagnosticsReportView: View {
         }
     }
 
-    private func email() {
-        guard let mail else { return }
-        mail.recipients = [Diagnostics.reportAddress]
-        mail.subject = String(localized: "Rick diagnostics")
-        mail.perform(withItems: [text])
+    private func openIssue() {
+        copy()
+        if NSWorkspace.shared.open(Self.newIssue) {
+            problem = nil
+            issueOpened = true
+        } else {
+            issueOpened = false
+            problem = String(localized: "Could not open GitHub. The report is copied; open \(Self.newIssue.absoluteString) yourself.")
+        }
     }
 }

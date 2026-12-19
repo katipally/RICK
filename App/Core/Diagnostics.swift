@@ -8,8 +8,6 @@ import RHome
 enum Diagnostics {
     private static var listener: Task<Void, Never>?
 
-    /// Where "Send diagnostics" addresses its mail draft. OWNER: replace this placeholder with the real support address before release; scripts/release.sh refuses to build while it is here.
-    nonisolated static let reportAddress = "FILL-BEFORE-RELEASE@example.invalid"
     nonisolated private static let reportCount = 3
     nonisolated private static let logLines = 300
     nonisolated private static let logTailBytes: UInt64 = 256 * 1024

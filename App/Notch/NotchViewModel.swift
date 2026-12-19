@@ -89,6 +89,9 @@ final class NotchViewModel {
     @ObservationIgnored var speechLevel: () -> Float = { 0 }
     /// The panel's Esc, for keys the SwiftUI tree never receives: the Settings tab, or a text editor that keeps Esc for itself.
     @ObservationIgnored var escape: () -> Void = {}
+    /// The Chat menu's ⌘N and ⌘F, which act on state the SwiftUI tree owns.
+    @ObservationIgnored var newSideChat: () -> Void = {}
+    @ObservationIgnored var findChats: () -> Void = {}
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var openedAt: Date?
     @ObservationIgnored private var hoverTask: Task<Void, Never>?

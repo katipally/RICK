@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds a Developer ID signed, notarized Rick DMG and adds it to the Sparkle appcast. One-time setup is in README.md under Releasing.
+# Builds a Developer ID signed, notarized Rick DMG and adds it to the Sparkle appcast. One-time setup is in docs/releasing.md.
 # Needs RICK_NOTARY_PROFILE (a notarytool keychain profile) and the values in Config/Release.xcconfig.
 # Optional: RICK_DOWNLOAD_URL_PREFIX, where the DMG will be served (default: the folder holding the appcast).
 set -euo pipefail
@@ -15,7 +15,7 @@ sparkle_bin=build/SourcePackages/artifacts/sparkle/Sparkle/bin
 step 'Checking tools and credentials'
 placeholder=FILL-BEFORE-RELEASE
 unfilled=$(grep -rlFI -- "$placeholder" App Shared CLI Keeper LidHelper Packages/RickKit/Sources docs || true)
-[[ -z $unfilled ]] || die "Unfilled $placeholder placeholders (the support address in App/Core/Diagnostics.swift, the EULA in docs/EULA.md, anything else listed) in: ${unfilled//$'\n'/, }"
+[[ -z $unfilled ]] || die "Unfilled $placeholder placeholders in: ${unfilled//$'\n'/, }"
 (( $+commands[xcodegen] )) || die 'xcodegen is not installed (brew install xcodegen).'
 [[ -n ${RICK_NOTARY_PROFILE:-} ]] || die 'RICK_NOTARY_PROFILE is not set. Store credentials once with: xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team>, then export RICK_NOTARY_PROFILE=<profile>.'
 profile=$RICK_NOTARY_PROFILE

@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import RChat
+import RHome
 @testable import RTools
 
 @MainActor
@@ -262,6 +263,61 @@ struct ShellToolTests {
         #expect(result.hasPrefix("exit 0\nxxx") && result.contains("bytes omitted") && result.count <= gate.results.characters)
         #expect(saved == String(repeating: "x", count: 20_000) + String(repeating: "y", count: 5_000), "the tail overlaps the head, so only the bytes after the head are added")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+    }
+
+    @Test func theShellRunsInsideTheSandboxWithTheWorkFolderOpenAndSecretsShut() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try h.settings.update { $0.shellSandbox = .standard }
+        h.process.reply { _ in ProcessResult(output: "ok") }
+        _ = try await h.shellTool.call(arguments: .init(command: "ls"))
+        let spec = try #require(h.process.specs.first)
+        #expect(spec.executable == ShellSandbox.executable && spec.arguments.prefix(1) == ["-p"] && spec.arguments.suffix(3) == ["/bin/zsh", "-lc", "ls"])
+        #expect(spec.environment?["RICK_SANDBOX"] == "standard" && spec.directory == h.home)
+        let profile = spec.arguments[1]
+        #expect(profile.contains("(subpath \"\(FilePaths.canonical(h.home.appending(path: "Rick")).path)\")") && profile.contains("\(FilePaths.canonical(h.home).path)/.ssh"))
+        #expect(!profile.contains("(subpath \"\(FilePaths.canonical(h.home).path)\")"), "home as the working folder opens nothing")
+    }
+
+    @Test func aBlockedRunAsksToRunOutsideAtHighRiskAndRunsItOnceWhenAllowed() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        try h.settings.update { $0.shellSandbox = .standard; $0.approvalMode = .auto }
+        h.process.reply { $0.executable == ShellSandbox.executable ? ProcessResult(status: 1, output: "touch: x: Operation not permitted") : ProcessResult(output: "done") }
+        #expect(try await h.shellTool.call(arguments: .init(command: "touch ~/Desktop/x")) == "exit 0\ndone")
+        let card = try #require(h.presenter.asked.first)
+        #expect(h.presenter.asked.count == 1 && card.key == "shell.unsandboxed#system" && card.risk == .system && card.askEveryTime && card.alwaysAsk, "Auto mode still asks")
+        #expect(h.process.specs.map(\.executable) == [ShellSandbox.executable, "/bin/zsh"])
+    }
+
+    @Test func aDeclinedOutsideRunLeavesTheBlockedResultWithANote() async throws {
+        let h = Harness([.allowOnce, .deny])
+        defer { h.cleanUp() }
+        try h.settings.update { $0.shellSandbox = .standard }
+        h.process.reply { _ in ProcessResult(status: 1, output: "touch: x: Operation not permitted") }
+        let result = try await h.shellTool.call(arguments: .init(command: "touch ~/Desktop/x"))
+        #expect(result.hasPrefix("exit 1\ntouch: x: Operation not permitted") && result.contains("not allowed"))
+        #expect(h.process.specs.count == 1)
+    }
+
+    @Test func anUnattendedRunIsStrictAndNeverRunsOutsideEvenOnAuto() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try h.settings.update { $0.shellSandbox = .standard; $0.approvalMode = .auto; $0.sentinelMode = .off }
+        h.approver.setUnattended("run", true)
+        h.process.reply { _ in ProcessResult(status: 1, output: "curl: (6) Could not resolve host: example.com") }
+        let gate = ToolGate(approver: h.approver, trace: h.trace, results: ResultBudget(contextTokens: 16_384), taskID: "run")
+        let result = try await ShellTool(gate: gate, paths: h.paths, process: h.process).call(arguments: .init(command: "curl https://example.com"))
+        #expect(result.contains("not allowed") && h.presenter.asked.isEmpty)
+        #expect(h.process.specs.count == 1 && h.process.specs[0].environment?["RICK_SANDBOX"] == "strict")
+    }
+
+    @Test func offRunsTheShellDirectly() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.process.reply { _ in ProcessResult(status: 1, output: "Operation not permitted") }
+        _ = try await h.shellTool.call(arguments: .init(command: "chmod 600 /x"))
+        #expect(h.process.specs.map(\.executable) == ["/bin/zsh"] && !h.presenter.asked.contains { $0.action == "unsandboxed" })
     }
 
     @Test func truncatesLongOutputWithAHint() async throws {

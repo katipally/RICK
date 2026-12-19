@@ -274,6 +274,12 @@ public final class Approver {
 
     func isUnattended(_ id: TaskID?) -> Bool { id.map(unattended.contains) ?? false }
 
+    /// How a shell command runs for this task. Work nobody watches is held to `strict` unless the person turned the sandbox off: an unattended run, or a task or watch while Always on keeps the Mac running for their absence.
+    public func shellSandbox(taskID: TaskID?, caller: String) -> ShellSandboxMode {
+        let current = settings.value
+        return current.shellSandbox == .standard && (isUnattended(taskID) || current.alwaysOn && ["task", "watch"].contains(caller)) ? .strict : current.shellSandbox
+    }
+
     /// Whether "Let Rick control apps" is on.
     public var appControl: Bool { settings.value.appControl }
 

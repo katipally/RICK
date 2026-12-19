@@ -43,7 +43,7 @@ targets:
         buildPhase: resources
       - path: docs/privacy.md
         buildPhase: resources
-      - path: docs/EULA.md
+      - path: LICENSE
         buildPhase: resources
       - path: Config/LaunchAgents/com.katipally.rick.engine.plist
         buildPhase:

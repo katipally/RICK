@@ -180,7 +180,7 @@ struct DiagnosticsSettingsView: View {
                         .accessibilityLabel("Review the latest diagnostic report")
                 }
             }
-            SettingsRow("Send diagnostics", footnote: "Builds a report with Rick's version, your Mac's model and macOS version, recent crash and hang reports and the end of Rick's log, with private details taken out. You see the exact text first, then copy it, save it or email it.") {
+            SettingsRow("Send diagnostics", footnote: "Builds a report with Rick's version, your Mac's model and macOS version, recent crash and hang reports and the end of Rick's log, with private details taken out. You see the exact text first, then copy it, save it or copy it into a new GitHub issue.") {
                 Button("Review…") { review() }
             }
         }

@@ -312,6 +312,7 @@ struct YourMacSheet: View {
         switch app.sync.linkState {
         case .nearby: "Direct on this network"
         case .direct: "Direct over the internet"
+        case .tailnet: "Direct through Tailscale"
         case .offline: "iCloud"
         }
     }

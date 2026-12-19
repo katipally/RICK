@@ -17,6 +17,7 @@ struct TaskReportCard: View {
                 .padding(.horizontal, RickSpacing.lg)
                 .padding(.vertical, RickSpacing.md)
                 .frame(maxWidth: .infinity, minHeight: RickSize.hitTarget, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityHint(Text("Opens the task"))

@@ -430,10 +430,10 @@ struct NotchComposer: View {
         return true
     }
 
-    /// Up on an empty draft brings back the last message sent, chips included, with the caret at its end.
+    /// Up on an empty draft edits the last message sent, chips included, as its Edit menu item does.
     private func recallLastPrompt(_ step: Int) -> Bool {
-        guard step < 0, !chat.hasDraft, let last = chat.messages.last(where: { $0.role == .user }) else { return false }
-        chat.draft = last.segments
+        guard step < 0, !chat.hasDraft, chat.phase == .idle, let last = chat.messages.last(where: { $0.role == .user && !$0.segments.isEmpty }) else { return false }
+        chat.edit(last.id)
         return true
     }
 
